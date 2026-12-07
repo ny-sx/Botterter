@@ -30,6 +30,12 @@ Added after reviewing an external guide ("one-person hedge fund on Claude"). Eve
   - Binance history was loaded with `botterter backfill-long` (one-shot); the collector keeps the recent part current.
 - **DSR N** counts earlier trials in the same family (`Registry.prior_family_trials`).
 
+- **sign_flip** (added 2026-12-07, from a Qiita article on an LLM rule-search loop): the direction-dependent part of each OOS day's PnL (price moves and funding) gets a random sign; costs are always paid. The real mean daily PnL must beat 95% of 1000 such runs (p < 0.05). xs_reversal_3d: p = 0.007.
+
+## Information firewall (added 2026-12-07)
+- `backtest --dry-run` shows only the development window (the first walk-forward chunk, which is training data for every fold) and causality. It writes no report.
+- Every full `evaluate()` is logged in `gate_calls` with a hash of the strategy file. Earlier evaluated versions of the same file add their grid to the DSR's N ("earlier versions of this file"). Other strategies in the family count by their evaluated versions too.
+- Why: before this, an agent could re-run dry runs that showed OOS results, tune until they passed, then record once; the DSR never saw those trials.
 ## Data confidence (MinBTL)
 - MinBTL = (max(E[max t over N trials], 1.645) / Sharpe)^2 years (Bailey, Borwein, Lopez de Prado & Zhu 2014). It is the history needed before the best of N worthless strategies stops looking this good by luck.
 - data_confidence = evidence years / MinBTL, capped at 1. Evidence comes from the long history when available, else the HL OOS.

@@ -144,3 +144,44 @@ def test_run_review_rejects_and_reverts_edits(tmp_path, monkeypatch):
     assert any("reverted" in w for w in rec["warnings"])
     assert R.latest_review("s")["verdict"] == "reject"
     assert json.loads((root / "state" / "reviews.jsonl").read_text(encoding="utf-8").splitlines()[-1])["name"] == "s"
+
+
+def test_sign_flip_pvalue_separates_skill_from_noise():
+    from botterter.backtest.gate import sign_flip_pvalue
+
+    idx = pd.date_range("2025-01-01", periods=24 * 60, freq="1h", tz="UTC")
+    rng = np.random.default_rng(3)
+    costs = pd.Series(0.00002, index=idx)
+    skill = pd.Series(rng.normal(0.0004, 0.002, len(idx)), index=idx) - costs
+    noise = pd.Series(rng.normal(0.0, 0.002, len(idx)), index=idx) - costs
+    p_skill, obs = sign_flip_pvalue(skill, costs, 500)
+    p_noise, _ = sign_flip_pvalue(noise, costs, 500)
+    assert p_skill < 0.05 < p_noise and obs > 0
+    assert sign_flip_pvalue(skill.iloc[:24], costs.iloc[:24])[0] == 1.0     # too few days to judge
+
+
+def test_variant_trials_count_earlier_versions(tmp_path):
+    from botterter.pipeline.registry import Registry
+
+    reg = Registry(tmp_path / "r.sqlite")
+    reg.log_gate_call("s", "fam", "v1", 6, "direct")
+    reg.log_gate_call("s", "fam", "v1", 6, "record")         # same version again: not a new trial
+    assert reg.variant_trials("s", "v1") == 0
+    reg.log_gate_call("s", "fam", "v2", 4, "direct")         # edited after seeing OOS
+    assert reg.variant_trials("s", "v3") == 10 and reg.variant_trials("s", "v2") == 6
+    reg.log_gate_call("other", "fam", "o1", 5, "record")
+    reg.log_gate_call("other", "fam", "o2", 5, "direct")
+    assert reg.prior_family_trials("new", "fam") == 6 + 4 + 10   # s: 2 versions, other: 2 versions
+    assert reg.prior_family_trials("new", "elsewhere") == 0
+
+
+def test_dry_run_dev_check_hides_oos(monkeypatch):
+    from botterter.backtest import gate as G
+
+    main, px, start, end = _two_venue_md(n_long=600, n_main=500)
+    cfg = {"fee_bps": 4.5, "default_slippage_bps": 5, "min_slippage_bps": 1.5, "slippage_tiers_bps": None,
+           "delay_bars": 1, "include_funding": False, "wfo_folds": 4}
+    monkeypatch.setattr(G, "estimate_slippage_bps", lambda md, f: {})
+    d = G.dev_check(_Mom, main, cfg)
+    assert pd.Timestamp(d["window"][1]) < main.index[len(main.index) // 5 + 1]   # first chunk only
+    assert len(d["params"]) == 2 and d["causality"][0]

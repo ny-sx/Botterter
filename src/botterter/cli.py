@@ -69,7 +69,7 @@ def cmd_backtest(args) -> None:
     import logging
 
     from .backtest.data import MarketData
-    from .backtest.gate import evaluate
+    from .backtest.gate import dev_check, evaluate
     from .backtest.metrics import fmt_metrics
     from .backtest.report import write_report
     from .config import PROJECT_ROOT
@@ -82,16 +82,28 @@ def cmd_backtest(args) -> None:
     end = int(time.time() * 1000)
     md = MarketData(cls.TIMEFRAME, end - int(args.days * 86_400_000), end)
     print(f"{cls.NAME}: {len(cls.grid())} param sets, {cls.TIMEFRAME} bars, {args.days}d ...")
+    if args.dry_run:
+        # debugging view only: the development window (training data of every fold) + causality.
+        # Out-of-sample results are never shown here, so iterating on a dry run cannot fit the OOS.
+        d = dev_check(cls, md)
+        print(f"DRY RUN - development window only {d['window'][0][:16]} -> {d['window'][1][:16]} "
+              f"(out-of-sample results are hidden until the recorded run)")
+        ok, msg = d["causality"]
+        print(f"  [{'PASS' if ok else 'FAIL'}] causality (dev window): {msg}")
+        for r in d["params"]:
+            print(f"  {json.dumps(r['params'])}: trades={r['trades']} return={r['total_return']:+.2%} "
+                  f"sharpe={r['sharpe']:.2f} avg_trade_bps={r['avg_trade_bps'] if r['avg_trade_bps'] is None else round(r['avg_trade_bps'], 2)} "
+                  f"avg_gross={r['avg_gross']:.2f} active={r['active']:.0%}")
+        print("No report written; registry untouched. The recorded run (without --dry-run) shows everything and counts as a trial.")
+        return
     prior = Registry().prior_family_trials(cls.NAME, cls.FAMILY)
-    rep = evaluate(cls, md, prior_trials=prior)
+    rep = evaluate(cls, md, prior_trials=prior, mode="record")
     try:
         rel = str(Path(args.path).resolve().relative_to(PROJECT_ROOT))
     except ValueError:
         rel = str(Path(args.path).resolve())
     report = write_report(rep, rel)
-    status = "dry-run (registry untouched)"
-    if not args.dry_run:
-        status = Registry().record_gate(rep, rel, str(report.relative_to(PROJECT_ROOT)))
+    status = Registry().record_gate(rep, rel, str(report.relative_to(PROJECT_ROOT)))
     print(f"symbols={rep.n_symbols} period={rep.period[0][:16]} -> {rep.period[1][:16]}")
     for k, (ok, msg) in rep.checks.items():
         print(f"  [{'PASS' if ok else 'FAIL'}] {k}: {msg}")

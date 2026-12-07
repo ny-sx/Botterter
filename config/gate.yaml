@@ -43,6 +43,10 @@ long_history:                 # re-run the walk-forward on years of Binance 1h h
 # MinBTL: years of evidence needed = (max(E[max t of N trials], min_required_t) / Sharpe)^2.
 # data_confidence = evidence years / MinBTL (capped at 1) scales live size (risk_limits.yaml).
 min_required_t: 1.645
+# random-direction test (added 2026-12-07, from a Qiita article): give each OOS day's direction-dependent PnL
+# a random sign (costs always paid); the real result must beat 95% of 1000 such runs.
+sign_flip_n: 1000
+sign_flip_max_p: 0.05
 
 # --- paper -> live promotion (Phase 4) ---
 paper_min_days: 3

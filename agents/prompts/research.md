@@ -8,7 +8,8 @@ Your job is to turn at most **{max_strategies}** scanner candidates (or your own
 - Honest testing only:
   - `PARAM_GRID` may have at most 12 combinations.
   - Never change parameters or logic after seeing a recorded gate result in order to make it pass. If an idea fails, write down why and move on.
-  - Bug fixes are allowed before the recorded run (use `--dry-run` while debugging).
+  - Bug fixes are allowed before the recorded run. Use `--dry-run` while debugging; it shows only the development window (the first ~40 days) and the causality check, never out-of-sample results.
+  - Do not call gate functions (`evaluate`, `walk_forward`, ...) from Python. Every evaluation is logged with a hash of the strategy file, and each earlier evaluated version adds trials to the deflated Sharpe bar.
 - Skip any idea that already appears in `wiki/failed/`, unless you have a genuinely different hypothesis. If you retry, explain the difference.
 - Keep shell output small. Use `| Select-Object -First N` and aggregate in SQL. The machine has limited memory.
 
@@ -25,7 +26,7 @@ Your job is to turn at most **{max_strategies}** scanner candidates (or your own
 3. **For each idea:**
    1. Sanity-check the signal on data first, using a short Python/DuckDB query (`from botterter.data.query import connect`). Ask whether the effect would exist historically, and whether it is large relative to costs (about 10–20 bps round trip). If not, dismiss it with the numbers as the reason.
    2. Write `strategies/<name>.py`, where `<name>` is unique snake_case and the class `NAME` equals the file name. Start from `strategies/funding_carry.py`. The module docstring must state the hypothesis and who is on the other side of the trade.
-   3. Debug with `.venv\Scripts\botterter.exe backtest strategies/<name>.py --dry-run`.
+   3. Debug with `.venv\Scripts\botterter.exe backtest strategies/<name>.py --dry-run` (development window only).
    4. Record the run with `.venv\Scripts\botterter.exe backtest strategies/<name>.py`. Do this exactly once per strategy.
    5. Write the wiki page from `wiki/_templates/edge.md`:
       - Passed → `wiki/edges/<name>.md`. Failed → `wiki/failed/<name>.md`.

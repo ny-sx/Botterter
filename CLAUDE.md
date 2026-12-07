@@ -34,7 +34,9 @@ All `ts` are UTC epoch ms.
 - One file per strategy in `strategies/`, one `botterter.strategy.Strategy` subclass; template: `strategies/funding_carry.py`.
 - Implement `weights(md) -> DataFrame` (bar open time × symbol, fraction of capital, + long / − short). Row t may use only data up to the **close of bar t**. Use `md.close`, `md.bars()`, `md.ref_close(ex)`, `md.funding_rate_hourly(ex)`, `md.ctx(field, ex)` — they are already aligned without look-ahead. Never use `shift(-n)`, centred rolling windows, or full-sample statistics (e.g. z-scores over the whole period).
 - Keep `PARAM_GRID` small: every combination is a trial and raises the deflated-Sharpe bar.
-- Validate: `.venv\Scripts\botterter.exe backtest strategies/<file>.py` → walk-forward OOS, costs (fee + L2 slippage + 1-bar delay + funding), DSR, causality check. Writes `reports/backtests/*.md` and moves the strategy to `paper` or `rejected` in `state/registry.sqlite`. Use `--dry-run` while iterating; the final run must be recorded.
+- Validate: `.venv\Scripts\botterter.exe backtest strategies/<file>.py` → walk-forward OOS, costs (fee + L2 slippage + 1-bar delay + funding), DSR, causality check. Writes `reports/backtests/*.md` and moves the strategy to `paper` or `rejected` in `state/registry.sqlite`.
+- **`--dry-run` is for debugging only and shows only the development window** (the first ~40 days, training data for every fold) plus the causality check. Out-of-sample results stay hidden until the single recorded run, so you cannot tune to them.
+- Do not call `evaluate()` or other gate functions from Python yourself. Every full evaluation is logged with a hash of the strategy file. Each distinct version of a file that was evaluated counts as extra trials in the deflated Sharpe of the next version, so peeking makes your own strategy harder to pass.
 - The gate also requires (since 2026-12-07):
   - OOS return still > 0 with **fees and slippage ×2**.
   - **≥ 70% of walk-forward test windows** positive (one lucky stretch is not enough).

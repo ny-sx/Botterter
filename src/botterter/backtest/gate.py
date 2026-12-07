@@ -136,7 +136,7 @@ def walk_forward(pnls: list[pd.Series], trades: list[pd.DataFrame], grid: list[d
         t = trades[best]
         tt = t[(t["entry"] >= t0) & (t["entry"] <= t1)] if len(t) else t
         oos_trades.append(tt)
-        folds.append({"test_start": str(t0), "test_end": str(t1), "params": grid[best],
+        folds.append({"test_start": str(t0), "test_end": str(t1), "params": grid[best], "best": best,
                       "train_sharpe_bar": scores[best], "test_return": float((1 + part).prod() - 1),
                       "test_trades": int(len(tt))})
     oos_pnl = pd.concat(parts)
@@ -194,8 +194,64 @@ def long_history_check(strategy_cls: type[Strategy], grid: list[dict], md: Marke
             "positive_fold_frac": frac, "active_frac": active}
 
 
+def stitch(series: list[pd.Series], folds: list[dict]) -> pd.Series:
+    """Stitch per-param series (e.g. costs) along the walk-forward choices in `folds`."""
+    return pd.concat([series[f["best"]].loc[pd.Timestamp(f["test_start"]):pd.Timestamp(f["test_end"])]
+                      for f in folds])
+
+
+def sign_flip_pvalue(pnl: pd.Series, costs: pd.Series, n: int = 1000, seed: int = 0) -> tuple[float, float]:
+    """Random-direction test. The direction-dependent part of each day's PnL (price moves and funding) gets
+    a random sign; costs are always paid. p = share of random-direction runs at least as good as the real
+    one. Returns (p, observed mean daily PnL)."""
+    direction = (pnl + costs).groupby(pnl.index.floor("1D")).sum().to_numpy()
+    cost_d = costs.groupby(pnl.index.floor("1D")).sum().to_numpy()
+    obs = float((direction - cost_d).mean()) if len(direction) else 0.0
+    if len(direction) < 5:
+        return 1.0, obs
+    rng = np.random.default_rng(seed)
+    signs = rng.choice([-1.0, 1.0], size=(n, len(direction)))
+    perm = (signs * direction - cost_d).mean(axis=1)
+    return float((1 + (perm >= obs).sum()) / (1 + n)), obs
+
+
+def strategy_code_hash(strategy_cls: type[Strategy]) -> str | None:
+    """sha256 of the strategy's source file (None for classes not defined in a file, e.g. in tests)."""
+    import hashlib
+    import inspect
+
+    try:
+        return hashlib.sha256(Path(inspect.getfile(strategy_cls)).read_bytes()).hexdigest()[:16]
+    except (TypeError, OSError):
+        return None
+
+
+def dev_check(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = None) -> dict:
+    """What `backtest --dry-run` shows the agent: only the DEVELOPMENT window (the first walk-forward
+    chunk, which is training data for every fold and never a test window), plus the causality check.
+    No out-of-sample result is computed, so debugging cannot become fitting to the OOS."""
+    cfg = cfg or load_gate_config()
+    cost = build_cost_model(md, cfg)
+    k = int(cfg["wfo_folds"])
+    end = int(np.linspace(0, len(md.index), k + 2).astype(int)[1])
+    dev = md.truncated(md.index[end - 1])
+    funding = dev.funding_paid() if cost.include_funding else None
+    out = {"window": (str(dev.index[0]), str(dev.index[-1])), "params": []}
+    for params in strategy_cls.grid():
+        strat = strategy_cls(**params)
+        w = strat.weights(dev)
+        res = run_backtest(w, dev.close, cost, funding)
+        s = summarize(res.pnl, res.trades, dev.bars_per_year())
+        gross = w.abs().sum(axis=1)
+        out["params"].append({"params": params, "trades": s.get("trades", 0), "total_return": s["total_return"],
+                              "sharpe": s["sharpe"], "avg_trade_bps": s.get("avg_trade_bps"),
+                              "avg_gross": float(gross.mean()), "active": float((gross > 0).mean())})
+    strat = strategy_cls(**strategy_cls.grid()[0])
+    out["causality"] = check_causality(strat, dev, strat.weights(dev))
+    return out
+
 def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = None,
-             prior_trials: int = 0) -> GateReport:
+             prior_trials: int = 0, mode: str = "direct", registry=None) -> GateReport:
     """prior_trials: parameter combinations already tried in the same family before this strategy
     (Registry.prior_family_trials). They raise the deflated-Sharpe bar, so testing many ideas does not
     turn luck into passes."""
@@ -205,6 +261,16 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
     funding = md.funding_paid() if cost.include_funding else None
     bpy = md.bars_per_year()
     k = int(cfg["wfo_folds"])
+
+    # every full evaluation is logged; earlier versions of this strategy that saw OOS results are trials too
+    code_hash = strategy_code_hash(strategy_cls)
+    variants = 0
+    if code_hash is not None:
+        if registry is None:
+            from ..pipeline.registry import Registry
+            registry = Registry()
+        variants = registry.variant_trials(strategy_cls.NAME, code_hash)
+        registry.log_gate_call(strategy_cls.NAME, strategy_cls.FAMILY, code_hash, len(grid), mode)
 
     runs: list[tuple[dict, Strategy, pd.DataFrame, BacktestResult]] = []
     for params in grid:
@@ -221,8 +287,11 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
     # --- deflated Sharpe: benchmark = expected max SR of N noise trials ---
     is_srs = [sharpe_per_bar(r[3].pnl) for r in runs]
     sr_var = float(np.var(is_srs, ddof=1)) if len(is_srs) > 1 else 0.0
-    n_eff = len(grid) + int(prior_trials)
+    n_eff = len(grid) + int(prior_trials) + variants
     dsr = deflated_sharpe(oos_pnl, n_eff, sr_var)
+    p_flip, _ = sign_flip_pvalue(oos_pnl, stitch([r[3].costs for r in runs], folds),
+                                 int(cfg.get("sign_flip_n", 1000)))
+    max_p = float(cfg.get("sign_flip_max_p", 0.05))
 
     best_full_i = int(np.argmax(is_srs))
     bp, bstrat, bw, bres = runs[best_full_i]
@@ -271,12 +340,15 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
         "oos_sharpe": (oos["sharpe"] > cfg["min_oos_sharpe"], f"{oos['sharpe']:.3f} > {cfg['min_oos_sharpe']}"),
         "deflated_sharpe": (dsr["dsr"] > cfg["min_dsr"], f"DSR {dsr['dsr']:.3f} > {cfg['min_dsr']} "
                             f"(SR/bar {dsr['sr_per_bar']:.4f} vs SR0 {dsr['sr0_per_bar']:.4f}, "
-                            f"N={n_eff} = grid {len(grid)} + earlier in family {int(prior_trials)})"),
+                            f"N={n_eff} = grid {len(grid)} + earlier in family {int(prior_trials)} "
+                            f"+ earlier versions of this file {variants})"),
         "oos_drawdown": (abs(oos["max_drawdown"]) <= cfg["max_oos_drawdown"],
                          f"|{oos['max_drawdown']:.4f}| <= {cfg['max_oos_drawdown']}"),
         "costs_stressed": (s_oos["total_return"] > 0,
                            f"OOS return with fees+slippage x{mult:g}: {s_oos['total_return']:+.4f} > 0 "
                            f"(SR {s_oos['sharpe']:.2f})"),
+        "sign_flip": (p_flip < max_p, f"p={p_flip:.3f} < {max_p} (share of random-direction runs at least as good, "
+                                      f"{int(cfg.get('sign_flip_n', 1000))} runs, daily blocks)"),
         "window_consistency": (frac >= min_frac, f"{frac:.0%} of {len(folds)} test windows positive >= {min_frac:.0%}"),
         "long_history": long_check,
     }

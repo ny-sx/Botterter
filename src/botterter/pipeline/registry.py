@@ -38,6 +38,9 @@ create table if not exists runs (
 create table if not exists transitions (
     id integer primary key autoincrement, name text, ts real, from_status text, to_status text,
     actor text, reason text);
+create table if not exists gate_calls (
+    id integer primary key autoincrement, name text, family text, code_hash text, grid integer, ts real,
+    mode text);
 """
 
 
@@ -68,17 +71,40 @@ class Registry:
             args = (family,)
         return int(self.db.execute(q, args).fetchone()[0])
 
+    def log_gate_call(self, name: str, family: str, code_hash: str, grid: int, mode: str) -> None:
+        """Every full gate evaluation (recorded, re-validation, or a direct call from Python) is logged with
+        a hash of the strategy file. Each distinct version of a strategy that saw out-of-sample results is
+        a separate trial."""
+        self.db.execute("insert into gate_calls (name, family, code_hash, grid, ts, mode) values (?,?,?,?,?,?)",
+                        (name, family, code_hash, int(grid), time.time(), mode))
+        self.db.commit()
+
+    def variant_trials(self, name: str, code_hash: str) -> int:
+        """Grid sizes of EARLIER versions of this same strategy that were evaluated with out-of-sample
+        results visible (editing a strategy after seeing its OOS result and re-running it is another trial)."""
+        row = self.db.execute(
+            "select coalesce(sum(g), 0) from (select code_hash, max(grid) g from gate_calls "
+            "where name = ? and code_hash != ? group by code_hash)", (name, code_hash)).fetchone()
+        return int(row[0])
+
     def prior_family_trials(self, name: str, family: str) -> int:
         """Parameter combinations already tried in this family by OTHER strategies before this strategy's
-        first gate run (all of them so far if it has none). Each strategy counts once, at its largest grid,
-        so re-runs are not double counted. Added to the strategy's own grid for the deflated Sharpe."""
-        first = self.db.execute("select min(ts) from runs where name = ?", (name,)).fetchone()[0]
-        cutoff = first if first is not None else time.time() + 1
-        row = self.db.execute(
-            "select coalesce(sum(m), 0) from (select r.name, max(r.n_trials) m, min(r.ts) f from runs r "
+        first gate run (all of them so far if it has none). Each strategy counts at its largest grid, or at
+        the sum over its evaluated code versions if that is larger. Added to the strategy's own grid for the
+        deflated Sharpe."""
+        firsts = [r[0] for r in (self.db.execute("select min(ts) from runs where name = ?", (name,)).fetchone(),
+                                 self.db.execute("select min(ts) from gate_calls where name = ?", (name,)).fetchone())
+                  if r[0] is not None]
+        cutoff = min(firsts) if firsts else time.time() + 1
+        old = dict(self.db.execute(
+            "select name, m from (select r.name, max(r.n_trials) m, min(r.ts) f from runs r "
             "join strategies s on s.name = r.name where s.family = ? and r.name != ? group by r.name) where f < ?",
-            (family, name, cutoff)).fetchone()
-        return int(row[0])
+            (family, name, cutoff)).fetchall())
+        new = dict(self.db.execute(
+            "select name, sum(g) from (select name, code_hash, max(grid) g, min(ts) f from gate_calls "
+            "where family = ? and name != ? group by name, code_hash) where f < ? group by name",
+            (family, name, cutoff)).fetchall())
+        return int(sum(max(old.get(n, 0), new.get(n, 0)) for n in set(old) | set(new)))
 
     def transition(self, name: str, to: str, actor: str, reason: str = "") -> None:
         row = self.get(name)

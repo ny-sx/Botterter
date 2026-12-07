@@ -173,7 +173,7 @@ def _revalidate(name: str, path: str) -> dict:
     cls = load_strategy(PROJECT_ROOT / path)
     end = int(time.time() * 1000)
     prior = Registry().prior_family_trials(cls.NAME, cls.FAMILY)
-    rep = evaluate(cls, MarketData(cls.TIMEFRAME, end - 200 * 86_400_000, end), prior_trials=prior)
+    rep = evaluate(cls, MarketData(cls.TIMEFRAME, end - 200 * 86_400_000, end), prior_trials=prior, mode="revalidate")
     return {"name": name, "passed": rep.passed, "failed_checks": rep.failed_checks(),
             "oos_return": rep.oos["total_return"], "dsr": rep.dsr["dsr"]}
 
