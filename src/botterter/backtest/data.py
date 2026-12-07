@@ -24,26 +24,53 @@ def _to_index(ts_ms) -> pd.DatetimeIndex:
     return pd.to_datetime(np.asarray(ts_ms, dtype="int64"), unit="ms", utc=True).as_unit("ns")
 
 
+MAX_STALE_MS = 48 * 3_600_000      # a price not refreshed for 48h is treated as missing (not "unchanged")
+
+
+def default_min_day_usd() -> float:
+    """Point-in-time universe threshold: trailing average daily notional (same floor the collector uses)."""
+    try:
+        from ..config import load_settings
+
+        s = load_settings()
+        v = s.get("backtest.universe_min_day_volume_usd")
+        return float(v if v is not None else s.get("universe.hl_min_day_volume_usd", 0) or 0)
+    except Exception:
+        return 0.0
+
+
 class MarketData:
     def __init__(self, timeframe: str, start_ms: int, end_ms: int, symbols: list[str] | None = None,
                  con: duckdb.DuckDBPyConnection | None = None, frames: dict | None = None,
-                 venue: str = EXEC_VENUE):
+                 venue: str = EXEC_VENUE, min_day_usd: float | None = None, respect_cutoff: bool = True):
         """venue: whose prices/funding/ctx back `close`, `bars()`, `funding_*()` and `ctx()` by default.
-        The gate's long-history check uses venue="binanceusdm" (years of 1h history) with HL costs."""
+        The gate's long-history check uses venue="binanceusdm" (years of 1h history) with HL costs.
+
+        min_day_usd: point-in-time universe. A symbol's prices are visible at bar t only while its trailing
+        7-day average daily notional (known at the close of t) is at least this much. This replaces "the coins
+        that are liquid today", which leaked today's knowledge into the past. 0 disables it.
+        respect_cutoff: honour BOTTERTER_RESEARCH_CUTOFF_MS (research agent); the gate passes False."""
+        from ..data.query import research_cutoff_ms
+
         self.venue = venue
         self.timeframe = timeframe
         self.tf_ms = TF_MS[timeframe]
+        cut = research_cutoff_ms() if respect_cutoff else None
+        if cut is not None:
+            end_ms = min(end_ms, cut)
         self.start_ms = (start_ms // self.tf_ms) * self.tf_ms
         self.end_ms = (end_ms // self.tf_ms) * self.tf_ms
         self._con = con
+        self._respect_cutoff = respect_cutoff
         self._frames: dict = frames if frames is not None else {}
         self._symbols = symbols
+        self.min_day_usd = default_min_day_usd() if min_day_usd is None else float(min_day_usd)
 
     # ---- plumbing -------------------------------------------------------------
     @property
     def con(self) -> duckdb.DuckDBPyConnection:
         if self._con is None:
-            self._con = connect()
+            self._con = connect(respect_cutoff=self._respect_cutoff)
         return self._con
 
     @cached_property
@@ -71,27 +98,40 @@ class MarketData:
 
     # ---- bars -----------------------------------------------------------------
     def bars(self, exchange: str | None = None) -> dict[str, pd.DataFrame]:
-        """open/high/low/close/volume panels. Missing bars: close forward-filled (only after the
-        symbol's first bar), volume 0. Before listing everything is NaN."""
+        """open/high/low/close/volume panels. Missing bars: close forward-filled for at most 48h (a symbol that
+        stops trading or stops being collected becomes NaN instead of a fake flat price), volume 0.
+        Before listing everything is NaN. Outside the point-in-time universe (see `min_day_usd`) all NaN."""
         exchange = exchange or self.venue
 
         def load():
             table = "candles" if self.timeframe == "1m" else f"candles_{self.timeframe}"
+            # 7 days of history before the window, so the trailing-volume universe is defined from bar 0
+            lead = 7 * 86_400_000 if self.min_day_usd > 0 else 0
             df = self.con.execute(
                 f"select ts, symbol, open, high, low, close, volume from {table} "
                 f"where exchange = ? and ts between ? and ?{self._sym_filter()}",
-                [exchange, self.start_ms, self.end_ms]).df()
+                [exchange, self.start_ms - lead, self.end_ms]).df()
+            ext = _to_index(np.arange(self.start_ms - lead, self.end_ms + 1, self.tf_ms))
             out = {}
             for f in ("open", "high", "low", "close", "volume"):
                 w = df.pivot_table(index="ts", columns="symbol", values=f, aggfunc="last")
                 w.index = _to_index(w.index)
-                out[f] = w.reindex(self.index)
+                out[f] = w.reindex(ext)
+            limit = max(1, MAX_STALE_MS // self.tf_ms)
             listed = out["close"].ffill().notna()
-            out["close"] = out["close"].ffill().where(listed)
+            out["close"] = out["close"].ffill(limit=limit).where(listed)
+            out["volume"] = out["volume"].fillna(0.0).where(out["close"].notna())
+            if self.min_day_usd > 0:
+                per_day = 86_400_000 // self.tf_ms
+                usd = (out["volume"] * out["close"]).fillna(0.0)
+                listed_bars = out["close"].notna().astype(float)          # days since listing, not since t-7d
+                avg_day = usd.rolling(7 * per_day, min_periods=per_day).sum() / (
+                    listed_bars.rolling(7 * per_day, min_periods=per_day).sum() / per_day)
+                out["close"] = out["close"].where(avg_day >= self.min_day_usd)
             for f in ("open", "high", "low"):
-                out[f] = out[f].fillna(out["close"]).where(listed)
-            out["volume"] = out["volume"].fillna(0.0).where(listed)
-            return out
+                out[f] = out[f].fillna(out["close"]).where(out["close"].notna())
+            out["volume"] = out["volume"].where(out["close"].notna())
+            return {f: v.reindex(self.index) for f, v in out.items()}
         return self._cached(("bars", exchange), load)
 
     @property
@@ -163,7 +203,8 @@ class MarketData:
     def truncated(self, end_ts: pd.Timestamp) -> MarketData:
         """Copy that only contains data up to bar `end_ts` (for causality checks)."""
         end_ms = int(end_ts.value // 1_000_000)
-        md = MarketData(self.timeframe, self.start_ms, end_ms, self._symbols, self._con, venue=self.venue)
+        md = MarketData(self.timeframe, self.start_ms, end_ms, self._symbols, self._con, venue=self.venue,
+                        min_day_usd=self.min_day_usd, respect_cutoff=self._respect_cutoff)
         n = len(md.index)
         for key, val in self._frames.items():
             if isinstance(val, dict):

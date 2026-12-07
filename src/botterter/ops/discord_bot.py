@@ -14,6 +14,32 @@ from ..config import PROJECT_ROOT, load_settings
 from ..pipeline.registry import Registry
 from .protected import KillSwitch, record_approval
 
+
+def approval_blockers(strategy: str, path: str) -> str | list[str]:
+    """The code hash to pin if the strategy may be approved, else the reasons it may not.
+    Reads the file's bytes only (never executes it). The file must be the exact version that passed the gate,
+    and the latest independent review must not be a reject."""
+    from ..agent.review import latest_review
+    from ..strategy import file_hash, strategy_file
+    from .live import strategy_gate_oos
+
+    why = []
+    try:
+        code_hash = file_hash(strategy_file(path).read_bytes())
+    except (OSError, PermissionError) as e:
+        return [f"strategy file: {e}"]
+    oos = strategy_gate_oos(strategy) or {}
+    if not oos:
+        why.append("no passing gate run")
+    elif oos.get("code_hash") and oos["code_hash"] != code_hash:
+        why.append(f"file changed since the passing gate run ({oos['code_hash']} -> {code_hash})")
+    elif not oos.get("code_hash"):
+        why.append("passing gate run has no code hash (before 2026-12-07): re-run the gate")
+    rv = latest_review(strategy)
+    if rv is not None and rv.get("verdict") == "reject":
+        why.append("latest independent review is reject")
+    return why or code_hash
+
 log = logging.getLogger(__name__)
 MAX_MSG = 1900
 
@@ -187,7 +213,14 @@ class OpsBot(discord.Client):
             return
         if row is None or row["status"] != "paper":
             return await interaction.response.send_message(f"{strategy} は現在 {row['status'] if row else '未登録'} です", ephemeral=True)
-        record_approval(strategy, action, interaction.user.id)
+        code_hash, params = None, json.loads(row["params_json"] or "{}")
+        if action == "approve":
+            blocked = approval_blockers(strategy, row["path"])
+            if isinstance(blocked, list):
+                return await interaction.response.send_message(
+                    "承認できません:\n" + "\n".join(f"・{b}" for b in blocked), ephemeral=True)
+            code_hash = blocked
+        record_approval(strategy, action, interaction.user.id, code_hash, params)
         if action == "approve":
             reg.transition(strategy, "live_small", "human", f"approved on discord by {interaction.user.id}")
             msg = f"✅ <@{interaction.user.id}> が **{strategy}** を live_small に承認しました"

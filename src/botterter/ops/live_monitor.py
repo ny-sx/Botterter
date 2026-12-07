@@ -10,6 +10,7 @@ Daily:
   3. Cost drift  live avg slippage > slip_ratio x paper avg slippage           -> warn
 Weekly:
   4. Re-validation  gate on the latest 200 days fails                          -> Discord buttons (human decides)
+                    (the gate runs in the signal worker, ops/signals.py; this reads its result file)
 Decided with the operator on 2026-12-07.
 """
 from __future__ import annotations
@@ -191,23 +192,29 @@ class LiveMonitor:
                 if ref is not None and live_slip > self.cfg.slip_ratio * max(ref, 1.0):
                     await self.rt.emit("alert", f"⚠ **{name}** の実際のスリッページ {live_slip:+.2f} bps が、ペーパー運用の "
                                                 f"{ref:+.2f} bps の{self.cfg.slip_ratio:.0f}倍を超えています。コスト前提が崩れている可能性があります。")
-            # 4. weekly re-validation (human decides)
-            if now - s.get("last_reval", st["started"]) >= self.cfg.reval_days * 86400:
-                s["last_reval"] = now
+            # 4. weekly re-validation (human decides): new result from the signal worker?
+            r = self._reval_result(name)
+            if r is not None and r.get("ts", 0) > s.get("last_reval", 0):
+                s["last_reval"] = r["ts"]
                 self._save()
-                await self.revalidate(row)
+                await self.report_revalidation(name, r)
+            elif now - max(s.get("last_reval", 0), st["started"]) > (self.cfg.reval_days + 2) * 86400:
+                if now - s.get("reval_stale_alert", 0) > 86400:
+                    s["reval_stale_alert"] = now
+                    await self.rt.emit("alert", f"⚠ {name}: 週次再検証の結果が {self.cfg.reval_days + 2:.0f} 日以上ありません"
+                                                f"（botterter-signals サービスを確認してください）")
         self._save()
 
-    async def revalidate(self, row) -> None:
-        from ..agent.research import _revalidate
+    @staticmethod
+    def _reval_result(name: str) -> dict | None:
+        from .signals import REVAL_DIR
 
-        name = row["name"]
         try:
-            r = await asyncio.to_thread(_revalidate, name, row["path"])
-        except Exception as e:
-            log.exception("revalidation failed")
-            await self.rt.emit("alert", f"{name} の週次再検証でエラー: {type(e).__name__}: {e}")
-            return
+            return json.loads((REVAL_DIR / f"{name}.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return None
+
+    async def report_revalidation(self, name: str, r: dict) -> None:
         if r["passed"]:
             await self.rt.emit("daily", f"🔁 {name} 週次再検証: 合格（OOS {r['oos_return']:+.2%}, DSR {r['dsr']:.2f}）")
         else:

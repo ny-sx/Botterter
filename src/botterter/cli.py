@@ -80,7 +80,8 @@ def cmd_backtest(args) -> None:
     setup_logging(s.log_dir, "backtest", level=logging.INFO if args.verbose else logging.WARNING)
     cls = load_strategy(args.path)
     end = int(time.time() * 1000)
-    md = MarketData(cls.TIMEFRAME, end - int(args.days * 86_400_000), end)
+    # the recorded run is the gate: it sees the holdout days that the research agent's data view hides
+    md = MarketData(cls.TIMEFRAME, end - int(args.days * 86_400_000), end, respect_cutoff=not args.dry_run)
     print(f"{cls.NAME}: {len(cls.grid())} param sets, {cls.TIMEFRAME} bars, {args.days}d ...")
     if args.dry_run:
         # debugging view only: the development window (training data of every fold) + causality.
@@ -214,6 +215,25 @@ def cmd_ops(args) -> None:
         pass
 
 
+def cmd_signals(args) -> None:
+    """Signal worker: the only process that runs strategy code (run as the low-privilege botterter-signals
+    service, never as SYSTEM). Writes state/signals/<name>.json each hour and weekly re-validations."""
+    import time as _t
+
+    from .ops.signals import HOUR, run_signals_once, run_worker
+
+    s = load_settings()
+    setup_logging(s.log_dir, "signals")
+    if args.once:
+        hour = (int(_t.time() * 1000) - 11 * 60_000) // HOUR * HOUR - HOUR
+        print(json.dumps(run_signals_once(s, hour), indent=1, ensure_ascii=False))
+        return
+    try:
+        run_worker(s)
+    except KeyboardInterrupt:
+        pass
+
+
 def cmd_paper(args) -> None:
     """Show the paper summary (mirrored by the ops service to state/paper_summary.json)."""
     from .config import PROJECT_ROOT
@@ -314,6 +334,9 @@ def main(argv: list[str] | None = None) -> None:
     sc.add_argument("-v", "--verbose", action="store_true")
     sc.set_defaults(fn=cmd_scan)
     sub.add_parser("ops").set_defaults(fn=cmd_ops)
+    sg = sub.add_parser("signals")
+    sg.add_argument("--once", action="store_true", help="compute this hour's signals once and exit")
+    sg.set_defaults(fn=cmd_signals)
     sub.add_parser("paper").set_defaults(fn=cmd_paper)
     ag = sub.add_parser("agent")
     ag.add_argument("action", choices=["run", "history", "review"])

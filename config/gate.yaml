@@ -48,5 +48,17 @@ min_required_t: 1.645
 sign_flip_n: 1000
 sign_flip_max_p: 0.05
 
-# --- paper -> live promotion (Phase 4) ---
-paper_min_days: 3
+# holdout (added 2026-12-07, review): the research agent's data view ends this many days before "now"
+# (BOTTERTER_RESEARCH_CUTOFF), and the stitched OOS over these last days must be positive.
+holdout_days: 45
+
+# --- paper -> live promotion (Phase 4; tightened 2026-12-07 after review: 3 days was one rebalance) ---
+# Paper is the only truly out-of-sample test. The approval request is sent only when ALL hold:
+paper_min_days: 21          # calendar days of paper trading
+paper_min_rebalances: 7     # distinct hourly cycles with fills (independent decisions)
+paper_min_z: -1.0           # paper return vs the backtest-implied distribution (same z as the live monitor)
+
+# --- rule changes (2026-12-07, review) ---
+# Every gate run and review records rules_hash (gate.yaml + reviewer prompt + risk_limits.yaml). A strategy whose
+# latest passing run or review was judged under different rules is flagged in the approval request and must be
+# re-validated before approval. Relax rules for strategies tested AFTER the change, not to rescue one result.

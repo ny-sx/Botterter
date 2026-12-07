@@ -71,9 +71,9 @@ def test_long_history_check_runs_and_detects_hl_only(monkeypatch):
     main, px, start, end = _two_venue_md()
     orig_init = MarketData.__init__
 
-    def init(self, tf, s, e, symbols=None, con=None, frames=None, venue="hyperliquid"):
+    def init(self, tf, s, e, symbols=None, con=None, frames=None, venue="hyperliquid", **kw):
         orig_init(self, tf, s, e, symbols, con, {("bars", venue): {"close": px}, ("funding_paid", venue): px * 0},
-                  venue)
+                  venue, **kw)
     monkeypatch.setattr(MarketData, "__init__", init)
     cfg = {"long_history": {"enabled": True, "venue": "binanceusdm", "days": 30, "folds": 6,
                             "min_positive_fold_frac": 0.6, "min_active_frac": 0.05}}

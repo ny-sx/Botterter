@@ -122,7 +122,9 @@ def make_runtime(tmp_path, monkeypatch, approved=True):
     rt.write_summary = lambda *a, **k: None
     row = {"name": "tight", "status": "live_small", "params_json": "{}", "path": "x.py"}
     monkeypatch.setattr(rt, "eligible", lambda: [row] if approved else [])
-    monkeypatch.setattr(L, "compute_signal", lambda r, h, d: (pd.Series({"BTC": 1.0, "ETH": -1.0}), None))
+    async def sig(r, h):
+        return pd.Series({"BTC": 1.0, "ETH": -1.0})
+    monkeypatch.setattr(rt, "_signal", sig)
     monkeypatch.setattr(L, "strategy_oos_max_dd", lambda name: None)   # legacy sizing -> $25
     return rt, client
 

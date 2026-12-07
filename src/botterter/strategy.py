@@ -51,6 +51,43 @@ class Strategy:
         return f"{self.NAME}({', '.join(f'{k}={v}' for k, v in self.params.items())})"
 
 
+def strategy_file(path: str | Path, root: Path | None = None) -> Path:
+    """Resolve a registry path and refuse anything outside <project>/strategies/*.py (the registry is writable by
+    the research agent, so a path could otherwise point at any file on the machine)."""
+    from .config import PROJECT_ROOT
+
+    base = ((root or PROJECT_ROOT) / "strategies").resolve()
+    p = Path(path)
+    p = (p if p.is_absolute() else (root or PROJECT_ROOT) / p).resolve()
+    if p.suffix != ".py" or p.parent != base:
+        raise PermissionError(f"strategy path must be strategies/<name>.py, got {path}")
+    return p
+
+
+def file_hash(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def load_strategy_verified(path: str | Path, root: Path | None = None) -> tuple[type[Strategy], str]:
+    """Read the file ONCE, hash those bytes and execute exactly those bytes. The returned hash therefore names
+    the code that produced the weights (no window between hashing and importing in which the file can change)."""
+    p = strategy_file(path, root)
+    src = p.read_bytes()
+    import types
+
+    mod = types.ModuleType(f"strategies.{p.stem}")
+    mod.__file__ = str(p)
+    exec(compile(src, str(p), "exec"), mod.__dict__)
+    found = [obj for obj in mod.__dict__.values()
+             if inspect.isclass(obj) and issubclass(obj, Strategy) and obj is not Strategy
+             and obj.__module__ == mod.__name__]
+    if len(found) != 1:
+        raise ValueError(f"{p} must define exactly one Strategy subclass, found {len(found)}")
+    return found[0], file_hash(src)
+
+
 def load_strategy(path: str | Path) -> type[Strategy]:
     """Import a strategy file and return the single Strategy subclass defined in it."""
     path = Path(path).resolve()

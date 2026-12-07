@@ -24,6 +24,8 @@ Execution venue: Hyperliquid perps. Reference data: Binance USD-M, Bybit linear 
 - `l2(ts, symbol, side, level, px, sz, n, exchange, date)` — HL top-20 coins, top-20 levels, every 5s.
 All `ts` are UTC epoch ms.
 
+- `universe(ts, symbol, day_volume_usd, mark, is_delisted, in_universe)` — hourly point-in-time list of all HL assets (since 2026-12-07).
+- `positions(ts, address, symbol, szi, entry_px, position_value, liquidation_px, leverage, unrealized_pnl, account_value)` — the top-100 HL traders' positions every 15 min (since 2026-12-07).
 - `candles_1h` — 1h bars, ~200 days, all 3 venues. `funding(ts, symbol, rate, interval_h, premium, exchange)` — settled funding history (HL hourly; CEX 4h or 8h per symbol, see `interval_h`).
 
 ## Where ideas come from
@@ -41,6 +43,10 @@ All `ts` are UTC epoch ms.
   - OOS return still > 0 with **fees and slippage ×2**.
   - **≥ 70% of walk-forward test windows** positive (one lucky stretch is not enough).
   - **Long history** (reference only, not a pass condition): the walk-forward re-run on ~3 years of Binance 1h data, charged HL costs. Profitable in ≥ 4 of 6 windows = persistent edge; otherwise the edge is regime-specific and its data confidence drops. It is `n/a` for strategies that only work on HL-only data (HL funding, OI, trades). Delisted coins are missing there, so treat it as optimistic.
+  - (since 2026-12-07, review) **Holdout**: the research agent's data view ends `holdout_days` before now (env `BOTTERTER_RESEARCH_CUTOFF_MS`); the recorded run must be positive over those days.
+  - The deflated Sharpe uses at least the null variance 1/(T−1) for the trials' SR spread, so a 1-point grid is still deflated by all earlier trials. `FAMILY` must be one of `funding_oi | wallet | listing_event | lead_lag | other`.
+  - The causality check cuts at decision rows (where weights change) and checks every parameter set the walk-forward trades.
+  - Backtests see a coin only while its trailing 7-day volume is above `backtest.universe_min_day_volume_usd`; prices stale for > 48h become NaN.
   - **Data confidence** = evidence years ÷ MinBTL (the years needed so the best of N trials is not luck). It scales live size (floor 25%, then the smallest size that clears the $10 minimum). Strategies that work on plain price/volume data get the long history and therefore more confidence; prefer them when you have a choice.
 - After a strategy passes, an **independent reviewer agent** (read-only, told to break it) checks for look-ahead, data errors, cost realism, concentration and fragility. A `reject` with evidence sends it back to `rejected`. Write docstrings and wiki pages so a sceptical reader can follow the hypothesis.
 - Then write the wiki page (template `wiki/_templates/edge.md`) and add one line to `wiki/index.md` — for rejected ideas too.
@@ -56,8 +62,14 @@ All `ts` are UTC epoch ms.
   - Wide baskets work only when the drawdown is small. Volatile concentrated bets get small sizes.
 - The gate's deflated Sharpe counts **all earlier trials in the same family** (`N = your grid + prior trials`). Every extra idea raises the bar for the next one in that family. Keep grids small, and prefer a genuinely new family over a 10th variant of a tired one.
 
+## Runtime layout (since 2026-12-07)
+- **Signal worker** (`botterter signals`, service `botterter-signals`, low-privilege account): the only process that executes strategy code. Writes `state/signals/<name>.json` (weights + code hash) at HH:11 and weekly re-validations to `state/revalidation/`.
+- **Ops service** (`botterter ops`, SYSTEM, holds secrets): reads signal files as numbers, never imports strategies. Live trades only when the signal's code hash and params equal what the human approved on Discord. Approval requires the file to be the exact version that passed the gate and the latest review not to be `reject`.
+- Execution is maker-first: post-only at best bid/ask for 120 s, then IOC for the rest; exchange-side reduce-only stops; ledger vs exchange reconciliation.
+
 ## Paper results
-- The ops service runs every `paper` strategy hourly, simulating taker fills against the real HL order book. `botterter paper` (or `state/paper_summary.json`) shows return, DD, fills and **measured slippage**. Use these measurements in wiki `Live notes`.
+- The ops service runs every `paper` strategy hourly, simulating maker fills against the real HL trade tape (only volume that printed through our price fills) and the rest as taker against the real book.
+- Approval is requested only after `paper_min_days` (21), `paper_min_rebalances` (7) and paper z ≥ `paper_min_z` vs the backtest (config/gate.yaml). `botterter paper` (or `state/paper_summary.json`) shows return, DD, fills and **measured slippage**. Use these measurements in wiki `Live notes`.
 - `secrets/` is off-limits (ledger, approvals, kill switch, keys). Approvals and the kill switch are Discord-only.
 
 ## Commands

@@ -1,6 +1,16 @@
-"""Paper runtime: runs every `paper` strategy on live data and simulates fills against the REAL Hyperliquid
-order book (buy at ask, sell at bid, walking levels, + taker fee). The point is to measure what the
-backtest can only assume: actual spreads/slippage and signal behaviour out of sample.
+"""Paper runtime: trades every `paper` strategy on live data and simulates fills against the REAL Hyperliquid
+order book and trade tape. The point is to measure what the backtest can only assume: actual spreads/slippage,
+maker fill rates and signal behaviour out of sample. Paper is the only truly out-of-sample test, so promotion to
+live requires weeks of it (gate.yaml paper_min_*).
+
+Target weights come from the signal worker (state/signals/*.json, see ops/signals.py); this process never
+executes strategy code.
+
+Execution (settings paper.execution):
+  taker  buy at ask / sell at bid, walking the visible levels, taker fee.
+  maker  post at our side's best price (post-only), wait `maker_wait_seconds`, count as filled the quantity that
+         TRADED THROUGH our price on the real tape (strictly better than our price, so queue position does not
+         matter), maker fee; the rest is taken at the then-current book. Same logic as the live executor.
 
 Ledger lives in secrets/runtime/paper.sqlite (agent cannot touch it). A readable summary is mirrored to
 state/paper_summary.json for dashboards and the agent.
@@ -19,12 +29,9 @@ import numpy as np
 import pandas as pd
 
 from ..adapters.hyperliquid import HyperliquidAdapter
-from ..backtest.data import MarketData
 from ..config import PROJECT_ROOT, Settings
 from ..data.query import range_sql
-from ..data.store import write_rows
 from ..pipeline.registry import Registry
-from ..strategy import load_strategy
 from .protected import RUNTIME_DIR, KillSwitch
 
 log = logging.getLogger(__name__)
@@ -46,6 +53,7 @@ class Fill:
     qty: float
     px: float
     mid: float
+    liquidity: str = "taker"
 
     @property
     def slip_bps(self) -> float:
@@ -71,6 +79,30 @@ def simulate_taker_fill(qty: float, bids: list[tuple[float, float]], asks: list[
     return Fill(qty=qty, px=cost / abs(qty), mid=mid)
 
 
+def traded_through(qty: float, post_px: float, trades: pd.DataFrame) -> float:
+    """Base quantity of a resting order (+ buy at post_px / - sell) that would have filled: volume that printed
+    strictly through our price. Conservative: prints AT our price are ignored (we may be behind the queue)."""
+    if trades is None or trades.empty or qty == 0:
+        return 0.0
+    if qty > 0:
+        vol = float(trades.loc[trades["px"] < post_px, "sz"].sum())
+    else:
+        vol = float(trades.loc[trades["px"] > post_px, "sz"].sum())
+    return float(np.sign(qty) * min(abs(qty), vol))
+
+
+def tape(data_dir: Path, coins: list[str], start_ms: int, end_ms: int) -> dict[str, pd.DataFrame]:
+    """Trades per coin in [start, end] from the collector's lake (the WebSocket feed, flushed every ~60 s)."""
+    src = range_sql(data_dir, "trades", start_ms, end_ms, "hyperliquid")
+    if src is None or not coins:
+        return {}
+    import duckdb
+
+    quoted = ", ".join("'" + c.replace("'", "''") + "'" for c in coins)
+    df = duckdb.connect().execute(f"select symbol, px, sz from {src} t where symbol in ({quoted})").df()
+    return {s: g for s, g in df.groupby("symbol")}
+
+
 def aggregate_1h_from_1m(data_dir: Path, hour_open_ms: int, min_bars: int = 55) -> list[dict]:
     """Build the just-closed 1h bar for every HL symbol from collected 1m bars (no extra API weight)."""
     src = range_sql(data_dir, "candles", hour_open_ms, hour_open_ms + HOUR - 1, "hyperliquid")
@@ -87,18 +119,6 @@ def aggregate_1h_from_1m(data_dir: Path, hour_open_ms: int, min_bars: int = 55) 
             for r in df.itertuples() if r.n >= min_bars]
 
 
-def compute_signal(row, hour_open_ms: int, lookback_days: float) -> tuple[pd.Series, pd.Series | None] | None:
-    """Target weights for the bar that opened at hour_open_ms (uses data up to its close), and the previous
-    bar's weights. None if the strategy produced no row for that bar (data lag)."""
-    params = json.loads(row["params_json"] or "{}")
-    cls = load_strategy(PROJECT_ROOT / row["path"])
-    md = MarketData(cls.TIMEFRAME, hour_open_ms - int(lookback_days * 86_400_000), hour_open_ms)
-    w = cls(**params).weights(md)
-    if w.empty or w.index[-1].value // 1_000_000 != hour_open_ms:
-        return None
-    return w.iloc[-1].fillna(0.0), (w.iloc[-2].fillna(0.0) if len(w) > 1 else None)
-
-
 class PaperLedger:
     def __init__(self, path: Path | None = None):
         self.path = path or RUNTIME_DIR / "paper.sqlite"
@@ -106,6 +126,10 @@ class PaperLedger:
         self.db = sqlite3.connect(self.path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("pragma table_info(fills)")}
+        if "liquidity" not in cols:
+            self.db.execute("alter table fills add column liquidity text default 'taker'")
+            self.db.commit()
 
     def book(self, strategy: str, capital: float, params: dict) -> sqlite3.Row:
         row = self.db.execute("select * from books where strategy = ?", (strategy,)).fetchone()
@@ -126,8 +150,9 @@ class PaperLedger:
         self.db.execute("update books set cash = cash - ? - ? where strategy = ?", (f.qty * f.px, fee, strategy))
         self.db.execute("insert into positions values (?,?,?) on conflict(strategy, symbol) do update set qty = qty + excluded.qty",
                         (strategy, symbol, f.qty))
-        self.db.execute("insert into fills (ts, strategy, symbol, qty, px, mid, fee, slip_bps, notional) values (?,?,?,?,?,?,?,?,?)",
-                        (time.time(), strategy, symbol, f.qty, f.px, f.mid, fee, f.slip_bps, notional))
+        self.db.execute("insert into fills (ts, strategy, symbol, qty, px, mid, fee, slip_bps, notional, liquidity) "
+                        "values (?,?,?,?,?,?,?,?,?,?)",
+                        (time.time(), strategy, symbol, f.qty, f.px, f.mid, fee, f.slip_bps, notional, f.liquidity))
 
     def apply_funding(self, strategy: str, symbol: str, amount: float) -> None:
         """amount > 0 = paid by us."""
@@ -147,7 +172,9 @@ class PaperLedger:
         b = self.db.execute("select * from books where strategy = ?", (strategy,)).fetchone()
         if b is None:
             return {}
-        f = self.db.execute("select count(*) n, avg(slip_bps) slip, sum(fee) fees, sum(notional) notional "
+        f = self.db.execute("select count(*) n, avg(slip_bps) slip, sum(fee) fees, sum(notional) notional, "
+                            "count(distinct cast(ts / 3600 as integer)) rebalances, "
+                            "avg(case when liquidity = 'maker' then 1.0 else 0.0 end) maker_share "
                             "from fills where strategy = ?", (strategy,)).fetchone()
         fund = self.db.execute("select coalesce(sum(amount), 0) from funding where strategy = ?", (strategy,)).fetchone()[0]
         eq = self.db.execute("select equity, gross from equity where strategy = ? order by ts desc limit 1", (strategy,)).fetchone()
@@ -159,6 +186,7 @@ class PaperLedger:
                 "return": equity / b["capital"] - 1, "max_drawdown": dd, "gross": eq["gross"] if eq else 0.0,
                 "days": (time.time() - b["started"]) / 86400, "fills": f["n"], "avg_slip_bps": f["slip"],
                 "fees": f["fees"] or 0.0, "funding_paid": fund, "turnover": f["notional"] or 0.0,
+                "rebalances": f["rebalances"] or 0, "maker_share": f["maker_share"],
                 "started": b["started"]}
 
     def commit(self) -> None:
@@ -168,16 +196,24 @@ class PaperLedger:
 class PaperRuntime:
     def __init__(self, settings: Settings, events: asyncio.Queue | None = None,
                  ledger: PaperLedger | None = None, kill: KillSwitch | None = None):
+        import yaml
+
         self.s = settings
         p = settings.get("paper", {}) or {}
         self.capital = float(p.get("capital_usd", 1000))
         self.fee_rate = float(p.get("fee_bps", 4.5)) / 1e4
+        self.maker_fee_rate = float(p.get("maker_fee_bps", 1.5)) / 1e4
+        self.execution = str(p.get("execution", "maker"))
+        self.maker_wait_s = float(p.get("maker_wait_seconds", 120))
+        self.tape_lag_s = float(p.get("tape_lag_seconds", 90))
+        self.signal_wait_s = float(p.get("signal_wait_seconds", 300))
         self.min_trade_usd = float(p.get("min_trade_usd", 1.0))
-        self.lookback_days = float(p.get("lookback_days", 30))
         self.events = events
         self.ledger = ledger or PaperLedger()
         self.kill = kill or KillSwitch()
         self.hl = HyperliquidAdapter(weight_per_minute=float(p.get("hl_weight_per_minute", 200)))
+        risk = yaml.safe_load((PROJECT_ROOT / "config" / "risk_limits.yaml").read_text(encoding="utf-8"))
+        self.max_gross = float(risk.get("max_leverage", 3))
 
     async def emit(self, kind: str, text: str, **extra) -> None:
         log.info("[%s] %s", kind, text)
@@ -186,10 +222,9 @@ class PaperRuntime:
 
     # ---- one hourly cycle -----------------------------------------------------
     async def cycle(self, hour_open_ms: int) -> None:
-        bars = await asyncio.to_thread(aggregate_1h_from_1m, self.s.data_dir, hour_open_ms)
-        if bars:
-            await asyncio.to_thread(write_rows, self.s.data_dir, "candles_1h", "hyperliquid", bars)
         strategies = [r for r in Registry().list() if r["status"] == "paper"]
+        if not strategies:
+            return
         ctx = await self.hl.meta_and_ctxs()
         mids = {a["symbol"]: float(a["midPx"]) for a in ctx if a.get("midPx")}
         funding = {a["symbol"]: float(a["funding"]) for a in ctx if a.get("funding") is not None}
@@ -202,6 +237,8 @@ class PaperRuntime:
         self.write_summary()
 
     async def _run_strategy(self, row, hour_open_ms: int, mids: dict, funding: dict) -> None:
+        from .signals import SignalError, wait_for_signal
+
         name = row["name"]
         params = json.loads(row["params_json"] or "{}")
         book = self.ledger.book(name, self.capital, params)
@@ -212,16 +249,18 @@ class PaperRuntime:
             if sym in funding and sym in mids:
                 self.ledger.apply_funding(name, sym, qty * mids[sym] * funding[sym])
 
-        sig = await asyncio.to_thread(compute_signal, row, hour_open_ms, self.lookback_days)
-        if sig is None:
-            await self.emit("alert", f"paper {name}: no signal row for bar {pd.Timestamp(hour_open_ms, unit='ms', tz='UTC')} (data lag?)")
+        try:
+            sig = await wait_for_signal(name, hour_open_ms, self.max_gross, self.signal_wait_s)
+        except SignalError as e:
+            self.ledger.commit()
+            await self.emit("alert", f"paper {name}: no usable signal for bar "
+                                     f"{pd.Timestamp(hour_open_ms, unit='ms', tz='UTC')}: {e}")
             return
-        target_w, prev_w = sig
+        target_w, prev_w = sig["weights"], sig["prev_weights"]
         current = self.ledger.positions(name)
-        killed = self.kill.engaged
-        if killed:
-            target_w[:] = 0.0  # kill switch: flatten
-        elif current and prev_w is not None and (target_w - prev_w).abs().max() < 1e-9:
+        if self.kill.engaged:
+            target_w = pd.Series(dtype=float)  # kill switch: flatten
+        elif current and prev_w is not None and target_w.sub(prev_w, fill_value=0.0).abs().max() < 1e-9:
             # unchanged target: hold quantities (the backtest only pays cost when weights change)
             self.ledger.db.execute("update books set last_bar = ? where strategy = ?", (hour_open_ms, name))
             self.ledger.mark(name, mids)
@@ -236,35 +275,71 @@ class PaperRuntime:
             dq = tgt_qty - current.get(sym, 0.0)
             if abs(dq) * mids[sym] >= self.min_trade_usd or (tgt_qty == 0 and current.get(sym)):
                 orders[sym] = dq
-        n_fills, slips = 0, []
-        for sym, dq in orders.items():
-            l2 = await self.hl.info({"type": "l2Book", "coin": sym}, weight=2)
-            bids = [(float(x["px"]), float(x["sz"])) for x in l2["levels"][0]]
-            asks = [(float(x["px"]), float(x["sz"])) for x in l2["levels"][1]]
-            f = simulate_taker_fill(dq, bids, asks)
-            if f:
-                self.ledger.apply_fill(name, sym, f, self.fee_rate)
-                n_fills += 1
-                slips.append(f.slip_bps)
+        fills = await self.execute(orders)
+        for sym, f in fills:
+            self.ledger.apply_fill(name, sym, f, self.maker_fee_rate if f.liquidity == "maker" else self.fee_rate)
         self.ledger.db.execute("update books set last_bar = ? where strategy = ?", (hour_open_ms, name))
         eq, gross = self.ledger.mark(name, mids)
         self.ledger.commit()
-        if n_fills:
+        if fills:
             st = self.ledger.stats(name)
-            await self.emit("paper", f"{name}: rebalanced {n_fills} orders, avg slip {np.mean(slips):+.2f} bps "
-                                     f"| equity ${eq:,.2f} ({st['return']:+.2%} since start), gross ${gross:,.0f}")
+            slips = [f.slip_bps for _, f in fills]
+            mk = sum(1 for _, f in fills if f.liquidity == "maker")
+            await self.emit("paper", f"{name}: rebalanced {len(orders)} coins ({mk} maker fills / {len(fills)}), "
+                                     f"avg slip {np.mean(slips):+.2f} bps | equity ${eq:,.2f} "
+                                     f"({st['return']:+.2%} since start), gross ${gross:,.0f}")
+
+    async def _book(self, sym: str) -> tuple[list, list]:
+        l2 = await self.hl.info({"type": "l2Book", "coin": sym}, weight=2)
+        return ([(float(x["px"]), float(x["sz"])) for x in l2["levels"][0]],
+                [(float(x["px"]), float(x["sz"])) for x in l2["levels"][1]])
+
+    async def execute(self, orders: dict[str, float]) -> list[tuple[str, Fill]]:
+        out: list[tuple[str, Fill]] = []
+        if not orders:
+            return out
+        if self.execution != "maker":
+            for sym, dq in orders.items():
+                bids, asks = await self._book(sym)
+                f = simulate_taker_fill(dq, bids, asks)
+                if f:
+                    out.append((sym, f))
+            return out
+        # maker: post every order at our best price, wait, read what traded through on the real tape
+        posted = {}
+        t0 = int(time.time() * 1000)
+        for sym, dq in orders.items():
+            bids, asks = await self._book(sym)
+            if not bids or not asks:
+                continue
+            posted[sym] = (dq, bids[0][0] if dq > 0 else asks[0][0], (bids[0][0] + asks[0][0]) / 2)
+        await asyncio.sleep(self.maker_wait_s)
+        t1 = int(time.time() * 1000)
+        await asyncio.sleep(self.tape_lag_s)                 # let the collector flush the tape of the window
+        tp = await asyncio.to_thread(tape, self.s.data_dir, list(posted), t0, t1)
+        for sym, (dq, px, mid) in posted.items():
+            got = traded_through(dq, px, tp.get(sym))
+            if got:
+                out.append((sym, Fill(qty=got, px=px, mid=mid, liquidity="maker")))
+            rest = dq - got
+            if abs(rest) * px >= max(self.min_trade_usd, 0.01) or (abs(rest) > 0 and abs(got) < 1e-12 and dq):
+                bids, asks = await self._book(sym)
+                f = simulate_taker_fill(rest, bids, asks)
+                if f:
+                    out.append((sym, f))
+        return out
 
     def write_summary(self) -> None:
         names = [r["strategy"] for r in self.ledger.db.execute("select strategy from books")]
-        out = {"updated": time.time(), "capital_per_strategy": self.capital,
+        out = {"updated": time.time(), "capital_per_strategy": self.capital, "execution": self.execution,
                "strategies": [self.ledger.stats(n) for n in names]}
         p = PROJECT_ROOT / "state" / "paper_summary.json"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(out, indent=1, default=float), encoding="utf-8")
 
     async def run(self) -> None:
-        """Run once per hour, ~12 min after the hour (1m bars through the close are collected by then)."""
-        delay_ms = int(float((self.s.get("paper", {}) or {}).get("run_minute_offset", 12)) * 60_000)
+        """Run once per hour, after the signal worker (HH:11) has written this hour's signals."""
+        delay_ms = int(float((self.s.get("paper", {}) or {}).get("run_minute_offset", 13)) * 60_000)
         while True:
             now = int(time.time() * 1000)
             hour_open = (now - delay_ms) // HOUR * HOUR - HOUR      # last fully closed hour

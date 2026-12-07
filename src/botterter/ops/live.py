@@ -9,7 +9,14 @@ Safety layers, all deterministic and outside the LLM:
   3. Account guard (every 30 s): drawdown from the equity high-water mark or the daily loss beyond the limits
      engages the kill switch (needs a human /resume on Discord).
   4. Kill switch: cancel open orders and close every position reduce-only.
-  5. Execution: IOC limit orders capped at max_slippage from mid (never an unbounded market order).
+  5. Execution: post-only (ALO) at our side's best price for `maker_wait_seconds`, then the remainder as IOC limit
+     orders capped at max_slippage from mid (never an unbounded market order). execution: taker skips the ALO step.
+  6. Integrity: target weights come from the signal worker as numbers (this process never runs strategy code);
+     the code hash the worker executed must equal the hash the human approved on Discord.
+  7. Protective stops: reduce-only stop-market orders on the exchange at protective_stop_pct from entry, so a
+     position is bounded even when this PC is off.
+  8. Reconciliation: per-strategy books are booked from actual fills; book total vs exchange position is checked
+     every cycle and mismatches are alerted.
 """
 from __future__ import annotations
 
@@ -28,8 +35,9 @@ import yaml
 
 from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
-from .paper import HOUR, Fill, PaperLedger, compute_signal
-from .protected import RUNTIME_DIR, KillSwitch, SecretsUnavailable, approved_strategies, load_secrets
+from .paper import HOUR, Fill, PaperLedger
+from .protected import (RUNTIME_DIR, KillSwitch, SecretsUnavailable, approval_matches, approvals,
+                        load_secrets)
 
 log = logging.getLogger(__name__)
 LIVE_STATUSES = ("live_small", "live")
@@ -47,6 +55,14 @@ class OrderResult:
     filled: float                        # signed filled size
     avg_px: float | None
     error: str | None = None
+    maker_filled: float = 0.0            # part of `filled` that filled as a resting post-only order
+
+
+@dataclass
+class PostResult:
+    oid: int | None                      # resting order id (None if it filled at once or was rejected)
+    filled: float = 0.0                  # filled immediately (should not happen for ALO)
+    error: str | None = None
 
 
 class ExchangeClient(Protocol):
@@ -57,6 +73,9 @@ class ExchangeClient(Protocol):
     def sz_decimals(self) -> dict[str, int]: ...
     def ioc(self, coin: str, size: float, limit_px: float, reduce_only: bool) -> OrderResult: ...
     def cancel_all(self) -> int: ...
+    # optional (maker execution / protective stops); a client without them trades taker-only, without stops
+    # def best(self, coin) -> tuple[float, float]; def alo(coin, size, px, reduce_only) -> PostResult
+    # def cancel(coin, oid) -> None; def stop(coin, size, trigger_px) -> PostResult; def open_orders() -> list[dict]
 
 
 class HyperliquidClient:
@@ -109,6 +128,35 @@ class HyperliquidClient:
             self.ex.cancel(o["coin"], o["oid"])
         return len(oo)
 
+    def best(self, coin: str) -> tuple[float, float]:
+        lv = self.info.l2_snapshot(coin)["levels"]
+        return float(lv[0][0]["px"]), float(lv[1][0]["px"])
+
+    def _post(self, coin: str, size: float, px: float, order_type: dict, reduce_only: bool) -> PostResult:
+        r = self.ex.order(coin, size > 0, abs(size), px, order_type, reduce_only=reduce_only)
+        if r.get("status") != "ok":
+            return PostResult(None, 0.0, str(r)[:300])
+        st = r["response"]["data"]["statuses"][0]
+        if "resting" in st:
+            return PostResult(int(st["resting"]["oid"]))
+        if "filled" in st:
+            return PostResult(None, math.copysign(float(st["filled"]["totalSz"]), size))
+        return PostResult(None, 0.0, str(st.get("error", st))[:300])
+
+    def alo(self, coin: str, size: float, px: float, reduce_only: bool) -> PostResult:
+        return self._post(coin, size, px, {"limit": {"tif": "Alo"}}, reduce_only)
+
+    def stop(self, coin: str, size: float, trigger_px: float, limit_px: float) -> PostResult:
+        """Reduce-only stop-market (trigger) order: closes `size` when the mark crosses trigger_px."""
+        return self._post(coin, size, limit_px, {"trigger": {"triggerPx": trigger_px, "isMarket": True, "tpsl": "sl"}},
+                          True)
+
+    def cancel(self, coin: str, oid: int) -> None:
+        self.ex.cancel(coin, oid)
+
+    def open_orders(self) -> list[dict]:
+        return self.info.frontend_open_orders(self.address)
+
 
 # ---- price / size rounding (HL rules) ----------------------------------------------------------------------
 def round_size(size: float, sz_decimals: int) -> float:
@@ -116,9 +164,19 @@ def round_size(size: float, sz_decimals: int) -> float:
     return math.copysign(math.floor(abs(size) * q + 1e-9) / q, size)
 
 
+def round_size_up(size: float, sz_decimals: int) -> float:
+    q = 10 ** sz_decimals
+    return math.copysign(math.ceil(abs(size) * q - 1e-9) / q, size)
+
+
+def valid_px(px: float, sz_decimals: int) -> float:
+    """HL price rules: at most 5 significant figures and at most 6 - szDecimals decimals."""
+    return round(float(f"{px:.5g}"), max(0, 6 - sz_decimals))
+
+
 def limit_price(mid: float, is_buy: bool, max_slippage: float, sz_decimals: int) -> float:
     px = mid * (1 + max_slippage) if is_buy else mid * (1 - max_slippage)
-    return round(float(f"{px:.5g}"), max(0, 6 - sz_decimals))
+    return valid_px(px, sz_decimals)
 
 
 # ---- risk -------------------------------------------------------------------------------------------------
@@ -182,16 +240,63 @@ def deployability(weights: pd.Series, capital_usd: float, min_order_usd: float,
     return kept[kept != 0], frac
 
 
+SCALE_STEP = 0.05
+
+
 def min_deployable_scale(weights: pd.Series, full_capital: float, target_scale: float, L: RiskLimits) -> float:
-    """Smallest scale >= target_scale (step 5%) at which the strategy is still deployable. A wide basket cut
-    in half may fall under the minimum order everywhere and get closed; this keeps it trading at the
-    smallest size that still works (e.g. 0.85 instead of 0.5). Returns 1.0 if only full size works."""
-    s = target_scale
+    """Smallest scale on a FIXED 5% grid, >= target_scale, at which the strategy is deployable (1.0 if none).
+    The fixed grid makes it monotonic: a smaller target never gives a larger size."""
+    if target_scale >= 1.0:
+        return 1.0
+    s = math.ceil(round(target_scale / SCALE_STEP, 6)) * SCALE_STEP
     while s < 1.0:
         if deployability(weights, full_capital * s, L.min_order_usd, L.round_up_ratio)[1] >= L.min_deployable:
-            return s
-        s = round(s + 0.05, 4)
+            return round(s, 4)
+        s = round(s + SCALE_STEP, 4)
     return 1.0
+
+
+def subset_weights(weights: pd.Series, full_capital: float, target_scale: float, L: RiskLimits) -> pd.Series | None:
+    """Shrink a wide basket for real when scaling every leg down would push the legs under the minimum order:
+    trade fewer names (the largest weights, alternating long and short to keep the book's balance), each scaled
+    so the gross exposure is target_scale x the full gross. None if no subset works."""
+    w = weights[weights != 0].fillna(0.0)
+    if w.empty:
+        return None
+    longs = w[w > 0].abs().sort_values(ascending=False).index.tolist()
+    shorts = w[w < 0].abs().sort_values(ascending=False).index.tolist()
+    order = []
+    while longs or shorts:
+        a = abs(w[longs[0]]) if longs else -1
+        b = abs(w[shorts[0]]) if shorts else -1
+        first, second = (longs, shorts) if a >= b else (shorts, longs)
+        for side in (first, second):
+            if side:
+                order.append(side.pop(0))
+    target_gross = target_scale * float(w.abs().sum())
+    for k in range(len(order), 0, -1):
+        sub = w[order[:k]]
+        sub = sub * target_gross / float(sub.abs().sum())
+        if deployability(sub, full_capital, L.min_order_usd, L.round_up_ratio)[1] >= L.min_deployable:
+            return sub
+    return None
+
+
+def fit_to_scale(weights: pd.Series, full_capital: float, target_scale: float,
+                 L: RiskLimits) -> tuple[pd.Series, float, str]:
+    """(weights, bot capital, note) that trade the strategy at about target_scale of full size.
+    1. every leg scaled down, if that is deployable;
+    2. else fewer legs at the same gross (a REAL shrink: the monitor's 'halve' must lower exposure);
+    3. else the smallest deployable size on the fixed grid (only used to apply the data-confidence floor)."""
+    if target_scale >= 1.0:
+        return weights, full_capital, ""
+    if deployability(weights, full_capital * target_scale, L.min_order_usd, L.round_up_ratio)[1] >= L.min_deployable:
+        return weights, full_capital * target_scale, f"size {target_scale:.0%}"
+    sub = subset_weights(weights, full_capital, target_scale, L)
+    if sub is not None:
+        return sub, full_capital, f"size {target_scale:.0%} via {len(sub)} of {int((weights != 0).sum())} names"
+    s = min_deployable_scale(weights, full_capital, target_scale, L)
+    return weights, full_capital * s, f"size {s:.0%} (smallest deployable >= {target_scale:.0%})"
 
 
 def strategy_gate_oos(name: str, registry: Registry | None = None) -> dict | None:
@@ -291,9 +396,13 @@ class PlannedOrder:
 
 
 def plan_orders(targets_usd: dict[str, float], account: Account, mids: dict[str, float], szd: dict[str, int],
-                managed: set[str], min_order_usd: float) -> tuple[list[PlannedOrder], list[str]]:
+                managed: set[str], min_order_usd: float, buffer: float = 1.0) -> tuple[list[PlannedOrder], list[str]]:
     """Orders that move the account from its actual positions to the targets. Only coins that strategies manage
-    (now or before) are touched; anything else on the account is reported, not traded."""
+    (now or before) are touched; anything else on the account is reported, not traded.
+
+    A target that sizing kept (>= the minimum, or rounded up to it) is rounded UP to the size step so the order
+    really clears the minimum at the order's price (buffer >= 1 covers the limit price being away from mid).
+    Before 2026-12-07 sizes were floored, so every $10 target became $9.9x and was then dropped: 0 of 38 orders."""
     orders, notes = [], []
     coins = set(targets_usd) | (managed & set(account.positions))
     for c in sorted(set(account.positions) - coins):
@@ -303,14 +412,18 @@ def plan_orders(targets_usd: dict[str, float], account: Account, mids: dict[str,
             notes.append(f"{c}: not tradable on this network (no mid/meta)")
             continue
         cur = account.positions.get(c, 0.0)
-        tgt = round_size(targets_usd.get(c, 0.0) / mids[c], szd[c])
+        usd = targets_usd.get(c, 0.0)
+        floor_usd = min_order_usd * buffer
+        tgt = round_size(usd / mids[c], szd[c])
+        if usd != 0 and abs(usd) >= min_order_usd * 0.999 and abs(tgt) * mids[c] < floor_usd:
+            tgt = round_size_up(math.copysign(floor_usd, usd) / mids[c], szd[c])
         delta = round_size(tgt - cur, szd[c])
         if delta == 0:
             continue
         closing_fully = tgt == 0
         reducing = abs(tgt) < abs(cur) and (tgt == 0 or math.copysign(1, tgt) == math.copysign(1, cur))
-        if not closing_fully and abs(delta) * mids[c] < min_order_usd:
-            continue                                   # too small to send; HL rejects < $10 opening orders
+        if not closing_fully and abs(delta) * mids[c] < floor_usd:
+            continue                                   # too small to send; HL rejects < $10 orders
         orders.append(PlannedOrder(c, delta, reduce_only=closing_fully or reducing))
     return orders, notes
 
@@ -324,7 +437,12 @@ class LiveRuntime:
         cfg = settings.get("live", {}) or {}
         self.max_slippage = float(cfg.get("max_slippage", 0.01))
         self.fee_rate = float(cfg.get("fee_bps", 4.5)) / 1e4
-        self.lookback_days = float(cfg.get("lookback_days", 30))
+        self.maker_fee_rate = float(cfg.get("maker_fee_bps", 1.5)) / 1e4
+        self.execution = str(cfg.get("execution", "maker"))
+        self.maker_wait_s = float(cfg.get("maker_wait_seconds", 120))
+        self.signal_wait_s = float(cfg.get("signal_wait_seconds", 300))
+        self.stop_pct = float(cfg.get("protective_stop_pct", 0) or 0) / 100
+        self.reconcile_tol_usd = float(cfg.get("reconcile_tolerance_usd", 2.0))
         self.guard_seconds = float(cfg.get("guard_seconds", 30))
         self.events = events
         self.kill = kill or KillSwitch()
@@ -353,21 +471,66 @@ class LiveRuntime:
         return True
 
     def eligible(self) -> list:
-        approved = approved_strategies()
+        """Registry live_small/live AND an approval in secrets/. The code hash is checked per cycle against
+        the signal (the worker reports the hash of the bytes it executed)."""
+        approved = approvals()
         return [r for r in Registry().list() if r["status"] in LIVE_STATUSES and r["name"] in approved]
 
     def managed_coins(self) -> set[str]:
         return {r[0] for r in self.ledger.db.execute("select distinct symbol from positions where qty != 0")}
 
-    async def _execute(self, orders: list[PlannedOrder], mids: dict, szd: dict) -> dict[str, OrderResult]:
-        results = {}
+    async def _ioc(self, o: PlannedOrder, mids: dict, szd: dict) -> OrderResult:
+        px = limit_price(mids[o.coin], o.size > 0, self.max_slippage, szd[o.coin])
+        r = await asyncio.to_thread(self.client.ioc, o.coin, o.size, px, o.reduce_only)
+        if r.error:
+            await self.emit("alert", f"live order {o.coin} {o.size:+g} failed: {r.error}")
+        return r
+
+    async def _execute(self, orders: list[PlannedOrder], mids: dict, szd: dict,
+                       maker: bool | None = None) -> dict[str, OrderResult]:
+        """maker: post-only at our best price, wait, cancel, then take the remainder (IOC). The maker fill is
+        measured from the account position (exact, whatever the exchange's partial-fill reporting)."""
+        maker = (self.execution == "maker") if maker is None else maker
+        maker = maker and all(hasattr(self.client, m) for m in ("best", "alo", "cancel"))
+        if not maker or not orders:
+            return {o.coin: await self._ioc(o, mids, szd) for o in orders}
+        before = (await asyncio.to_thread(self.client.account)).positions
+        posted: dict[str, tuple[PlannedOrder, float, int]] = {}
         for o in orders:
-            px = limit_price(mids[o.coin], o.size > 0, self.max_slippage, szd[o.coin])
-            r = await asyncio.to_thread(self.client.ioc, o.coin, o.size, px, o.reduce_only)
-            results[o.coin] = r
-            if r.error:
-                await self.emit("alert", f"live order {o.coin} {o.size:+g} failed: {r.error}")
-        return results
+            try:
+                bid, ask = await asyncio.to_thread(self.client.best, o.coin)
+                px = valid_px(bid if o.size > 0 else ask, szd[o.coin])
+                pr = await asyncio.to_thread(self.client.alo, o.coin, o.size, px, o.reduce_only)
+            except Exception as e:
+                log.warning("ALO %s failed: %s", o.coin, e)
+                continue
+            if pr.oid is not None:
+                posted[o.coin] = (o, px, pr.oid)
+        if posted:
+            await asyncio.sleep(self.maker_wait_s)
+            for c, (o, _, oid) in posted.items():
+                try:
+                    await asyncio.to_thread(self.client.cancel, c, oid)
+                except Exception as e:                   # already filled / gone
+                    log.info("cancel %s %s: %s", c, oid, e)
+        after = (await asyncio.to_thread(self.client.account)).positions
+        out = {}
+        mids2 = await asyncio.to_thread(self.client.mids)
+        for o in orders:
+            made = after.get(o.coin, 0.0) - before.get(o.coin, 0.0) if o.coin in posted else 0.0
+            made = math.copysign(min(abs(made), abs(o.size)), o.size) if made * o.size > 0 else 0.0
+            rest = round_size(o.size - made, szd[o.coin])
+            m = mids2.get(o.coin, mids[o.coin])
+            r_taker = OrderResult(0.0, None)
+            if rest != 0 and (o.reduce_only or abs(rest) * m >= self.risk.limits.min_order_usd):
+                r_taker = await self._ioc(PlannedOrder(o.coin, rest, o.reduce_only), {**mids, o.coin: m}, szd)
+            filled = made + r_taker.filled
+            px = None
+            if filled:
+                mpx = posted[o.coin][1] if o.coin in posted else 0.0
+                px = (abs(made) * mpx + abs(r_taker.filled) * (r_taker.avg_px or m)) / abs(filled)
+            out[o.coin] = OrderResult(filled, px, r_taker.error, maker_filled=made)
+        return out
 
     async def flatten_all(self, reason: str) -> None:
         async with self._lock:
@@ -376,11 +539,12 @@ class LiveRuntime:
             mids = await asyncio.to_thread(self.client.mids)
             szd = self.client.sz_decimals()
             orders = [PlannedOrder(c, -q, True) for c, q in acct.positions.items() if c in mids and c in szd]
-            res = await self._execute(orders, mids, szd)
+            res = await self._execute(orders, mids, szd, maker=False)      # emergency: take liquidity
             left = {c: q for c, q in (await asyncio.to_thread(self.client.account)).positions.items()}
-            for name in [r[0] for r in self.ledger.db.execute("select strategy from books")]:
-                for c in list(self.ledger.positions(name)):
-                    self.ledger.db.execute("update positions set qty = 0 where strategy = ? and symbol = ?", (name, c))
+            # book the closes into each strategy's ledger at the actual fill price (cash moves with them)
+            books = {n: {c: -q for c, q in self.ledger.positions(n).items()}
+                     for n in [r[0] for r in self.ledger.db.execute("select strategy from books")]}
+            self._book_fills(books, res, mids)
             self.ledger.commit()
             await self.emit("alert", f"🛑 live flatten ({reason}): cancelled {n} orders, sent {len(orders)} closes, "
                                      f"filled {sum(1 for r in res.values() if r.filled)}; remaining positions: {left or 'none'}")
@@ -424,6 +588,23 @@ class LiveRuntime:
         ok = all(not r.error for r in res.values()) and end.positions == acct.positions
         return ("✅ live_test OK\n" if ok else "⚠ live_test 要確認\n") + "\n".join(lines)
 
+    async def _signal(self, r, hour_open_ms: int) -> pd.Series | None:
+        """Target weights for this bar from the signal worker, or None (alert sent) if unusable."""
+        from .signals import SignalError, wait_for_signal
+
+        try:
+            sig = await wait_for_signal(r["name"], hour_open_ms, self.risk.limits.max_leverage, self.signal_wait_s)
+        except SignalError as e:
+            await self.emit("alert", f"live {r['name']}: no usable signal ({e}) — holding positions")
+            return None
+        why = approval_matches(approvals().get(r["name"]), sig["code_hash"], json.loads(r["params_json"] or "{}"))
+        if why is None and sig["params"] != json.loads(r["params_json"] or "{}"):
+            why = "signal params differ from the registry"
+        if why:
+            await self.emit("alert", f"🛑 live {r['name']} NOT traded: {why}. Its positions are being closed.")
+            return pd.Series(dtype=float)
+        return sig["weights"]
+
     async def cycle(self, hour_open_ms: int) -> None:
         if not self._connect():
             return
@@ -436,33 +617,28 @@ class LiveRuntime:
             acct = await asyncio.to_thread(self.client.account)
             mids = await asyncio.to_thread(self.client.mids)
             szd = self.client.sz_decimals()
-            signals, capital = {}, {}
+            L = self.risk.limits
+            signals, capital, notes = {}, {}, {}
             for r in rows:
-                mult = self.monitor.multiplier(r["name"]) if self.monitor else 1.0
-                capital[r["name"]] = self.risk.limits.bot_capital(strategy_oos_max_dd(r["name"]), acct.equity) * mult
-                sig = await asyncio.to_thread(compute_signal, r, hour_open_ms, self.lookback_days)
-                if sig is None:
-                    await self.emit("alert", f"live {r['name']}: no signal for this bar (data lag?) — holding positions")
-                    cap = capital[r["name"]] or 1.0
-                    signals[r["name"]] = pd.Series({c: q * mids.get(c, 0) / cap
-                                                    for c, q in self.ledger.positions(r["name"]).items()})
-                else:
-                    signals[r["name"]] = sig[0]
-            for name in list(capital):
+                name = r["name"]
                 mult = self.monitor.multiplier(name) if self.monitor else 1.0
-                full = capital[name] / mult if mult > 0 else 0.0
-                conf = strategy_data_confidence(name) if self.risk.limits.data_confidence_sizing else 1.0
-                conf = max(conf, self.risk.limits.min_data_confidence)   # floor, then the smallest deployable size
-                target = mult * conf
-                if target < 1.0:
-                    capital[name] = full * min_deployable_scale(signals[name], full, target, self.risk.limits)
+                full = L.bot_capital(strategy_oos_max_dd(name), acct.equity)
+                w = await self._signal(r, hour_open_ms)
+                if w is None:                       # hold the book's current positions
+                    w = pd.Series({c: q * mids.get(c, 0) / (full or 1.0)
+                                   for c, q in self.ledger.positions(name).items()}, dtype=float)
+                    signals[name], capital[name] = w, full
+                    continue
+                conf = strategy_data_confidence(name) if L.data_confidence_sizing else 1.0
+                target = mult * max(conf, L.min_data_confidence)
+                signals[name], capital[name], notes[name] = fit_to_scale(w, full, target, L)
             self._capital = capital
             sizing = self.risk.size(signals, acct.equity, capital)
             for name, why in sizing.skipped.items():
                 await self.emit("alert", f"live {name} not traded: {why}")
-            orders, notes = plan_orders(sizing.targets, acct, mids, szd, self.managed_coins(),
-                                        self.risk.limits.min_order_usd)
-            for n in notes:
+            orders, plan_notes = plan_orders(sizing.targets, acct, mids, szd, self.managed_coins(),
+                                             L.min_order_usd, buffer=1 + self.max_slippage + 0.005)
+            for n in plan_notes:
                 log.warning("live: %s", n)
             results = await self._execute(orders, mids, szd)
             self._attribute(sizing, results, mids)
@@ -471,37 +647,121 @@ class LiveRuntime:
                 self.ledger.book(name, capital[name], {})
                 self.ledger.mark(name, mids)
             self.ledger.commit()
-            self.write_summary(after, sizing)
+            await self.reconcile(after, mids)
+            await self.place_stops(after, mids, szd)
+            self.write_summary(after, sizing, notes)
             if orders:
                 filled = sum(1 for r in results.values() if r.filled)
-                await self.emit("paper", f"💹 live [{self.client.network}] {filled}/{len(orders)} orders filled | "
-                                         f"equity ${after.equity:,.2f} | positions {len(after.positions)} | "
+                maker = sum(1 for r in results.values() if r.maker_filled)
+                await self.emit("paper", f"💹 live [{self.client.network}] {filled}/{len(orders)} orders filled "
+                                         f"({maker} as maker) | equity ${after.equity:,.2f} | positions {len(after.positions)} | "
                                          f"gross ${sum(abs(q) * mids.get(c, 0) for c, q in after.positions.items()):,.0f}")
 
+    def _book_fills(self, deltas: dict[str, dict[str, float]], results: dict[str, OrderResult], mids: dict) -> None:
+        """Book what ACTUALLY happened per coin into the strategies' ledgers.
+
+        deltas: strategy -> coin -> intended qty change. For each coin the account moved by the order's fill A
+        (0 if no order). Strategies whose changes cancel each other trade internally at mid without fees; the
+        net part is booked only as far as it filled, spread over the strategies on the net side in proportion to
+        their intended change, at the fill price with the fee actually paid (maker or taker)."""
+        coins = {c for d in deltas.values() for c in d}
+        for c in coins:
+            if c not in mids:
+                continue
+            d = {n: v.get(c, 0.0) for n, v in deltas.items() if abs(v.get(c, 0.0)) * mids[c] >= 0.01}
+            if not d:
+                continue
+            net = sum(d.values())
+            r = results.get(c)
+            filled = r.filled if r else 0.0
+            shortfall = net - filled
+            side = [n for n, v in d.items() if v * net > 0]
+            tot = sum(abs(d[n]) for n in side)
+            px_fill = r.avg_px if (r and r.avg_px) else mids[c]
+            fee_rate = 0.0
+            if r and r.filled:
+                maker_share = abs(r.maker_filled) / abs(r.filled)
+                fee_rate = maker_share * self.maker_fee_rate + (1 - maker_share) * self.fee_rate
+            booked = {n: d[n] - shortfall * abs(d[n]) / tot for n in side} if tot > 0 else {}
+            side_total = sum(abs(b) for b in booked.values())
+            for n, v in d.items():
+                if n in booked:
+                    b = booked[n]
+                    if abs(b) * mids[c] < 0.01:
+                        continue
+                    # the part of b that went through the exchange; the rest matched opposite strategies at mid
+                    ext = min(abs(b), abs(filled) * abs(b) / side_total) if side_total > 0 else 0.0
+                    px = (ext * px_fill + (abs(b) - ext) * mids[c]) / abs(b)
+                    liq = "maker" if r and r.maker_filled and abs(r.maker_filled) >= abs(r.filled) / 2 else "taker"
+                    self.ledger.apply_fill(n, c, Fill(qty=b, px=px, mid=mids[c], liquidity=liq),
+                                           fee_rate * ext / abs(b))
+                else:
+                    self.ledger.apply_fill(n, c, Fill(qty=v, px=mids[c], mid=mids[c], liquidity="internal"), 0.0)
+
     def _attribute(self, sizing: SizingResult, results: dict[str, OrderResult], mids: dict) -> None:
-        """Per-strategy books: each strategy's qty moves to its target, at the coin's actual fill price
-        (or mid when the change was netted against another strategy without an order)."""
+        """Per-strategy books move toward their targets by what actually filled (see _book_fills)."""
         existing = [r[0] for r in self.ledger.db.execute("select strategy from books")]
         books = {**{n: {} for n in existing}, **sizing.per_strategy}   # not traded this cycle -> target flat
+        deltas = {}
         for name, book in books.items():
             self.ledger.book(name, self._capital.get(name, 0.0), {})
             cur = self.ledger.positions(name)
-            for c in set(cur) | set(book):
-                if c not in mids:
-                    continue
-                dq = book.get(c, 0.0) / mids[c] - cur.get(c, 0.0)
-                if abs(dq) * mids[c] < 0.01:
-                    continue
-                r = results.get(c)
-                px = r.avg_px if (r and r.avg_px) else mids[c]
-                self.ledger.apply_fill(name, c, Fill(qty=dq, px=px, mid=mids[c]), self.fee_rate if r and r.filled else 0.0)
+            deltas[name] = {c: book.get(c, 0.0) / mids[c] - cur.get(c, 0.0) for c in set(cur) | set(book) if c in mids}
+        self._book_fills(deltas, results, mids)
 
-    def write_summary(self, acct: Account, sizing: SizingResult | None = None) -> None:
+    async def reconcile(self, acct: Account, mids: dict) -> dict[str, float]:
+        """Sum of the strategy books vs the exchange position, per coin. Alert on gaps (once per coin per day)."""
+        books: dict[str, float] = {}
+        for (c, q) in self.ledger.db.execute("select symbol, sum(qty) from positions group by symbol"):
+            books[c] = q
+        gaps = {}
+        for c in set(books) | (set(acct.positions) & set(books)):
+            diff = acct.positions.get(c, 0.0) - books.get(c, 0.0)
+            if abs(diff) * mids.get(c, 0.0) > self.reconcile_tol_usd:
+                gaps[c] = diff
+        if gaps:
+            day = time.strftime("%Y-%m-%d", time.gmtime())
+            seen = self.risk.state.setdefault("reconcile_alerted", {})
+            new = {c: d for c, d in gaps.items() if seen.get(c) != day}
+            if new:
+                for c in new:
+                    seen[c] = day
+                self.risk._save()
+                await self.emit("alert", "⚠ live ledger vs exchange mismatch: " + ", ".join(
+                    f"{c} {d:+g} (${d * mids.get(c, 0):+,.2f})" for c, d in new.items()))
+        return gaps
+
+    async def place_stops(self, acct: Account, mids: dict, szd: dict) -> int:
+        """Exchange-side reduce-only stop for every position, protective_stop_pct beyond the current mid.
+        Replaced each cycle (sized to the current position) so they protect while this machine is off."""
+        if self.stop_pct <= 0 or not all(hasattr(self.client, m) for m in ("stop", "open_orders", "cancel")):
+            return 0
+        try:
+            for o in await asyncio.to_thread(self.client.open_orders):
+                if o.get("isTrigger") and o.get("reduceOnly"):
+                    await asyncio.to_thread(self.client.cancel, o["coin"], o["oid"])
+        except Exception as e:
+            await self.emit("alert", f"live: could not refresh protective stops: {type(e).__name__}: {e}")
+            return 0
+        n = 0
+        for c, q in acct.positions.items():
+            if c not in mids or c not in szd or q == 0:
+                continue
+            trig = valid_px(mids[c] * (1 - self.stop_pct) if q > 0 else mids[c] * (1 + self.stop_pct), szd[c])
+            lim = limit_price(trig, q < 0, self.max_slippage, szd[c])
+            r = await asyncio.to_thread(self.client.stop, c, -q, trig, lim)
+            if r.error:
+                await self.emit("alert", f"live: protective stop {c} failed: {r.error}")
+            else:
+                n += 1
+        return n
+
+    def write_summary(self, acct: Account, sizing: SizingResult | None = None, notes: dict | None = None) -> None:
         out = {"updated": time.time(), "network": self.client.network if self.client else None,
                "enabled": self.enabled, "equity": acct.equity, "positions": acct.positions,
                "hwm": self.risk.state.get("hwm"), "day_start_equity": self.risk.state.get("day_start_equity"),
                "strategies": [self.ledger.stats(r[0]) for r in self.ledger.db.execute("select strategy from books")],
-               "skipped": sizing.skipped if sizing else {}}
+               "skipped": sizing.skipped if sizing else {}, "sizing_notes": notes or {}}
         p = PROJECT_ROOT / "state" / "live_summary.json"
         p.write_text(json.dumps(out, indent=1, default=float), encoding="utf-8")
 

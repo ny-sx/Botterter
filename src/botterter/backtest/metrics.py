@@ -88,7 +88,11 @@ def summarize(pnl: pd.Series, trades: pd.DataFrame | None, bars_per_year: float,
         t = trades
         out["trades"] = int(len(t))
         out["win_rate"] = float((t["ret"] > 0).mean()) if len(t) else float("nan")
-        out["avg_trade_bps"] = float(t["ret"].mean() * 1e4) if len(t) else float("nan")
+        # per unit of NOTIONAL: comparable with a round-trip cost (~10-20 bps). The capital-unit figure shrinks
+        # with the number of names sharing the capital and is kept for reference only.
+        per_notional = t["ret_notional"] if "ret_notional" in t else t["ret"]
+        out["avg_trade_bps"] = float(per_notional.mean() * 1e4) if len(t) else float("nan")
+        out["avg_trade_bps_capital"] = float(t["ret"].mean() * 1e4) if len(t) else float("nan")
         out["avg_bars_held"] = float(t["bars"].mean()) if len(t) else float("nan")
     return out
 

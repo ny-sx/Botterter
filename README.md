@@ -28,3 +28,19 @@ python -m venv .venv
 1. 管理者のPowerShellで `winget install NSSM.NSSM` を実行する
 2. `powershell -ExecutionPolicy Bypass -File scripts\install_service.ps1` を実行する（ログオン前でも自動起動し、落ちても自動で再起動する）
 3. Windowsの電源設定でスリープを「なし」にする。Windows Updateのアクティブ時間を設定する
+
+## 実行サービスの構成（2026-12-07 レビュー後）
+| サービス | 実行アカウント | 役割 |
+|---|---|---|
+| `botterter-collector` | 既存のまま | データ収集（`universe` と上位100アカウントの `positions` も追加） |
+| `botterter-signals` | `NT SERVICE\botterter-signals`（低権限） | **戦略コードを実行する唯一のプロセス**。毎時HH:11に `state/signals/<name>.json` を書き、live戦略の週次再検証も行う |
+| `botterter-ops` | LocalSystem（秘密情報を保持） | paper・live・監視・Discord。戦略コードは実行せず、シグナルファイルの数値だけを読む |
+
+導入手順（管理者のPowerShell）:
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_signal_service.ps1
+nssm restart botterter-ops
+.\.venv\Scripts\botterter.exe signals --once   # 手動で1回だけシグナルを計算して確認
+```
+- live の承認は、ゲートに合格した時点のファイル（コードハッシュ）とパラメータに紐づきます。ファイルが変わると live は止まり、Discord で再承認が必要です。
+- 執行はメイカー優先です（post-only で120秒待ち、残りをIOC）。取引所側に reduce-only の逆指値（既定15%）を置きます。

@@ -13,7 +13,7 @@ from ..data.compact import compact_all
 from ..data.query import connect
 from ..data.store import ParquetSink
 from .hl_stream import HLStream
-from .polling import CandleCollector, FundingCollector, L2SnapshotCollector, MarketCtxCollector
+from .polling import CandleCollector, FundingCollector, L2SnapshotCollector, MarketCtxCollector, PositionsCollector
 from .status import Status
 from .universe import Universe, refresh_universe
 
@@ -63,6 +63,7 @@ class CollectorApp:
             min_volume=float(u["hl_min_day_volume_usd"]), max_coins=int(u["max_coins"]),
             l2_top_n=int(self.s.get("collect.hl_stream.l2_top_n", 20)),
             max_mismatch=float(u["max_price_mismatch"]),
+            sink=self.sink,
         )
         self.status.ok("universe", coins=len(self.universe.coins), version=self.universe.version,
                        ref_mapped={r.name: len(r.symbol_map) for r in self.refs})
@@ -142,6 +143,10 @@ class CollectorApp:
         tasks.append(L2SnapshotCollector(self.hl, self.sink, self.universe, self.status,
                                          c["hl_stream"].get("l2_rest_seconds", 300),
                                          c["hl_stream"].get("l2_rest_depth", 5)).run())
+        pc = c.get("positions") or {}
+        if pc.get("enabled", True):
+            tasks.append(PositionsCollector(self.hl, self.sink, self.status, self.s.data_dir,
+                                            float(pc.get("interval_seconds", 900)), int(pc.get("top_n", 100))).run())
         try:
             await asyncio.gather(*tasks)
         finally:
@@ -154,10 +159,13 @@ class CollectorApp:
         last_f = load_last_ts(self.s, "funding")
         cols = []
         for ad in [self.hl, *self.refs]:
+            # HL: also the assets outside today's universe (low volume / delisted), against survivorship bias
+            inactive = ad is self.hl and bool(h.get("include_inactive_hl", True))
             cols.append(CandleCollector(ad, self.sink, self.universe, self.status, h["poll_seconds"],
-                                        h["backfill_days"], last_1h.get(ad.name), concurrency=4, timeframe="1h"))
+                                        h["backfill_days"], last_1h.get(ad.name), concurrency=4, timeframe="1h",
+                                        include_inactive=inactive))
             cols.append(FundingCollector(ad, self.sink, self.universe, self.status, h["poll_seconds"],
-                                         h["backfill_days"], last_f.get(ad.name)))
+                                         h["backfill_days"], last_f.get(ad.name), include_inactive=inactive))
         return cols
 
     async def backfill(self) -> None:
@@ -166,6 +174,7 @@ class CollectorApp:
             await self._refresh_universe_once()
             by_venue: dict[str, list] = {}
             for col in self.history_collectors():
+                col.deep_inactive = True          # one-shot: full history for inactive HL assets too
                 by_venue.setdefault(col.adapter.name, []).append(col)
 
             async def venue(cols: list) -> None:  # sequential within a venue, venues in parallel

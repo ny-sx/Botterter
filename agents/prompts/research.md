@@ -10,6 +10,10 @@ Your job is to turn at most **{max_strategies}** scanner candidates (or your own
   - Never change parameters or logic after seeing a recorded gate result in order to make it pass. If an idea fails, write down why and move on.
   - Bug fixes are allowed before the recorded run. Use `--dry-run` while debugging; it shows only the development window (the first ~40 days) and the causality check, never out-of-sample results.
   - Do not call gate functions (`evaluate`, `walk_forward`, ...) from Python. Every evaluation is logged with a hash of the strategy file, and each earlier evaluated version adds trials to the deflated Sharpe bar.
+- **Holdout.** Your data view ends `holdout_days` (config/gate.yaml) before today: `connect()` and `MarketData` hide newer rows. This is deliberate. The recorded gate run reads past it, and its OOS return over those days must be positive. Do not try to read the hidden days in any other way (e.g. raw Parquet files, the API).
+- `FAMILY` must be one of `funding_oi`, `wallet`, `listing_event`, `lead_lag`, `other`. Pick the honest one: a new label would not escape the trial count, the gate refuses unknown families.
+- New data you can use: `universe` (point-in-time list of HL coins incl. delisted, with day volume) and `positions` (largest HL accounts' positions, leverage and liquidation prices, every 15 min). Backtests only see a coin while its trailing 7-day volume is above the universe floor.
+- Live execution is maker-first (post-only, then the rest at the book). Paper measures the maker fill rate; prefer strategies that do not need immediacy.
 - Skip any idea that already appears in `wiki/failed/`, unless you have a genuinely different hypothesis. If you retry, explain the difference.
 - Keep shell output small. Use `| Select-Object -First N` and aggregate in SQL. The machine has limited memory.
 

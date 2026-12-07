@@ -49,24 +49,54 @@ def _write_json(path: Path, data: dict) -> None:
 APPROVALS_FILE = RUNTIME_DIR / "approvals.jsonl"
 
 
-def record_approval(strategy: str, decision: str, user_id: int) -> None:
+def record_approval(strategy: str, decision: str, user_id: int, code_hash: str | None = None,
+                    params: dict | None = None) -> None:
     """Human decisions made on Discord. The registry (state/, writable by the agent's user) is NOT trusted
-    on its own for live trading: the live runtime also requires a matching approval here."""
+    on its own for live trading: the live runtime also requires a matching approval here.
+
+    An approval pins the exact strategy code (sha256 of the file) and parameters the human saw. If the file or the
+    params change later (the research agent can edit strategies/ and the registry), the approval no longer
+    matches and the live runtime stops trading that strategy until it is re-approved."""
     APPROVALS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    rec = {"ts": time.time(), "strategy": strategy, "decision": decision, "user": user_id}
+    if code_hash is not None:
+        rec["code_hash"] = code_hash
+    if params is not None:
+        rec["params"] = params
     with APPROVALS_FILE.open("a", encoding="utf-8") as f:
-        f.write(json.dumps({"ts": time.time(), "strategy": strategy, "decision": decision, "user": user_id}) + "\n")
+        f.write(json.dumps(rec) + "\n")
+
+
+def approvals(path: Path | None = None) -> dict[str, dict]:
+    """strategy -> its latest approval record, only for strategies whose latest decision is 'approve'."""
+    try:
+        lines = (path or APPROVALS_FILE).read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, PermissionError):
+        return {}
+    latest: dict[str, dict] = {}
+    for line in lines:
+        if not line.strip():
+            continue
+        d = json.loads(line)
+        latest[d["strategy"]] = d
+    return {k: v for k, v in latest.items() if v.get("decision") == "approve"}
 
 
 def approved_strategies() -> set[str]:
-    try:
-        lines = APPROVALS_FILE.read_text(encoding="utf-8").splitlines()
-    except (FileNotFoundError, PermissionError):
-        return set()
-    latest: dict[str, str] = {}
-    for line in lines:
-        d = json.loads(line)
-        latest[d["strategy"]] = d["decision"]
-    return {k for k, v in latest.items() if v == "approve"}
+    return set(approvals())
+
+
+def approval_matches(approval: dict | None, code_hash: str, params: dict) -> str | None:
+    """None if this code + params is what the human approved, else the reason it is not."""
+    if approval is None:
+        return "not approved"
+    if not approval.get("code_hash"):
+        return "approval has no code hash (recorded before 2026-12-07): re-approve on Discord"
+    if approval["code_hash"] != code_hash:
+        return f"code changed since approval ({approval['code_hash']} -> {code_hash}): re-approve on Discord"
+    if approval.get("params") is not None and approval["params"] != params:
+        return f"params changed since approval ({approval['params']} -> {params}): re-approve on Discord"
+    return None
 
 
 class KillSwitch:

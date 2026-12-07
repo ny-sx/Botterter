@@ -38,8 +38,19 @@ collect:
   history:
     poll_seconds: 1800
     backfill_days: 210
+    include_inactive_hl: true   # also HL assets below the volume floor / delisted (survivorship)
+  # largest HL accounts' positions / liquidation prices (clearinghouseState, weight 2 each)
+  positions:
+    enabled: true
+    interval_seconds: 900
+    top_n: 100
   flush_seconds: 60
   status_seconds: 60
+
+# backtests and runtimes: point-in-time universe (MarketData.min_day_usd). A coin's prices are visible at bar t
+# only while its trailing 7-day average daily notional is at least this much (known at the close of t).
+backtest:
+  universe_min_day_volume_usd: 500000
 
 # paper runtime (Phase 4, ops service): real-order-book fill simulation for `paper` strategies
 paper:
@@ -49,15 +60,33 @@ paper:
   lookback_days: 30          # data window passed to strategy.weights()
   run_minute_offset: 12      # run each hour at HH:12 (1m bars through the close are collected by then)
   hl_weight_per_minute: 200  # HL REST budget for the ops process (collector uses 800; IP limit 1200)
+  # execution model (2026-12-07): maker = post at our best price, fill only what TRADED THROUGH it on the real
+  # tape within maker_wait_seconds (maker fee), rest taken at the book (taker fee). taker = old behaviour.
+  execution: maker
+  maker_fee_bps: 1.5
+  maker_wait_seconds: 120
+  tape_lag_seconds: 90       # the collector flushes trades every ~60 s
+  signal_wait_seconds: 300   # wait this long for the signal worker's file for this hour
+
+# signal worker (`botterter signals`, service botterter-signals, low-privilege account): the only process that
+# runs strategy code. Writes state/signals/<name>.json at HH:11 and weekly re-validations of live strategies.
+signals:
+  run_minute_offset: 11
+  reval_days: 7
 
 # live runtime (Phase 4b). On/off and network are NOT here: they are LIVE_ENABLED / HL_NETWORK in
 # secrets/botterter.env (human-only). Risk limits are in config/risk_limits.yaml.
 live:
   max_slippage: 0.01         # IOC limit price = mid ± 1%; anything worse is not filled
   fee_bps: 4.5
-  lookback_days: 30
   run_minute_offset: 13      # HH:13, one minute after paper
   guard_seconds: 30          # account drawdown / daily loss / kill switch check interval
+  execution: maker          # ALO at best bid/ask for maker_wait_seconds, then IOC for the rest
+  maker_fee_bps: 1.5
+  maker_wait_seconds: 120
+  signal_wait_seconds: 300
+  protective_stop_pct: 15    # exchange-side reduce-only stop this far from mid (protects while the PC is off)
+  reconcile_tolerance_usd: 2 # alert when ledger books and the exchange position differ by more than this
 
 # unattended research agent (Phase 3): `botterter agent run`, scheduled daily 03:00 JST
 agent:

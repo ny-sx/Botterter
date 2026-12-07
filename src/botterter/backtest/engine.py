@@ -55,13 +55,16 @@ def clean_weights(weights: pd.DataFrame, close: pd.DataFrame, max_gross: float) 
 
 def extract_trades(pos: pd.DataFrame, contrib: pd.DataFrame, cost: pd.DataFrame) -> pd.DataFrame:
     """Round trips = maximal runs of same-sign non-zero position per symbol.
-    Trade return = sum of (pos*ret - funding) over the run - entry/exit costs (as charged)."""
+    `ret` = sum of (pos*ret - funding) over the run - entry/exit costs (as charged), in units of BOT CAPITAL.
+    `notional` = mean |position| over the run (fraction of bot capital); `ret_notional = ret / notional` is the
+    return per unit of notional traded -- the number to compare with a round-trip cost in bps."""
     rows = []
     idx = pos.index
     for s in pos.columns:
         p = np.sign(pos[s].to_numpy())
         c = contrib[s].to_numpy()
         k = cost[s].to_numpy()
+        a = np.abs(pos[s].to_numpy())
         n = len(p)
         i = 0
         while i < n:
@@ -75,10 +78,12 @@ def extract_trades(pos: pd.DataFrame, contrib: pd.DataFrame, cost: pd.DataFrame)
             entry_cost = k[i - 1] if i > 0 else 0.0
             exit_cost = k[j] if j + 1 < n else 0.0
             ret = c[i:j + 1].sum() - entry_cost - exit_cost
+            notional = float(a[i:j + 1].mean())
             rows.append({"symbol": s, "side": int(p[i]), "entry": idx[i], "exit": idx[j], "bars": j - i + 1,
-                         "ret": ret})
+                         "ret": ret, "notional": notional,
+                         "ret_notional": ret / notional if notional > 0 else 0.0})
             i = j + 1
-    return pd.DataFrame(rows, columns=["symbol", "side", "entry", "exit", "bars", "ret"])
+    return pd.DataFrame(rows, columns=["symbol", "side", "entry", "exit", "bars", "ret", "notional", "ret_notional"])
 
 
 def run_backtest(weights: pd.DataFrame, close: pd.DataFrame, cost: CostModel,

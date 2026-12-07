@@ -31,13 +31,33 @@ def load_max_gross(root: Path = PROJECT_ROOT) -> float:
     return float(risk.get("max_leverage", 3))
 
 
-def estimate_slippage_bps(md: MarketData, floor_bps: float, min_samples: int = 100) -> dict[str, float]:
-    """Median top-of-book half spread per symbol from sampled HL L2 (symbols with enough samples)."""
+FAMILIES = ("funding_oi", "wallet", "listing_event", "lead_lag", "other")
+
+
+def rules_hash(root: Path = PROJECT_ROOT) -> str:
+    """Version of the rules a result was judged under (gate thresholds + reviewer prompt + risk limits).
+    Stored with every gate run and review, so a result judged under older rules is visible as such."""
+    import hashlib
+
+    h = hashlib.sha256()
+    for rel in ("config/gate.yaml", "agents/prompts/reviewer.md", "config/risk_limits.yaml"):
+        p = root / rel
+        h.update(p.read_bytes() if p.exists() else b"")
+    return h.hexdigest()[:12]
+
+
+def estimate_slippage_bps(md: MarketData, floor_bps: float, min_samples: int = 100,
+                          days: float = 30) -> dict[str, float]:
+    """Median top-of-book half spread per symbol from sampled HL L2 over the last `days` of the window
+    (symbols with enough samples). Bounded in time so the query does not grow with the whole L2 history."""
+    hi = md.end_ms + md.tf_ms
+    lo = hi - int(days * 86_400_000)
     try:
         df = md.con.execute(f"""
+            with l as (select ts, symbol, side, px from l2 where level = 0 and ts between {lo} and {hi})
             select symbol, median((a.px - b.px) / ((a.px + b.px) / 2)) / 2 * 1e4 as half_spread_bps
-            from (select ts, symbol, px from l2 where side = 'bid' and level = 0) b
-            join (select ts, symbol, px from l2 where side = 'ask' and level = 0) a using (ts, symbol)
+            from (select ts, symbol, px from l where side = 'bid') b
+            join (select ts, symbol, px from l where side = 'ask') a using (ts, symbol)
             group by symbol having count(*) >= {int(min_samples)}""").df()
     except Exception:
         return {}
@@ -70,14 +90,33 @@ def build_cost_model(md: MarketData, cfg: dict) -> CostModel:
     )
 
 
-def check_causality(strategy: Strategy, md: MarketData, full_w: pd.DataFrame, n_checks: int = 3,
+def causality_cuts(full_w: pd.DataFrame, n: int, n_checks: int = 8) -> list[int]:
+    """Cut points for the look-ahead check. A k-bar look-ahead only changes rows within k bars of a cut, so a
+    strategy that decides on a fixed clock (rebalance every `hold` hours) is caught only if a cut lands ON a
+    decision row. Use rows where the weights change (decisions), spread over the sample, plus fixed points."""
+    fixed = [int(n * f) for f in (0.5, 0.7, 0.9)]
+    w = full_w.reindex(columns=full_w.columns).fillna(0.0).to_numpy()
+    if len(w) == n and n > 1:
+        changed = np.flatnonzero(np.abs(np.diff(w, axis=0)).sum(axis=1) > 0) + 1
+        changed = changed[(changed >= n * 0.3) & (changed <= n * 0.97)]
+    else:
+        changed = np.array([], dtype=int)
+    if len(changed):
+        pick = changed[np.unique(np.linspace(0, len(changed) - 1, min(n_checks, len(changed))).astype(int))]
+    else:
+        pick = np.array([], dtype=int)
+    return sorted(set(int(c) for c in [*fixed, *pick] if 0 < c < n))
+
+
+def check_causality(strategy: Strategy, md: MarketData, full_w: pd.DataFrame, n_checks: int = 8,
                     tail_rows: int = 3) -> tuple[bool, str]:
     """Recompute weights on truncated data; rows up to the cut must be identical.
     A mismatch means the strategy peeked at the future."""
     n = len(md.index)
     if n < 50:
         return True, "skipped (too little data)"
-    cuts = np.linspace(n * 0.5, n * 0.9, n_checks).astype(int)
+    full_w = full_w.reindex(index=md.index, columns=md.close.columns)
+    cuts = causality_cuts(full_w, n, n_checks)
     for c in cuts:
         cut_ts = md.index[c]
         w_cut = strategy.weights(md.truncated(cut_ts))
@@ -87,7 +126,19 @@ def check_causality(strategy: Strategy, md: MarketData, full_w: pd.DataFrame, n_
             diff = (a - b).abs().stack()
             worst = diff.idxmax()
             return False, f"look-ahead detected at {cut_ts} (e.g. {worst}: full={a.loc[worst]:.6g} vs truncated={b.loc[worst]:.6g})"
-    return True, f"ok ({n_checks} cut points)"
+    return True, f"ok ({len(cuts)} cut points, incl. decision rows)"
+
+
+def check_causality_all(strategy_cls: type[Strategy], md: MarketData,
+                        runs: list[tuple[dict, pd.DataFrame]]) -> tuple[bool, str]:
+    """check_causality for several parameter sets (every set the walk-forward may trade, not only the best)."""
+    msgs = []
+    for params, w in runs:
+        ok, msg = check_causality(strategy_cls(**params), md, w)
+        if not ok:
+            return False, f"{params}: {msg}"
+        msgs.append(msg)
+    return True, f"ok for {len(runs)} param set(s); {msgs[0] if msgs else ''}"
 
 
 @dataclass
@@ -166,7 +217,7 @@ def long_history_check(strategy_cls: type[Strategy], grid: list[dict], md: Marke
         return {"status": "disabled"}
     end = md.end_ms
     mdl = MarketData(md.timeframe, end - int(float(lc["days"]) * 86_400_000), end, md._symbols, md.con,
-                     venue=str(lc["venue"]))
+                     venue=str(lc["venue"]), min_day_usd=md.min_day_usd, respect_cutoff=md._respect_cutoff)
     if mdl.close.dropna(how="all").empty:
         return {"status": "n/a", "reason": f"no {lc['venue']} {md.timeframe} history"}
     pre = mdl.index < md.index[0]
@@ -237,17 +288,18 @@ def dev_check(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = N
     dev = md.truncated(md.index[end - 1])
     funding = dev.funding_paid() if cost.include_funding else None
     out = {"window": (str(dev.index[0]), str(dev.index[-1])), "params": []}
+    dev_runs = []
     for params in strategy_cls.grid():
         strat = strategy_cls(**params)
         w = strat.weights(dev)
+        dev_runs.append((params, w))
         res = run_backtest(w, dev.close, cost, funding)
         s = summarize(res.pnl, res.trades, dev.bars_per_year())
         gross = w.abs().sum(axis=1)
         out["params"].append({"params": params, "trades": s.get("trades", 0), "total_return": s["total_return"],
                               "sharpe": s["sharpe"], "avg_trade_bps": s.get("avg_trade_bps"),
                               "avg_gross": float(gross.mean()), "active": float((gross > 0).mean())})
-    strat = strategy_cls(**strategy_cls.grid()[0])
-    out["causality"] = check_causality(strat, dev, strat.weights(dev))
+    out["causality"] = check_causality_all(strategy_cls, dev, dev_runs)
     return out
 
 def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = None,
@@ -256,6 +308,9 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
     (Registry.prior_family_trials). They raise the deflated-Sharpe bar, so testing many ideas does not
     turn luck into passes."""
     cfg = cfg or load_gate_config()
+    if strategy_cls.FAMILY not in FAMILIES:
+        # a free-text family would start its own trial count from zero and escape the deflated-Sharpe bar
+        raise ValueError(f"{strategy_cls.NAME}: FAMILY must be one of {FAMILIES}, got {strategy_cls.FAMILY!r}")
     cost = build_cost_model(md, cfg)
     grid = strategy_cls.grid()
     funding = md.funding_paid() if cost.include_funding else None
@@ -286,7 +341,13 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
 
     # --- deflated Sharpe: benchmark = expected max SR of N noise trials ---
     is_srs = [sharpe_per_bar(r[3].pnl) for r in runs]
-    sr_var = float(np.var(is_srs, ddof=1)) if len(is_srs) > 1 else 0.0
+    # Variance of the trials' SR estimates. The spread across a small grid of near-identical variants is tiny
+    # (and 0 for a 1-point grid, which would switch the deflation off however many earlier trials N counts).
+    # Floor it at the sampling variance of an SR estimate under the null, 1/(T-1): what N independent
+    # skill-less trials on this much data would show.
+    grid_var = float(np.var(is_srs, ddof=1)) if len(is_srs) > 1 else 0.0
+    null_var = 1.0 / max(len(oos_pnl) - 1, 1)
+    sr_var = max(grid_var, null_var)
     n_eff = len(grid) + int(prior_trials) + variants
     dsr = deflated_sharpe(oos_pnl, n_eff, sr_var)
     p_flip, _ = sign_flip_pvalue(oos_pnl, stitch([r[3].costs for r in runs], folds),
@@ -296,7 +357,20 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
     best_full_i = int(np.argmax(is_srs))
     bp, bstrat, bw, bres = runs[best_full_i]
     best_full = summarize(bres.pnl, bres.trades, bpy, bres.positions, bres.costs, bres.funding)
-    causal_ok, causal_msg = check_causality(bstrat, md, bw)
+    traded = sorted({best_full_i, *(f["best"] for f in folds)})        # every param set that is ever traded
+    causal_ok, causal_msg = check_causality_all(strategy_cls, md, [(runs[i][0], runs[i][2]) for i in traded])
+
+    # --- holdout: the most recent days. The research agent works on data that ends before them
+    # (BOTTERTER_RESEARCH_CUTOFF), so this is the one stretch nobody looked at while forming the idea ---
+    hold_days = float(cfg.get("holdout_days", 0) or 0)
+    if hold_days > 0:
+        h_start = md.index[-1] - pd.Timedelta(days=hold_days)
+        h_pnl = oos_pnl[oos_pnl.index > h_start]
+        h_ret = float((1 + h_pnl).prod() - 1) if len(h_pnl) else 0.0
+        holdout_check = (len(h_pnl) > 0 and h_ret > 0,
+                         f"last {hold_days:g} days (not visible to the research agent): return {h_ret:+.4f} > 0")
+    else:
+        h_ret, holdout_check = None, (True, "disabled")
 
     # --- robustness: stressed costs, consistency across windows, long history ---
     mult = float(cfg.get("cost_stress_mult", 2.0))
@@ -340,6 +414,7 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
         "oos_sharpe": (oos["sharpe"] > cfg["min_oos_sharpe"], f"{oos['sharpe']:.3f} > {cfg['min_oos_sharpe']}"),
         "deflated_sharpe": (dsr["dsr"] > cfg["min_dsr"], f"DSR {dsr['dsr']:.3f} > {cfg['min_dsr']} "
                             f"(SR/bar {dsr['sr_per_bar']:.4f} vs SR0 {dsr['sr0_per_bar']:.4f}, "
+                            f"trial SR var max(grid {grid_var:.2e}, null {null_var:.2e}), "
                             f"N={n_eff} = grid {len(grid)} + earlier in family {int(prior_trials)} "
                             f"+ earlier versions of this file {variants})"),
         "oos_drawdown": (abs(oos["max_drawdown"]) <= cfg["max_oos_drawdown"],
@@ -350,8 +425,12 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
         "sign_flip": (p_flip < max_p, f"p={p_flip:.3f} < {max_p} (share of random-direction runs at least as good, "
                                       f"{int(cfg.get('sign_flip_n', 1000))} runs, daily blocks)"),
         "window_consistency": (frac >= min_frac, f"{frac:.0%} of {len(folds)} test windows positive >= {min_frac:.0%}"),
+        "holdout": holdout_check,
         "long_history": long_check,
     }
+    oos["holdout_return"] = h_ret
+    oos["rules"] = rules_hash()
+    oos["code_hash"] = code_hash
     # params for deployment = best on all available data (the OOS stats above estimate how well
     # this selection procedure generalises; they are not the stats of these exact params)
     final_params = bp

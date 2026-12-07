@@ -6,6 +6,7 @@ import json
 import logging
 import time
 
+import pandas as pd
 import yaml
 
 from ..config import PROJECT_ROOT, Settings
@@ -14,6 +15,45 @@ from .paper import PaperLedger, PaperRuntime
 from .protected import KillSwitch, SecretsUnavailable, load_secrets
 
 log = logging.getLogger(__name__)
+
+
+def paper_ready(name: str, st: dict, gate: dict) -> tuple[bool, list[str]]:
+    """Paper is the only real out-of-sample test. Ready for an approval request only when it ran long enough,
+    with enough independent rebalances, without falling below what the backtest implies, the latest
+    independent review is not a reject, and the passing gate run was judged under the current rules."""
+    from ..agent.review import latest_review
+    from ..backtest.gate import rules_hash
+    from .live import strategy_gate_oos
+    from .live_monitor import degradation_z, expected_hourly
+
+    why = []
+    if st["days"] < float(gate.get("paper_min_days", 21)):
+        why.append(f"paper {st['days']:.1f}d < {gate.get('paper_min_days', 21)}d")
+    if st.get("rebalances", 0) < int(gate.get("paper_min_rebalances", 7)):
+        why.append(f"rebalances {st.get('rebalances', 0)} < {gate.get('paper_min_rebalances', 7)}")
+    oos = strategy_gate_oos(name) or {}
+    exp = expected_hourly(oos)
+    if exp is not None:
+        z = degradation_z(st["equity"] - st["capital"], st["capital"], st["days"] * 24, *exp)
+        if z < float(gate.get("paper_min_z", -1.0)):
+            why.append(f"paper z {z:.2f} < {gate.get('paper_min_z', -1.0)} vs backtest")
+    rv = latest_review(name)
+    if rv is not None and rv.get("verdict") == "reject":
+        why.append("latest independent review is reject")
+    if oos.get("rules") and oos["rules"] != rules_hash():
+        why.append("passing gate run was judged under older rules: re-run the gate")
+    return not why, why
+
+
+def paper_evidence_text(name: str, st: dict, gate: dict) -> str:
+    from .live import strategy_gate_oos
+    from .live_monitor import degradation_z, expected_hourly
+
+    exp = expected_hourly(strategy_gate_oos(name) or {})
+    z = degradation_z(st["equity"] - st["capital"], st["capital"], st["days"] * 24, *exp) if exp else float("nan")
+    ms = st.get("maker_share")
+    return (f"paper の証拠: {st.get('rebalances', 0)} 回の独立したリバランス、バックテスト比 z={z:+.2f}"
+            + (f"、メイカー約定率 {ms:.0%}" if ms is not None else ""))
 
 
 class Monitor:
@@ -61,6 +101,21 @@ class Monitor:
             if c.get("last_error_at") and time.time() - c["last_error_at"] < 120 and c.get("errors", 0) >= 5:
                 await self.alert_once(f"err:{name}", f"⚠ {name}: {c['errors']} errors, last: {c['last_error'][:300]}", 3600)
 
+    async def check_signal_worker(self) -> None:
+        """The signal worker (separate low-privilege service) must refresh state/signals/_worker.json hourly."""
+        if not any(r["status"] in ("paper", "live_small", "live") for r in Registry().list()):
+            return
+        from .signals import SIGNAL_DIR
+
+        p = SIGNAL_DIR / "_worker.json"
+        try:
+            age = time.time() - json.loads(p.read_text(encoding="utf-8"))["updated"]
+        except (FileNotFoundError, json.JSONDecodeError, KeyError):
+            age = float("inf")
+        if age > 2 * 3600:
+            await self.alert_once("signals_stale", f"⚠ signal worker not updating ({age / 3600:.1f}h). "
+                                                   f"Paper/live get no targets. Check the botterter-signals service.", 3600)
+
     async def check_agent_runs(self) -> None:
         p = PROJECT_ROOT / "state" / "agent_runs.jsonl"
         if not p.exists():
@@ -94,37 +149,39 @@ class Monitor:
             if st["max_drawdown"] < -risk["max_drawdown_pct"] / 100:
                 await self.alert_once(f"paperdd:{r['name']}", f"⚠ paper {r['name']} drawdown {st['max_drawdown']:.1%} "
                                                               f"exceeds the live limit ({risk['max_drawdown_pct']}%)", 6 * 3600)
-            ready = st["days"] >= gate.get("paper_min_days", 3) and st["fills"] >= 10
+            ready, _ = paper_ready(r["name"], st, gate)
             if ready and r["name"] not in self.state["approval_requested"]:
                 self.state["approval_requested"].append(r["name"])
                 dep = await asyncio.to_thread(self.deployability_text, r)
-                await self.emit("approval", self.approval_text(r, st, risk) + "\n" + dep + "\n" + self.review_text(r["name"]),
-                                strategy=r["name"])
+                await self.emit("approval", "\n".join([self.approval_text(r, st, risk),
+                                                       paper_evidence_text(r["name"], st, gate), dep,
+                                                       self.review_text(r["name"])]), strategy=r["name"])
 
     @staticmethod
     def deployability_text(r) -> str:
-        from .live import (RiskLimits, deployability, min_deployable_scale, strategy_data_confidence,
-                           strategy_oos_max_dd)
-        from .paper import HOUR, compute_signal
+        """From the signal worker's latest weights (numbers only: this process never runs strategy code)."""
+        from .live import RiskLimits, deployability, fit_to_scale, strategy_data_confidence, strategy_oos_max_dd
+        from .signals import SIGNAL_DIR
 
         L = RiskLimits.load()
         dd = strategy_oos_max_dd(r["name"])
         full = L.bot_capital(dd)
         conf = strategy_data_confidence(r["name"]) if L.data_confidence_sizing else 1.0
-        hour = int(time.time() * 1000) // HOUR * HOUR - 2 * HOUR
-        sig = compute_signal(r, hour, 30)
-        if sig is None:
-            return "デプロイ可能性: 計算できず（シグナルなし）"
-        w = sig[0][sig[0] != 0]
+        try:
+            d = json.loads((SIGNAL_DIR / f"{r['name']}.json").read_text(encoding="utf-8"))
+            w = pd.Series(d.get("weights") or {}, dtype=float)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return "デプロイ可能性: 計算できず（シグナルファイルなし）"
+        if w.empty:
+            return "デプロイ可能性: 計算できず（直近シグナルが空）"
         floor = max(conf, L.min_data_confidence)
-        scale = min_deployable_scale(w, full, floor, L) if floor < 1 else 1.0
-        cap = full * scale
-        kept, frac = deployability(w, cap, L.min_order_usd, L.round_up_ratio)
+        w2, cap, note = fit_to_scale(w, full, floor, L)
+        kept, frac = deployability(w2, cap, L.min_order_usd, L.round_up_ratio)
         verdict = "✅ 取引可能" if frac >= L.min_deployable else "❌ **このままでは本番で取引されません**"
-        worst = cap * max(abs(dd or 0), L.min_dd_assumed) * L.dd_stress_factor
-        return (f"本番サイズ: bot資金 ${cap:,.0f}（損失予算 {L.per_bot_loss_budget_pct:.0f}% = 想定最悪 ${worst:,.0f}、"
-                f"バックテストDD {abs(dd or 0):.1%} × {L.dd_stress_factor}、データ確信度 {conf:.0%} → サイズ {scale:.0%}）\n"
-                f"デプロイ可能性: {len(w)} 銘柄中 {len(kept)} 銘柄が最小注文 ${L.min_order_usd:.0f} 以上、"
+        worst = full * max(abs(dd or 0), L.min_dd_assumed) * L.dd_stress_factor
+        return (f"本番サイズ: bot資金 ${full:,.0f}（損失予算 {L.per_bot_loss_budget_pct:.0f}% = 想定最悪 ${worst:,.0f}、"
+                f"バックテストDD {abs(dd or 0):.1%} × {L.dd_stress_factor}、データ確信度 {conf:.0%} → {note or 'size 100%'}）\n"
+                f"デプロイ可能性: {int((w != 0).sum())} 銘柄中 {len(kept)} 銘柄が最小注文 ${L.min_order_usd:.0f} 以上、"
                 f"目標グロスの {frac:.0%} を再現可能 → {verdict}")
 
     @staticmethod
@@ -150,7 +207,7 @@ class Monitor:
 
     async def run(self) -> None:
         while True:
-            for fn in (self.check_collector, self.check_agent_runs, self.check_paper):
+            for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_paper):
                 try:
                     await fn()
                 except Exception:

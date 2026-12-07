@@ -46,8 +46,17 @@ Added after reviewing an external guide ("one-person hedge fund on Claude"). Eve
 - After a strategy passes, a second agent session (read-only, told "you did not write this, find why it fails") reviews it. It looks for look-ahead, data errors, cost realism, concentration, fragility and the counterparty story.
 - The verdict is `ok`, `concern` or `reject`. A reject needs evidence and moves the strategy to `rejected`; concerns are shown in the Discord approval request.
 - Reports are in `reports/reviews/`. Run it manually with `botterter agent review --name <strategy>`.
+## Fixes after the 2026-12-07 review
+- **DSR variance floor.** The SR variance across trials is at least 1/(T−1), the sampling variance of an SR estimate under the null. Before, a 1-point grid had variance 0 and the deflation switched off however many earlier trials N counted.
+- **Family whitelist.** `FAMILY` ∈ {funding_oi, wallet, listing_event, lead_lag, other}. A free-text family started its own trial count at zero.
+- **Causality check** cuts at decision rows (rows where weights change), not only at 50/70/90% of the sample. A strategy that rebalances on a fixed clock and peeks one bar ahead at decision time was missed before. Every parameter set the walk-forward trades is checked, not only the best.
+- **Holdout.** The research agent's data view ends `holdout_days` (45) before now. The recorded run must be positive over those days: the only stretch nobody saw while forming the idea.
+- **Point-in-time universe.** A coin is visible at bar t only while its trailing 7-day average daily notional (known at t) is ≥ $500k. Prices not updated for 48h become NaN instead of a flat fake price.
+- **Avg trade bps** in reports is now per traded notional (what you compare with the ~10–20 bps round-trip cost); the old capital-weighted figure is `avg_trade_bps_capital`.
+- **Rule versions.** Every gate run records `rules` (hash of gate.yaml, reviewer prompt, risk limits) and `code_hash`. Approval is refused for a file that differs from the passing version, and flagged when the passing run used older rules. Change rules for the *next* strategy, not to rescue the current one.
+
 ## Known limitations (keep in mind when interpreting results)
-- **Survivorship bias**: the universe is the coins that are liquid *today*. Delisted or dead coins are missing.
+- **Survivorship bias**: reduced, not gone. HL coins below the floor or delisted are collected from 2026-12-07 (`universe`, 1h candles, funding), and the point-in-time filter hides coins until they are liquid. History before that still lacks coins that were delisted earlier, and the Binance long-history check has the same gap.
 - Slippage is top-of-book only. Large size relative to depth is not modelled; this matters little at our $10–25 bot size.
 - HL 1h history is about 200 days, and 1m history only exists since collection started (2026-12-06).
 - Per-trade stats split costs approximately when a position flips sign directly. The pnl series itself is exact.

@@ -1,0 +1,210 @@
+"""Signal worker: the ONLY process that executes strategy code (security fix after the 2026-12-07 review).
+
+Strategy files are written by the research agent. Before this split, the ops service (LocalSystem, holder of the
+API-wallet key and the Discord token) imported them every hour, so one edited line in strategies/*.py ran with
+SYSTEM rights and could read secrets/. Now:
+
+  signal worker  (`botterter signals`, a service under its own low-privilege virtual account, no access to
+                  secrets/): builds the just-closed 1h bar, executes each paper/live strategy, writes
+                  state/signals/<name>.json = numbers only (+ the hash of the exact code bytes it executed),
+                  and runs the weekly re-validation of live strategies (state/revalidation/<name>.json).
+  ops service    (`botterter ops`, SYSTEM): reads those JSON files, validates them (finite numbers, gross cap,
+                  known coins, approved code hash for live) and trades. It never imports strategy code.
+
+A forged signal file can at worst ask for positions inside the risk limits (bot capital, account leverage, kill
+switch); it cannot read keys or run code with SYSTEM rights.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import time
+from pathlib import Path
+
+import pandas as pd
+
+from ..config import PROJECT_ROOT, Settings
+from ..pipeline.registry import Registry
+
+log = logging.getLogger(__name__)
+HOUR = 3_600_000
+SIGNAL_DIR = PROJECT_ROOT / "state" / "signals"
+REVAL_DIR = PROJECT_ROOT / "state" / "revalidation"
+RUN_STATUSES = ("paper", "live_small", "live")
+MAX_ABS_WEIGHT = 3.0          # per coin, fraction of bot capital (risk_limits.max_leverage caps the account anyway)
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, default=float), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+# ---- worker side (executes strategy code) -----------------------------------------------------------------------
+def compute_weights(path: str, params: dict, hour_open_ms: int, lookback_days: float,
+                    root: Path | None = None) -> tuple[pd.Series, pd.Series | None, str] | None:
+    """(weights for the bar that opened at hour_open_ms, previous bar's weights, code hash) or None if the
+    strategy produced no row for that bar (data lag)."""
+    from ..backtest.data import MarketData
+    from ..strategy import load_strategy_verified
+
+    cls, code_hash = load_strategy_verified(path, root)
+    md = MarketData(cls.TIMEFRAME, hour_open_ms - int(lookback_days * 86_400_000), hour_open_ms,
+                    respect_cutoff=False)
+    w = cls(**params).weights(md)
+    if w.empty or w.index[-1].value // 1_000_000 != hour_open_ms:
+        return None
+    prev = w.iloc[-2].fillna(0.0) if len(w) > 1 else None
+    return w.iloc[-1].fillna(0.0), prev, code_hash
+
+
+def write_signal(name: str, hour_open_ms: int, path: str, params: dict, res, error: str | None = None,
+                 out_dir: Path | None = None) -> Path:
+    d = {"name": name, "hour_open_ms": int(hour_open_ms), "path": path, "params": params,
+         "created": time.time(), "error": error}
+    if res is not None:
+        w, prev, code_hash = res
+        d.update({"code_hash": code_hash, "weights": {k: float(v) for k, v in w.items() if v != 0},
+                  "prev_weights": None if prev is None else {k: float(v) for k, v in prev.items() if v != 0}})
+    p = (out_dir or SIGNAL_DIR) / f"{name}.json"
+    _write_json(p, d)
+    return p
+
+
+def run_signals_once(settings: Settings, hour_open_ms: int) -> dict[str, str]:
+    """Aggregate the closed 1h bar, then write one signal file per paper/live strategy."""
+    from ..data.store import write_rows
+    from .paper import aggregate_1h_from_1m
+
+    bars = aggregate_1h_from_1m(settings.data_dir, hour_open_ms)
+    if bars:
+        write_rows(settings.data_dir, "candles_1h", "hyperliquid", bars)
+    lookback = float((settings.get("paper", {}) or {}).get("lookback_days", 30))
+    out = {}
+    for r in Registry().list():
+        if r["status"] not in RUN_STATUSES:
+            continue
+        params = json.loads(r["params_json"] or "{}")
+        try:
+            res = compute_weights(r["path"], params, hour_open_ms, lookback)
+            write_signal(r["name"], hour_open_ms, r["path"], params, res,
+                         None if res is not None else "no row for this bar (data lag?)")
+            out[r["name"]] = "ok" if res is not None else "no row"
+        except Exception as e:
+            log.exception("signal %s failed", r["name"])
+            write_signal(r["name"], hour_open_ms, r["path"], params, None, f"{type(e).__name__}: {e}"[:300])
+            out[r["name"]] = f"error: {e}"
+    return out
+
+
+def revalidate_due(settings: Settings, now: float | None = None) -> list[dict]:
+    """Weekly gate re-run for live strategies (heavy: runs here, not in the trading process)."""
+    from ..agent.research import _revalidate
+    from ..backtest.gate import rules_hash
+
+    now = now or time.time()
+    days = float(((settings.get("signals", {}) or {}).get("reval_days")) or 7)
+    done = []
+    for r in Registry().list():
+        if r["status"] not in ("live_small", "live"):
+            continue
+        p = REVAL_DIR / f"{r['name']}.json"
+        try:
+            last = json.loads(p.read_text(encoding="utf-8")).get("ts", 0)
+        except (FileNotFoundError, json.JSONDecodeError):
+            last = 0
+        if now - last < days * 86400:
+            continue
+        try:
+            res = _revalidate(r["name"], r["path"])
+        except Exception as e:
+            res = {"name": r["name"], "passed": False, "failed_checks": [f"error: {type(e).__name__}: {e}"],
+                   "oos_return": float("nan"), "dsr": float("nan")}
+        res.update({"ts": now, "rules": rules_hash()})
+        _write_json(p, res)
+        done.append(res)
+    return done
+
+
+def run_worker(settings: Settings) -> None:
+    """Long-running loop: signals at HH:<run_minute_offset> for the hour that just closed, then re-validation."""
+    cfg = settings.get("signals", {}) or {}
+    delay_ms = int(float(cfg.get("run_minute_offset", 11)) * 60_000)
+    while True:
+        now = int(time.time() * 1000)
+        hour_open = (now - delay_ms) // HOUR * HOUR - HOUR
+        try:
+            res = run_signals_once(settings, hour_open)
+            log.info("signals for %s: %s", pd.Timestamp(hour_open, unit="ms", tz="UTC"), res)
+            _write_json(SIGNAL_DIR / "_worker.json", {"updated": time.time(), "hour_open_ms": hour_open, "result": res})
+        except Exception:
+            log.exception("signal cycle failed")
+        try:
+            for r in revalidate_due(settings):
+                log.info("revalidated %s: passed=%s", r["name"], r["passed"])
+        except Exception:
+            log.exception("revalidation failed")
+        next_run = hour_open + 2 * HOUR + delay_ms
+        time.sleep(max(30.0, (next_run - int(time.time() * 1000)) / 1000))
+
+
+# ---- consumer side (ops service: numbers only, never code) --------------------------------------------------------
+class SignalError(ValueError):
+    pass
+
+
+def _clean_weights(d: dict | None, max_gross: float) -> pd.Series:
+    if d is None:
+        return pd.Series(dtype=float)
+    if not isinstance(d, dict):
+        raise SignalError("weights must be an object")
+    out = {}
+    for k, v in d.items():
+        if not isinstance(k, str) or not (1 <= len(k) <= 20):
+            raise SignalError(f"bad coin name {k!r}")
+        v = float(v)
+        if not math.isfinite(v) or abs(v) > MAX_ABS_WEIGHT:
+            raise SignalError(f"{k}: weight {v} out of range")
+        out[k] = v
+    s = pd.Series(out, dtype=float)
+    if s.abs().sum() > max_gross + 1e-9:
+        raise SignalError(f"gross {s.abs().sum():.3f} exceeds max {max_gross}")
+    return s
+
+
+def read_signal(name: str, hour_open_ms: int, max_gross: float, sig_dir: Path | None = None) -> dict:
+    """Validated signal for this strategy and bar. Raises SignalError when missing, stale or malformed.
+    Returns {"weights": Series, "prev_weights": Series|None, "code_hash", "params", "path"}."""
+    p = (sig_dir or SIGNAL_DIR) / f"{name}.json"
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        raise SignalError("no signal file (is the botterter-signals service running?)") from e
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise SignalError(f"unreadable signal file: {e}") from e
+    if d.get("name") != name or int(d.get("hour_open_ms", -1)) != int(hour_open_ms):
+        raise SignalError(f"signal is for bar {d.get('hour_open_ms')}, need {hour_open_ms}")
+    if d.get("error"):
+        raise SignalError(str(d["error"])[:300])
+    prev = d.get("prev_weights")
+    return {"weights": _clean_weights(d.get("weights") or {}, max_gross),
+            "prev_weights": None if prev is None else _clean_weights(prev, max_gross),
+            "code_hash": str(d.get("code_hash") or ""), "params": d.get("params") or {}, "path": d.get("path")}
+
+
+async def wait_for_signal(name: str, hour_open_ms: int, max_gross: float, wait_s: float = 300,
+                          sig_dir: Path | None = None) -> dict:
+    """read_signal, retrying for up to wait_s while the worker may still be writing this hour's file."""
+    import asyncio
+
+    deadline = time.time() + wait_s
+    while True:
+        try:
+            return read_signal(name, hour_open_ms, max_gross, sig_dir)
+        except SignalError as e:
+            if time.time() >= deadline or "out of range" in str(e) or "exceeds" in str(e):
+                raise
+            await asyncio.sleep(15)

@@ -77,12 +77,31 @@ def _acquire_lock(max_age_h: float = 6) -> bool:
     return True
 
 
-def _run_claude(cmd: list[str], prompt: str, timeout_s: float, run_dir: Path) -> tuple[int | None, bool, dict]:
+def research_env() -> dict[str, str]:
+    """Environment for the research agent: its data view ends `holdout_days` before now (gate.yaml), so the most
+    recent stretch stays unseen until the single recorded gate run (`botterter backtest`, which reads past it)."""
+    import yaml
+
+    from ..data.query import CUTOFF_ENV
+
+    env = dict(os.environ)
+    try:
+        gate = yaml.safe_load((PROJECT_ROOT / "config" / "gate.yaml").read_text(encoding="utf-8")) or {}
+        days = float(gate.get("holdout_days", 0) or 0)
+    except OSError:
+        days = 0.0
+    if days > 0:
+        env[CUTOFF_ENV] = str(int(time.time() * 1000) - int(days * 86_400_000))
+    return env
+
+
+def _run_claude(cmd: list[str], prompt: str, timeout_s: float, run_dir: Path,
+                env: dict[str, str] | None = None) -> tuple[int | None, bool, dict]:
     """Run the CLI; prompt goes via stdin (no command-line length / quoting issues on Windows)."""
     out_path = run_dir / "claude_output.json"
     err_path = run_dir / "claude_stderr.txt"
     with open(out_path, "wb") as out, open(err_path, "wb") as err:
-        proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, stdin=subprocess.PIPE, stdout=out, stderr=err)
+        proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env)
         try:
             proc.communicate(prompt.encode("utf-8"), timeout=timeout_s)
             timed_out = False
@@ -220,7 +239,8 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             cmd += ["--model", str(a["model"])]
         (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
         log.info("agent run %s starting", run_id)
-        code, timed_out, data = _run_claude(cmd, prompt, float(a.get("timeout_minutes", 90)) * 60, run_dir)
+        code, timed_out, data = _run_claude(cmd, prompt, float(a.get("timeout_minutes", 90)) * 60, run_dir,
+                                            env=research_env())
         rec.exit_code, rec.timed_out = code, timed_out
         rec.num_turns = data.get("num_turns")
         rec.cost_usd_equiv = data.get("total_cost_usd")
