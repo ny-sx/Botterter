@@ -74,6 +74,44 @@ def test_account_guard(tmp_path):
     assert any("drawdown" in x for x in b)
 
 
+def test_account_guard_resets_on_account_switch(tmp_path):
+    rm = RiskManager(LIMITS, tmp_path / "s.json")
+    t0 = 1_800_000_000
+    assert rm.check_account(0.0, t0, "testnet:0xa") == []              # equity read as 0 (old bug)
+    assert rm.check_account(1000.0, t0 + 30, "testnet:0xa") == []      # day start re-armed, not stuck at 0
+    assert "daily loss" in rm.check_account(940.0, t0 + 60, "testnet:0xa")[0]
+    assert rm.check_account(500.0, t0 + 90, "mainnet:0xb") == []       # testnet HWM $1000 not carried over
+    assert rm.state["hwm"] == 500.0
+
+
+class _FakeInfo:
+    def __init__(self, mode, perp_av, usdc, upnl):
+        self.mode, self.perp_av, self.usdc, self.upnl = mode, perp_av, usdc, upnl
+
+    def user_state(self, a):
+        ap = [{"position": {"coin": "BTC", "szi": "0.001", "unrealizedPnl": str(self.upnl)}}] if self.upnl else []
+        return {"marginSummary": {"accountValue": str(self.perp_av)}, "assetPositions": ap}
+
+    def spot_user_state(self, a):
+        return {"balances": [{"coin": "USDC", "total": str(self.usdc)}, {"coin": "HYPE", "total": "5"}]}
+
+    def post(self, path, body):
+        return self.mode
+
+
+@pytest.mark.parametrize("mode,perp_av,usdc,upnl,want", [
+    ("unifiedAccount", 0.0, 1000.0, 0.0, 1000.0),       # unified, flat: perp shows 0, money is spot USDC
+    ("unifiedAccount", 3.0, 1000.0, 3.0, 1003.0),       # unified, open position: + uPnL only
+    ("portfolioMargin", 0.0, 800.0, -2.0, 798.0),
+    ("default", 500.0, 20.0, 0.0, 520.0),               # standard: separate pools, both count
+])
+def test_hl_account_equity_modes(mode, perp_av, usdc, upnl, want):
+    c = L.HyperliquidClient.__new__(L.HyperliquidClient)
+    c.address, c.info = "0xa", _FakeInfo(mode, perp_av, usdc, upnl)
+    a = c.account()
+    assert a.equity == pytest.approx(want) and mode in a.detail
+
+
 def test_plan_orders():
     acct = Account(equity=500, positions={"BTC": 0.0003, "DOGE": 100.0, "FOREIGN": 1.0})
     mids = {"BTC": 100_000.0, "ETH": 3000.0, "DOGE": 0.1, "FOREIGN": 5.0}

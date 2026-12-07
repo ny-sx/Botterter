@@ -48,6 +48,7 @@ LIVE_STATUSES = ("live_small", "live")
 class Account:
     equity: float
     positions: dict[str, float]          # coin -> signed size
+    detail: str = ""                     # how equity was computed (shown in live_test / status)
 
 
 @dataclass
@@ -101,10 +102,30 @@ class HyperliquidClient:
         self._szd = {a["name"]: int(a["szDecimals"]) for a in self.info.meta()["universe"]}
 
     def account(self) -> Account:
+        """Equity = the whole account in USDC terms. HL accounts in unified / portfolio-margin mode keep the
+        collateral as SPOT USDC and the perp clearinghouse shows ~0 accountValue (2026-12-08: a funded testnet
+        account read $0.00), so perp accountValue alone is wrong there.
+          standard ('default'/'disabled'/other): perp accountValue + spot USDC (separate pools, no overlap)
+          unified / portfolio margin:            spot USDC + unrealised PnL of open perp positions
+        Other spot tokens are ignored (the bots trade perps only)."""
         st = self.info.user_state(self.address)
         pos = {p["position"]["coin"]: float(p["position"]["szi"]) for p in st.get("assetPositions", [])
                if float(p["position"]["szi"]) != 0}
-        return Account(equity=float(st["marginSummary"]["accountValue"]), positions=pos)
+        perp_av = float(st["marginSummary"]["accountValue"])
+        upnl = sum(float(p["position"].get("unrealizedPnl") or 0) for p in st.get("assetPositions", []))
+        spot = self.info.spot_user_state(self.address)
+        usdc = sum(float(b["total"]) for b in spot.get("balances", []) if b.get("coin") == "USDC")
+        try:
+            mode = str(self.info.post("/info", {"type": "userAbstraction", "user": self.address}))
+        except Exception:
+            mode = "unknown"
+        if "unified" in mode.lower() or "portfolio" in mode.lower():
+            equity = usdc + upnl
+            how = f"mode={mode}: spot USDC {usdc:,.2f} + uPnL {upnl:+,.2f}"
+        else:
+            equity = perp_av + usdc
+            how = f"mode={mode}: perp {perp_av:,.2f} + spot USDC {usdc:,.2f}"
+        return Account(equity=equity, positions=pos, detail=how)
 
     def mids(self) -> dict[str, float]:
         return {k: float(v) for k, v in self.info.all_mids().items() if not k.startswith("@")}
@@ -367,11 +388,15 @@ class RiskManager:
             per = {s: {c: v * scale for c, v in b.items()} for s, b in per.items()}
         return SizingResult(targets=total, per_strategy=per, skipped=skipped, scale=scale)
 
-    def check_account(self, equity: float, now: float | None = None) -> list[str]:
-        """Update high-water mark / day start; return breaches (empty = fine)."""
+    def check_account(self, equity: float, now: float | None = None, account_id: str | None = None) -> list[str]:
+        """Update high-water mark / day start; return breaches (empty = fine).
+        account_id (network:address): the marks restart when it changes, so a testnet high-water mark never
+        trips the drawdown limit on mainnet (or after an account switch)."""
         now = now or time.time()
         day = time.strftime("%Y-%m-%d", time.gmtime(now))
-        if self.state.get("day") != day:
+        if account_id is not None and self.state.get("account") != account_id:
+            self.state = {"account": account_id}
+        if self.state.get("day") != day or (self.state.get("day_start_equity", 0) <= 0 < equity):
             self.state["day"] = day
             self.state["day_start_equity"] = equity
         self.state["hwm"] = max(self.state.get("hwm", equity), equity)
@@ -563,7 +588,10 @@ class LiveRuntime:
             acct = await asyncio.to_thread(self.client.account)
             mids = await asyncio.to_thread(self.client.mids)
             szd = self.client.sz_decimals()
-            lines.append(f"network={self.client.network} equity=${acct.equity:,.2f} positions={acct.positions or 'none'}")
+            lines.append(f"network={self.client.network} equity=${acct.equity:,.2f} ({acct.detail or 'n/a'}) "
+                         f"positions={acct.positions or 'none'}")
+            if acct.equity <= 0:
+                lines.append("⚠ equity が $0 以下: 残高の読み取りを確認してください（サイズ計算とリスク上限が機能しません）")
             targets = {"BTC": usd + acct.positions.get("BTC", 0) * mids["BTC"],
                        "ETH": -usd + acct.positions.get("ETH", 0) * mids["ETH"]}
             orders, _ = plan_orders(targets, acct, mids, szd, {"BTC", "ETH"}, self.risk.limits.min_order_usd)
@@ -585,7 +613,7 @@ class LiveRuntime:
                 lines.append(f"close {o.coin} {o.size:+g}: filled {r.filled:+g} @ {r.avg_px}" + (f" ERROR {r.error}" if r.error else ""))
             end = await asyncio.to_thread(self.client.account)
             lines.append(f"end: equity=${end.equity:,.2f} (Δ ${end.equity - acct.equity:+.4f}) positions={end.positions or 'none'}")
-        ok = all(not r.error for r in res.values()) and end.positions == acct.positions
+        ok = all(not r.error for r in res.values()) and end.positions == acct.positions and acct.equity > 0
         return ("✅ live_test OK\n" if ok else "⚠ live_test 要確認\n") + "\n".join(lines)
 
     async def _signal(self, r, hour_open_ms: int) -> pd.Series | None:
@@ -777,7 +805,8 @@ class LiveRuntime:
                     else:
                         self._flattened_for_kill = False
                         acct = await asyncio.to_thread(self.client.account)
-                        breaches = self.risk.check_account(acct.equity)
+                        breaches = self.risk.check_account(
+                            acct.equity, account_id=f"{self.client.network}:{getattr(self.client, 'address', '')}")
                         if breaches:
                             self.kill.engage("; ".join(breaches), "risk_manager")
                             await self.emit("alert", "🛑 RISK LIMIT: " + "; ".join(breaches) +
