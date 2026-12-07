@@ -11,9 +11,10 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [Scanners](methods/scanners.md) — reference — the 9 scanners, caveats, and the inbox workflow
 
 ## Edges (live / paper / candidate)
-- [xs_reversal_3d](edges/xs_reversal_3d.md) — paper — 3-day XS reversal. With calibrated costs: OOS +17.9%, SR 1.91, DSR 0.65. **Only +1.08 bps/trade net, very cost-sensitive.** PnL comes from shorting pumped small caps. Deployable since the risk-budget sizing change on 2026-12-07 (≈ $369 bot capital).
+- (none)
 
 ## Failed / rejected ideas
+- [xs_reversal_3d](failed/xs_reversal_3d.md) — rejected 2026-12-07 — 3-day XS reversal. Passed the old gate (+17.9%), but with a point-in-time universe and the fixed gate: OOS −0.5%, DSR 0.11, costs×2 −8.4%, 45-day holdout −1.1%, Binance 2.6y −55%. The edge came from today's-universe small caps and one recent regime.
 - [funding_carry](failed/funding_carry.md) — rejected — directional funding carry, OOS −63.8%, DD −74%. Extreme-funding coins trend against you. A partial-data dry run had looked like +6.6%.
 - [xs_funding_carry_neutral](failed/xs_funding_carry_neutral.md) — rejected — dollar-neutral XS funding carry: funding +6.8% eaten by 5% costs, DSR 0.32
 - [fade_pump_top2](failed/fade_pump_top2.md) — rejected — short the top-2 winners vs BTC: OOS −15.2%, DSR 0.38, DD −72%. Wins 63% of trades but squeezes kill it; the reversal edge does not survive concentration.
