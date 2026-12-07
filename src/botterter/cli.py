@@ -141,6 +141,18 @@ def cmd_funnel(args) -> None:
     print(p.read_text(encoding="utf-8"))
 
 
+def cmd_hl_archive(args) -> None:
+    """HL public S3 archives (requester pays). Needs secrets/aws.env: run from an elevated shell or as SYSTEM."""
+    from .data.hl_archive import CredentialsUnavailable, probe
+
+    try:
+        p = probe()
+    except CredentialsUnavailable as e:
+        raise SystemExit(f"hl-archive: {e}")
+    print(p.read_text(encoding="utf-8"))
+    print(f"written: {p}")
+
+
 def cmd_backtest(args) -> None:
     """Run the validation gate on a strategy file, write a report, update the registry."""
     import logging
@@ -494,6 +506,9 @@ def main(argv: list[str] | None = None) -> None:
     scr.add_argument("--coins", help="comma-separated subset (explore only makes sense on all coins)")
     scr.add_argument("--status", action="store_true")
     scr.set_defaults(fn=cmd_screen)
+    ha = sub.add_parser("hl-archive", help="HL public S3 archive (needs secrets/aws.env; elevated shell)")
+    ha.add_argument("--probe", action="store_true", help="list layout and fetch one day of asset_ctxs")
+    ha.set_defaults(fn=cmd_hl_archive)
     fn = sub.add_parser("funnel", help="discovery funnel per week (writes reports/funnel.md)")
     fn.set_defaults(fn=cmd_funnel)
     bl = sub.add_parser("backfill-long")

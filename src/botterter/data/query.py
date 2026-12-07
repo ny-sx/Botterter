@@ -1,0 +1,147 @@
+"""DuckDB access to the Parquet lake. Each dataset becomes a view with `exchange` and `date` columns.
+
+Example:
+    from botterter.data.query import connect
+    con = connect()
+    con.sql("select exchange, count(*) from candles group by 1").show()
+
+Research cutoff: when the environment variable BOTTERTER_RESEARCH_CUTOFF_MS is set (the unattended research
+agent runs with it), every view only shows rows with ts <= cutoff. The most recent days are the gate's holdout,
+which nobody looks at while forming an idea. The gate itself (`botterter backtest`) reads past the cutoff.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import duckdb
+
+from ..config import load_settings
+from .schemas import DEDUP_KEYS, SCHEMAS
+
+CUTOFF_ENV = "BOTTERTER_RESEARCH_CUTOFF_MS"
+# Binance bulk history (data/bulk.py): research sessions see only rows older than this; the newest year is kept
+# for confirming hypotheses (`botterter screen --confirm`), see wiki/methods/discovery.md.
+BULK_CUTOFF_ENV = "BOTTERTER_BULK_CUTOFF_MS"
+BULK_DATASETS = ("bn_klines", "bn_metrics", "bn_premium")
+
+
+def _env_ms(name: str) -> int | None:
+    v = os.environ.get(name, "").strip()
+    try:
+        return int(float(v)) if v else None
+    except ValueError:
+        return None
+
+
+def research_cutoff_ms() -> int | None:
+    return _env_ms(CUTOFF_ENV)
+
+
+def bulk_cutoff_ms() -> int | None:
+    return _env_ms(BULK_CUTOFF_ENV)
+
+
+def bulk_glob(data_dir: Path, dataset: str) -> str:
+    return (data_dir / dataset).as_posix() + "/month=*/*.parquet"
+
+
+def dataset_glob(data_dir: Path, dataset: str) -> str:
+    return (data_dir / dataset).as_posix() + "/*/*/*.parquet"
+
+
+def has_files(data_dir: Path, dataset: str) -> bool:
+    d = data_dir / dataset
+    return d.exists() and any(d.glob("*/*/*.parquet"))
+
+
+def _flist(files: list[Path]) -> str:
+    return ", ".join(f"'{p.as_posix()}'" for p in files)
+
+
+def _dedup_sql(src: str, keys: list[str]) -> str:
+    """Keep one row per (exchange, keys). Deterministic: the row from the newest file wins (part files carry a
+    millisecond timestamp in their name; a compacted file sorts before parts written after it)."""
+    part = ", ".join(["exchange", *keys])
+    return (f"select * exclude (_rn, filename) from (select *, row_number() over (partition by {part} "
+            f"order by filename desc) as _rn from {src}) where _rn = 1")
+
+
+def range_sql(data_dir: Path, dataset: str, start_ms: int, end_ms: int, exchange: str | None = None,
+              dedup: bool = True) -> str | None:
+    """SQL subquery over only the date partitions overlapping [start_ms, end_ms] (fast for recent windows
+    on big datasets like trades). Returns None if no files. Rows are filtered to the ts range and deduped."""
+    from datetime import datetime, timedelta, timezone
+
+    cut = research_cutoff_ms()
+    if cut is not None:
+        end_ms = min(end_ms, cut)
+    d0 = datetime.fromtimestamp(start_ms / 1000, tz=timezone.utc).date()
+    d1 = datetime.fromtimestamp(max(end_ms, start_ms) / 1000, tz=timezone.utc).date()
+    ex_dirs = [data_dir / dataset / f"exchange={exchange}"] if exchange else sorted((data_dir / dataset).glob("exchange=*"))
+    files = []
+    for exd in ex_dirs:
+        d = d0
+        while d <= d1:
+            files += sorted((exd / f"date={d.isoformat()}").glob("*.parquet"))
+            d += timedelta(days=1)
+    if not files:
+        return None
+    src = (f"(select * from read_parquet([{_flist(files)}], hive_partitioning=true, union_by_name=true, "
+           f"filename=true) where ts between {int(start_ms)} and {int(end_ms)})")
+    keys = DEDUP_KEYS.get(dataset)
+    if dedup and keys:
+        return f"({_dedup_sql(src, keys)})"
+    return f"(select * exclude (filename) from {src})"
+
+
+def _split_partitions(data_dir: Path, dataset: str) -> tuple[list[Path], list[Path]]:
+    """(files of compacted partitions = already deduplicated, files that may still hold duplicates)."""
+    clean, dirty = [], []
+    for part in sorted((data_dir / dataset).glob("exchange=*/date=*")):
+        files = sorted(part.glob("*.parquet"))
+        if len(files) == 1 and files[0].name.startswith("compact-"):
+            clean += files
+        else:
+            dirty += files
+    return clean, dirty
+
+
+def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bool = True) -> duckdb.DuckDBPyConnection:
+    """In-memory DuckDB with one view per dataset that has data.
+
+    With dedup=True, duplicate rows (same DEDUP_KEYS) that may exist before compaction are hidden. Only
+    partitions that are not compacted yet pay for the dedup window, so the cost stays flat as history grows.
+    respect_cutoff=False ignores BOTTERTER_RESEARCH_CUTOFF_MS (used by the gate and the runtimes).
+    """
+    data_dir = data_dir or load_settings().data_dir
+    cut = research_cutoff_ms() if respect_cutoff else None
+    where = f" where ts <= {int(cut)}" if cut is not None else ""
+    con = duckdb.connect()
+    for ds in SCHEMAS:
+        if not has_files(data_dir, ds):
+            continue
+        keys = DEDUP_KEYS.get(ds)
+        opts = "hive_partitioning=true, union_by_name=true"
+        if dedup and keys:
+            clean, dirty = _split_partitions(data_dir, ds)
+            parts = []
+            if clean:
+                parts.append(f"select * from read_parquet([{_flist(clean)}], {opts})")
+            if dirty:
+                src = f"(select * from read_parquet([{_flist(dirty)}], {opts}, filename=true))"
+                parts.append(_dedup_sql(src, keys))
+            sql = " union all by name ".join(f"({p})" for p in parts)
+        else:
+            sql = f"select * from read_parquet('{dataset_glob(data_dir, ds)}', {opts})"
+        con.execute(f"create view {ds} as select * from ({sql}){where}")
+    # Binance bulk history: one file per coin-month, written by one process -> no dedup needed
+    bcut = bulk_cutoff_ms() if respect_cutoff else None
+    if cut is not None:            # never show more than the HL holdout cutoff either
+        bcut = cut if bcut is None else min(bcut, cut)
+    bwhere = f" where ts <= {int(bcut)}" if bcut is not None else ""
+    for ds in BULK_DATASETS:
+        if (data_dir / ds).exists() and any((data_dir / ds).glob("month=*/*.parquet")):
+            con.execute(f"create view {ds} as select * from read_parquet('{bulk_glob(data_dir, ds)}', "
+                        f"hive_partitioning=false){bwhere}")
+    return con

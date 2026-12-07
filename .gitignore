@@ -6,10 +6,10 @@ secrets/
 .claude/settings.local.json
 
 # bulky or machine-local data
-data/
-logs/
-tmp/
-research/
+/data/
+/logs/
+/tmp/
+/research/
 __pycache__/
 *.pyc
 .pytest_cache/

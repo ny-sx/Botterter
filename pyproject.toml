@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+archive = ["boto3>=1.34", "lz4>=4"]  # HL S3 archive (botterter hl-archive)
 
 [project.scripts]
 botterter = "botterter.cli:main"
