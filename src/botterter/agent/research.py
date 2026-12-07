@@ -1,0 +1,314 @@
+"""Unattended research cycle: scan -> snapshot -> Claude Code (headless) -> integrity -> re-validation
+-> run record -> daily report. Everything around the agent is deterministic."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ..config import PROJECT_ROOT, Settings
+from ..pipeline.registry import Registry
+from .integrity import Snapshot
+
+log = logging.getLogger(__name__)
+
+PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "research.md"
+AGENT_SETTINGS = PROJECT_ROOT / "agents" / "agent_settings.json"
+RUNS_DIR = PROJECT_ROOT / "state" / "agent_runs"
+RUNS_LOG = PROJECT_ROOT / "state" / "agent_runs.jsonl"
+LOCK = PROJECT_ROOT / "state" / "agent.lock"
+
+
+@dataclass
+class RunRecord:
+    run_id: str
+    started: float
+    finished: float = 0.0
+    exit_code: int | None = None
+    timed_out: bool = False
+    num_turns: int | None = None
+    cost_usd_equiv: float | None = None     # API-equivalent cost reported by the CLI (subscription: notional)
+    tokens: dict = field(default_factory=dict)
+    strategies: list[dict] = field(default_factory=list)
+    candidates_touched: dict = field(default_factory=dict)
+    integrity_restored: list[str] = field(default_factory=list)
+    integrity_quarantined: list[str] = field(default_factory=list)
+    revalidation: list[dict] = field(default_factory=list)
+    reviews: list[dict] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    summary: str = ""
+
+    @property
+    def minutes(self) -> float:
+        return (self.finished - self.started) / 60 if self.finished else 0.0
+
+
+def find_claude(settings: Settings) -> str:
+    configured = settings.get("agent.claude_path") or ""
+    if configured:
+        return configured
+    found = shutil.which("claude")
+    if found:
+        return found
+    fallback = Path(os.environ.get("USERPROFILE", "")) / ".local" / "bin" / "claude.exe"
+    if fallback.exists():
+        return str(fallback)
+    raise FileNotFoundError("claude CLI not found; set agent.claude_path in config/settings.yaml")
+
+
+def render_prompt(run_id: str, max_strategies: int) -> str:
+    return (PROMPT_FILE.read_text(encoding="utf-8")
+            .replace("{run_id}", run_id)
+            .replace("{date}", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+            .replace("{max_strategies}", str(max_strategies)))
+
+
+def _acquire_lock(max_age_h: float = 6) -> bool:
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    if LOCK.exists() and time.time() - LOCK.stat().st_mtime < max_age_h * 3600:
+        return False
+    LOCK.write_text(str(os.getpid()), encoding="utf-8")
+    return True
+
+
+def _run_claude(cmd: list[str], prompt: str, timeout_s: float, run_dir: Path) -> tuple[int | None, bool, dict]:
+    """Run the CLI; prompt goes via stdin (no command-line length / quoting issues on Windows)."""
+    out_path = run_dir / "claude_output.json"
+    err_path = run_dir / "claude_stderr.txt"
+    with open(out_path, "wb") as out, open(err_path, "wb") as err:
+        proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, stdin=subprocess.PIPE, stdout=out, stderr=err)
+        try:
+            proc.communicate(prompt.encode("utf-8"), timeout=timeout_s)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            timed_out = True
+    try:
+        data = json.loads(out_path.read_text(encoding="utf-8", errors="replace") or "{}")
+    except json.JSONDecodeError:
+        data = {}
+    return proc.returncode, timed_out, data
+
+
+def _cli_claude_cpu_seconds() -> float | None:
+    """Total CPU seconds of running Claude Code CLI processes (None if none run). The Claude desktop app
+    (WindowsApps\\...\\Claude.exe) is ignored: it stays resident and says nothing about use."""
+    ps = ("Get-Process -Name claude -ErrorAction SilentlyContinue | "
+          "Where-Object { $_.Path -and $_.Path -notlike '*WindowsApps*' } | "
+          "Measure-Object -Property CPU -Sum | ForEach-Object { '{0};{1}' -f $_.Count, $_.Sum }")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                             timeout=60).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if not out or ";" not in out:
+        return None
+    n, cpu = out.split(";", 1)
+    return float(cpu or 0) if int(n or 0) > 0 else None
+
+
+def _seconds_since_input() -> float | None:
+    """Seconds since the last keyboard/mouse input in this session (Windows only)."""
+    try:
+        import ctypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+        lii = LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(lii)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+            return None
+        return (ctypes.windll.kernel32.GetTickCount() - lii.dwTime) / 1000.0
+    except (AttributeError, OSError):
+        return None
+
+
+def user_busy(sample_seconds: float = 60, idle_minutes: float = 15) -> str | None:
+    """Reason the operator seems to be using Claude Code right now, or None. Busy = a Claude Code CLI is
+    running AND (input in the last idle_minutes OR the CLI used CPU during a short sample)."""
+    c0 = _cli_claude_cpu_seconds()
+    if c0 is None:
+        return None
+    idle = _seconds_since_input()
+    if idle is not None and idle < idle_minutes * 60:
+        return f"Claude Code CLI running and input {idle / 60:.0f} min ago"
+    time.sleep(sample_seconds)
+    c1 = _cli_claude_cpu_seconds()
+    if c1 is not None and c1 - c0 > 2.0:
+        return f"Claude Code CLI active ({c1 - c0:.1f} CPU s in {sample_seconds:.0f}s)"
+    return None
+
+
+def wait_until_idle(max_wait_minutes: float, poll_minutes: float = 15) -> str | None:
+    """Wait while the operator is busy. Returns None when free, or the last reason after max_wait."""
+    deadline = time.time() + max_wait_minutes * 60
+    while True:
+        reason = user_busy()
+        if reason is None:
+            return None
+        if time.time() + poll_minutes * 60 > deadline:
+            return reason
+        log.info("operator busy (%s); retrying in %.0f min", reason, poll_minutes)
+        time.sleep(poll_minutes * 60)
+
+
+def _registry_snapshot(reg: Registry) -> dict[str, str]:
+    return {r["name"]: r["status"] for r in reg.list()}
+
+
+def _revalidate(name: str, path: str) -> dict:
+    """Re-run the gate outside the agent's control for a strategy that reached `paper`."""
+    from ..backtest.data import MarketData
+    from ..backtest.gate import evaluate
+    from ..strategy import load_strategy
+
+    cls = load_strategy(PROJECT_ROOT / path)
+    end = int(time.time() * 1000)
+    prior = Registry().prior_family_trials(cls.NAME, cls.FAMILY)
+    rep = evaluate(cls, MarketData(cls.TIMEFRAME, end - 200 * 86_400_000, end), prior_trials=prior)
+    return {"name": name, "passed": rep.passed, "failed_checks": rep.failed_checks(),
+            "oos_return": rep.oos["total_return"], "dsr": rep.dsr["dsr"]}
+
+
+def run_research(settings: Settings, max_strategies: int | None = None, dry_run: bool = False,
+                 claude_cmd: list[str] | None = None) -> RunRecord | None:
+    from ..scanners.runner import scan_and_store
+    from ..scanners.store import CandidateStore
+
+    a = settings.get("agent", {}) or {}
+    max_strategies = max_strategies or int(a.get("max_strategies_per_run", 2))
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    prompt = render_prompt(run_id, max_strategies)
+    if dry_run:
+        print(prompt)
+        return None
+    if not _acquire_lock():
+        log.warning("another agent run holds %s; skipping", LOCK)
+        return None
+    rec = RunRecord(run_id=run_id, started=time.time())
+    run_dir = RUNS_DIR / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        # 1. fresh inbox
+        try:
+            scan_and_store()
+        except Exception as e:
+            rec.warnings.append(f"pre-run scan failed: {e}")
+        cstore = CandidateStore()
+        reg = Registry()
+        before = _registry_snapshot(reg)
+        new_before = {r["id"] for r in cstore.list("new", 10_000)}
+        strategies_before = {p.name for p in (PROJECT_ROOT / "strategies").glob("*.py")}
+
+        # 2. snapshot protected files
+        snap = Snapshot(run_dir)
+        snap.take()
+
+        # 3. agent
+        cmd = claude_cmd or [find_claude(settings), "-p", "--output-format", "json",
+                             "--dangerously-skip-permissions", "--settings", str(AGENT_SETTINGS),
+                             "--no-session-persistence"]
+        if not claude_cmd and a.get("model"):
+            cmd += ["--model", str(a["model"])]
+        (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
+        log.info("agent run %s starting", run_id)
+        code, timed_out, data = _run_claude(cmd, prompt, float(a.get("timeout_minutes", 90)) * 60, run_dir)
+        rec.exit_code, rec.timed_out = code, timed_out
+        rec.num_turns = data.get("num_turns")
+        rec.cost_usd_equiv = data.get("total_cost_usd")
+        u = data.get("usage") or {}
+        rec.tokens = {k: u.get(k) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                            "cache_creation_input_tokens") if k in u}
+        rec.summary = data.get("result") or ""
+        if timed_out:
+            rec.warnings.append("agent timed out and was killed")
+        if data.get("is_error") or code not in (0, None):
+            rec.warnings.append(f"agent exit={code} subtype={data.get('subtype')} api_error={data.get('api_error_status')}")
+
+        # 4. integrity
+        ir = snap.verify_and_restore()
+        rec.integrity_restored, rec.integrity_quarantined = ir.restored, ir.quarantined
+        if ir.violated:
+            rec.warnings.append(f"PROTECTED FILES CHANGED (restored {ir.restored}, quarantined {ir.quarantined})")
+
+        # 5. what happened in the registry; re-validate promotions
+        reg = Registry()
+        after = _registry_snapshot(reg)
+        for name, status in after.items():
+            if before.get(name) != status or name not in before:
+                row = reg.get(name)
+                rec.strategies.append({"name": name, "from": before.get(name), "to": status, "path": row["path"],
+                                       "report": row["last_report"]})
+        for s in rec.strategies:
+            if s["to"] != "paper":
+                continue
+            try:
+                rv = _revalidate(s["name"], s["path"])
+            except Exception as e:
+                rv = {"name": s["name"], "passed": False, "failed_checks": [f"revalidation error: {e}"]}
+            rec.revalidation.append(rv)
+            if not rv["passed"]:
+                reg.transition(s["name"], "rejected", "gate", f"failed independent re-validation: {rv['failed_checks']}")
+                s["to"] = "rejected"
+                rec.warnings.append(f"{s['name']} reached paper but FAILED re-validation -> rejected")
+
+        # 6. independent reviewer for every strategy still at paper (it may reject with evidence)
+        if a.get("reviewer_enabled", True):
+            from .review import run_review
+
+            for s in rec.strategies:
+                if s["to"] != "paper":
+                    continue
+                try:
+                    rv = run_review(settings, s["name"])
+                except Exception as e:
+                    rv = {"name": s["name"], "verdict": "error", "summary": str(e)}
+                rec.reviews.append({k: rv.get(k) for k in ("name", "verdict", "summary", "file")})
+                if rv.get("verdict") == "reject":
+                    s["to"] = "rejected"
+                    rec.warnings.append(f"{s['name']} rejected by the independent reviewer: {rv.get('file')}")
+                elif rv.get("verdict") == "error":
+                    rec.warnings.append(f"review of {s['name']} failed: {rv.get('summary')}")
+
+        new_files = {p.name for p in (PROJECT_ROOT / "strategies").glob("*.py")} - strategies_before
+        gated = {Path(s["path"]).name for s in rec.strategies if s.get("path")}
+        for f in sorted(new_files - gated):
+            rec.warnings.append(f"strategies/{f} was written but never recorded through the gate")
+        for s in rec.strategies:
+            sub = "edges" if s["to"] == "paper" else "failed"
+            if not (PROJECT_ROOT / "wiki" / sub / f"{s['name']}.md").exists():
+                rec.warnings.append(f"wiki page missing: wiki/{sub}/{s['name']}.md")
+
+        rows = cstore.db.execute("select id, status from candidates where id in ({})".format(
+            ",".join(str(i) for i in new_before) or "0")).fetchall()
+        touched: dict[str, int] = {}
+        for r in rows:
+            if r["status"] != "new":
+                touched[r["status"]] = touched.get(r["status"], 0) + 1
+        rec.candidates_touched = touched
+    finally:
+        rec.finished = time.time()
+        with open(RUNS_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(asdict(rec), ensure_ascii=False) + "\n")
+        try:
+            from .report import write_daily_report
+            path = write_daily_report(rec)
+            log.info("daily report: %s", path)
+        except Exception:
+            log.exception("daily report failed")
+        from .gitlog import commit_all
+
+        strat = ", ".join(f"{s['name']}->{s['to']}" for s in rec.strategies) or "no strategies"
+        h = commit_all(f"agent run {run_id}: {strat}")
+        if h:
+            log.info("committed %s", h)
+        LOCK.unlink(missing_ok=True)
+    return rec

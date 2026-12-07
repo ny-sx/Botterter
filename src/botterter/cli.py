@@ -1,0 +1,345 @@
+"""botterter command line.
+
+  botterter collect            run all collectors (long-running; Ctrl+C to stop)
+  botterter status             show collector health from data/_status.json
+  botterter gaps [--hours 24]  report missing 1m bars per exchange/symbol
+  botterter compact [--today]  merge part files of finished days
+  botterter sql "<query>"      run DuckDB SQL over views: candles, market_ctx, trades, l2
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+
+from .config import load_settings
+from .logging_setup import setup_logging
+
+
+def _event_loop_policy() -> None:
+    # aiohttp/ccxt are most reliable on the selector loop on Windows (deprecated & unnecessary on 3.14+)
+    if sys.platform == "win32" and sys.version_info < (3, 14):
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+
+def cmd_collect(args) -> None:
+    from .collectors.runner import CollectorApp
+
+    s = load_settings()
+    setup_logging(s.log_dir, "collector")
+    _event_loop_policy()
+    try:
+        asyncio.run(CollectorApp(s).run())
+    except KeyboardInterrupt:
+        pass
+
+
+def cmd_backfill(args) -> None:
+    """One-shot history load (1h candles + funding). Safe to run while the collector service runs:
+    it uses a smaller Hyperliquid weight budget so both stay under the per-IP limit."""
+    from .collectors.runner import CollectorApp
+
+    s = load_settings()
+    setup_logging(s.log_dir, "backfill")
+    _event_loop_policy()
+    app = CollectorApp(s, hl_weight_per_minute=args.hl_weight, status_file="_status_backfill.json")
+    try:
+        asyncio.run(app.backfill())
+    except KeyboardInterrupt:
+        pass
+
+
+def cmd_backfill_long(args) -> None:
+    """One-shot: years of 1h candles + funding from a reference venue, for the gate's long-history check."""
+    from .collectors.runner import CollectorApp
+
+    s = load_settings()
+    setup_logging(s.log_dir, "backfill_long")
+    _event_loop_policy()
+    app = CollectorApp(s, hl_weight_per_minute=200, status_file="_status_backfill.json")
+    totals = asyncio.run(app.backfill_long(args.exchange, args.days))
+    print(f"backfill-long {args.exchange} {args.days}d: {totals}")
+
+
+def cmd_backtest(args) -> None:
+    """Run the validation gate on a strategy file, write a report, update the registry."""
+    import logging
+
+    from .backtest.data import MarketData
+    from .backtest.gate import evaluate
+    from .backtest.metrics import fmt_metrics
+    from .backtest.report import write_report
+    from .config import PROJECT_ROOT
+    from .pipeline.registry import Registry
+    from .strategy import load_strategy
+
+    s = load_settings()
+    setup_logging(s.log_dir, "backtest", level=logging.INFO if args.verbose else logging.WARNING)
+    cls = load_strategy(args.path)
+    end = int(time.time() * 1000)
+    md = MarketData(cls.TIMEFRAME, end - int(args.days * 86_400_000), end)
+    print(f"{cls.NAME}: {len(cls.grid())} param sets, {cls.TIMEFRAME} bars, {args.days}d ...")
+    prior = Registry().prior_family_trials(cls.NAME, cls.FAMILY)
+    rep = evaluate(cls, md, prior_trials=prior)
+    try:
+        rel = str(Path(args.path).resolve().relative_to(PROJECT_ROOT))
+    except ValueError:
+        rel = str(Path(args.path).resolve())
+    report = write_report(rep, rel)
+    status = "dry-run (registry untouched)"
+    if not args.dry_run:
+        status = Registry().record_gate(rep, rel, str(report.relative_to(PROJECT_ROOT)))
+    print(f"symbols={rep.n_symbols} period={rep.period[0][:16]} -> {rep.period[1][:16]}")
+    for k, (ok, msg) in rep.checks.items():
+        print(f"  [{'PASS' if ok else 'FAIL'}] {k}: {msg}")
+    print(f"OOS: {fmt_metrics(rep.oos)}")
+    print(f"=> {'PASSED' if rep.passed else 'REJECTED'}; status: {status}; report: {report}")
+
+
+def cmd_registry(args) -> None:
+    from .pipeline.registry import Registry
+
+    rows = Registry().list()
+    if not rows:
+        print("registry empty")
+        return
+    for r in rows:
+        print(f"{r['name']:28} {r['status']:11} {r['family']:14} {r['params_json']}  ({r['last_report']})")
+
+
+def cmd_scan(args) -> None:
+    """Run scanners once; store new candidates and rewrite state/candidates/latest.md."""
+    import logging
+
+    from .scanners.runner import scan_and_store
+
+    s = load_settings()
+    setup_logging(s.log_dir, "scan", level=logging.INFO if args.verbose else logging.WARNING)
+    found, added, report = scan_and_store(args.only.split(",") if args.only else None, dry_run=args.dry_run)
+    for name, r in report.items():
+        info = f"found={r['found']}" if r["ok"] else f"ERROR {r['error']}"
+        print(f"  {name:20} {r['seconds']:6.1f}s  {info}")
+    shown = found if args.dry_run else added
+    label = "found (dry run)" if args.dry_run else f"new (of {len(found)} found; rest in cooldown)"
+    print(f"{len(shown)} {label}")
+    for c in sorted(shown, key=lambda c: -abs(c.score))[: args.show]:
+        print(f"  [{c.scanner}] {c.symbol}: {c.headline}")
+
+
+def cmd_candidates(args) -> None:
+    from .scanners.store import CandidateStore
+
+    st = CandidateStore()
+    if args.set:
+        cid, status = args.set
+        st.set_status(int(cid), status, args.note or "")
+        print(f"candidate {cid} -> {status}")
+        return
+    for r in st.list(None if args.status == "all" else args.status, args.limit):
+        print(f"{r['id']:5} {r['status']:9} {r['scanner']:18} {r['symbol'][:20]:20} {r['score']:7.2f}  {r['headline']}")
+
+
+def cmd_agent(args) -> None:
+    from .agent.research import RUNS_LOG, run_research
+
+    s = load_settings()
+    if args.action == "history":
+        if not RUNS_LOG.exists():
+            print("no agent runs yet")
+            return
+        for line in RUNS_LOG.read_text(encoding="utf-8").splitlines()[-args.limit:]:
+            r = json.loads(line)
+            strat = ", ".join(f"{x['name']}->{x['to']}" for x in r.get("strategies", [])) or "-"
+            warn = f"  WARN x{len(r['warnings'])}" if r.get("warnings") else ""
+            mins = (r["finished"] - r["started"]) / 60
+            print(f"{r['run_id']}  {mins:5.1f}min  turns={r.get('num_turns')}  ${r.get('cost_usd_equiv') or 0:.2f}  {strat}{warn}")
+        return
+    setup_logging(s.log_dir, "agent")
+    if args.action == "review":
+        from .agent.review import run_review
+
+        if not args.name:
+            raise SystemExit("--name is required for review")
+        r = run_review(s, args.name, apply=not args.no_apply)
+        print(f"review {args.name}: {r['verdict']} ({r['minutes']:.1f} min, ${r.get('cost_usd_equiv') or 0:.2f}) -> {r['file']}")
+        for w in r.get("warnings", []):
+            print("  WARN", w)
+        return
+    if args.skip_if_busy and not args.dry_run:
+        from .agent.research import wait_until_idle
+
+        reason = wait_until_idle(float((s.get("agent", {}) or {}).get("busy_wait_minutes", 120)))
+        if reason:
+            import logging
+
+            logging.getLogger("botterter.agent").warning("skipped scheduled run: %s", reason)
+            print(f"skipped: {reason}")
+            return
+    rec = run_research(s, max_strategies=args.max_strategies, dry_run=args.dry_run)
+    if rec is None:
+        return
+    print(f"run {rec.run_id}: {rec.minutes:.1f} min, exit={rec.exit_code}, turns={rec.num_turns}, "
+          f"cost≈${rec.cost_usd_equiv or 0:.2f}")
+    for st in rec.strategies:
+        print(f"  {st['name']}: {st['from']} -> {st['to']}")
+    for w in rec.warnings:
+        print(f"  WARNING: {w}")
+
+
+def cmd_ops(args) -> None:
+    """Ops service: paper runtime + monitors + Discord (run as the botterter-ops service)."""
+    from .ops.app import run_ops
+
+    s = load_settings()
+    setup_logging(s.log_dir, "ops")
+    _event_loop_policy()
+    try:
+        asyncio.run(run_ops(s))
+    except KeyboardInterrupt:
+        pass
+
+
+def cmd_paper(args) -> None:
+    """Show the paper summary (mirrored by the ops service to state/paper_summary.json)."""
+    from .config import PROJECT_ROOT
+
+    p = PROJECT_ROOT / "state" / "paper_summary.json"
+    if not p.exists():
+        print("no paper summary yet (is the botterter-ops service running?)")
+        return
+    d = json.loads(p.read_text(encoding="utf-8"))
+    print(f"updated {time.time() - d['updated']:.0f}s ago, capital/strategy ${d['capital_per_strategy']:,.0f}")
+    for x in d["strategies"]:
+        print(f"  {x['strategy']:26} {x['return']:+7.2%}  DD {x['max_drawdown']:6.1%}  {x['days']:4.1f}d  fills {x['fills']:4}  "
+              f"slip {x['avg_slip_bps'] or 0:+.2f} bps  fees ${x['fees']:.2f}  funding ${x['funding_paid']:+.2f}")
+
+
+def cmd_status(args) -> None:
+    s = load_settings()
+    p = s.data_dir / "_status.json"
+    if not p.exists():
+        print("no status yet (is the collector running?)")
+        return
+    d = json.loads(p.read_text(encoding="utf-8"))
+    now = time.time()
+    age = now - d["updated"]
+    state = "STOPPED" if d.get("stopped") else ("STALE" if age > 300 else "RUNNING")
+    print(f"collector: {state}  (status updated {age:.0f}s ago, uptime {(d['updated'] - d['started']) / 3600:.1f}h)")
+    print(f"universe v{d.get('universe_version')}  coins={d.get('coins')}")
+    print(f"{'component':32} {'last ok':>9} {'rows':>12} {'errors':>7}  info")
+    for name, c in d["components"].items():
+        ok = f"{now - c['last_ok']:.0f}s" if c.get("last_ok") else "-"
+        info = ", ".join(f"{k}={v}" for k, v in c.get("extra", {}).items())
+        print(f"{name:32} {ok:>9} {c['rows']:>12} {c['errors']:>7}  {info}")
+        if c.get("last_error") and c.get("last_error_at") and now - c["last_error_at"] < 3600:
+            print(f"{'':32}   last error ({now - c['last_error_at']:.0f}s ago): {c['last_error'][:150]}")
+
+
+def cmd_gaps(args) -> None:
+    from .data.query import connect
+
+    con = connect()
+    end = (int(time.time() * 1000) // 60000) * 60000
+    start = end - args.hours * 3600 * 1000
+    # count only up to each venue's latest collected bar (polling lag is not a gap) and only for
+    # symbols still being collected there (dropped from the universe = not a gap)
+    q = f"""
+        with c as (select * from candles where ts between {start} and {end}),
+        ex_end as (select exchange, max(ts) as end_ts from c group by 1),
+        per as (
+            select c.exchange, c.symbol, count(distinct c.ts) as bars, max(c.ts) as last_ts,
+                   (e.end_ts - {start}) // 60000 + 1 as expected
+            from c join ex_end e using (exchange) group by 1, 2, e.end_ts)
+        select per.exchange, symbol, bars, expected - bars as missing
+        from per join ex_end e using (exchange)
+        where last_ts >= e.end_ts - 30 * 60000 and expected - bars > {args.tolerance}
+        order by missing desc limit {args.limit}
+    """
+    df = con.execute(q).df()
+    if df.empty:
+        print(f"no gaps > {args.tolerance} bars in the last {args.hours}h")
+    else:
+        print(df.to_string(index=False))
+
+
+def cmd_compact(args) -> None:
+    from .data.compact import compact_all
+
+    s = load_settings()
+    setup_logging(s.log_dir, "compact")
+    print(f"compacted {compact_all(s.data_dir, include_today=args.today)} partitions")
+
+
+def cmd_sql(args) -> None:
+    import pandas as pd
+
+    from .data.query import connect
+
+    pd.set_option("display.width", 200)
+    pd.set_option("display.max_columns", 30)
+    print(connect().execute(args.query).df().to_string(index=False))
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog="botterter")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("collect").set_defaults(fn=cmd_collect)
+    sub.add_parser("status").set_defaults(fn=cmd_status)
+    bt = sub.add_parser("backtest")
+    bt.add_argument("path", help="strategy file, e.g. strategies/funding_carry.py")
+    bt.add_argument("--days", type=float, default=200)
+    bt.add_argument("--dry-run", action="store_true", help="do not record in the registry")
+    bt.add_argument("-v", "--verbose", action="store_true")
+    bt.set_defaults(fn=cmd_backtest)
+    sub.add_parser("registry").set_defaults(fn=cmd_registry)
+    sc = sub.add_parser("scan")
+    sc.add_argument("--only", help="comma-separated scanner names")
+    sc.add_argument("--dry-run", action="store_true")
+    sc.add_argument("--show", type=int, default=20)
+    sc.add_argument("-v", "--verbose", action="store_true")
+    sc.set_defaults(fn=cmd_scan)
+    sub.add_parser("ops").set_defaults(fn=cmd_ops)
+    sub.add_parser("paper").set_defaults(fn=cmd_paper)
+    ag = sub.add_parser("agent")
+    ag.add_argument("action", choices=["run", "history", "review"])
+    ag.add_argument("--name", help="review: strategy to review")
+    ag.add_argument("--no-apply", action="store_true", help="review: do not change the registry on reject")
+    ag.add_argument("--max-strategies", type=int)
+    ag.add_argument("--dry-run", action="store_true", help="print the prompt only")
+    ag.add_argument("--skip-if-busy", action="store_true",
+                    help="scheduled runs: wait (up to agent.busy_wait_minutes) while you use Claude Code, else skip")
+    ag.add_argument("--limit", type=int, default=20)
+    ag.set_defaults(fn=cmd_agent)
+    ca = sub.add_parser("candidates")
+    ca.add_argument("--status", default="new", help="new|picked|tested|dismissed|expired|all")
+    ca.add_argument("--limit", type=int, default=50)
+    ca.add_argument("--set", nargs=2, metavar=("ID", "STATUS"))
+    ca.add_argument("--note")
+    ca.set_defaults(fn=cmd_candidates)
+    b = sub.add_parser("backfill")
+    b.add_argument("--hl-weight", type=float, default=600)
+    b.set_defaults(fn=cmd_backfill)
+    bl = sub.add_parser("backfill-long")
+    bl.add_argument("--exchange", default="binanceusdm")
+    bl.add_argument("--days", type=float, default=1100)
+    bl.set_defaults(fn=cmd_backfill_long)
+    g = sub.add_parser("gaps")
+    g.add_argument("--hours", type=int, default=24)
+    g.add_argument("--tolerance", type=int, default=2)
+    g.add_argument("--limit", type=int, default=50)
+    g.set_defaults(fn=cmd_gaps)
+    c = sub.add_parser("compact")
+    c.add_argument("--today", action="store_true")
+    c.set_defaults(fn=cmd_compact)
+    q = sub.add_parser("sql")
+    q.add_argument("query")
+    q.set_defaults(fn=cmd_sql)
+    args = p.parse_args(argv)
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

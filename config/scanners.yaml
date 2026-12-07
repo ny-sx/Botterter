@@ -1,0 +1,50 @@
+# Scanner thresholds. Agents MAY propose changes (unlike gate.yaml / risk_limits.yaml).
+# A scanner emits a candidate when its condition holds; score ~ "how unusual" (z-like, higher = stronger).
+
+cooldown_hours: 24         # same scanner+symbol is not re-emitted within this window...
+rescore_ratio: 2.0         # ...unless its score grew by this factor (agent run 1: funding hits flooded the inbox)
+
+funding_extreme:
+  min_abs_apr: 0.5         # |annualised HL funding| (0.5 = 50%)
+  min_z: 3.0               # vs the symbol's own 30d hourly funding distribution
+  history_days: 30
+
+funding_divergence:
+  min_spread_apr: 0.3      # |HL APR - CEX APR|
+  min_z: 2.5               # spread vs its own 30d history
+
+oi_surge:
+  window_hours: 1
+  min_abs_change: 0.10     # |OI change| over window (10%)
+  min_z: 3.0
+  min_oi_usd: 1000000
+
+basis_divergence:
+  window_minutes: 30
+  min_abs_bps: 20          # |HL close / Binance close - 1| (mean over window)
+  min_z: 3.0               # vs 3d history of 1m basis
+
+volume_spike:
+  window_minutes: 15
+  min_ratio: 5.0           # volume in window vs median volume of same-length windows over 3d
+  min_usd: 200000
+
+liquidation_proxy:
+  window_minutes: 15
+  min_abs_move: 0.03       # |price move| in window
+  min_oi_drop: 0.03        # OI falls by at least this fraction in the same window
+
+new_listing:
+  lookback_days: 7         # HL coins whose first 1h bar is within this window
+
+wallet_markout:
+  lookback_hours: 24
+  horizon_minutes: 15      # markout horizon after each taker trade
+  min_trades: 20           # independent horizon-long windows (not raw orders)
+  min_notional_usd: 50000
+  min_t: 3.0               # t-stat of per-trade markout (bps)
+
+lead_lag:
+  lookback_hours: 24
+  min_lag_corr: 0.30       # corr(Binance ret[t-1], HL ret[t]) on 1m returns
+  min_lag_ratio: 0.5       # lagged corr / contemporaneous corr

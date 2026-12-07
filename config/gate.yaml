@@ -1,0 +1,46 @@
+# HUMAN-OWNED validation gate thresholds (D9 "standard"). LLM agents must not edit this file:
+# an agent lowering the bar for its own strategy defeats the purpose of the gate.
+
+# --- costs used by every backtest ---
+fee_bps: 4.5               # Hyperliquid base-tier taker fee per side
+default_slippage_bps: 5    # per side, only if a symbol has neither L2 samples nor volume data
+min_slippage_bps: 1.5      # floor for L2-based estimates (needs >= 100 L2 samples)
+# per-side slippage by median daily HL notional volume, used when L2 samples are insufficient.
+# [min_daily_usd, bps]. Calibrated 2026-12-06 from one REST L2 snapshot of all 94 coins:
+# measured half-spread median / p75 / max per tier: >50M 0.3/0.6/0.7, 10-50M 1.6/2.0/3.0,
+# 2-10M 0.9/1.8/7.9, <2M 3.2/5.6/15.3 bps. Set near p75-p90 plus headroom for volatile moments.
+slippage_tiers_bps:
+  - [50000000, 1]
+  - [10000000, 3]
+  - [2000000, 4]
+  - [0, 8]
+delay_bars: 1              # execute one bar after the signal bar closes
+include_funding: true
+
+# --- walk-forward ---
+wfo_folds: 4               # data split into folds+1 chunks; chunk 0 is training-only
+
+# --- pass criteria (all must hold, on stitched out-of-sample results) ---
+min_trades_oos: 30
+min_oos_total_return: 0.0  # strictly greater than
+min_oos_sharpe: 0.0        # strictly greater than
+min_dsr: 0.5               # P(true SR > expected max SR of N noise trials); 0.5 == "Deflated Sharpe > 0"
+                           # N = own grid + trials of earlier strategies in the same family (since 2026-12-07)
+max_oos_drawdown: 0.25     # absolute fraction of bot capital
+
+# --- robustness (added 2026-12-07 after reviewing an external guide; user decision) ---
+cost_stress_mult: 2.0         # OOS return must stay > 0 with fees and slippage x2
+min_positive_fold_frac: 0.7   # share of walk-forward test windows with a positive return (3 of 4)
+long_history:                 # re-run the walk-forward on years of Binance 1h history, charged HL costs
+  enabled: true
+  venue: binanceusdm
+  days: 1095
+  folds: 6
+  min_positive_fold_frac: 0.6 # 4 of 6 windows
+  min_active_frac: 0.05       # below this the strategy needs HL-only data -> check is n/a
+# MinBTL: years of evidence needed = (max(E[max t of N trials], min_required_t) / Sharpe)^2.
+# data_confidence = evidence years / MinBTL (capped at 1) scales live size (risk_limits.yaml).
+min_required_t: 1.645
+
+# --- paper -> live promotion (Phase 4) ---
+paper_min_days: 3

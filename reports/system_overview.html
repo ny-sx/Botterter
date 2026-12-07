@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>botterter 全体像</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700;800&family=Red+Hat+Text:wght@400;600&family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical status document for the one operator of this system
+   IDEA a plant schematic on a control-room board: stations on one loop, coloured by who runs them
+   PICTURE the edge→bot loop drawn large: 9 stations, labelled hand-offs, wiki feeding back to the agent
+   COLOUR navy #0b1433 ground in both themes; teal = deterministic code, yellow = LLM, red = human
+   TYPE Red Hat Display 800 for titles + Red Hat Text / Noto Sans JP for text
+   LAYOUT title and key figures across the top, loop full width beneath; on a phone the loop turns vertical */
+:root{color-scheme:dark;--bg:#0b1433;--panel:#111c44;--ink:#eef1fb;--mut:#a9b2d8;--rule:rgba(255,255,255,.13);--code:#4fc1c6;--llm:#f7e463;--human:#e8452c;--blue:#3b4fd8}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 "Red Hat Text","Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Red Hat Display","Noto Sans JP",system-ui,sans-serif;font-weight:800;letter-spacing:-.02em;line-height:1.15;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,4.4vw,48px)}
+h2{font-size:clamp(22px,2.6vw,28px);margin-bottom:14px}
+h3{font-size:17px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+a{color:var(--code)}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:28px 40px;align-items:end}
+.lede{color:var(--mut);font-size:17px;margin-top:12px}
+.lede b{color:var(--ink)}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule)}
+.kpi{background:var(--bg);padding:12px 14px}
+.kpi b{display:block;font:800 clamp(22px,2.6vw,30px)/1.1 "Red Hat Display",system-ui;white-space:nowrap}
+.kpi span{color:var(--mut);font-size:13px;line-height:1.35;display:block}
+.fig{position:relative;margin-top:28px}
+.fig svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font-family:"Red Hat Text","Noto Sans JP",system-ui,sans-serif}
+.legend{display:flex;flex-wrap:wrap;gap:8px 22px;margin-top:14px;color:var(--mut);font-size:14px}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:7px;border:2px solid}
+.nav{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-block:1px solid var(--rule);background:var(--panel)}
+.nav a{flex:none;color:var(--ink);text-decoration:none;font-size:14px;padding:8px 12px;border-radius:6px}
+.nav a:hover,.nav a:focus-visible{background:rgba(255,255,255,.08);outline:none}
+@media(min-width:900px){.nav{position:sticky;top:0;z-index:5}}
+.alt{background:var(--panel)}
+.cols3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.zone{border:1px solid var(--rule);border-radius:8px;padding:16px 18px;background:var(--bg)}
+.zone h3{display:flex;align-items:center;gap:8px}
+.zone h3 i{width:12px;height:12px;border-radius:50%;flex:none}
+.zone ul{margin:0;padding-left:18px;color:var(--mut)}
+.zone li{margin:4px 0}
+.zone li b{color:var(--ink);font-weight:600}
+.ladder{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:6px 0 16px}
+.st{border:2px solid;border-radius:8px;padding:10px 14px;min-width:120px;flex:1 1 120px}
+.st b{display:block;font-family:"Red Hat Display",system-ui;font-size:17px}
+.st span{font-size:13px;color:var(--mut);line-height:1.4;display:block}
+.arr{align-self:center;color:var(--mut);font-size:20px;flex:none}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-weight:600;color:var(--mut);font-size:13px;border-bottom:1px solid var(--rule);padding:8px 10px}
+td{border-bottom:1px solid var(--rule);padding:9px 10px;vertical-align:top}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+code{font-family:ui-monospace,Consolas,monospace;font-size:.9em;background:rgba(255,255,255,.07);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.ok{background:rgba(79,193,198,.18);color:var(--code)}
+.ng{background:rgba(232,69,44,.18);color:#ff8a75}
+.wait{background:rgba(247,228,99,.16);color:var(--llm)}
+.steps{list-style:none;margin:0;padding:0;border-left:2px solid var(--rule)}
+.steps li{position:relative;padding:0 0 16px 22px}
+.steps li::before{content:"";position:absolute;left:-7px;top:6px;width:12px;height:12px;border-radius:50%;background:var(--bg);border:2px solid var(--mut)}
+.steps li.now::before{background:var(--code);border-color:var(--code)}
+.steps b{display:block}
+.steps span{color:var(--mut);font-size:15px}
+pre{overflow-x:auto;background:rgba(0,0,0,.25);border:1px solid var(--rule);border-radius:8px;padding:14px 16px;font:14px/1.7 ui-monospace,Consolas,monospace;margin:0}
+.cmdhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+button{font:600 14px "Red Hat Text",system-ui;color:var(--ink);background:transparent;border:1px solid var(--rule);border-radius:6px;min-height:44px;padding:0 16px;cursor:pointer}
+button:hover{background:rgba(255,255,255,.08)}
+button:focus-visible{outline:2px solid var(--code);outline-offset:2px}
+.note{color:var(--mut);font-size:14px}
+footer{color:var(--mut);font-size:14px}
+@media(max-width:900px){.top,.two{grid-template-columns:minmax(0,1fr)}.cols3{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0;text-align:right}.stack td::before{content:attr(data-l);color:var(--mut);text-align:left;flex:none}.arr{display:none}}
+</style>
+</head>
+<body>
+<header class="band">
+ <div class="wrap">
+  <div class="top">
+   <div>
+    <h1>エッジ発見からbot化までのループは、本番の手前まで自動で回っている</h1>
+    <p class="lede">データ収集・スキャン・研究・検証・ペーパー運用・監視は毎日無人で動いています。<b>残りは本番運用の通し確認だけ</b>で、テストネットの準備（約30時間後）を待っています。</p>
+   </div>
+   <div class="kpis" aria-label="主要な数字">
+    <div class="kpi"><b>92</b><span>監視銘柄（HL・3取引所で収集）</span></div>
+    <div class="kpi"><b>9種</b><span>スキャナー、15分ごと</span></div>
+    <div class="kpi"><b>5本</b><span>検証した戦略（合格1・不合格4）</span></div>
+    <div class="kpi"><b>+0.71%</b><span>ペーパー運用（開始0.7日）</span></div>
+    <div class="kpi"><b>$2.34</b><span>研究コスト累計（API換算・2回）</span></div>
+    <div class="kpi"><b>未稼働</b><span>本番運用（テストネット待ち）</span></div>
+   </div>
+  </div>
+  <div class="fig" id="loop"><svg id="loopsvg" role="img" aria-label="データ収集からスキャナー、研究エージェント、検証ゲート、ペーパー運用、人間の承認、本番運用、監視へ進み、結果が共有wikiに記録されて研究エージェントへ戻るループ"></svg></div>
+  <div class="legend">
+   <span><i style="background:rgba(79,193,198,.2);border-color:var(--code)"></i>決定論的なコード（LLMは変更不可）</span>
+   <span><i style="background:rgba(247,228,99,.2);border-color:var(--llm)"></i>LLM（Claude Code）</span>
+   <span><i style="background:rgba(232,69,44,.2);border-color:var(--human)"></i>人間</span>
+   <span><i style="border-style:dashed;border-color:var(--mut)"></i>破線は未稼働</span>
+  </div>
+ </div>
+</header>
+
+<nav class="nav" aria-label="セクション">
+ <a href="#stations">各段の役割</a><a href="#safety">誰が何を触れるか</a><a href="#ladder">本番までの段階</a><a href="#risk">リスク上限</a><a href="#registry">戦略台帳</a><a href="#procs">常駐プロセス</a><a href="#learned">分かったこと</a><a href="#next">次の予定</a><a href="#cmds">よく使う操作</a>
+</nav>
+
+<section class="band" id="stations">
+ <div class="wrap">
+  <h2>各段は、安いものから順に候補を絞り込む漏斗になっている</h2>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>段</th><th>何をするか</th><th>いつ</th><th>主な場所</th><th>状態</th></tr></thead>
+   <tbody id="stbody"></tbody>
+  </table>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="safety">
+ <div class="wrap">
+  <h2>安全装置はLLMの外にあり、お金と鍵に触れるのは人間だけ</h2>
+  <p class="note">研究エージェントは全許可モードで動きますが、保護ファイルへの書き込みは拒否されます。実行後には保護ファイルのハッシュ値を照合し、変更されていれば元に戻します。<code>secrets/</code> はOSの権限で、管理者とサービスしか読めません。</p>
+  <div class="cols3">
+   <div class="zone"><h3><i style="background:var(--llm)"></i>LLMが書けるもの</h3><ul>
+    <li><b>strategies/</b> 戦略コード</li><li><b>wiki/</b> 成功・失敗の記録</li><li><b>reports/</b> 日報</li><li><b>research/</b> 下調べのスクラッチ</li><li><b>config/scanners.yaml</b> スキャナーの閾値</li></ul></div>
+   <div class="zone"><h3><i style="background:var(--code)"></i>コードが強制すること</h3><ul>
+    <li><b>検証ゲート</b>：コスト込み・OOS・DSR・未来情報チェック</li><li><b>ペーパー昇格の再検証</b>：エージェントの外でもう一度</li><li><b>リスク管理</b>：サイズ・レバレッジ・損失上限</li><li><b>キルスイッチ</b>：全決済。状態不明なら停止扱い</li><li><b>保護ファイルの復元</b>：毎回のエージェント実行後</li></ul></div>
+   <div class="zone"><h3><i style="background:var(--human)"></i>人間だけができること</h3><ul>
+    <li><b>本番への承認</b>：Discordのボタン（記録はsecrets/に保存）</li><li><b>本番のオン・オフ</b>：<code>LIVE_ENABLED</code></li><li><b>テストネット・メインネットの切替</b></li><li><b>キルスイッチの解除</b>：<code>/resume</code></li><li><b>リスク上限・合格基準の変更</b></li></ul></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="ladder">
+ <div class="wrap">
+  <h2>戦略は4つの段階を上がり、本番の入口は必ず人間が開ける</h2>
+  <div class="ladder" id="ladderrow"></div>
+  <p class="note">不合格の戦略は、パラメータを微調整して再挑戦することをルールで禁じています。仮説そのものを変えて出し直す決まりです。</p>
+ </div>
+</section>
+
+<section class="band alt" id="risk">
+ <div class="wrap two">
+  <div>
+   <h2>$500を、1本$25の小さなbotに分けて使う</h2>
+   <div class="scroll"><table>
+    <thead><tr><th>項目</th><th class="n">上限</th><th>超えたら</th></tr></thead>
+    <tbody id="riskbody"></tbody>
+   </table></div>
+  </div>
+  <div>
+   <h2>最小注文$10のため、1本で持てるのは1〜2銘柄</h2>
+   <p>1本$25では、1銘柄に$10以上を置ける数が限られます。目標ポジションの半分以上を再現できない戦略は、本番では動かしません。</p>
+   <div id="deploy"></div>
+   <p class="note">この制約はエージェント向けのルール（CLAUDE.md）に書いてあり、毎晩の探索はこの前提で行われています。</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="registry">
+ <div class="wrap">
+  <h2>これまで5本を検証し、合格は1本だけ（それも本番には出せない）</h2>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>戦略</th><th>判定</th><th class="n">OOSリターン</th><th class="n">Sharpe</th><th class="n">DSR</th><th>要点</th></tr></thead>
+   <tbody id="regbody"></tbody>
+  </table></div>
+  <p class="note">OOSは学習に使っていない期間（2026-06-29以降）の成績です。合格にはDSRが0.5を超え、最大ドローダウンが25%以内である必要があります。</p>
+ </div>
+</section>
+
+<section class="band alt" id="procs">
+ <div class="wrap">
+  <h2>このPCで4つの常駐プロセスが動いている</h2>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>名前</th><th>種類</th><th>頻度</th><th>役割</th></tr></thead>
+   <tbody id="procbody"></tbody>
+  </table></div>
+  <p class="note">サービスはPC起動時に自動で立ち上がります。研究エージェントだけはログオン中しか動かないため、離席するときはサインアウトせず画面ロック（Win+L）にしてください。スリープも止まる原因になります。</p>
+ </div>
+</section>
+
+<section class="band" id="learned">
+ <div class="wrap two">
+  <div>
+   <h2>ここまでで分かったこと</h2>
+   <ul id="learnlist"></ul>
+  </div>
+  <div id="next">
+   <h2>次の予定</h2>
+   <ol class="steps" id="steps"></ol>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="cmds">
+ <div class="wrap two">
+  <div>
+   <div class="cmdhead"><h2 style="margin:0">よく使う操作（PowerShell）</h2><button type="button" id="copy">コピー</button></div>
+<pre id="cmdtext">cd C:\claude\botterter
+.venv\Scripts\botterter.exe status        # 収集の稼働状況
+.venv\Scripts\botterter.exe paper         # ペーパー運用の成績
+.venv\Scripts\botterter.exe registry      # 戦略台帳
+.venv\Scripts\botterter.exe candidates    # スキャナーの候補一覧
+.venv\Scripts\botterter.exe agent history # 研究エージェントの実行履歴
+nssm restart botterter-ops                # 運用サービス再起動（管理者）</pre>
+  </div>
+  <div>
+   <h2>Discordでできること</h2>
+   <div class="scroll"><table>
+    <thead><tr><th>場所</th><th>内容</th></tr></thead>
+    <tbody>
+     <tr><td><code>#alerts</code></td><td>エラー、収集停止、リスク上限、キルスイッチ</td></tr>
+     <tr><td><code>#approvals</code></td><td>本番への承認依頼（承認・却下ボタン付き）</td></tr>
+     <tr><td><code>#daily</code></td><td>研究エージェントの日報、売買の結果</td></tr>
+     <tr><td><code>/status</code></td><td>全体の稼働状況</td></tr>
+     <tr><td><code>/kill</code> / <code>/resume</code></td><td>全停止・全決済 / 解除（あなたのみ）</td></tr>
+     <tr><td><code>/live_test</code></td><td>テストネットでBTC/ETHを$12ずつ建てて即決済</td></tr>
+     <tr><td><code>/registry</code></td><td>戦略台帳</td></tr>
+    </tbody>
+   </table></div>
+  </div>
+ </div>
+</section>
+
+<footer class="band"><div class="wrap">数値は2026-12-07朝の時点のものです。最新の状態は <code>/status</code> または上のコマンドで確認できます。</div></footer>
+
+<script>
+{
+const Z={code:'#4fc1c6',llm:'#f7e463',human:'#e8452c'};
+const N=[
+ {id:'data',t:'データ収集',s:'3取引所・常時',z:'code'},
+ {id:'scan',t:'スキャナー',s:'9種・15分ごと',z:'code'},
+ {id:'agent',t:'研究エージェント',s:'毎日03:00',z:'llm'},
+ {id:'gate',t:'検証ゲート',s:'コスト込み・OOS',z:'code'},
+ {id:'paper',t:'ペーパー運用',s:'実際の板・毎時',z:'code'},
+ {id:'appr',t:'人間の承認',s:'Discordで',z:'human'},
+ {id:'live',t:'本番運用',s:'テストネット待ち',z:'code',off:true},
+ {id:'mon',t:'監視・退役',s:'30秒〜1分ごと',z:'code'},
+ {id:'wiki',t:'共有wiki',s:'成功も失敗も記録',z:'llm'}];
+const fig=document.getElementById('loop'),svg=document.getElementById('loopsvg');
+const box=(n,x,y,w,h,fs)=>{const c=Z[n.z];return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${c}" fill-opacity=".16" stroke="${n.off?'#a9b2d8':c}" stroke-width="2" ${n.off?'stroke-dasharray="6 5"':''}/>`+
+ `<text x="${x+w/2}" y="${y+h/2-3}" text-anchor="middle" fill="#eef1fb" font-size="${fs}" font-weight="700">${n.t}</text>`+
+ `<text x="${x+w/2}" y="${y+h/2+fs}" text-anchor="middle" fill="#a9b2d8" font-size="${Math.max(12,fs-3)}">${n.s}</text>`};
+const lbl=(x,y,t,a)=>`<text x="${x}" y="${y}" text-anchor="${a||'middle'}" fill="#a9b2d8" font-size="13" style="paint-order:stroke;stroke:#0b1433;stroke-width:4px">${t}</text>`;
+const ln=(pts)=>`<polyline points="${pts.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#a9b2d8" stroke-width="1.6" marker-end="url(#ah)"/>`;
+const defs=`<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a9b2d8"/></marker></defs>`;
+const draw=()=>{
+ const W=fig.clientWidth,m=4,by={};N.forEach(n=>by[n.id]=n);
+ let out=defs,H;
+ if(W>=760){
+  const g=Math.min(90,Math.max(56,W*.06)),nw=(W-2*m-3*g)/4,nh=80,fs=Math.min(16,nw/9.2);
+  const cx=i=>m+i*(nw+g)+nw/2,yT=m,wiH=64,yW=yT+nh+44,yB=yW+wiH+44;H=yB+nh+m;
+  const pos={data:[0,yT],scan:[1,yT],agent:[2,yT],gate:[3,yT],paper:[3,yB],appr:[2,yB],live:[1,yB],mon:[0,yB]};
+  const mid=(cx(1)+cx(2))/2,wl=mid-nw*.6,wr=mid+nw*.6;
+  const hz=(a,b,y,t)=>{const x1=cx(a)+(b>a?nw/2:-nw/2),x2=cx(b)+(b>a?-nw/2:nw/2);out+=ln([[x1,y],[x2+(b>a?-2:2),y]])+lbl((x1+x2)/2,y-8,t)};
+  hz(0,1,yT+nh/2,'データ');hz(1,2,yT+nh/2,'候補');hz(2,3,yT+nh/2,'戦略');
+  out+=ln([[cx(3),yT+nh],[cx(3),yB-2]])+lbl(cx(3)-10,(yT+nh+yB)/2+4,'合格','end');
+  hz(3,2,yB+nh/2,'3日後');hz(2,1,yB+nh/2,'承認');hz(1,0,yB+nh/2,'実績');
+  out+=ln([[cx(0),yB],[cx(0),yW+wiH/2],[wl-2,yW+wiH/2]])+lbl((cx(0)+wl)/2,yW+wiH/2-8,'記録');
+  const ax=(Math.max(wl,cx(2)-nw/2)+Math.min(wr,cx(2)+nw/2))/2;
+  out+=ln([[ax,yW],[ax,yT+nh+2]])+lbl(ax+10,yW-14,'知見','start');
+  for(const k in pos){const[c,y]=pos[k];out+=box(by[k],cx(c)-nw/2,y,nw,nh,fs)}
+  out+=box(by.wiki,wl,yW,wr-wl,wiH,fs);
+ }else{
+  const nh=56,g=34,gut=34,nw=W-2*m-gut,x=m;H=m+N.length*nh+(N.length-1)*g+m;
+  const tags=['データ','候補','戦略','合格','3日後','承認','実績','記録'];
+  N.forEach((n,i)=>{const y=m+i*(nh+g);out+=box(n,x,y,nw,nh,15);
+   if(i<N.length-1){const cxx=x+nw/2;out+=ln([[cxx,y+nh],[cxx,y+nh+g-2]])+lbl(cxx+10,y+nh+g/2+5,tags[i],'start')}});
+  const ya=m+2*(nh+g)+nh/2,yw=m+8*(nh+g)+nh/2,rx=W-m-12;
+  out+=ln([[x+nw,yw],[rx,yw],[rx,ya],[x+nw+2,ya]])+lbl(rx-6,(ya+yw)/2,'知見','end');
+ }
+ fig.style.height=H+'px';svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.innerHTML=out;
+};
+const ro=new ResizeObserver(draw);ro.observe(fig);
+
+const ST=[
+ ['データ収集','HL・Binance・Bybitの1分足、資金調達率、建玉。HLは全約定（アドレス付き）と板も','常時','<code>botterter-collector</code> → <code>data/</code>','ok','稼働中'],
+ ['スキャナー','資金調達率の異常・建玉急変・出来高急増・新規上場・価格乖離・リードラグ・ウォレット成績の9種','15分ごと','<code>state/candidates/latest.md</code>','ok','稼働中'],
+ ['研究エージェント','wikiと候補を読み、仮説を立て、事前チェック後に戦略を書いてゲートへ。最大2本/回','毎日03:00','<code>agents/prompts/research.md</code>','ok','稼働中'],
+ ['検証ゲート','手数料・実測スリッページ・1本遅延・資金調達率込みでWFO。DSRで試行回数を補正','戦略ごと','<code>config/gate.yaml</code>','ok','稼働中'],
+ ['ペーパー運用','合格した戦略を実際のHLの板で約定させ、コストを実測','毎時12分','<code>botterter paper</code>','ok','稼働中'],
+ ['人間の承認','ペーパー3日・10約定で、Discordに承認依頼（本番で取引可能かも表示）','条件到達時','<code>#approvals</code>','ok','稼働中'],
+ ['本番運用','承認済み戦略をHLで発注。リスク管理を必ず通す','毎時13分','<code>ops/live.py</code>','wait','テストネット待ち'],
+ ['監視・退役','収集停止、エラー、損失上限を検知。上限超えでキルスイッチ','30秒〜1分','<code>#alerts</code>','ok','稼働中'],
+ ['共有wiki','成功・失敗・教訓を記録し、次回の研究で同じ穴を掘らない','毎回','<code>wiki/index.md</code>','ok','稼働中']];
+document.getElementById('stbody').innerHTML=ST.map(r=>`<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td style="white-space:nowrap">${r[2]}</td><td>${r[3]}</td><td><span class="tag ${r[4]}">${r[5]}</span></td></tr>`).join('');
+
+const LD=[['候補','ゲートを待つ','#a9b2d8'],['ペーパー','ゲート合格で自動','#4fc1c6'],['本番・小','Discordで人間が承認','#e8452c'],['本番','実績を見て人間が承認','#e8452c'],['退役','劣化・損失上限で自動','#a9b2d8']];
+document.getElementById('ladderrow').innerHTML=LD.map((s,i)=>`<div class="st" style="border-color:${s[2]}"><b>${s[0]}</b><span>${s[1]}</span></div>`+(i<LD.length-1?'<span class="arr" aria-hidden="true">→</span>':'')).join('')+
+ '<div class="st" style="border-color:#a9b2d8;border-style:dashed"><b>不合格</b><span>ゲート不合格。wikiに記録</span></div>';
+
+const RK=[['運用資金','$500','—'],['1本あたりの配分','$25（5%）','超える分は発注しない'],['最小注文','$10','未満のポジションは捨てる'],['口座全体のレバレッジ','3倍','全戦略を比例縮小'],['同時に動かすbot','15本','超えた分は動かさない'],['最高値からの下落','−20%','キルスイッチ・全決済'],['1日の損失','−5%','キルスイッチ・全決済'],['注文価格','現在値±1%','それ以上悪い価格では約定しない']];
+document.getElementById('riskbody').innerHTML=RK.map(r=>`<tr><td>${r[0]}</td><td class="n">${r[1]}</td><td>${r[2]}</td></tr>`).join('');
+
+const DP=[['1銘柄に$25','1本','✅'],['2銘柄に$12.5ずつ','2本','✅'],['38銘柄に$0.66ずつ（xs_reversal_3d）','0本','❌']];
+document.getElementById('deploy').innerHTML='<div class="scroll"><table><thead><tr><th>持ち方</th><th class="n">$10以上</th><th class="n">本番</th></tr></thead><tbody>'+DP.map(r=>`<tr><td>${r[0]}</td><td class="n">${r[1]}</td><td class="n">${r[2]}</td></tr>`).join('')+'</tbody></table></div>';
+
+const RG=[['xs_reversal_3d','ok','ペーパー','+17.9%','1.91','0.65','直近3日の勝ち組を売り負け組を買う。38銘柄なので本番は不可'],
+ ['xs_funding_carry_neutral','ng','不合格','+5.6%','0.67','0.32','資金調達率の収入がコストに負けた'],
+ ['funding_carry','ng','不合格','−63.8%','−2.40','0.00','資金調達率が極端な銘柄は逆行し続ける'],
+ ['fade_pump_top2','ng','不合格','−15.2%','0.49','0.38','2銘柄に絞ると踏み上げで−72%'],
+ ['tsmom_majors','ng','不合格','−5.7%','−0.04','0.17','効く期間が時期ごとに変わる']];
+document.getElementById('regbody').innerHTML=RG.map(r=>`<tr><td><code>${r[0]}</code></td><td><span class="tag ${r[1]}">${r[2]}</span></td><td class="n">${r[3]}</td><td class="n">${r[4]}</td><td class="n">${r[5]}</td><td>${r[6]}</td></tr>`).join('');
+
+const PR=[['botterter-collector','サービス','常時','データ収集。30分ごとに過去データも補完'],['botterter-scan','タスク','15分ごと','スキャナー9種 → 候補一覧'],['botterter-agent','タスク','毎日03:00','研究エージェント（ログオン中のみ）'],['botterter-ops','サービス','常時','ペーパー（毎時12分）・本番（毎時13分）・監視（1分）・リスク監視（30秒）・Discord']];
+document.getElementById('procbody').innerHTML=PR.map(r=>`<tr><td><code>${r[0]}</code></td><td>${r[1]}</td><td style="white-space:nowrap">${r[2]}</td><td>${r[3]}</td></tr>`).join('');
+
+const LN=['<b>コストが合否を決める。</b>小型銘柄のスリッページを一律5bpsから実測ベースに変えただけで、合格戦略の成績が大きく変わった。1取引の純利益は+1.08bpsしかない。',
+ '<b>分散していないと残らないエッジがある。</b>上がりすぎの反動は38銘柄なら利益だが、2銘柄に絞ると踏み上げで−72%。',
+ '<b>急騰銘柄を売っても資金調達率はもらえない。</b>急騰後は売りが殺到して率が逆転し、売り手が払う側になる。',
+ '<b>データが揃う前に判断しない。</b>12銘柄分では+6.6%に見えた戦略が、全銘柄では−63.8%だった。',
+ '<b>200日ではトレンド系は評価できない。</b>大きな下落が1回しかなく、効く期間が安定しない。',
+ '<b>建玉・約定系のスキャナーはまだ検証できない。</b>履歴が1日分しかなく、数週間の蓄積が必要。'];
+document.getElementById('learnlist').innerHTML=LN.map(t=>`<li style="margin-bottom:10px">${t}</li>`).join('');
+
+const SP=[['now','今','ペーパー運用で約定コストを実測。毎晩、1〜2銘柄で本番に出せる戦略を探索'],['','約30時間後','テストネットの鍵を設定 → <code>/live_test</code> で発注経路を確認'],['','その後','承認 → 発注 → キルスイッチ全決済までを偽のお金で通し確認'],['','1〜2銘柄の戦略が合格したら','ペーパー3日 → 承認 → メインネットで1本$25から'],['','Phase 5','実績による自動昇格、FX・株への拡張、VPSへの移行']];
+document.getElementById('steps').innerHTML=SP.map(s=>`<li class="${s[0]}"><b>${s[1]}</b><span>${s[2]}</span></li>`).join('');
+
+for(const t of document.querySelectorAll('table.stack')){const hs=[...t.tHead.rows[0].cells].map(c=>c.textContent);for(const r of t.tBodies[0].rows)[...r.cells].forEach((c,i)=>c.dataset.l=hs[i]||'')}
+const cb=document.getElementById('copy');
+cb.addEventListener('click',()=>{navigator.clipboard.writeText(document.getElementById('cmdtext').textContent).then(()=>{cb.textContent='コピーしました';setTimeout(()=>cb.textContent='コピー',1600)}).catch(()=>{cb.textContent='コピーできませんでした'})});
+}
+</script>
+</body>
+</html>

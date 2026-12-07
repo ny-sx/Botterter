@@ -1,0 +1,42 @@
+# Creates secrets\botterter.env (if missing) and locks it down so that ONLY SYSTEM and elevated
+# Administrators can read it. The research agent runs as your normal (non-elevated) user and cannot read it;
+# services (LocalSystem) can.
+# Run from an *elevated* PowerShell:  powershell -ExecutionPolicy Bypass -File scripts\setup_secrets.ps1
+# Edit afterwards from an elevated editor, e.g.:  notepad C:\claude\botterter\secrets\botterter.env  (as admin)
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$dir = Join-Path $root "secrets"
+$file = Join-Path $dir "botterter.env"
+New-Item -ItemType Directory -Force $dir | Out-Null
+if (-not (Test-Path $file)) {
+@'
+# botterter secrets — readable only by SYSTEM / elevated Administrators. Never commit, never paste in chat.
+DISCORD_BOT_TOKEN=
+DISCORD_GUILD_ID=
+DISCORD_CHANNEL_ALERTS=
+DISCORD_CHANNEL_APPROVALS=
+DISCORD_CHANNEL_DAILY=
+# Discord user IDs allowed to press approve / kill buttons (comma-separated)
+DISCORD_ADMIN_USER_IDS=
+# Phase 4b (live). LIVE_ENABLED=1 turns order placement on. HL_NETWORK = testnet | mainnet
+LIVE_ENABLED=0
+HL_NETWORK=testnet
+# testnet API wallet (used when HL_NETWORK=testnet and these are set)
+HL_TESTNET_ACCOUNT_ADDRESS=
+HL_TESTNET_API_WALLET_PRIVATE_KEY=
+# mainnet: main wallet ADDRESS (not its key!) + API wallet private key (agent wallet, NO withdraw rights)
+HL_ACCOUNT_ADDRESS=
+HL_API_WALLET_PRIVATE_KEY=
+'@ | Out-File -FilePath $file -Encoding utf8
+}
+# grant only SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544), then drop inherited ACEs (grant first,
+# so the current elevated session never loses access mid-way)
+icacls $dir /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+icacls $dir /inheritance:r | Out-Null
+icacls $file /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+icacls $file /inheritance:r | Out-Null
+# the owner may always rewrite the ACL, so hand ownership to Administrators too
+icacls $dir /setowner "*S-1-5-32-544" | Out-Null
+icacls $file /setowner "*S-1-5-32-544" | Out-Null
+icacls $file
+Write-Host "`nDone. Fill in $file from an elevated editor (notepad run as administrator)."

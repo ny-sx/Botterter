@@ -1,0 +1,47 @@
+# Backtesting & validation gate — how it works
+
+_Code: `src/botterter/backtest/` (human-owned). Thresholds: `config/gate.yaml` (human-owned)._
+
+## Timing (no look-ahead)
+- `weights` row t = decision at the close of bar t. Executed at the close of bar t+1 (`delay_bars: 1`); the position earns returns from bar t+2.
+- Funding is charged to whoever holds over the settlement time (HL hourly; CEX 8h/4h).
+- The gate recomputes weights on truncated data at 3 cut points. Any difference = look-ahead → automatic FAIL.
+
+## Costs
+- Taker fee 4.5 bps per side, plus slippage. Slippage is the measured L2 median half-spread when a symbol has at least 100 L2 samples (floor 1.5 bps). Otherwise it comes from a liquidity tier based on daily HL notional (`slippage_tiers_bps` in `config/gate.yaml`, calibrated from real spreads on 2026-12-06): >$50M 1 bps, $10–50M 3 bps, $2–10M 4 bps, <$2M 8 bps.
+- The collector stores REST L2 snapshots for every coin every 5 minutes, so measured spreads replace the tiers over time.
+- `md.index` is ns-resolution UTC (fixed 2026-12-06; pandas 3 defaulted to µs and broke `.asi8` arithmetic).
+- Weights are scaled so that gross ≤ `risk_limits.max_leverage`.
+
+## Walk-forward
+- The period is split into 5 chunks. For each of chunks 1–4, the grid point with the best Sharpe on all earlier data is selected and applied to that chunk. The stitched result of chunks 1–4 is the OOS.
+- Deflated Sharpe: the OOS SR must exceed the expected maximum SR of N noise trials, where N = grid size and the variance is taken across grid SRs.
+
+## Pass criteria (standard, D9)
+OOS trades ≥ 30, OOS return > 0, OOS Sharpe > 0, DSR > 0.5, OOS max DD ≤ 25%, causality ok.
+
+## Robustness checks (added 2026-12-07)
+Added after reviewing an external guide ("one-person hedge fund on Claude"). Every check must pass.
+- **costs_stressed**: re-run the walk-forward with fees and slippage x2. The OOS return must stay > 0.
+- **window_consistency**: at least 70% of the 4 test windows must be positive (3 of 4).
+- **long_history**: re-run the walk-forward on about 3 years of **Binance** 1h history (`md.venue = "binanceusdm"`), charged HL costs. It needs 6 windows, at least 4 of them positive, and a positive total.
+  - It is `n/a` (not required) when the strategy is inactive before HL history starts, i.e. it needs HL-only data.
+  - The Binance universe is today's coins, so delisted coins are missing (survivorship bias): treat the result as optimistic.
+  - Binance history was loaded with `botterter backfill-long` (one-shot); the collector keeps the recent part current.
+- **DSR N** counts earlier trials in the same family (`Registry.prior_family_trials`).
+
+## Data confidence (MinBTL)
+- MinBTL = (max(E[max t over N trials], 1.645) / Sharpe)^2 years (Bailey, Borwein, Lopez de Prado & Zhu 2014). It is the history needed before the best of N worthless strategies stops looking this good by luck.
+- data_confidence = evidence years / MinBTL, capped at 1. Evidence comes from the long history when available, else the HL OOS.
+- Live size is multiplied by it (`risk_limits.yaml`). Below 25% the strategy is not traded live. A wide basket is never cut below the smallest size that clears the $10 minimum.
+- Example: xs_reversal_3d with N=36 trials and Sharpe 2.7 needs 0.63 years. The HL OOS alone is 0.44 years (70%); the long history raises it.
+
+## Independent review
+- After a strategy passes, a second agent session (read-only, told "you did not write this, find why it fails") reviews it. It looks for look-ahead, data errors, cost realism, concentration, fragility and the counterparty story.
+- The verdict is `ok`, `concern` or `reject`. A reject needs evidence and moves the strategy to `rejected`; concerns are shown in the Discord approval request.
+- Reports are in `reports/reviews/`. Run it manually with `botterter agent review --name <strategy>`.
+## Known limitations (keep in mind when interpreting results)
+- **Survivorship bias**: the universe is the coins that are liquid *today*. Delisted or dead coins are missing.
+- Slippage is top-of-book only. Large size relative to depth is not modelled; this matters little at our $10–25 bot size.
+- HL 1h history is about 200 days, and 1m history only exists since collection started (2026-12-06).
+- Per-trade stats split costs approximately when a position flips sign directly. The pnl series itself is exact.

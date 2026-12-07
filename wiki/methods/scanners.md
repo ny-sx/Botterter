@@ -1,0 +1,23 @@
+# Scanners — what each one flags and how to read it
+
+_Code: `src/botterter/scanners/`. Thresholds: `config/scanners.yaml` (agents may propose changes). Runs every 15 min (`botterter scan`). Output: `state/candidates.sqlite` and the inbox `state/candidates/latest.md`._
+
+A candidate is **a lead, not an edge**. Every one must become a falsifiable hypothesis, then a strategy, then go through the gate.
+
+| scanner | family | flags | typical hypotheses to test | caveats |
+|---|---|---|---|---|
+| funding_extreme | funding_oi | HL funding extreme vs absolute level and own 30d history | carry against the paying side; crowded-side unwind | big directional risk (see rejected `funding_carry`, -42% DD): consider hedges |
+| funding_divergence | funding_oi | HL vs Binance/Bybit per-hour funding spread unusual | cross-venue carry; HL price converging to CEX | we can only execute on HL, so the CEX leg is information, not a hedge (for now) |
+| oi_surge | funding_oi | fast OI change; tagged new longs/shorts, covering, liquidation | follow or fade new positioning | needs days of ctx history before z-scores mean anything |
+| liquidation_proxy | listing_event | sharp move + simultaneous OI drop | overshoot mean reversion after forced selling/buying | 60s ctx resolution |
+| basis_divergence | lead_lag | HL price dislocated vs Binance beyond its usual basis | convergence trade | check HL book depth: dislocation may be untradeable |
+| volume_spike | listing_event | notional burst vs 3d baseline | momentum / news continuation vs fade | |
+| lead_lag | lead_lag | Binance 1m return predicts HL next minute | trade HL in Binance's direction | **likely stale last-trade artefacts** in thin minutes; verify with L2 mid and realistic latency before believing |
+| new_listing | listing_event | coin first listed on HL within 7d | listing-day drift, funding regimes of new coins | only covers coins in our volume-filtered universe |
+| wallet_markout | wallet | taker addresses whose trades are followed by favourable moves, measured **after** their own impact and on independent 15m windows | copy / anticipate the wallet | the t-stat still assumes window independence; check consistency across days before trusting |
+
+## Inbox workflow for agents
+1. Read `state/candidates/latest.md`.
+2. Check `wiki/index.md` and `wiki/failed/` for prior work on the same idea.
+3. Pick one: `botterter candidates --set <id> picked --note "<hypothesis>"`.
+4. Write the strategy, then backtest it. Mark the candidate `tested` (or `dismissed` with the reason).

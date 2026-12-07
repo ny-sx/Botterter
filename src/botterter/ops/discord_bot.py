@@ -1,0 +1,229 @@
+"""Discord: alerts, daily reports, approval buttons, kill switch. Runs inside the ops service."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from pathlib import Path
+
+import discord
+from discord import app_commands
+
+from ..config import PROJECT_ROOT, load_settings
+from ..pipeline.registry import Registry
+from .protected import KillSwitch, record_approval
+
+log = logging.getLogger(__name__)
+MAX_MSG = 1900
+
+
+def chunks(text: str, n: int = MAX_MSG) -> list[str]:
+    out, cur = [], ""
+    for line in text.splitlines(keepends=True):
+        if len(cur) + len(line) > n:
+            out.append(cur)
+            cur = ""
+        cur += line[:n]
+    if cur.strip():
+        out.append(cur)
+    return out or [""]
+
+
+class ApprovalView(discord.ui.View):
+    """Persistent buttons (survive restarts thanks to fixed custom_ids)."""
+
+    def __init__(self, bot: OpsBot, strategy: str):
+        super().__init__(timeout=None)
+        self.bot = bot
+        approve = discord.ui.Button(label=f"Approve {strategy} → live_small", style=discord.ButtonStyle.success,
+                                    custom_id=f"approve:{strategy}")
+        reject = discord.ui.Button(label="Reject", style=discord.ButtonStyle.danger, custom_id=f"reject:{strategy}")
+        approve.callback = self._cb
+        reject.callback = self._cb
+        self.add_item(approve)
+        self.add_item(reject)
+
+    async def _cb(self, interaction: discord.Interaction) -> None:
+        await self.bot.handle_button(interaction)
+
+
+class ReviewView(discord.ui.View):
+    """Continue / retire buttons for a live strategy that failed its weekly re-validation."""
+
+    def __init__(self, bot: OpsBot, strategy: str):
+        super().__init__(timeout=None)
+        self.bot = bot
+        keep = discord.ui.Button(label=f"Continue {strategy}", style=discord.ButtonStyle.secondary,
+                                 custom_id=f"keep:{strategy}")
+        retire = discord.ui.Button(label="Retire (flatten)", style=discord.ButtonStyle.danger,
+                                   custom_id=f"retire:{strategy}")
+        keep.callback = self._cb
+        retire.callback = self._cb
+        self.add_item(keep)
+        self.add_item(retire)
+
+    async def _cb(self, interaction: discord.Interaction) -> None:
+        await self.bot.handle_button(interaction)
+
+
+class OpsBot(discord.Client):
+    def __init__(self, secrets: dict[str, str], events: asyncio.Queue):
+        super().__init__(intents=discord.Intents.default())
+        self.secrets = secrets
+        self.events = events
+        self.tree = app_commands.CommandTree(self)
+        self.guild = discord.Object(id=int(secrets["DISCORD_GUILD_ID"]))
+        self.admins = {int(x) for x in secrets.get("DISCORD_ADMIN_USER_IDS", "").replace(" ", "").split(",") if x}
+        self.ch_ids = {k: int(secrets[f"DISCORD_CHANNEL_{k.upper()}"]) for k in ("alerts", "approvals", "daily")}
+        self.kill = KillSwitch()
+        self.live = None          # set by run_ops (LiveRuntime)
+        self.state_file = PROJECT_ROOT / "state" / "discord_state.json"
+        self._register_commands()
+
+    # ---- setup ------------------------------------------------------------------
+    def _register_commands(self) -> None:
+        g = self.guild
+
+        @self.tree.command(name="status", description="botterter の稼働状況", guild=g)
+        async def status(interaction: discord.Interaction):
+            await interaction.response.send_message(self.status_text()[:MAX_MSG], ephemeral=True)
+
+        @self.tree.command(name="kill", description="キルスイッチ: 全戦略を停止・フラット化", guild=g)
+        @app_commands.describe(reason="理由")
+        async def kill(interaction: discord.Interaction, reason: str = "manual"):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
+            self.kill.engage(reason, f"discord:{interaction.user.id}")
+            await interaction.response.send_message(f"🛑 キルスイッチ ON（{reason}）。新規ポジションは取らず、paper/live はフラット化します。")
+            await self.post("alerts", f"🛑 KILL SWITCH ENGAGED by <@{interaction.user.id}>: {reason}")
+
+        @self.tree.command(name="resume", description="キルスイッチ解除", guild=g)
+        async def resume(interaction: discord.Interaction):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
+            self.kill.release(f"discord:{interaction.user.id}")
+            await interaction.response.send_message("✅ キルスイッチ解除")
+            await self.post("alerts", f"✅ kill switch released by <@{interaction.user.id}>")
+
+        @self.tree.command(name="live_test", description="テストネット専用: BTC/ETH を $12 ずつ建てて即決済（発注経路の疎通確認）", guild=g)
+        async def live_test(interaction: discord.Interaction):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
+            if self.live is None:
+                return await interaction.response.send_message("live runtime が未接続です", ephemeral=True)
+            await interaction.response.defer(thinking=True)
+            try:
+                text = await self.live.smoke_test()
+            except Exception as e:
+                text = f"❌ live_test 失敗: {type(e).__name__}: {e}"
+            await interaction.followup.send(text[:MAX_MSG])
+
+        @self.tree.command(name="registry", description="戦略レジストリ", guild=g)
+        async def registry(interaction: discord.Interaction):
+            rows = Registry().list()
+            text = "\n".join(f"`{r['name']}` **{r['status']}** ({r['family']})" for r in rows) or "empty"
+            await interaction.response.send_message(text[:MAX_MSG], ephemeral=True)
+
+    async def setup_hook(self) -> None:
+        self.tree.copy_global_to(guild=self.guild)
+        await self.tree.sync(guild=self.guild)
+        for r in Registry().list():  # re-attach persistent approval buttons
+            if r["status"] == "paper":
+                self.add_view(ApprovalView(self, r["name"]))
+            if r["status"] in ("live_small", "live"):
+                self.add_view(ReviewView(self, r["name"]))
+        self.loop.create_task(self._event_pump())
+
+    async def on_ready(self) -> None:
+        log.info("discord connected as %s", self.user)
+        await self.post("alerts", f"🟢 botterter ops online ({time.strftime('%Y-%m-%d %H:%M')}). kill switch: "
+                                  f"{'ON' if self.kill.engaged else 'off'}")
+
+    # ---- helpers ----------------------------------------------------------------
+    def is_admin(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id in self.admins
+
+    async def post(self, channel: str, text: str, file: Path | None = None, view: discord.ui.View | None = None) -> None:
+        ch = self.get_channel(self.ch_ids[channel]) or await self.fetch_channel(self.ch_ids[channel])
+        parts = chunks(text)
+        for i, part in enumerate(parts):
+            last = i == len(parts) - 1
+            await ch.send(part, file=discord.File(file) if (file and last) else None, view=view if last else None)
+
+    async def _event_pump(self) -> None:
+        await self.wait_until_ready()
+        while not self.is_closed():
+            ev = await self.events.get()   # {"kind", "text", optional "strategy", optional "file"}
+            kind = ev["kind"]
+            channel = {"alert": "alerts", "paper": "daily", "daily": "daily", "approval": "approvals",
+                       "review": "approvals"}.get(kind, "alerts")
+            try:
+                view = (ApprovalView(self, ev["strategy"]) if kind == "approval"
+                        else ReviewView(self, ev["strategy"]) if kind == "review" else None)
+                file = Path(ev["file"]) if ev.get("file") else None
+                await self.post(channel, ev["text"], file=file, view=view)
+            except Exception:
+                log.exception("discord post failed")
+
+    async def handle_button(self, interaction: discord.Interaction) -> None:
+        action, strategy = interaction.data["custom_id"].split(":", 1)
+        if not self.is_admin(interaction):
+            return await interaction.response.send_message("権限がありません", ephemeral=True)
+        reg = Registry()
+        row = reg.get(strategy)
+        if action in ("keep", "retire"):
+            if row is None or row["status"] not in ("live_small", "live"):
+                return await interaction.response.send_message(f"{strategy} は現在 {row['status'] if row else '未登録'} です", ephemeral=True)
+            if action == "keep":
+                return await interaction.response.send_message(
+                    f"▶ <@{interaction.user.id}> が **{strategy}** の続行を選びました（来週また再検証します）")
+            await interaction.response.send_message(f"🪦 <@{interaction.user.id}> が **{strategy}** の退役を選びました。決済します。")
+            if self.live is not None and self.live.monitor is not None:
+                await self.live.monitor.retire(strategy, f"週次再検証で不合格、Discordで {interaction.user.id} が退役を選択")
+            else:
+                reg.transition(strategy, "retired", "monitor", f"retired on discord by {interaction.user.id}")
+                record_approval(strategy, "retire", interaction.user.id)
+            return
+        if row is None or row["status"] != "paper":
+            return await interaction.response.send_message(f"{strategy} は現在 {row['status'] if row else '未登録'} です", ephemeral=True)
+        record_approval(strategy, action, interaction.user.id)
+        if action == "approve":
+            reg.transition(strategy, "live_small", "human", f"approved on discord by {interaction.user.id}")
+            msg = f"✅ <@{interaction.user.id}> が **{strategy}** を live_small に承認しました"
+        else:
+            reg.transition(strategy, "retired", "monitor", f"rejected on discord by {interaction.user.id}")
+            msg = f"❌ <@{interaction.user.id}> が **{strategy}** を却下しました（retired）"
+        await interaction.response.send_message(msg)
+
+    def status_text(self) -> str:
+        s = load_settings()
+        lines = []
+        st = s.data_dir / "_status.json"
+        if st.exists():
+            d = json.loads(st.read_text(encoding="utf-8"))
+            age = time.time() - d["updated"]
+            errs = sum(c.get("errors", 0) for c in d["components"].values())
+            lines.append(f"collector: {'OK' if age < 300 else 'STALE'} ({age:.0f}s ago, errors {errs}, coins {d.get('coins')})")
+        ks = self.kill.state()
+        lines.append(f"kill switch: {'🛑 ON — ' + str(ks.get('reason')) if ks.get('engaged') else 'off'}")
+        by = {}
+        for r in Registry().list():
+            by[r["status"]] = by.get(r["status"], 0) + 1
+        lines.append("registry: " + (", ".join(f"{k}={v}" for k, v in by.items()) or "empty"))
+        ps = PROJECT_ROOT / "state" / "paper_summary.json"
+        if ps.exists():
+            for x in json.loads(ps.read_text(encoding="utf-8")).get("strategies", []):
+                lines.append(f"paper {x['strategy']}: {x['return']:+.2%} over {x['days']:.1f}d, DD {x['max_drawdown']:.1%}, "
+                             f"fills {x['fills']}, slip {x['avg_slip_bps'] or 0:+.2f} bps")
+        ls = PROJECT_ROOT / "state" / "live_summary.json"
+        if ls.exists():
+            x = json.loads(ls.read_text(encoding="utf-8"))
+            lines.append(f"live [{x.get('network')}]: equity ${x['equity']:,.2f}, positions {len(x['positions'])}, "
+                         f"HWM ${x.get('hwm') or 0:,.2f} ({time.time() - x['updated']:.0f}s ago)")
+        runs = PROJECT_ROOT / "state" / "agent_runs.jsonl"
+        if runs.exists():
+            last = json.loads(runs.read_text(encoding="utf-8").splitlines()[-1])
+            lines.append(f"last agent run: {last['run_id']} ({len(last.get('strategies', []))} strategies, "
+                         f"{len(last.get('warnings', []))} warnings)")
+        return "\n".join(lines)

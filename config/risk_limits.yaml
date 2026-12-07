@@ -1,0 +1,37 @@
+# HUMAN-OWNED. LLM agents must never edit this file (see CLAUDE.md).
+# Enforced by deterministic code in the live runtime (src/botterter/ops/live.py).
+capital_usd: 500            # sizing base = min(capital_usd, live account equity); raise it deliberately as the account grows
+max_drawdown_pct: 20        # total equity drawdown from the high-water mark -> kill switch, flatten, notify human
+daily_loss_pct: 5           # loss since 00:00 UTC -> kill switch, flatten, notify human
+max_leverage: 3             # account gross notional / equity (also caps backtest gross)
+max_concurrent_bots: 15
+require_human_approval_for_live: true
+min_order_usd: 10           # Hyperliquid minimum order value
+
+# Per-bot sizing by RISK BUDGET (decided 2026-12-07: "take risk to grow the account first; revisit as it grows").
+# bot capital = (per_bot_loss_budget_pct x base) / (max(|backtest OOS max DD|, min_dd_assumed) x dd_stress_factor)
+# A strategy's weights are fractions of its bot capital (the backtest DD is measured in the same unit).
+# e.g. xs_reversal_3d (gross 1.0): 10% x $500 / (9.0% x 1.5) = ~$370 -> its 38 positions reach the $10 minimum.
+per_bot_loss_budget_pct: 10
+dd_stress_factor: 1.5       # backtests are short (~160 OOS days): assume the real worst case is 1.5x worse
+min_dd_assumed: 0.05        # never size as if a strategy could lose less than 5% of its capital
+max_bot_capital_pct: 150    # hard cap on one bot's capital, % of the sizing base (account gross is still capped by max_leverage)
+min_deployable: 0.5         # skip a strategy if < 50% of its target gross survives the minimum order
+round_up_ratio: 0.8
+# data confidence (2026-12-07): bot capital x min(1, evidence years / MinBTL years) from the gate.
+# A wide basket is never cut below the smallest size that still clears the $10 minimum order.
+data_confidence_sizing: true
+min_data_confidence: 0.25         # positions between 80% and 100% of the minimum are rounded up to it
+# Per-bot continue / shrink / retire (src/botterter/ops/live_monitor.py; decided 2026-12-07).
+# Hard stop: bot loss >= per_bot_loss_budget_pct of the base -> retire + flatten immediately.
+live_monitor:
+  z_breach: -1.96           # realized vs backtest-implied return below the lower 2.5% ...
+  min_hours: 48             # ... judged only after 2 days live
+  half_mult: 0.5            # first breach: cut size to half (or the smallest size that still meets the $10 minimum)
+  persist_hours: 72         # still below 3 days later -> retire + flatten; back in range -> full size again
+  slip_ratio: 2.0           # live slippage > 2x paper slippage -> warning
+  reval_days: 7             # weekly gate re-run on the latest data; fail -> Discord buttons, human decides
+
+# legacy fixed allocation, used only if a strategy has no recorded OOS drawdown
+per_bot_alloc_pct_min: 2
+per_bot_alloc_pct_max: 5

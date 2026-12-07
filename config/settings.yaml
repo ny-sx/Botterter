@@ -1,0 +1,68 @@
+# botterter settings (agents MAY propose changes here; risk limits live in risk_limits.yaml)
+data_dir: data
+log_dir: logs
+
+universe:
+  refresh_seconds: 3600
+  # Hyperliquid perps with 24h notional volume below this are ignored
+  hl_min_day_volume_usd: 500000
+  # 0 = no cap
+  max_coins: 0
+  # reference symbol accepted only if mark price is within this ratio of HL mark
+  max_price_mismatch: 0.05
+
+exchanges:
+  reference: [binanceusdm, bybit]
+
+collect:
+  candles:
+    timeframe: 1m
+    # incremental polling; each poll fetches everything since the last stored bar (also fills gaps)
+    poll_seconds:
+      hyperliquid: 600
+      binanceusdm: 300
+      bybit: 300
+    backfill_days: 3
+  market_ctx:
+    hyperliquid_seconds: 60
+    reference_seconds: 300
+  hl_stream:
+    trades: true
+    l2_top_n: 20
+    l2_sample_seconds: 5
+    l2_depth: 20
+    # REST snapshots for the remaining universe coins (measured spreads for backtest costs)
+    l2_rest_seconds: 300
+    l2_rest_depth: 5
+  # long-history datasets for backtesting: candles_1h + settled funding, all venues
+  history:
+    poll_seconds: 1800
+    backfill_days: 210
+  flush_seconds: 60
+  status_seconds: 60
+
+# paper runtime (Phase 4, ops service): real-order-book fill simulation for `paper` strategies
+paper:
+  capital_usd: 1000          # notional book per strategy (measurement size; see deployability in the gate report)
+  fee_bps: 4.5
+  min_trade_usd: 1.0         # ignore rebalances smaller than this
+  lookback_days: 30          # data window passed to strategy.weights()
+  run_minute_offset: 12      # run each hour at HH:12 (1m bars through the close are collected by then)
+  hl_weight_per_minute: 200  # HL REST budget for the ops process (collector uses 800; IP limit 1200)
+
+# live runtime (Phase 4b). On/off and network are NOT here: they are LIVE_ENABLED / HL_NETWORK in
+# secrets/botterter.env (human-only). Risk limits are in config/risk_limits.yaml.
+live:
+  max_slippage: 0.01         # IOC limit price = mid ± 1%; anything worse is not filled
+  fee_bps: 4.5
+  lookback_days: 30
+  run_minute_offset: 13      # HH:13, one minute after paper
+  guard_seconds: 30          # account drawdown / daily loss / kill switch check interval
+
+# unattended research agent (Phase 3): `botterter agent run`, scheduled daily 03:00 JST
+agent:
+  claude_path: ""            # empty = auto-detect (PATH, then %USERPROFILE%\.local\bin\claude.exe)
+  model: ""                  # empty = CLI default for the account
+  timeout_minutes: 90
+  max_strategies_per_run: 2
+  busy_wait_minutes: 120     # scheduled runs wait this long while you use Claude Code, then skip

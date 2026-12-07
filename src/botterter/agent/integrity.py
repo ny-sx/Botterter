@@ -1,0 +1,87 @@
+"""Protected-file integrity for unattended agent runs.
+
+Before a run every protected file is hashed and copied to a snapshot. After the run, anything that
+changed is restored from the snapshot, new files in protected areas are moved to quarantine, and the
+violation is reported. This works no matter how the change was made (edit tool, shell, python...).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..config import PROJECT_ROOT
+
+# Human-owned files. The agent may write strategies/, wiki/, reports/, research/ and config/scanners.yaml.
+PROTECTED_GLOBS = [
+    "src/**/*.py",
+    "tests/**/*.py",
+    "agents/**/*",
+    "scripts/**/*",
+    "config/risk_limits.yaml",
+    "config/gate.yaml",
+    "config/settings.yaml",
+    "CLAUDE.md",
+    "pyproject.toml",
+    ".gitignore",
+]
+
+
+def _sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def protected_files(root: Path = PROJECT_ROOT) -> list[Path]:
+    out: set[Path] = set()
+    for g in PROTECTED_GLOBS:
+        out.update(p for p in root.glob(g) if p.is_file() and "__pycache__" not in p.parts)
+    return sorted(out)
+
+
+@dataclass
+class IntegrityReport:
+    restored: list[str] = field(default_factory=list)     # modified or deleted -> restored
+    quarantined: list[str] = field(default_factory=list)  # new files in protected areas -> moved away
+
+    @property
+    def violated(self) -> bool:
+        return bool(self.restored or self.quarantined)
+
+
+class Snapshot:
+    def __init__(self, run_dir: Path, root: Path = PROJECT_ROOT):
+        self.root = root
+        self.dir = run_dir / "protected_snapshot"
+        self.manifest: dict[str, str] = {}
+
+    def take(self) -> None:
+        if self.dir.exists():
+            shutil.rmtree(self.dir)
+        for p in protected_files(self.root):
+            rel = p.relative_to(self.root).as_posix()
+            dst = self.dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dst)
+            self.manifest[rel] = _sha(p)
+        (self.dir.parent / "protected_manifest.json").write_text(json.dumps(self.manifest, indent=1), encoding="utf-8")
+
+    def verify_and_restore(self, quarantine_dir: Path | None = None) -> IntegrityReport:
+        rep = IntegrityReport()
+        for rel, digest in self.manifest.items():
+            p = self.root / rel
+            if not p.exists() or _sha(p) != digest:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(self.dir / rel, p)
+                rep.restored.append(rel)
+        quarantine_dir = quarantine_dir or self.dir.parent / "quarantine"
+        for p in protected_files(self.root):
+            rel = p.relative_to(self.root).as_posix()
+            if rel not in self.manifest:
+                dst = quarantine_dir / f"{rel}.{int(time.time())}"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(p), dst)
+                rep.quarantined.append(rel)
+        return rep

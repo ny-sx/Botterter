@@ -1,0 +1,60 @@
+import json
+
+import pytest
+
+from botterter.ops.discord_bot import chunks
+from botterter.ops.paper import PaperLedger, simulate_taker_fill
+from botterter.ops.protected import KillSwitch, load_secrets
+
+
+def test_taker_fill_walks_book():
+    bids = [(99.0, 1.0), (98.0, 5.0)]
+    asks = [(101.0, 1.0), (102.0, 5.0)]
+    f = simulate_taker_fill(2.0, bids, asks)
+    assert f.px == pytest.approx(101.5)
+    assert f.mid == 100.0
+    assert f.slip_bps == pytest.approx(150.0)
+    s = simulate_taker_fill(-1.0, bids, asks)
+    assert s.px == 99.0 and s.slip_bps == pytest.approx(100.0)
+    # deeper than visible book: remainder at last level
+    assert simulate_taker_fill(10.0, bids, asks).px == pytest.approx((101 + 9 * 102) / 10)
+    assert simulate_taker_fill(1.0, [], asks) is None
+
+
+def test_ledger_round_trip(tmp_path):
+    led = PaperLedger(tmp_path / "p.sqlite")
+    led.book("s", 1000.0, {})
+    led.apply_fill("s", "BTC", simulate_taker_fill(0.01, [(99_990, 1)], [(100_010, 1)]), fee_rate=4.5e-4)
+    eq, gross = led.mark("s", {"BTC": 100_000.0})
+    # bought 0.01 @ 100010 (+fee 0.45006), marked at 100000
+    assert eq == pytest.approx(1000 - 0.1 - 0.010 * 100_010 * 4.5e-4)
+    assert gross == pytest.approx(1000.0)
+    led.apply_funding("s", "BTC", 0.5)
+    led.apply_fill("s", "BTC", simulate_taker_fill(-0.01, [(100_000, 1)], [(100_020, 1)]), fee_rate=4.5e-4)
+    assert led.positions("s") == {}
+    st = led.stats("s")
+    assert st["fills"] == 2 and st["funding_paid"] == 0.5
+
+
+def test_kill_switch_and_fail_safe(tmp_path):
+    k = KillSwitch(tmp_path / "kill.json")
+    assert not k.engaged
+    k.engage("test", "pytest")
+    assert k.engaged and k.state()["reason"] == "test"
+    k.release("pytest")
+    assert not k.engaged
+    (tmp_path / "kill.json").write_text("{broken", encoding="utf-8")
+    assert k.engaged  # unreadable state must fail safe
+
+
+def test_load_secrets(tmp_path):
+    p = tmp_path / "x.env"
+    p.write_text("# c\nA=1\nB = 'two'\n\nC=\n", encoding="utf-8")
+    assert load_secrets(p) == {"A": "1", "B": "two", "C": ""}
+
+
+def test_chunks():
+    text = "\n".join("x" * 100 for _ in range(50))
+    parts = chunks(text, 1000)
+    assert all(len(p) <= 1000 for p in parts)
+    assert "".join(parts) == text

@@ -1,0 +1,297 @@
+"""Validation gate: walk-forward parameter selection, out-of-sample stitching, deflated Sharpe,
+causality (look-ahead) check. Deterministic — the agent proposes strategies, this decides."""
+from __future__ import annotations
+
+import dataclasses
+import logging
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import yaml
+
+from ..config import PROJECT_ROOT
+from ..strategy import Strategy
+from .data import MarketData
+from .engine import BacktestResult, CostModel, run_backtest
+from .metrics import deflated_sharpe, expected_max_t, sharpe_per_bar, summarize
+
+log = logging.getLogger(__name__)
+
+
+def load_gate_config(root: Path = PROJECT_ROOT) -> dict:
+    return yaml.safe_load((root / "config" / "gate.yaml").read_text(encoding="utf-8"))
+
+
+def load_max_gross(root: Path = PROJECT_ROOT) -> float:
+    risk = yaml.safe_load((root / "config" / "risk_limits.yaml").read_text(encoding="utf-8"))
+    return float(risk.get("max_leverage", 3))
+
+
+def estimate_slippage_bps(md: MarketData, floor_bps: float, min_samples: int = 100) -> dict[str, float]:
+    """Median top-of-book half spread per symbol from sampled HL L2 (symbols with enough samples)."""
+    try:
+        df = md.con.execute(f"""
+            select symbol, median((a.px - b.px) / ((a.px + b.px) / 2)) / 2 * 1e4 as half_spread_bps
+            from (select ts, symbol, px from l2 where side = 'bid' and level = 0) b
+            join (select ts, symbol, px from l2 where side = 'ask' and level = 0) a using (ts, symbol)
+            group by symbol having count(*) >= {int(min_samples)}""").df()
+    except Exception:
+        return {}
+    return {r.symbol: max(floor_bps, float(r.half_spread_bps)) for r in df.itertuples()}
+
+
+def tiered_slippage_bps(md: MarketData, tiers: list[list[float]]) -> dict[str, float]:
+    """Liquidity-tier slippage for every symbol from its median daily notional volume.
+    tiers: [[min_daily_usd, bps], ...] sorted by min_daily_usd descending."""
+    vol = md.daily_notional_usd()
+    tiers = sorted(tiers, key=lambda t: -t[0])
+    out = {}
+    for sym, v in vol.items():
+        v = 0.0 if pd.isna(v) else float(v)
+        out[sym] = next((float(bps) for lo, bps in tiers if v >= lo), float(tiers[-1][1]))
+    return out
+
+
+def build_cost_model(md: MarketData, cfg: dict) -> CostModel:
+    # measured L2 half-spread where we have enough samples (our orders are tiny, so top of book is the
+    # relevant cost); otherwise a conservative liquidity tier from daily notional volume
+    tiers = cfg.get("slippage_tiers_bps")
+    slip = tiered_slippage_bps(md, tiers) if tiers else {}
+    slip.update(estimate_slippage_bps(md, float(cfg["min_slippage_bps"])))
+    return CostModel(
+        fee_bps=float(cfg["fee_bps"]), slippage_bps=float(cfg["default_slippage_bps"]),
+        slippage_by_symbol=slip,
+        delay_bars=int(cfg["delay_bars"]), include_funding=bool(cfg["include_funding"]),
+        max_gross=load_max_gross(),
+    )
+
+
+def check_causality(strategy: Strategy, md: MarketData, full_w: pd.DataFrame, n_checks: int = 3,
+                    tail_rows: int = 3) -> tuple[bool, str]:
+    """Recompute weights on truncated data; rows up to the cut must be identical.
+    A mismatch means the strategy peeked at the future."""
+    n = len(md.index)
+    if n < 50:
+        return True, "skipped (too little data)"
+    cuts = np.linspace(n * 0.5, n * 0.9, n_checks).astype(int)
+    for c in cuts:
+        cut_ts = md.index[c]
+        w_cut = strategy.weights(md.truncated(cut_ts))
+        a = full_w.reindex(index=md.index[: c + 1], columns=md.close.columns).iloc[-tail_rows:].fillna(0.0)
+        b = w_cut.reindex(index=md.index[: c + 1], columns=md.close.columns).iloc[-tail_rows:].fillna(0.0)
+        if not np.allclose(a.to_numpy(), b.to_numpy(), atol=1e-9):
+            diff = (a - b).abs().stack()
+            worst = diff.idxmax()
+            return False, f"look-ahead detected at {cut_ts} (e.g. {worst}: full={a.loc[worst]:.6g} vs truncated={b.loc[worst]:.6g})"
+    return True, f"ok ({n_checks} cut points)"
+
+
+@dataclass
+class GateReport:
+    strategy: str
+    family: str
+    timeframe: str
+    period: tuple[str, str]
+    n_symbols: int
+    n_trials: int
+    passed: bool
+    checks: dict[str, tuple[bool, str]]
+    oos: dict[str, Any]
+    dsr: dict[str, float]
+    folds: list[dict]
+    best_full: dict[str, Any]
+    best_full_params: dict
+    final_params: dict
+    cost: dict = field(default_factory=dict)
+    robustness: dict = field(default_factory=dict)
+    oos_pnl: pd.Series | None = None
+
+    def failed_checks(self) -> list[str]:
+        return [k for k, (ok, _) in self.checks.items() if not ok]
+
+
+def scaled_costs(cost: CostModel, mult: float) -> CostModel:
+    return dataclasses.replace(cost, fee_bps=cost.fee_bps * mult, slippage_bps=cost.slippage_bps * mult,
+                               slippage_by_symbol={k: v * mult for k, v in cost.slippage_by_symbol.items()})
+
+
+def walk_forward(pnls: list[pd.Series], trades: list[pd.DataFrame], grid: list[dict], index: pd.DatetimeIndex,
+                 k: int) -> tuple[pd.Series, list[dict], pd.DataFrame]:
+    """Pick the params with the best Sharpe on everything before each test window, apply them to the window.
+    Returns the stitched OOS pnl, per-window records and OOS trades."""
+    bounds = np.linspace(0, len(index), k + 2).astype(int)
+    parts, folds, oos_trades = [], [], []
+    for i in range(1, k + 1):
+        tr = slice(bounds[0], bounds[i])
+        te = slice(bounds[i], bounds[i + 1])
+        scores = [sharpe_per_bar(p.iloc[tr]) for p in pnls]
+        best = int(np.argmax(scores))
+        part = pnls[best].iloc[te]
+        parts.append(part)
+        t0, t1 = index[te.start], index[te.stop - 1]
+        t = trades[best]
+        tt = t[(t["entry"] >= t0) & (t["entry"] <= t1)] if len(t) else t
+        oos_trades.append(tt)
+        folds.append({"test_start": str(t0), "test_end": str(t1), "params": grid[best],
+                      "train_sharpe_bar": scores[best], "test_return": float((1 + part).prod() - 1),
+                      "test_trades": int(len(tt))})
+    oos_pnl = pd.concat(parts)
+    trades_oos = pd.concat(oos_trades) if oos_trades else pd.DataFrame(columns=["ret", "bars"])
+    return oos_pnl, folds, trades_oos
+
+
+def positive_fold_frac(folds: list[dict]) -> float:
+    return sum(f["test_return"] > 0 for f in folds) / len(folds) if folds else 0.0
+
+
+def min_backtest_years(sharpe_ann: float, n_trials: int, min_t: float) -> float:
+    """MinBTL (Bailey, Borwein, Lopez de Prado & Zhu 2014): years of data needed before the best of
+    n_trials skill-less strategies is unlikely to show this annualised Sharpe by luck."""
+    if sharpe_ann <= 0:
+        return math.inf
+    return (max(expected_max_t(n_trials), min_t) / sharpe_ann) ** 2
+
+
+def long_history_check(strategy_cls: type[Strategy], grid: list[dict], md: MarketData, cost: CostModel,
+                       cfg: dict) -> dict:
+    """Re-run the walk-forward on years of reference-venue (Binance) history, charged HL costs.
+    Not applicable when the strategy is inactive before HL history starts (it needs HL-only data such as
+    HL funding, OI or trades). Delisted coins are missing (survivorship bias): treat as optimistic."""
+    lc = cfg.get("long_history") or {}
+    if not lc.get("enabled"):
+        return {"status": "disabled"}
+    end = md.end_ms
+    mdl = MarketData(md.timeframe, end - int(float(lc["days"]) * 86_400_000), end, md._symbols, md.con,
+                     venue=str(lc["venue"]))
+    if mdl.close.dropna(how="all").empty:
+        return {"status": "n/a", "reason": f"no {lc['venue']} {md.timeframe} history"}
+    pre = mdl.index < md.index[0]
+    funding = mdl.funding_paid() if cost.include_funding else None
+    pnls, trades, active = [], [], 0.0
+    for params in grid:
+        w = strategy_cls(**params).weights(mdl).reindex(index=mdl.index)
+        active = max(active, float((w[pre].abs().sum(axis=1) > 0).mean()) if pre.any() else 0.0)
+        res = run_backtest(w, mdl.close, cost, funding)
+        pnls.append(res.pnl)
+        trades.append(res.trades)
+        del w, res
+    if active < float(lc.get("min_active_frac", 0.05)):
+        return {"status": "n/a", "reason": f"strategy inactive before HL history ({active:.0%} of bars)"}
+    first = mdl.close.notna().any(axis=1)
+    start_i = int(np.argmax(first.to_numpy()))
+    idx = mdl.index[start_i:]
+    pnls = [p.iloc[start_i:] for p in pnls]
+    oos_pnl, folds, tr = walk_forward(pnls, trades, grid, idx, int(lc["folds"]))
+    oos = summarize(oos_pnl, tr, mdl.bars_per_year())
+    frac = positive_fold_frac(folds)
+    ok = oos["total_return"] > 0 and oos["sharpe"] > 0 and frac >= float(lc["min_positive_fold_frac"])
+    return {"status": "ok", "passed": bool(ok), "venue": lc["venue"], "start": str(idx[0]),
+            "years": len(oos_pnl) / mdl.bars_per_year(), "oos": oos, "folds": folds,
+            "positive_fold_frac": frac, "active_frac": active}
+
+
+def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = None,
+             prior_trials: int = 0) -> GateReport:
+    """prior_trials: parameter combinations already tried in the same family before this strategy
+    (Registry.prior_family_trials). They raise the deflated-Sharpe bar, so testing many ideas does not
+    turn luck into passes."""
+    cfg = cfg or load_gate_config()
+    cost = build_cost_model(md, cfg)
+    grid = strategy_cls.grid()
+    funding = md.funding_paid() if cost.include_funding else None
+    bpy = md.bars_per_year()
+    k = int(cfg["wfo_folds"])
+
+    runs: list[tuple[dict, Strategy, pd.DataFrame, BacktestResult]] = []
+    for params in grid:
+        strat = strategy_cls(**params)
+        w = strat.weights(md)
+        runs.append((params, strat, w, run_backtest(w, md.close, cost, funding)))
+        log.info("%r: full-period sharpe/bar=%.4f", strat, sharpe_per_bar(runs[-1][3].pnl))
+
+    # --- walk-forward: pick params on the past, apply to the next chunk ---
+    oos_pnl, folds, trades_oos = walk_forward([r[3].pnl for r in runs], [r[3].trades for r in runs], grid,
+                                              md.index, k)
+    oos = summarize(oos_pnl, trades_oos, bpy)
+
+    # --- deflated Sharpe: benchmark = expected max SR of N noise trials ---
+    is_srs = [sharpe_per_bar(r[3].pnl) for r in runs]
+    sr_var = float(np.var(is_srs, ddof=1)) if len(is_srs) > 1 else 0.0
+    n_eff = len(grid) + int(prior_trials)
+    dsr = deflated_sharpe(oos_pnl, n_eff, sr_var)
+
+    best_full_i = int(np.argmax(is_srs))
+    bp, bstrat, bw, bres = runs[best_full_i]
+    best_full = summarize(bres.pnl, bres.trades, bpy, bres.positions, bres.costs, bres.funding)
+    causal_ok, causal_msg = check_causality(bstrat, md, bw)
+
+    # --- robustness: stressed costs, consistency across windows, long history ---
+    mult = float(cfg.get("cost_stress_mult", 2.0))
+    stressed = scaled_costs(cost, mult)
+    s_runs = [run_backtest(r[2], md.close, stressed, funding) for r in runs]
+    s_pnl, s_folds, s_tr = walk_forward([r.pnl for r in s_runs], [r.trades for r in s_runs], grid, md.index, k)
+    s_oos = summarize(s_pnl, s_tr, bpy)
+    del s_runs
+    frac = positive_fold_frac(folds)
+    min_frac = float(cfg.get("min_positive_fold_frac", 0.0))
+    long = long_history_check(strategy_cls, grid, md, cost, cfg)
+
+    # --- how much data backs this result (MinBTL) -> data confidence used for live sizing ---
+    if long.get("status") == "ok":
+        ev_sharpe, ev_years, ev_src = long["oos"]["sharpe"], long["years"], f"long ({long['venue']})"
+    else:
+        ev_sharpe, ev_years, ev_src = oos["sharpe"], len(oos_pnl) / bpy, "main (HL)"
+    need = min_backtest_years(ev_sharpe, n_eff, float(cfg.get("min_required_t", 1.645)))
+    conf = 0.0 if math.isinf(need) else min(1.0, ev_years / need) if need > 0 else 1.0
+    oos.update({"data_confidence": conf, "minbtl_years": None if math.isinf(need) else need,
+                "evidence_years": ev_years, "evidence_source": ev_src})
+
+    if long.get("status") == "ok":
+        lo = long["oos"]
+        long_check = (long["passed"], f"{long['venue']} {long['start'][:10]}~, {long['years']:.2f}y OOS: "
+                                      f"return {lo['total_return']:+.2%}, SR {lo['sharpe']:.2f}, "
+                                      f"{long['positive_fold_frac']:.0%} of {len(long['folds'])} windows positive "
+                                      f"(need {cfg['long_history']['min_positive_fold_frac']:.0%})")
+    else:
+        long_check = (True, f"{long.get('status')}: {long.get('reason', '')}".strip(": "))
+
+    checks = {
+        "causality": (causal_ok, causal_msg),
+        "min_trades_oos": (oos.get("trades", 0) >= cfg["min_trades_oos"],
+                           f"{oos.get('trades', 0)} >= {cfg['min_trades_oos']}"),
+        "oos_return": (oos["total_return"] > cfg["min_oos_total_return"],
+                       f"{oos['total_return']:.4f} > {cfg['min_oos_total_return']}"),
+        "oos_sharpe": (oos["sharpe"] > cfg["min_oos_sharpe"], f"{oos['sharpe']:.3f} > {cfg['min_oos_sharpe']}"),
+        "deflated_sharpe": (dsr["dsr"] > cfg["min_dsr"], f"DSR {dsr['dsr']:.3f} > {cfg['min_dsr']} "
+                            f"(SR/bar {dsr['sr_per_bar']:.4f} vs SR0 {dsr['sr0_per_bar']:.4f}, "
+                            f"N={n_eff} = grid {len(grid)} + earlier in family {int(prior_trials)})"),
+        "oos_drawdown": (abs(oos["max_drawdown"]) <= cfg["max_oos_drawdown"],
+                         f"|{oos['max_drawdown']:.4f}| <= {cfg['max_oos_drawdown']}"),
+        "costs_stressed": (s_oos["total_return"] > 0,
+                           f"OOS return with fees+slippage x{mult:g}: {s_oos['total_return']:+.4f} > 0 "
+                           f"(SR {s_oos['sharpe']:.2f})"),
+        "window_consistency": (frac >= min_frac, f"{frac:.0%} of {len(folds)} test windows positive >= {min_frac:.0%}"),
+        "long_history": long_check,
+    }
+    # params for deployment = best on all available data (the OOS stats above estimate how well
+    # this selection procedure generalises; they are not the stats of these exact params)
+    final_params = bp
+    return GateReport(
+        strategy=strategy_cls.NAME, family=strategy_cls.FAMILY, timeframe=md.timeframe,
+        period=(str(md.index[0]), str(md.index[-1])), n_symbols=len(md.symbols), n_trials=len(grid),
+        passed=all(ok for ok, _ in checks.values()), checks=checks, oos=oos, dsr=dsr, folds=folds,
+        best_full=best_full, best_full_params=bp, final_params=final_params,
+        cost={"fee_bps": cost.fee_bps, "default_slippage_bps": cost.slippage_bps,
+              "per_symbol_slippage": len(cost.slippage_by_symbol),
+              "median_slippage_bps": float(np.median(list(cost.slippage_by_symbol.values()))) if cost.slippage_by_symbol else None,
+              "delay_bars": cost.delay_bars,
+              "funding": cost.include_funding, "max_gross": cost.max_gross},
+        robustness={"stressed": {"mult": mult, "oos": s_oos, "folds": s_folds}, "long": long,
+                    "data_confidence": conf, "minbtl_years": None if math.isinf(need) else need,
+                    "evidence_years": ev_years, "evidence_source": ev_src, "n_trials": n_eff},
+        oos_pnl=oos_pnl,
+    )

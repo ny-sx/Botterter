@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch",
+      "Read(**/secrets/**)"
+    ]
+  }
+}

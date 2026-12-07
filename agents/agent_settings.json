@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(**/src/**)", "Write(**/src/**)",
+      "Edit(**/tests/**)", "Write(**/tests/**)",
+      "Edit(**/agents/**)", "Write(**/agents/**)",
+      "Edit(**/scripts/**)", "Write(**/scripts/**)",
+      "Edit(**/config/risk_limits.yaml)", "Write(**/config/risk_limits.yaml)",
+      "Edit(**/config/gate.yaml)", "Write(**/config/gate.yaml)",
+      "Edit(**/config/settings.yaml)", "Write(**/config/settings.yaml)",
+      "Edit(**/CLAUDE.md)", "Write(**/CLAUDE.md)",
+      "Edit(**/pyproject.toml)", "Write(**/pyproject.toml)",
+      "Edit(**/state/*.sqlite)", "Write(**/state/*.sqlite)",
+      "Edit(**/.claude/**)", "Write(**/.claude/**)",
+      "Edit(**/.gitignore)", "Write(**/.gitignore)", "Edit(**/.git/**)", "Write(**/.git/**)",
+      "Read(**/secrets/**)", "Edit(**/secrets/**)", "Write(**/secrets/**)"
+    ]
+  }
+}

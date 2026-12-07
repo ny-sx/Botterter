@@ -1,0 +1,66 @@
+"""Strategy interface shared by backtest and (Phase 4) live runtime.
+
+A strategy maps market data to **target weights**: a DataFrame indexed by bar open time (UTC),
+one column per symbol, value = fraction of the bot's capital (+ long / - short).
+Row t may use only information available at the CLOSE of bar t. The engine executes it later
+(delay_bars), so the same code is safe live. The validation gate checks causality automatically.
+
+Write new strategies as files in `strategies/` (one class per file), see strategies/funding_carry.py.
+"""
+from __future__ import annotations
+
+import importlib.util
+import inspect
+import itertools
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar
+
+import pandas as pd
+
+if TYPE_CHECKING:
+    from .backtest.data import MarketData
+
+
+class Strategy:
+    NAME: ClassVar[str] = "unnamed"
+    FAMILY: ClassVar[str] = "other"          # funding_oi | wallet | listing_event | lead_lag | other
+    TIMEFRAME: ClassVar[str] = "1h"           # bar size the strategy runs on
+    REF_EXCHANGES: ClassVar[list[str]] = []   # extra venues whose data the strategy reads
+    PARAM_GRID: ClassVar[dict[str, list]] = {}  # every combination counts as one trial (DSR)
+    LOOKBACK_BARS: ClassVar[int] = 200        # history needed before the first valid signal
+    DESCRIPTION: ClassVar[str] = ""
+
+    def __init__(self, **params: Any):
+        defaults = {k: v[0] for k, v in self.PARAM_GRID.items()}
+        unknown = set(params) - set(defaults)
+        if unknown:
+            raise ValueError(f"unknown params {unknown}")
+        self.params = {**defaults, **params}
+
+    def weights(self, md: MarketData) -> pd.DataFrame:  # pragma: no cover - abstract
+        raise NotImplementedError
+
+    @classmethod
+    def grid(cls) -> list[dict[str, Any]]:
+        if not cls.PARAM_GRID:
+            return [{}]
+        keys = list(cls.PARAM_GRID)
+        return [dict(zip(keys, vals)) for vals in itertools.product(*(cls.PARAM_GRID[k] for k in keys))]
+
+    def __repr__(self) -> str:
+        return f"{self.NAME}({', '.join(f'{k}={v}' for k, v in self.params.items())})"
+
+
+def load_strategy(path: str | Path) -> type[Strategy]:
+    """Import a strategy file and return the single Strategy subclass defined in it."""
+    path = Path(path).resolve()
+    spec = importlib.util.spec_from_file_location(f"strategies.{path.stem}", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    found = [obj for _, obj in inspect.getmembers(mod, inspect.isclass)
+             if issubclass(obj, Strategy) and obj is not Strategy and obj.__module__ == mod.__name__]
+    if len(found) != 1:
+        raise ValueError(f"{path} must define exactly one Strategy subclass, found {len(found)}")
+    return found[0]
