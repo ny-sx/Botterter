@@ -17,11 +17,12 @@ dd_stress_factor: 1.5       # backtests are short (~160 OOS days): assume the re
 min_dd_assumed: 0.05        # never size as if a strategy could lose less than 5% of its capital
 max_bot_capital_pct: 150    # hard cap on one bot's capital, % of the sizing base (account gross is still capped by max_leverage)
 min_deployable: 0.5         # skip a strategy if < 50% of its target gross survives the minimum order
-round_up_ratio: 0.8
+round_up_ratio: 0.8         # positions between 80% and 100% of the minimum are rounded up to it
 # data confidence (2026-12-07): bot capital x min(1, evidence years / MinBTL years) from the gate.
-# A wide basket is never cut below the smallest size that still clears the $10 minimum order.
+# The multiplier is floored at min_data_confidence; a wide basket is never cut below the smallest
+# size that still clears the $10 minimum order. (2026-12-07: low confidence shrinks, it does not block.)
 data_confidence_sizing: true
-min_data_confidence: 0.25         # positions between 80% and 100% of the minimum are rounded up to it
+min_data_confidence: 0.25
 # Per-bot continue / shrink / retire (src/botterter/ops/live_monitor.py; decided 2026-12-07).
 # Hard stop: bot loss >= per_bot_loss_budget_pct of the base -> retire + flatten immediately.
 live_monitor:

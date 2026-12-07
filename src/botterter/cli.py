@@ -60,7 +60,7 @@ def cmd_backfill_long(args) -> None:
     setup_logging(s.log_dir, "backfill_long")
     _event_loop_policy()
     app = CollectorApp(s, hl_weight_per_minute=200, status_file="_status_backfill.json")
-    totals = asyncio.run(app.backfill_long(args.exchange, args.days))
+    totals = asyncio.run(app.backfill_long(args.exchange, args.days, concurrency=args.concurrency))
     print(f"backfill-long {args.exchange} {args.days}d: {totals}")
 
 
@@ -325,6 +325,7 @@ def main(argv: list[str] | None = None) -> None:
     bl = sub.add_parser("backfill-long")
     bl.add_argument("--exchange", default="binanceusdm")
     bl.add_argument("--days", type=float, default=1100)
+    bl.add_argument("--concurrency", type=int, default=3)
     bl.set_defaults(fn=cmd_backfill_long)
     g = sub.add_parser("gaps")
     g.add_argument("--hours", type=int, default=24)

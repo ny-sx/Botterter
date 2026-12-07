@@ -38,8 +38,8 @@ All `ts` are UTC epoch ms.
 - The gate also requires (since 2026-12-07):
   - OOS return still > 0 with **fees and slippage ×2**.
   - **≥ 70% of walk-forward test windows** positive (one lucky stretch is not enough).
-  - **Long history**: the walk-forward re-run on ~3 years of Binance 1h data, charged HL costs, must be profitable in ≥ 4 of 6 windows. It is `n/a` (not required) for strategies that only work on HL-only data (HL funding, OI, trades). Delisted coins are missing there, so treat it as optimistic.
-  - **Data confidence** = evidence years ÷ MinBTL (the years needed so the best of N trials is not luck). It scales live size; below 25% the strategy is not traded live. Strategies that work on plain price/volume data get the long history and therefore more confidence; prefer them when you have a choice.
+  - **Long history** (reference only, not a pass condition): the walk-forward re-run on ~3 years of Binance 1h data, charged HL costs. Profitable in ≥ 4 of 6 windows = persistent edge; otherwise the edge is regime-specific and its data confidence drops. It is `n/a` for strategies that only work on HL-only data (HL funding, OI, trades). Delisted coins are missing there, so treat it as optimistic.
+  - **Data confidence** = evidence years ÷ MinBTL (the years needed so the best of N trials is not luck). It scales live size (floor 25%, then the smallest size that clears the $10 minimum). Strategies that work on plain price/volume data get the long history and therefore more confidence; prefer them when you have a choice.
 - After a strategy passes, an **independent reviewer agent** (read-only, told to break it) checks for look-ahead, data errors, cost realism, concentration and fragility. A `reject` with evidence sends it back to `rejected`. Write docstrings and wiki pages so a sceptical reader can follow the hypothesis.
 - Then write the wiki page (template `wiki/_templates/edge.md`) and add one line to `wiki/index.md` — for rejected ideas too.
 - Do not tweak a rejected strategy's parameters until it passes: that is overfitting the gate. Change the hypothesis instead and say why.

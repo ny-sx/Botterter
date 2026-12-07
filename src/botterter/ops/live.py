@@ -138,7 +138,7 @@ class RiskLimits:
     max_bot_capital_pct: float = 150.0
     round_up_ratio: float = 1.0
     data_confidence_sizing: bool = False      # scale bot capital by the gate's data confidence (MinBTL)
-    min_data_confidence: float = 0.25         # below this the strategy is not traded live
+    min_data_confidence: float = 0.25         # floor of the data-confidence multiplier
 
     @classmethod
     def load(cls, path: Path | None = None) -> RiskLimits:
@@ -452,11 +452,7 @@ class LiveRuntime:
                 mult = self.monitor.multiplier(name) if self.monitor else 1.0
                 full = capital[name] / mult if mult > 0 else 0.0
                 conf = strategy_data_confidence(name) if self.risk.limits.data_confidence_sizing else 1.0
-                if conf < self.risk.limits.min_data_confidence:
-                    capital[name] = 0.0
-                    await self.emit("alert", f"live {name} not traded: data confidence {conf:.0%} < "
-                                             f"{self.risk.limits.min_data_confidence:.0%} (too little history)")
-                    continue
+                conf = max(conf, self.risk.limits.min_data_confidence)   # floor, then the smallest deployable size
                 target = mult * conf
                 if target < 1.0:
                     capital[name] = full * min_deployable_scale(signals[name], full, target, self.risk.limits)

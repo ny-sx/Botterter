@@ -250,9 +250,12 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
     oos.update({"data_confidence": conf, "minbtl_years": None if math.isinf(need) else need,
                 "evidence_years": ev_years, "evidence_source": ev_src})
 
+    long_required = bool((cfg.get("long_history") or {}).get("required", True))
     if long.get("status") == "ok":
         lo = long["oos"]
-        long_check = (long["passed"], f"{long['venue']} {long['start'][:10]}~, {long['years']:.2f}y OOS: "
+        long_check = (long["passed"] or not long_required,
+                      ("" if long_required else f"reference only ({'pass' if long['passed'] else 'FAIL'}): ")
+                      + f"{long['venue']} {long['start'][:10]}~, {long['years']:.2f}y OOS: "
                                       f"return {lo['total_return']:+.2%}, SR {lo['sharpe']:.2f}, "
                                       f"{long['positive_fold_frac']:.0%} of {len(long['folds'])} windows positive "
                                       f"(need {cfg['long_history']['min_positive_fold_frac']:.0%})")

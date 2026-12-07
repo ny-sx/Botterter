@@ -116,9 +116,8 @@ class Monitor:
         if sig is None:
             return "デプロイ可能性: 計算できず（シグナルなし）"
         w = sig[0][sig[0] != 0]
-        if conf < L.min_data_confidence:
-            return f"データ確信度 {conf:.0%} < {L.min_data_confidence:.0%}: ❌ **データ不足のため本番では取引されません**"
-        scale = min_deployable_scale(w, full, conf, L) if conf < 1 else 1.0
+        floor = max(conf, L.min_data_confidence)
+        scale = min_deployable_scale(w, full, floor, L) if floor < 1 else 1.0
         cap = full * scale
         kept, frac = deployability(w, cap, L.min_order_usd, L.round_up_ratio)
         verdict = "✅ 取引可能" if frac >= L.min_deployable else "❌ **このままでは本番で取引されません**"

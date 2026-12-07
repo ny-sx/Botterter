@@ -24,7 +24,7 @@ OOS trades ≥ 30, OOS return > 0, OOS Sharpe > 0, DSR > 0.5, OOS max DD ≤ 25%
 Added after reviewing an external guide ("one-person hedge fund on Claude"). Every check must pass.
 - **costs_stressed**: re-run the walk-forward with fees and slippage x2. The OOS return must stay > 0.
 - **window_consistency**: at least 70% of the 4 test windows must be positive (3 of 4).
-- **long_history**: re-run the walk-forward on about 3 years of **Binance** 1h history (`md.venue = "binanceusdm"`), charged HL costs. It needs 6 windows, at least 4 of them positive, and a positive total.
+- **long_history** (reference only since the user decision of 2026-12-07; the goal is short-lived edges): re-run the walk-forward on about 3 years of **Binance** 1h history (`md.venue = "binanceusdm"`), charged HL costs. "Pass" = 6 windows, at least 4 positive, positive total = a persistent edge. A failure does not reject; it marks the edge as regime-specific and lowers data confidence (live size).
   - It is `n/a` (not required) when the strategy is inactive before HL history starts, i.e. it needs HL-only data.
   - The Binance universe is today's coins, so delisted coins are missing (survivorship bias): treat the result as optimistic.
   - Binance history was loaded with `botterter backfill-long` (one-shot); the collector keeps the recent part current.
@@ -33,7 +33,7 @@ Added after reviewing an external guide ("one-person hedge fund on Claude"). Eve
 ## Data confidence (MinBTL)
 - MinBTL = (max(E[max t over N trials], 1.645) / Sharpe)^2 years (Bailey, Borwein, Lopez de Prado & Zhu 2014). It is the history needed before the best of N worthless strategies stops looking this good by luck.
 - data_confidence = evidence years / MinBTL, capped at 1. Evidence comes from the long history when available, else the HL OOS.
-- Live size is multiplied by it (`risk_limits.yaml`). Below 25% the strategy is not traded live. A wide basket is never cut below the smallest size that clears the $10 minimum.
+- Live size is multiplied by it (`risk_limits.yaml`), floored at 25%. A wide basket is never cut below the smallest size that clears the $10 minimum.
 - Example: xs_reversal_3d with N=36 trials and Sharpe 2.7 needs 0.63 years. The HL OOS alone is 0.44 years (70%); the long history raises it.
 
 ## Independent review

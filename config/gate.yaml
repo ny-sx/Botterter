@@ -33,6 +33,8 @@ cost_stress_mult: 2.0         # OOS return must stay > 0 with fees and slippage 
 min_positive_fold_frac: 0.7   # share of walk-forward test windows with a positive return (3 of 4)
 long_history:                 # re-run the walk-forward on years of Binance 1h history, charged HL costs
   enabled: true
+  required: false             # user decision 2026-12-07: reference only (short-lived edges are the goal);
+                              # a failure lowers data confidence -> live size, it does not reject
   venue: binanceusdm
   days: 1095
   folds: 6

@@ -22,8 +22,12 @@ You did **not** write the strategy `{name}`. Another agent wrote it, and it pass
 5. **Fragility**: whether neighbouring parameters in the grid also work, or only one cell.
 6. **The counterparty story**: who loses money to this strategy, and why they would keep doing it.
 
+## Policy set by the human (respect it)
+- The goal is **short-lived, regime-specific edges**. A failed long-history check (Binance, ~3 years) is **reference only**. It already lowers the strategy's data confidence and live size, and on its own it is a `concern`, not a `reject`.
+- The universe is today's liquid coins for every strategy (survivorship). This is a known framework limitation. Make it a `reject` only if you show that this specific strategy's profit comes from it, e.g. the profitable leg is the one that survivorship flatters.
+
 ## Verdict
-- `reject`: a **concrete defect that invalidates the backtest**, such as look-ahead, a bug, a data error, or costs clearly understated. You must show the evidence: the line of code, or a query and its numbers.
+- `reject`: a **concrete defect that invalidates the backtest**, such as look-ahead in the strategy code, a bug, a data error, or costs clearly understated. You must show the evidence: the line of code, or a query and its numbers.
 - `concern`: real risks that do not invalidate the backtest. The human sees them in the approval request.
 - `ok`: nothing material found.
 
