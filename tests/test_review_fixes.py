@@ -377,3 +377,28 @@ def test_paper_maker_execution_uses_tape_then_book(tmp_path, monkeypatch):
     kinds = {f.liquidity: f for _, f in fills}
     assert kinds["maker"].qty == pytest.approx(0.4) and kinds["maker"].px == 99.0       # posted at the bid
     assert kinds["taker"].qty == pytest.approx(0.6) and kinds["taker"].px == 101.0      # rest at the ask
+
+
+def test_loaded_strategy_has_code_hash():
+    from botterter.backtest.gate import strategy_code_hash
+    from botterter.config import PROJECT_ROOT
+    from botterter.strategy import file_hash, load_strategy
+
+    p = PROJECT_ROOT / "strategies" / "funding_carry.py"
+    cls = load_strategy(p)
+    assert strategy_code_hash(cls) == file_hash(p.read_bytes())     # was None: no gate call was ever logged
+
+
+def test_stressed_costs_never_beat_base(tmp_path, monkeypatch):
+    from botterter.backtest import gate as G
+    from botterter.pipeline.registry import Registry
+
+    md = _md(n=24 * 120)
+    md._frames[("funding_paid", "hyperliquid")] = md.close * 0.0
+    monkeypatch.setattr(G, "estimate_slippage_bps", lambda *a, **k: {})
+    cfg = G.load_gate_config()
+    cfg.update({"long_history": {"enabled": False}, "holdout_days": 0, "slippage_tiers_bps": None})
+    rep = G.evaluate(_SynthMom, md, cfg=cfg, registry=Registry(tmp_path / "r.sqlite"))
+    s = rep.robustness["stressed"]
+    assert s["oos"]["total_return"] <= rep.oos["total_return"] + 1e-12           # same choices, higher costs
+    assert [f["params"] for f in s["folds"]] == [f["params"] for f in rep.folds]

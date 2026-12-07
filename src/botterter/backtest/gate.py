@@ -272,7 +272,8 @@ def strategy_code_hash(strategy_cls: type[Strategy]) -> str | None:
     import inspect
 
     try:
-        return hashlib.sha256(Path(inspect.getfile(strategy_cls)).read_bytes()).hexdigest()[:16]
+        src = strategy_cls.__dict__.get("SOURCE_FILE") or inspect.getfile(strategy_cls)
+        return hashlib.sha256(Path(src).read_bytes()).hexdigest()[:16]
     except (TypeError, OSError):
         return None
 
@@ -376,7 +377,14 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
     mult = float(cfg.get("cost_stress_mult", 2.0))
     stressed = scaled_costs(cost, mult)
     s_runs = [run_backtest(r[2], md.close, stressed, funding) for r in runs]
-    s_pnl, s_folds, s_tr = walk_forward([r.pnl for r in s_runs], [r.trades for r in s_runs], grid, md.index, k)
+    # same per-window parameter choices as the real walk-forward, only the costs change. Re-selecting under
+    # the stressed costs (before 2026-12-07) could pick luckier params and look BETTER than the base case.
+    s_pnl = stitch([r.pnl for r in s_runs], folds)
+    s_tr = pd.concat([s_runs[f["best"]].trades[(s_runs[f["best"]].trades["entry"] >= pd.Timestamp(f["test_start"]))
+                                                & (s_runs[f["best"]].trades["entry"] <= pd.Timestamp(f["test_end"]))]
+                      if len(s_runs[f["best"]].trades) else s_runs[f["best"]].trades for f in folds])
+    s_folds = [{**f, "test_return": float((1 + s_pnl.loc[pd.Timestamp(f["test_start"]):pd.Timestamp(f["test_end"])]).prod() - 1)}
+               for f in folds]
     s_oos = summarize(s_pnl, s_tr, bpy)
     del s_runs
     frac = positive_fold_frac(folds)

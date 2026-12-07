@@ -29,6 +29,7 @@ class Strategy:
     PARAM_GRID: ClassVar[dict[str, list]] = {}  # every combination counts as one trial (DSR)
     LOOKBACK_BARS: ClassVar[int] = 200        # history needed before the first valid signal
     DESCRIPTION: ClassVar[str] = ""
+    SOURCE_FILE: ClassVar[str | None] = None  # set by load_strategy(); used for the gate's code hash
 
     def __init__(self, **params: Any):
         defaults = {k: v[0] for k, v in self.PARAM_GRID.items()}
@@ -85,6 +86,7 @@ def load_strategy_verified(path: str | Path, root: Path | None = None) -> tuple[
              and obj.__module__ == mod.__name__]
     if len(found) != 1:
         raise ValueError(f"{p} must define exactly one Strategy subclass, found {len(found)}")
+    found[0].SOURCE_FILE = str(p)
     return found[0], file_hash(src)
 
 
@@ -100,4 +102,7 @@ def load_strategy(path: str | Path) -> type[Strategy]:
              if issubclass(obj, Strategy) and obj is not Strategy and obj.__module__ == mod.__name__]
     if len(found) != 1:
         raise ValueError(f"{path} must define exactly one Strategy subclass, found {len(found)}")
+    # the module is not in sys.modules, so inspect.getfile() cannot find the file: remember it here
+    # (before 2026-12-07 this made the gate's code hash None, and no gate call was ever logged)
+    found[0].SOURCE_FILE = str(path)
     return found[0]
