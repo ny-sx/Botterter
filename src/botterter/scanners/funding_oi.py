@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .base import Candidate, Scanner, ScanContext, robust_z
+from .base import Candidate, Scanner, ScanContext, robust_z, sign_of
 
 APR = 24 * 365
 REFS = ("binanceusdm", "bybit")
@@ -18,6 +18,11 @@ class FundingExtreme(Scanner):
     NAME = "funding_extreme"
     FAMILY = "funding_oi"
     DESCRIPTION = "HL funding extreme in absolute terms AND vs the symbol's own history"
+    DIRECTIONAL = True
+
+    @classmethod
+    def direction_of(cls, metrics: dict) -> int:
+        return sign_of(metrics.get("apr"))          # +1 = longs crowded (paying)
 
     def scan(self, ctx: ScanContext) -> list[Candidate]:
         c = self.cfg
@@ -45,6 +50,11 @@ class FundingDivergence(Scanner):
     NAME = "funding_divergence"
     FAMILY = "funding_oi"
     DESCRIPTION = "HL vs Binance/Bybit funding (per-hour normalised) diverges unusually"
+    DIRECTIONAL = True
+
+    @classmethod
+    def direction_of(cls, metrics: dict) -> int:
+        return sign_of(metrics.get("spread_apr"))   # +1 = HL longs pay more than on the CEX
 
     def scan(self, ctx: ScanContext) -> list[Candidate]:
         c = self.cfg
@@ -97,6 +107,11 @@ class OISurge(Scanner):
     NAME = "oi_surge"
     FAMILY = "funding_oi"
     DESCRIPTION = "HL open interest changes abnormally fast (with price context)"
+    DIRECTIONAL = True
+
+    @classmethod
+    def direction_of(cls, metrics: dict) -> int:
+        return sign_of(metrics.get("price_change"))  # follow = momentum, fade = reversal
 
     def scan(self, ctx: ScanContext) -> list[Candidate]:
         c = self.cfg
@@ -133,6 +148,11 @@ class LiquidationProxy(Scanner):
     NAME = "liquidation_proxy"
     FAMILY = "listing_event"
     DESCRIPTION = "sharp price move with simultaneous OI drop = forced liquidations (often overshoot)"
+    DIRECTIONAL = True
+
+    @classmethod
+    def direction_of(cls, metrics: dict) -> int:
+        return sign_of(metrics.get("price_move"))    # fade = the overshoot-reversion hypothesis
 
     def scan(self, ctx: ScanContext) -> list[Candidate]:
         c = self.cfg

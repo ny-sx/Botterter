@@ -178,7 +178,8 @@ class PaperLedger:
                             "from fills where strategy = ?", (strategy,)).fetchone()
         fund = self.db.execute("select coalesce(sum(amount), 0) from funding where strategy = ?", (strategy,)).fetchone()[0]
         eq = self.db.execute("select equity, gross from equity where strategy = ? order by ts desc limit 1", (strategy,)).fetchone()
-        curve = [r[0] for r in self.db.execute("select equity from equity where strategy = ? order by ts", (strategy,))]
+        rows = self.db.execute("select ts, equity from equity where strategy = ? order by ts", (strategy,)).fetchall()
+        curve = [r[1] for r in rows]
         peak = np.maximum.accumulate(curve) if curve else []
         dd = float(np.min(np.array(curve) / peak - 1)) if curve else 0.0
         equity = eq["equity"] if eq else b["capital"]
@@ -187,10 +188,26 @@ class PaperLedger:
                 "days": (time.time() - b["started"]) / 86400, "fills": f["n"], "avg_slip_bps": f["slip"],
                 "fees": f["fees"] or 0.0, "funding_paid": fund, "turnover": f["notional"] or 0.0,
                 "rebalances": f["rebalances"] or 0, "maker_share": f["maker_share"],
-                "started": b["started"]}
+                "started": b["started"], "daily_log_returns": daily_log_returns(rows, b["capital"])}
 
     def commit(self) -> None:
         self.db.commit()
+
+
+def daily_log_returns(rows, capital: float, now: float | None = None) -> list[float]:
+    """Log return of each COMPLETE UTC day from (ts seconds, equity) marks; the first day is measured from the
+    starting capital. The current day is left out until it ends."""
+    today = int((now or time.time()) // 86400)
+    last: dict[int, float] = {}
+    for ts, eq in rows:
+        d = int(ts // 86400)
+        if d < today and eq is not None and eq > 0:
+            last[d] = float(eq)
+    out, prev = [], float(capital)
+    for d in sorted(last):
+        out.append(float(np.log(last[d] / prev)))
+        prev = last[d]
+    return out
 
 
 class PaperRuntime:

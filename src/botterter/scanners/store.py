@@ -82,7 +82,9 @@ class CandidateStore:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         lines = [f"# Candidate inbox ({now})", "",
                  "Top `new` candidates per scanner. Mark what you take with "
-                 "`botterter candidates --set <id> picked|tested|dismissed --note \"...\"`.", ""]
+                 "`botterter candidates --set <id> picked|tested|dismissed --note \"...\"`.", "",
+                 "Every hit (also those not shown here) is tested forward automatically: confirmed hypotheses are in "
+                 "`state/discovery/leads.md` — read that first.", ""]
         fam = None
         for r in rows:
             if r["family"] != fam:

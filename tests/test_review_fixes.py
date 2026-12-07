@@ -402,3 +402,54 @@ def test_stressed_costs_never_beat_base(tmp_path, monkeypatch):
     s = rep.robustness["stressed"]
     assert s["oos"]["total_return"] <= rep.oos["total_return"] + 1e-12           # same choices, higher costs
     assert [f["params"] for f in s["folds"]] == [f["params"] for f in rep.folds]
+
+
+def test_paper_sequential_early_ready_and_shortfall(monkeypatch):
+    """Sequential paper evidence: a strong paper run may skip the 21-day floor; a run far below its backtest is
+    blocked and its e-value grows; daily returns come only from complete UTC days."""
+    import numpy as np
+
+    from botterter.ops import app
+    from botterter.ops.paper import daily_log_returns
+
+    day = 86400
+    rows = [(0 * day + 10, 101.0), (0 * day + 80000, 102.0), (1 * day + 5, 100.0), (2 * day + 7, 999.0)]
+    assert np.allclose(daily_log_returns(rows, 100.0, now=2 * day + 100), [np.log(1.02), np.log(100 / 102)])
+
+    exp = (0.0004, 0.004)                                    # backtest: +0.96 %/day mean, 1.96 %/day sd
+    gate = {"paper_min_days": 21, "paper_min_rebalances": 7, "paper_min_z": -1.0, "paper_seq_alpha": 0.05,
+            "paper_seq_min_days": 7, "paper_seq_min_rebalances": 3}
+    monkeypatch.setattr("botterter.ops.live.strategy_gate_oos", lambda name: {"rules": None})
+    monkeypatch.setattr("botterter.ops.live_monitor.expected_hourly", lambda oos: exp)
+    monkeypatch.setattr("botterter.agent.review.latest_review", lambda name: None)
+    rng = np.random.default_rng(1)
+
+    def st(r):
+        eq = 1000 * float(np.exp(np.sum(r)))
+        return {"days": float(len(r)), "rebalances": 10, "equity": eq, "capital": 1000.0,
+                "daily_log_returns": list(r)}
+
+    strong = rng.normal(0.05, 0.0196, 12)                    # a very strong paper run (5 %/day)
+    ok, why = app.paper_ready("s", st(strong), gate)
+    assert ok, why                                           # 12 days < 21 but the sequential evidence suffices
+    weak = rng.normal(0.0096, 0.0196, 12)                    # as good as the backtest, but only 12 days
+    ok, why = app.paper_ready("s", st(weak), gate)
+    assert not ok and any("21d" in w for w in why)
+    bad = rng.normal(-0.03, 0.0196, 30)                      # far below the backtest
+    seq = app.paper_sequential(st(bad), exp)
+    assert seq["e_short"] >= 20 and seq["e_edge"] < 1
+    ok, why = app.paper_ready("s", st(bad), gate)
+    assert not ok and any("significantly below" in w for w in why)
+
+
+def test_rules_hash_ignores_paper_keys_and_comments(tmp_path):
+    from botterter.backtest.gate import rules_hash
+
+    (tmp_path / "config").mkdir()
+    g = tmp_path / "config" / "gate.yaml"
+    g.write_text("min_dsr: 0.5\npaper_min_days: 21\n", encoding="utf-8")
+    h0 = rules_hash(tmp_path)
+    g.write_text("# comment\nmin_dsr: 0.5\npaper_min_days: 7\npaper_seq_alpha: 0.05\n", encoding="utf-8")
+    assert rules_hash(tmp_path) == h0
+    g.write_text("min_dsr: 0.6\npaper_min_days: 21\n", encoding="utf-8")
+    assert rules_hash(tmp_path) != h0

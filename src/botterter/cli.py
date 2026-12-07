@@ -64,6 +64,83 @@ def cmd_backfill_long(args) -> None:
     print(f"backfill-long {args.exchange} {args.days}d: {totals}")
 
 
+def cmd_bulk(args) -> None:
+    """Binance USD-M bulk history (data.binance.vision) for coins we trade on HL. Idempotent and resumable."""
+    import sys
+
+    from .data.bulk import Manifest, sync
+
+    s = load_settings()
+    setup_logging(s.log_dir, "bulk")
+    if args.status:
+        print(Manifest().summary().to_string(index=False))
+        return
+    cfg = s.get("bulk", {}) or {}
+    datasets = args.datasets.split(",") if args.datasets else list(cfg.get("datasets", ["bn_klines", "bn_metrics"]))
+    days = {ds: int(args.days or (cfg.get("days", {}) or {}).get(ds, 1095)) for ds in datasets}
+    _event_loop_policy()
+
+    def progress(done, total, requests):
+        if done % 50 == 0 or done == total:
+            sys.stdout.write(f"\r  {done}/{total} coin-months, {requests} requests")
+            sys.stdout.flush()
+
+    t0 = time.time()
+    stats = asyncio.run(sync(s.data_dir, datasets, days, args.coins.split(",") if args.coins else None,
+                             args.concurrency or int(cfg.get("concurrency", 8)), progress))
+    print(f"\nbulk {datasets} {days}: {stats} in {(time.time() - t0) / 60:.1f} min")
+
+
+def cmd_screen(args) -> None:
+    """Event study of a hypothesis file on Binance bulk history: explore (logged) or confirm (once, hidden year)."""
+    from .discovery.screen import HypothesisLedger, run_screen
+
+    s = load_settings()
+    setup_logging(s.log_dir, "screen")
+    if args.status:
+        led = HypothesisLedger()
+        i, thr = led.next_threshold(float(s.get("discovery.screen_alpha", 0.10)))
+        print(f"explorations: {led.explore_count()}; next confirmation #{i} needs e >= {thr:.3g}")
+        for h in led.overview():
+            b = h["best"]
+            best = (f"best {b['side']} @ {b['horizon']}m: net {b['mean_net']:+.1f} bps, t_day {b['t_day']:+.2f}, "
+                    f"years+ {b['years_pos']}" if b else "no events")
+            conf = "; ".join(f"#{c['seq']} {c['side']}@{c['horizon']}m e={c['e']:.3g}/{c['threshold']:.3g} "
+                             f"{'PASSED' if c['passed'] else 'failed'}" for c in h["confirmations"]) or "-"
+            print(f"  {h['name']} [{h['family']}] x{h['explorations']}: {best} | confirm: {conf}")
+        return
+    if not args.file:
+        raise SystemExit("usage: botterter screen hypotheses/<name>.py [--confirm] | --status")
+
+    def progress(done, total):
+        sys.stdout.write(f"\r  {done}/{total} coins")
+        sys.stdout.flush()
+
+    res = run_screen(Path(args.file), confirm=args.confirm, coins=args.coins.split(",") if args.coins else None,
+                     progress=progress)
+    print()
+    if res.violations:
+        raise SystemExit("REFUSED (look-ahead): " + "; ".join(res.violations))
+    import pandas as pd
+
+    if not res.hidden:
+        with pd.option_context("display.width", 200, "display.max_columns", 20):
+            print(res.table.round(3).to_string(index=False) if not res.table.empty else "no events")
+    if res.confirm:
+        c = res.confirm
+        print(f"CONFIRMATION #{c['seq']} {'PASSED' if c['passed'] else 'FAILED'}: e={c['e_value']:.3g} "
+              f"(needed {c['threshold']:.3g}), net {c['mean_net_bps']:+.1f} bps")
+    print(f"report: {res.report}")
+
+
+def cmd_funnel(args) -> None:
+    """Discovery funnel per week (counts only): writes reports/funnel.md."""
+    from .discovery.funnel import write_funnel
+
+    p = write_funnel()
+    print(p.read_text(encoding="utf-8"))
+
+
 def cmd_backtest(args) -> None:
     """Run the validation gate on a strategy file, write a report, update the registry."""
     import logging
@@ -133,13 +210,55 @@ def cmd_scan(args) -> None:
     setup_logging(s.log_dir, "scan", level=logging.INFO if args.verbose else logging.WARNING)
     found, added, report = scan_and_store(args.only.split(",") if args.only else None, dry_run=args.dry_run)
     for name, r in report.items():
+        if name.startswith("_"):
+            continue
         info = f"found={r['found']}" if r["ok"] else f"ERROR {r['error']}"
         print(f"  {name:20} {r['seconds']:6.1f}s  {info}")
+    if report.get("_ledger"):
+        print(f"  ledger: {report['_ledger']}")
     shown = found if args.dry_run else added
     label = "found (dry run)" if args.dry_run else f"new (of {len(found)} found; rest in cooldown)"
     print(f"{len(shown)} {label}")
     for c in sorted(shown, key=lambda c: -abs(c.score))[: args.show]:
         print(f"  [{c.scanner}] {c.symbol}: {c.headline}")
+
+
+def cmd_ledger(args) -> None:
+    """Forward signal ledger (botterter.discovery.ledger): every scanner hit, outcomes measured forward."""
+    import math
+
+    from .data.query import research_cutoff_ms
+    from .discovery.ledger import SignalLedger, refresh
+
+    s = load_settings()
+    setup_logging(s.log_dir, "ledger")
+    led = SignalLedger()
+    research = research_cutoff_ms() is not None
+    if (args.seed or args.update) and research:
+        raise SystemExit("research sessions must not write the ledger (BOTTERTER_RESEARCH_CUTOFF_MS is set)")
+    if args.seed:
+        print(f"seeded {led.seed_from_candidates()} events from the candidate inbox history")
+    if args.update or args.seed:
+        summary, res = refresh(led, s.data_dir)
+        print(summary)
+    else:
+        res = led.evaluate()
+    if research:
+        # the unattended agent sees only FDR-controlled promotions (state/discovery/leads.md), never the rest
+        print("research session: full ledger hidden; read state/discovery/leads.md")
+        return
+
+    def f(x, fmt):
+        return "-" if x is None or (isinstance(x, float) and math.isnan(x)) else format(x, fmt)
+
+    print(f"{'hypothesis':28} {'status':12} {'side':6} {'e':>9} {'e_loo':>8} {'ev':>5} {'bat':>4} {'pend':>5} "
+          f"{'gross':>7} {'cost':>6} {'net':>7} {'med':>7} {'hit':>5} {'t':>6}")
+    for h in sorted(res.hypotheses, key=lambda x: -x.e_value)[: args.limit]:
+        print(f"{h.key:28} {h.status:12} {h.side:6} {f(h.e_value, '9.2f')} {f(h.e_loo, '8.2f')} {h.n_events:5d} "
+              f"{h.n_batches:4d} {h.n_pending_events:5d} {f(h.mean_gross_bps, '+7.1f')} {f(h.mean_cost_bps, '6.1f')} "
+              f"{f(h.mean_net_bps, '+7.1f')} {f(h.median_net_bps, '+7.1f')} {f(h.hit_rate, '5.0%')} {f(h.t_naive, '+6.2f')}")
+    print(f"e-BH alpha {res.alpha:.0%} over {len(res.hypotheses)} hypotheses; promoted: "
+          f"{', '.join(h.key for h in res.promoted) or 'none'}")
 
 
 def cmd_candidates(args) -> None:
@@ -348,6 +467,11 @@ def main(argv: list[str] | None = None) -> None:
                     help="scheduled runs: wait (up to agent.busy_wait_minutes) while you use Claude Code, else skip")
     ag.add_argument("--limit", type=int, default=20)
     ag.set_defaults(fn=cmd_agent)
+    le = sub.add_parser("ledger", help="forward signal ledger: e-values of every scanner hypothesis")
+    le.add_argument("--update", action="store_true", help="compute due markouts, re-evaluate, rewrite leads")
+    le.add_argument("--seed", action="store_true", help="one-off: import the candidate inbox history")
+    le.add_argument("--limit", type=int, default=60)
+    le.set_defaults(fn=cmd_ledger)
     ca = sub.add_parser("candidates")
     ca.add_argument("--status", default="new", help="new|picked|tested|dismissed|expired|all")
     ca.add_argument("--limit", type=int, default=50)
@@ -357,6 +481,21 @@ def main(argv: list[str] | None = None) -> None:
     b = sub.add_parser("backfill")
     b.add_argument("--hl-weight", type=float, default=600)
     b.set_defaults(fn=cmd_backfill)
+    bu = sub.add_parser("bulk", help="Binance bulk history (1m klines, 5m OI metrics, 1m premium index)")
+    bu.add_argument("--datasets", help="comma-separated: bn_klines,bn_metrics,bn_premium (default: settings bulk.datasets)")
+    bu.add_argument("--days", type=int, help="history length in days (default: settings bulk.days)")
+    bu.add_argument("--coins", help="comma-separated canonical coins (default: all with Binance 1h history)")
+    bu.add_argument("--concurrency", type=int)
+    bu.add_argument("--status", action="store_true")
+    bu.set_defaults(fn=cmd_bulk)
+    scr = sub.add_parser("screen", help="event study of hypotheses/<name>.py on Binance bulk history")
+    scr.add_argument("file", nargs="?")
+    scr.add_argument("--confirm", action="store_true", help="one-shot test of CONFIRM on the hidden newest year")
+    scr.add_argument("--coins", help="comma-separated subset (explore only makes sense on all coins)")
+    scr.add_argument("--status", action="store_true")
+    scr.set_defaults(fn=cmd_screen)
+    fn = sub.add_parser("funnel", help="discovery funnel per week (writes reports/funnel.md)")
+    fn.set_defaults(fn=cmd_funnel)
     bl = sub.add_parser("backfill-long")
     bl.add_argument("--exchange", default="binanceusdm")
     bl.add_argument("--days", type=float, default=1100)

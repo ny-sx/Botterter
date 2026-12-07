@@ -43,4 +43,8 @@ def scan_and_store(only: list[str] | None = None, dry_run: bool = False) -> tupl
     added = store.add(found, cfg["cooldown_hours"], cfg["rescore_ratio"])
     store.expire()
     store.write_digest()
+    # forward ledger: every hit (before the inbox cooldown) becomes a pre-registered event (never raises)
+    from ..discovery.ledger import on_scan
+
+    report["_ledger"] = on_scan(found, cfg)
     return found, added, report

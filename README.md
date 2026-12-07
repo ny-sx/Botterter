@@ -44,3 +44,17 @@ nssm restart botterter-ops
 ```
 - live の承認は、ゲートに合格した時点のファイル（コードハッシュ）とパラメータに紐づきます。ファイルが変わると live は止まり、Discord で再承認が必要です。
 - 執行はメイカー優先です（post-only で120秒待ち、残りをIOC）。取引所側に reduce-only の逆指値（既定15%）を置きます。
+
+## エッジ探索の仕組み（2026-12-07 追加）
+エッジを「速く・多く・正直に」見つけるための3段階です。詳細は `wiki/methods/discovery.md`。
+1. **探索（無料・何度でも）**: `hypotheses/<name>.py` に仮説（どのバーで売買するか）を書き、Binance の3年分の1分足（HLにもある95銘柄）で検証します。1年前までのデータだけを使い、約30秒で終わります。
+2. **確認（1回きり）**: 探索で強かった1つの条件（保有時間と方向）だけを、誰も見ていない直近1年で検証します。過去の確認の回数に応じて合格ラインが上がる仕組み（オンラインFDR制御）で、「当たるまで試す」を防ぎます。
+3. **HLでのフォワード検証**: 確認に合格した仮説と、スキャナーの方向付きシグナルは、HLのライブデータで自動的に成績が記録され、統計的に有意になったものだけが研究エージェントに届きます（`state/discovery/leads.md`）。
+
+```powershell
+.\.venv\Scripts\botterter.exe screen hypotheses\liq_overshoot.py   # 探索
+.\.venv\Scripts\botterter.exe screen --status                       # 全仮説の状況と、次の確認に必要なe値
+.\.venv\Scripts\botterter.exe funnel                                # 週ごとの探索ファネル（reports\funnel.md）
+.\.venv\Scripts\botterter.exe bulk --status                         # Binance一括データの取得状況
+```
+Binance一括データの毎日の更新は、`powershell -ExecutionPolicy Bypass -File scripts\install_bulk_task.ps1` で登録します（毎日12:00）。

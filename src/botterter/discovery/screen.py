@@ -1,0 +1,489 @@
+"""Hypothesis screening on years of Binance 1m history: explore freely, confirm once on data nobody has seen.
+
+A hypothesis is a small file `hypotheses/<name>.py` (template: hypotheses/_template.py) whose `events(bars)` marks
+the 1m bars at whose close it would act, with a direction. The engine measures what followed, after costs:
+
+- explore  (`botterter screen <file>`): the window that ends `bulk.confirm_days` before now. All horizons, both
+            sides, per year and per coin. Run as often as you like; every run is logged with the file's hash.
+- confirm  (`botterter screen <file> --confirm`): ONE (horizon, side) pre-registered in the file's CONFIRM, tested
+            once per file version on the newest `confirm_days` (never shown by explore or to research sessions).
+            Online FDR control across all confirmations ever made (e-LOND, valid under any dependence):
+            attempt i passes if e >= 1 / (alpha * gamma_i * (discoveries so far + 1)), gamma_i = elond_gamma(i).
+            Each attempt raises the bar for later ones, so confirm only what explored strongly. A research
+            session sees only the verdict of its confirmations (the table stays in the ledger for humans).
+
+Markout of an event at bar t (decision at the bar's close): entry = close of bar t+1 (one-bar delay), exit = close of
+bar t+1+h, minus BTC's move over the same minutes (hedged; raw for BTC). Cost: Hyperliquid round-trip taker cost for
+the coin's current HL liquidity tier (we trade on HL). Funding is not included (horizons <= 24 h).
+Statistics: events of one UTC day form a batch; anytime-valid e-values on batch means standardised by volatility
+measured before each event (discovery/estats.py), plus a day-clustered t-statistic for reading.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from types import ModuleType
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from ..backtest.gate import FAMILIES
+from ..config import PROJECT_ROOT, load_settings
+from ..data.bulk import month_file, months_between
+from ..data.query import research_cutoff_ms
+from . import estats
+from .ledger import load_costs, round_trip_cost_bps
+
+log = logging.getLogger(__name__)
+
+MIN = 60_000
+DAY = 86_400_000
+HYP_DB = PROJECT_ROOT / "state" / "hypotheses.sqlite"
+
+SCHEMA = """
+create table if not exists screens (
+    id integer primary key autoincrement, ts real, name text, version text, mode text, family text,
+    window_start integer, window_end integer, n_events integer, result_json text, report text);
+create table if not exists confirmations (
+    seq integer primary key, ts real, name text, version text, horizon integer, side text,
+    e_value real, threshold real, passed integer, n_events integer, mean_net_bps real);
+create unique index if not exists ux_confirm on confirmations (name, version);
+"""
+
+
+# ---------------------------------------------------------------------------------------------------- loading
+@dataclass
+class Hypothesis:
+    module: ModuleType
+    path: Path
+    version: str
+
+    @property
+    def name(self) -> str:
+        return self.module.NAME
+
+
+def load_hypothesis(path: Path, root: Path = PROJECT_ROOT) -> Hypothesis:
+    path = Path(path).resolve()
+    hyp_dir = (root / "hypotheses").resolve()
+    if path.parent != hyp_dir or path.suffix != ".py" or path.name.startswith("_"):
+        raise PermissionError(f"hypotheses must be files in {hyp_dir} (not templates): {path}")
+    blob = path.read_bytes()
+    mod = ModuleType(f"hypothesis_{path.stem}")
+    mod.__file__ = str(path)
+    exec(compile(blob, str(path), "exec"), mod.__dict__)
+    for attr in ("NAME", "FAMILY", "HORIZONS", "events"):
+        if not hasattr(mod, attr):
+            raise ValueError(f"{path.name}: missing {attr}")
+    if mod.NAME != path.stem:
+        raise ValueError(f"NAME must equal the file name ({path.stem})")
+    if mod.FAMILY not in FAMILIES:
+        raise ValueError(f"FAMILY must be one of {sorted(FAMILIES)}")
+    if not mod.__doc__ or len(mod.__doc__.strip()) < 40:
+        raise ValueError("the module docstring must state the hypothesis and who is on the other side")
+    hz = [int(h) for h in mod.HORIZONS]
+    if not hz or min(hz) < 1 or max(hz) > 1440 or len(hz) > 6:
+        raise ValueError("HORIZONS: 1..6 values between 1 and 1440 minutes")
+    return Hypothesis(mod, path, hashlib.sha256(blob).hexdigest()[:16])
+
+
+def _files(data_dir: Path, dataset: str, coin: str, start_ms: int, end_ms: int) -> list[str]:
+    d0 = datetime.fromtimestamp(max(start_ms, 0) / 1000, tz=timezone.utc).date()   # Windows rejects < 0
+    d1 = datetime.fromtimestamp(end_ms / 1000, tz=timezone.utc).date()
+    return [month_file(data_dir, dataset, m, coin).as_posix() for m in months_between(d0, d1)
+            if month_file(data_dir, dataset, m, coin).exists()]
+
+
+def _read(con, files: list[str], cols: str, start_ms: int, end_ms: int) -> pd.DataFrame:
+    if not files:
+        return pd.DataFrame()
+    flist = ", ".join(f"'{f}'" for f in files)
+    return con.execute(f"select {cols} from read_parquet([{flist}]) where ts between {int(start_ms)} and "
+                       f"{int(end_ms)} order by ts").df()
+
+
+def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) -> pd.DataFrame:
+    """One coin's 1m bars on a complete minute grid (index = bar open time, UTC), with
+    - oi (base units), oi_usd, taker_buy_sell_ratio, top_ls_positions: 5m metrics, the last one stamped at or
+      before the bar's open
+      (so known at its close with >= 1 minute to spare), forward-filled;
+    - premium: the premium-index bar of the same minute (closes with the price bar);
+    - btc_close: BTC's close in the same minute.
+    Rows of a decision at bar t may use only columns at rows <= t."""
+    own = con is None
+    con = con or duckdb.connect()
+    try:
+        k = _read(con, _files(data_dir, "bn_klines", coin, start_ms, end_ms),
+                  "ts, open, high, low, close, volume, quote_volume, trades, taker_buy_quote_volume", start_ms, end_ms)
+        if k.empty:
+            return k
+        grid = pd.DataFrame({"ts": np.arange(int(k["ts"].iloc[0]), int(k["ts"].iloc[-1]) + MIN, MIN, dtype=np.int64)})
+        f = grid.merge(k, on="ts", how="left")
+        m = _read(con, _files(data_dir, "bn_metrics", coin, start_ms - DAY, end_ms),
+                  "ts, oi, oi_usd, taker_buy_sell_ratio, top_ls_positions", start_ms - DAY, end_ms)
+        if not m.empty:
+            f = pd.merge_asof(f, m.sort_values("ts"), on="ts", direction="backward", tolerance=2 * 3_600_000)
+        else:
+            f[["oi", "oi_usd", "taker_buy_sell_ratio", "top_ls_positions"]] = np.nan
+        p = _read(con, _files(data_dir, "bn_premium", coin, start_ms, end_ms), "ts, close as premium",
+                  start_ms, end_ms)
+        f = f.merge(p, on="ts", how="left") if not p.empty else f.assign(premium=np.nan)
+        if coin == "BTC":
+            f["btc_close"] = f["close"]
+        else:
+            b = _read(con, _files(data_dir, "bn_klines", "BTC", start_ms, end_ms), "ts, close as btc_close",
+                      start_ms, end_ms)
+            f = f.merge(b, on="ts", how="left") if not b.empty else f.assign(btc_close=np.nan)
+        f.index = pd.to_datetime(f["ts"], unit="ms", utc=True)
+        return f
+    finally:
+        if own:
+            con.close()
+
+
+def bulk_coins(data_dir: Path) -> list[str]:
+    d = data_dir / "bn_klines"
+    return sorted({p.stem for p in d.glob("month=*/*.parquet")}) if d.exists() else []
+
+
+def bulk_first_ms(data_dir: Path) -> int:
+    months = sorted(p.name.split("=", 1)[1] for p in (data_dir / "bn_klines").glob("month=*"))
+    if not months:
+        return 0
+    return int(datetime.strptime(months[0] + "-01", "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+# ---------------------------------------------------------------------------------------------------- events
+def clean_events(ev: pd.DataFrame | pd.Series, bars: pd.DataFrame, refractory_min: int) -> pd.DataFrame:
+    """Validate events() output and keep one event per direction within the refractory window."""
+    if isinstance(ev, pd.Series):
+        ev = ev.to_frame("direction")
+    if ev is None or len(ev) == 0:
+        return pd.DataFrame(columns=["direction"], index=pd.DatetimeIndex([], tz="UTC"))
+    if "direction" not in ev.columns:
+        raise ValueError("events() must return a 'direction' column (+1 / -1)")
+    ev = ev[["direction"]].copy()
+    ev["direction"] = np.sign(pd.to_numeric(ev["direction"], errors="coerce")).fillna(0).astype(int)
+    ev = ev[ev["direction"] != 0]
+    if not ev.index.isin(bars.index).all():
+        raise ValueError("events() must be indexed by bar open times of the input")
+    ev = ev[~ev.index.duplicated(keep="first")].sort_index()
+    keep, last = [], {}
+    gap = pd.Timedelta(minutes=int(refractory_min))
+    for t, d in zip(ev.index, ev["direction"]):
+        if d in last and t - last[d] < gap:
+            continue
+        last[d] = t
+        keep.append(t)
+    return ev.loc[keep]
+
+
+def causality_violations(hyp: Hypothesis, bars: pd.DataFrame, n_events: int = 6, n_random: int = 2,
+                         seed: int = 0) -> list[str]:
+    """events() on data truncated at a cut must give exactly the events up to the cut that the full data gives.
+    Cuts are placed AT sampled events (an event that needs later bars disappears when they are removed, so sparse
+    look-ahead is caught too) and at a few random bars (events that appear only without the future)."""
+    if len(bars) < 1000:
+        return []
+    full = clean_events(hyp.module.events(bars.copy()), bars, 0)
+    rng = np.random.default_rng(seed)
+    lo = len(bars) // 4
+    eligible = full.index[bars.index.get_indexer(full.index) >= lo]
+    cuts = list(rng.choice(eligible, size=min(n_events, len(eligible)), replace=False)) if len(eligible) else []
+    cuts += [bars.index[i] for i in rng.integers(lo, len(bars) - 1, n_random)]
+    out = []
+    for t_cut in sorted(set(cuts)):
+        k = int(bars.index.get_loc(t_cut))
+        part = clean_events(hyp.module.events(bars.iloc[: k + 1].copy()), bars.iloc[: k + 1], 0)
+        a = full[full.index <= t_cut]
+        if not a.index.equals(part.index) or not (a["direction"].to_numpy() == part["direction"].to_numpy()).all():
+            out.append(f"events up to {t_cut} change when later data is removed (look-ahead)")
+            break
+    return out
+
+
+def markouts(bars: pd.DataFrame, ev: pd.DataFrame, horizons: list[int], coin: str) -> pd.DataFrame:
+    """Per event and horizon: gross follow markout (bps, BTC-hedged), predicted sigma (bps), decision ts."""
+    if ev.empty:
+        return pd.DataFrame(columns=["ts", "coin", "horizon", "gross", "sigma"])
+    lc = np.log(bars["close"].to_numpy(dtype=float))
+    lb = np.log(bars["btc_close"].to_numpy(dtype=float)) if coin != "BTC" else np.zeros(len(bars))
+    r = np.diff(lc, prepend=np.nan) - np.diff(lb, prepend=np.nan)
+    rs = pd.Series(r, index=bars.index)
+    s1m = np.fmax(rs.rolling(1440, min_periods=720).std().to_numpy(), rs.rolling(60, min_periods=30).std().to_numpy())
+    pos = bars.index.get_indexer(ev.index)
+    out = []
+    n = len(bars)
+    for h in horizons:
+        i0, i1 = pos + 1, pos + 1 + h
+        ok = i1 < n
+        a, b = i0[ok], i1[ok]
+        hedged = (lc[b] - lc[a]) - (lb[b] - lb[a])
+        d = ev["direction"].to_numpy()[ok]
+        out.append(pd.DataFrame({"ts": bars["ts"].to_numpy()[pos[ok]], "coin": coin, "horizon": h,
+                                 "gross": d * hedged * 1e4, "sigma": s1m[pos[ok]] * 1e4 * math.sqrt(h)}))
+    m = pd.concat(out, ignore_index=True)
+    return m[np.isfinite(m["gross"]) & np.isfinite(m["sigma"]) & (m["sigma"] > 0)]
+
+
+# ---------------------------------------------------------------------------------------------------- stats
+def summarize(m: pd.DataFrame, cost: dict[str, float], tau: float = 0.5) -> pd.DataFrame:
+    """One row per (horizon, side): events, mean/median net bps, hit rate, day-clustered t, e-value, stability."""
+    if m.empty:
+        return pd.DataFrame()
+    m = m.assign(cost=m["coin"].map(cost).astype(float), day=m["ts"] // DAY,
+                 year=pd.to_datetime(m["ts"], unit="ms", utc=True).dt.year)
+    rows = []
+    for h, g in m.groupby("horizon"):
+        daily = g.groupby("day").agg(gross=("gross", "mean"), cost=("cost", "mean"), n=("gross", "size"),
+                                     var=("sigma", lambda s: float((s ** 2).sum())))
+        se = np.sqrt(daily["var"]) / daily["n"]
+        ev = estats.batch_evidence(daily["gross"].to_numpy(), daily["cost"].to_numpy(), se.to_numpy(), tau=tau)
+        for side, sgn in (("follow", 1.0), ("fade", -1.0)):
+            net = sgn * g["gross"] - g["cost"]
+            dnet = sgn * daily["gross"] - daily["cost"]
+            t = estats.naive_t(dnet.to_numpy())
+            by_year = (sgn * g["gross"] - g["cost"]).groupby(g["year"]).mean()
+            by_coin = (sgn * g["gross"] - g["cost"]).groupby(g["coin"]).agg(["mean", "size"])
+            by_coin = by_coin[by_coin["size"] >= 5]
+            rows.append({"horizon": h, "side": side, "events": len(g), "days": len(daily),
+                         "coins": int(g["coin"].nunique()), "mean_net": float(net.mean()),
+                         "median_net": float(net.median()), "hit": float((net > 0).mean()),
+                         "mean_cost": float(g["cost"].mean()), "t_day": t,
+                         "e": ev.e_follow if side == "follow" else ev.e_fade,
+                         "years_pos": f"{int((by_year > 0).sum())}/{len(by_year)}",
+                         "coins_pos": float((by_coin["mean"] > 0).mean()) if len(by_coin) else float("nan")})
+    return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------------------------------- ledger
+def elond_gamma(i: int) -> float:
+    """Share of the FDR budget spent on confirmation attempt i (sums to 1 over i = 1, 2, ...): half 1/(i(i+1))
+    (cheap first attempts), half the LORD++ default sequence (slow decay, for hundreds of attempts).
+    Needed e at alpha 0.10 with no discoveries yet: #1 36, #2 112, #5 496, #10 1.5e3, #20 4.5e3, #100 3.9e4."""
+    i = max(int(i), 1)
+    lord = 0.07720838 * math.log(max(i, 2)) / (i * math.exp(math.sqrt(math.log(i))))
+    return 0.5 / (i * (i + 1)) + 0.5 * lord
+
+
+class HypothesisLedger:
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path or HYP_DB)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path, timeout=60)
+        self.db.executescript(SCHEMA)
+
+    def log_screen(self, hyp: Hypothesis, mode: str, start: int, end: int, n: int, result: dict, report: str) -> None:
+        self.db.execute("insert into screens (ts, name, version, mode, family, window_start, window_end, n_events, "
+                        "result_json, report) values (?,?,?,?,?,?,?,?,?,?)",
+                        (time.time(), hyp.name, hyp.version, mode, hyp.module.FAMILY, start, end, n,
+                         json.dumps(result, default=str), report))
+        self.db.commit()
+
+    def explore_count(self, name: str | None = None) -> int:
+        q, a = "select count(*) from screens where mode = 'explore'", ()
+        if name:
+            q, a = q + " and name = ?", (name,)
+        return int(self.db.execute(q, a).fetchone()[0])
+
+    def confirmed_before(self, name: str, version: str) -> bool:
+        return self.db.execute("select 1 from confirmations where name = ? and version = ?",
+                               (name, version)).fetchone() is not None
+
+    def next_threshold(self, alpha: float) -> tuple[int, float]:
+        """(attempt number i, e-value needed) for the next confirmation under e-LOND."""
+        i = int(self.db.execute("select count(*) from confirmations").fetchone()[0]) + 1
+        d = int(self.db.execute("select count(*) from confirmations where passed = 1").fetchone()[0])
+        return i, 1.0 / (alpha * elond_gamma(i) * (d + 1))
+
+    def overview(self) -> list[dict]:
+        """Per hypothesis: explorations, latest version, the strongest row of its latest exploration, confirmation."""
+        out = []
+        names = [r[0] for r in self.db.execute("select distinct name from screens order by name")]
+        for name in names:
+            n = self.explore_count(name)
+            last = self.db.execute("select version, family, result_json, ts from screens where name = ? and "
+                                   "mode = 'explore' order by id desc limit 1", (name,)).fetchone()
+            best = None
+            if last:
+                rows = (json.loads(last[2]) or {}).get("table") or []
+                rows = [r for r in rows if r.get("t_day") is not None and np.isfinite(r["t_day"])]
+                best = max(rows, key=lambda r: r["t_day"], default=None)
+            conf = self.db.execute("select seq, version, horizon, side, e_value, threshold, passed from "
+                                   "confirmations where name = ? order by seq", (name,)).fetchall()
+            out.append({"name": name, "explorations": n, "version": last[0] if last else None,
+                        "family": last[1] if last else None, "best": best,
+                        "confirmations": [dict(zip(("seq", "version", "horizon", "side", "e", "threshold", "passed"),
+                                                   c)) for c in conf]})
+        return out
+
+    def record_confirmation(self, hyp: Hypothesis, horizon: int, side: str, e: float, alpha: float, n: int,
+                            mean_net: float) -> tuple[bool, float, int]:
+        i, thr = self.next_threshold(alpha)
+        passed = bool(np.isfinite(e) and e >= thr)
+        self.db.execute("insert into confirmations values (?,?,?,?,?,?,?,?,?,?,?)",
+                        (i, time.time(), hyp.name, hyp.version, horizon, side, e, thr, int(passed), n, mean_net))
+        self.db.commit()
+        return passed, thr, i
+
+    def confirmed(self) -> list[dict]:
+        cols = ["seq", "ts", "name", "version", "horizon", "side", "e_value", "threshold", "passed", "n_events",
+                "mean_net_bps"]
+        return [dict(zip(cols, r)) for r in self.db.execute("select * from confirmations where passed = 1 order by seq")]
+
+
+# ---------------------------------------------------------------------------------------------------- run
+@dataclass
+class ScreenResult:
+    name: str
+    version: str
+    mode: str
+    window: tuple[int, int]
+    table: pd.DataFrame
+    n_events: int
+    coins: int
+    violations: list[str] = field(default_factory=list)
+    confirm: dict | None = None
+    report: Path | None = None
+    hidden: bool = False          # confirmation run by a research session: verdict only, table kept for humans
+
+
+def hl_costs(data_dir: Path, coins: list[str], root: Path = PROJECT_ROOT) -> dict[str, float]:
+    """Round-trip HL taker cost per coin from its latest HL 24h volume (worst tier if unknown)."""
+    from ..data.query import range_sql
+
+    fee, tiers, default = load_costs(root)
+    vol: dict[str, float] = {}
+    now = int(time.time() * 1000)
+    src = range_sql(data_dir, "market_ctx", now - 2 * DAY, now, "hyperliquid")
+    if src is not None:
+        con = duckdb.connect()
+        try:
+            for sym, v in con.execute(f"select symbol, arg_max(day_volume_usd, ts) from {src} t group by 1").fetchall():
+                vol[sym] = float(v) if v is not None else float("nan")
+        finally:
+            con.close()
+    return {c: round_trip_cost_bps(vol.get(c), fee, tiers, default) for c in coins}
+
+
+def windows(confirm_days: float, now_ms: int | None = None) -> tuple[tuple[int, int], tuple[int, int]]:
+    """(explore window, confirm window) in ms. Explore ends where confirm begins; confirm ends at the last full day."""
+    now = int(now_ms or time.time() * 1000)
+    end = (now // DAY) * DAY - 1
+    cut = end - int(confirm_days * DAY)
+    return (0, cut), (cut + 1, end)
+
+
+def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None, data_dir: Path | None = None,
+               ledger: HypothesisLedger | None = None, now_ms: int | None = None, root: Path = PROJECT_ROOT,
+               progress=None) -> ScreenResult:
+    s = load_settings(root)
+    data_dir = data_dir or s.data_dir
+    hyp = load_hypothesis(path, root)
+    mod = hyp.module
+    led = ledger or HypothesisLedger()
+    alpha = float(s.get("discovery.screen_alpha", 0.10))
+    (e0, e1), (c0, c1) = windows(float(s.get("bulk.confirm_days", 365)), now_ms)
+    horizons = sorted({int(h) for h in mod.HORIZONS})
+    refractory = int(getattr(mod, "REFRACTORY_MINUTES", max(horizons)))
+    warmup = int(float(getattr(mod, "WARMUP_DAYS", 3)) * DAY)
+    if confirm:
+        spec = getattr(mod, "CONFIRM", None) or {}
+        if int(spec.get("horizon", -1)) not in horizons or spec.get("side") not in ("follow", "fade"):
+            raise ValueError("--confirm needs CONFIRM = {'horizon': <one of HORIZONS>, 'side': 'follow'|'fade'}")
+        if led.confirmed_before(hyp.name, hyp.version):
+            raise PermissionError(f"{hyp.name} (version {hyp.version}) was already confirmed once; change the "
+                                  "hypothesis (a new version) to test again")
+        horizons = [int(spec["horizon"])]
+        lo, hi = c0, c1
+    else:
+        lo, hi = max(e0, bulk_first_ms(data_dir)), e1
+    universe = bulk_coins(data_dir)
+    todo = [c for c in (coins or universe) if c in universe]
+    cost = hl_costs(data_dir, todo, root)
+    parts, violations = [], []
+    con = duckdb.connect()
+    try:
+        for i, coin in enumerate(todo):
+            bars = coin_frame(data_dir, coin, max(0, lo - warmup), hi, con)
+            if bars.empty or len(bars) < 100:
+                continue
+            if i == 0 or coin == "BTC":
+                violations += [f"{coin}: {v}" for v in causality_violations(hyp, bars.iloc[-200_000:])]
+                if violations:
+                    break
+            ev = clean_events(mod.events(bars.copy()), bars, refractory)
+            ev = ev[(ev.index >= pd.Timestamp(lo, unit="ms", tz="UTC"))]
+            parts.append(markouts(bars, ev, horizons, coin))
+            if progress:
+                progress(i + 1, len(todo))
+    finally:
+        con.close()
+    m = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["ts", "coin", "horizon", "gross",
+                                                                                "sigma"])
+    m = m[m["ts"] + (m["horizon"] + 2) * MIN <= hi + 1] if len(m) else m   # exit bar closes inside the window
+    res = ScreenResult(hyp.name, hyp.version, "confirm" if confirm else "explore", (lo, hi), pd.DataFrame(),
+                       int(m["ts"].nunique()) if len(m) else 0, int(m["coin"].nunique()) if len(m) else 0, violations)
+    if violations:
+        led.log_screen(hyp, "refused", lo, hi, 0, {"violations": violations}, "")
+        return res
+    res.table = summarize(m, cost, tau=0.3 if confirm else 0.5)
+    res.hidden = bool(confirm and research_cutoff_ms() is not None)
+    if confirm:
+        side = mod.CONFIRM["side"]
+        row = res.table[res.table["side"] == side]
+        e = float(row["e"].iloc[0]) if len(row) else 1.0
+        mean_net = float(row["mean_net"].iloc[0]) if len(row) else float("nan")
+        passed, thr, seq = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net)
+        res.confirm = {"seq": seq, "horizon": horizons[0], "side": side, "e_value": e, "threshold": thr,
+                       "passed": passed, "mean_net_bps": mean_net}
+    res.report = write_report(res, hyp, led, alpha, root)
+    led.log_screen(hyp, res.mode, lo, hi, res.n_events,
+                   {"table": res.table.to_dict("records"), "confirm": res.confirm}, str(res.report))
+    return res
+
+
+def _day(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
+def write_report(res: ScreenResult, hyp: Hypothesis, led: HypothesisLedger, alpha: float,
+                 root: Path = PROJECT_ROOT) -> Path:
+    out_dir = root / "reports" / "screens"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    p = out_dir / f"{res.name}_{res.mode}_{time.strftime('%Y%m%d-%H%M%S')}.md"
+    lines = [f"# Screen `{res.name}` — {res.mode}", "",
+             f"- version `{res.version}`, family `{hyp.module.FAMILY}`",
+             f"- window {_day(res.window[0])} .. {_day(res.window[1])}, {res.n_events} events on {res.coins} coins",
+             f"- explorations of this hypothesis so far: {led.explore_count(res.name) + (res.mode == 'explore')}; "
+             f"of all hypotheses: {led.explore_count() + (res.mode == 'explore')}",
+             "- net = after Hyperliquid round-trip taker cost; e = anytime-valid evidence on daily batches; "
+             "t_day = day-clustered t (reading aid only)", ""]
+    if res.confirm:
+        c = res.confirm
+        lines += [f"## Confirmation #{c['seq']}: {'PASSED' if c['passed'] else 'FAILED'}", "",
+                  f"`{res.name}` {c['side']} @ {c['horizon']}m: e = {c['e_value']:.3g} vs required "
+                  f"{c['threshold']:.3g} (e-LOND, alpha {alpha:.0%}); mean net {c['mean_net_bps']:+.1f} bps.", ""]
+    if res.hidden:
+        lines += ["(Run from a research session: the confirm-window table is kept in state/hypotheses.sqlite for "
+                  "humans only, so the hidden year stays hidden.)"]
+    elif not res.table.empty:
+        t = res.table.copy()
+        lines += ["| horizon | side | events | days | coins | net bps mean / median | hit | cost | t_day | e | "
+                  "years + | coins + |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for r in t.itertuples():
+            lines.append(f"| {r.horizon}m | {r.side} | {r.events} | {r.days} | {r.coins} | {r.mean_net:+.1f} / "
+                         f"{r.median_net:+.1f} | {r.hit:.0%} | {r.mean_cost:.1f} | {r.t_day:+.2f} | {r.e:.3g} | "
+                         f"{r.years_pos} | {r.coins_pos:.0%} |")
+    i, thr = led.next_threshold(alpha)
+    lines += ["", f"Next confirmation (#{i}) would need e >= {thr:.3g}."]
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return p

@@ -29,6 +29,7 @@ class Candidate:
     headline: str                     # one line a human / agent can read
     metrics: dict[str, Any] = field(default_factory=dict)
     ts: float = field(default_factory=time.time)
+    direction: int = 0                # +1 / -1 = the side the hit points to (Scanner.direction_of); 0 = none
 
 
 class ScanContext:
@@ -87,6 +88,15 @@ class ScanContext:
         return self.cached(("close_1m", exchange, hours), load)
 
 
+def sign_of(x: Any) -> int:
+    """+1 / -1 / 0 for a number (0 for NaN, None or non-numbers)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return 0
+    return 0 if not np.isfinite(v) or v == 0 else (1 if v > 0 else -1)
+
+
 def robust_z(x: float, hist: pd.Series | np.ndarray) -> float:
     """(x - median) / (1.4826 * MAD): outlier-robust z-score."""
     h = pd.Series(hist).dropna()
@@ -104,6 +114,9 @@ class Scanner:
     NAME: ClassVar[str] = "unnamed"
     FAMILY: ClassVar[str] = "other"
     DESCRIPTION: ClassVar[str] = ""
+    # True if every hit has a direction (direction_of). Directional scanners are hypotheses in the forward ledger
+    # (botterter.discovery.ledger): "after this hit, the coin moves with (follow) or against (fade) the direction".
+    DIRECTIONAL: ClassVar[bool] = False
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -111,9 +124,18 @@ class Scanner:
     def scan(self, ctx: ScanContext) -> list[Candidate]:  # pragma: no cover - abstract
         raise NotImplementedError
 
+    @classmethod
+    def direction_of(cls, metrics: dict) -> int:
+        """The side a hit points to, from its metrics: +1 up, -1 down, 0 = not a directional event.
+        Conventions (follow = this side): with the crowd that pays funding, with the price move (OI surge,
+        liquidation, volume spike), HL rich = +1 vs Binance (basis), long (new listing). The forward ledger tests
+        both follow and fade, so this only fixes the sign; it does not claim which side wins."""
+        return 0
+
     def cand(self, symbol: str, score: float, headline: str, **metrics) -> Candidate:
         clean = {k: (round(float(v), 6) if isinstance(v, (float, np.floating)) else v) for k, v in metrics.items()}
-        return Candidate(self.NAME, self.FAMILY, symbol, round(float(score), 3), headline, clean)
+        return Candidate(self.NAME, self.FAMILY, symbol, round(float(score), 3), headline, clean,
+                         direction=self.direction_of(clean))
 
 
 def load_scanner_config(root: Path = PROJECT_ROOT) -> dict:

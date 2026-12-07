@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -85,3 +86,61 @@ class Snapshot:
                 shutil.move(str(p), dst)
                 rep.quarantined.append(rel)
         return rep
+
+
+# Records that commands write during a run, so they cannot be hash-restored like code: every row that existed
+# before the run must still be there, unchanged, afterwards (trial counts, confirmations, ledger events).
+APPEND_ONLY = {
+    "state/hypotheses.sqlite": {"screens": "id", "confirmations": "seq"},
+    "state/registry.sqlite": {"gate_calls": "id"},
+    "state/discovery.sqlite": {"events": "id"},
+}
+
+
+class RecordGuard:
+    def __init__(self, root: Path = PROJECT_ROOT, spec: dict | None = None):
+        self.root = root
+        self.spec = spec or APPEND_ONLY
+        self.snap: dict[tuple[str, str], dict] = {}
+
+    def take(self) -> None:
+        for rel, tables in self.spec.items():
+            p = self.root / rel
+            if not p.exists():
+                continue
+            con = sqlite3.connect(p, timeout=60)
+            try:
+                for table, key in tables.items():
+                    ddl = con.execute("select sql from sqlite_master where type = 'table' and name = ?",
+                                      (table,)).fetchone()
+                    if ddl is None:
+                        continue
+                    cur = con.execute(f"select * from {table}")
+                    cols = [d[0] for d in cur.description]
+                    k = cols.index(key)
+                    self.snap[(rel, table)] = {"ddl": ddl[0], "cols": cols, "rows": {r[k]: r for r in cur}, "k": k}
+            finally:
+                con.close()
+
+    def verify_and_restore(self) -> list[str]:
+        """Put back rows that were deleted or changed (rows added during the run stay). Returns messages."""
+        out = []
+        for (rel, table), s in self.snap.items():
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(p, timeout=60)
+            try:
+                con.execute(s["ddl"].replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
+                            .replace("create table ", "create table if not exists ", 1)
+                            if "if not exists" not in s["ddl"].lower() else s["ddl"])
+                cols = s["cols"]
+                now = {r[s["k"]]: r for r in con.execute(f"select {', '.join(cols)} from {table}")}
+                bad = [r for key, r in s["rows"].items() if now.get(key) != r]
+                if bad:
+                    ph = ", ".join("?" * len(cols))
+                    con.executemany(f"insert or replace into {table} ({', '.join(cols)}) values ({ph})", bad)
+                    con.commit()
+                    out.append(f"{rel}:{table}: {len(bad)} rows restored")
+            finally:
+                con.close()
+        return out

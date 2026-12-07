@@ -94,4 +94,45 @@ agent:
   model: ""                  # empty = CLI default for the account
   timeout_minutes: 90
   max_strategies_per_run: 2
+  max_hypotheses_per_run: 8  # new hypotheses/<name>.py explored per run (exploration is free and logged)
+  max_confirms_per_run: 2    # one-shot confirmations per run: each raises the bar for every later one
   busy_wait_minutes: 120     # scheduled runs wait this long while you use Claude Code, then skip
+
+# forward signal ledger (botterter.discovery.ledger, runs inside `botterter scan`). Every directional scanner hit is
+# recorded when it fires; BTC-hedged mid-price markouts after taker costs are measured once each horizon elapses;
+# anytime-valid e-values per (scanner x horizon), e-BH across all of them. HUMAN-OWNED: changing the statistics
+# below changes the meaning of evidence already collected. See wiki/methods/discovery.md.
+discovery:
+  horizons_minutes: [5, 15, 60, 240, 1440]
+  entry_delay_seconds: 60
+  alpha: 0.10                # false discovery rate of promotions
+  tau: 0.5
+  min_prior_batches: 5       # batches that only calibrate the scale
+  scale_floor_bps: 2.0
+  overlap_inflation: 1.15
+  clip: 3.0                  # cap on one batch's favourable standardised increment
+  min_batches_promote: 20    # rare tails must have had a chance to show up before a promotion
+  # one event per scanner+symbol+direction per window (a persisting condition counts once)
+  refractory_hours:
+    default: 6
+    funding_extreme: 24
+    funding_divergence: 24
+    oi_surge: 6
+    liquidation_proxy: 2
+    basis_divergence: 4
+    volume_spike: 2
+    lead_lag: 24
+    new_listing: 100000      # once per coin
+    wallet_markout: 24
+  # wallet_follow (discovery/wallets.py): copy each flagged wallet's first trade per coin and hour, for this long
+  wallet_follow_days: 3
+
+# Binance USD-M bulk history (`botterter bulk`; daily task botterter-bulk). data/bn_klines|bn_metrics|bn_premium,
+# one file per coin-month, for coins with Binance 1h history in the lake. See src/botterter/data/bulk.py.
+bulk:
+  datasets: [bn_klines, bn_metrics, bn_premium]
+  days: {bn_klines: 1095, bn_metrics: 730, bn_premium: 1095}
+  concurrency: 8
+  # explore / confirm split: research sessions see only rows older than this (BOTTERTER_BULK_CUTOFF_MS); the newest
+  # year is reserved for confirming screened hypotheses once each (`botterter screen --confirm`). HUMAN-OWNED.
+  confirm_days: 365

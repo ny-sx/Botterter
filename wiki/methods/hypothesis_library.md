@@ -1,0 +1,46 @@
+# Hypothesis library — mechanisms to draw hypotheses from
+
+An edge exists only if someone systematically loses to it. Start every hypothesis from a **mechanism**: who trades
+against you, and why they keep doing it. Pick a mechanism below (or add a new one), write one hypothesis file per
+mechanism (`hypotheses/_template.py`), explore it with `botterter screen`, and record the result in
+`wiki/hypotheses.md`. Update the **status** column here when a mechanism has been tested.
+
+Data for screens (Binance USD-M, 95 coins that also trade on HL, 1m): `open high low close volume quote_volume
+trades taker_buy_quote_volume`, 5m metrics `oi oi_usd taker_buy_sell_ratio top_ls_positions` (from 2024-12),
+1m `premium`, and `btc_close`. Exploration sees everything up to one year ago; the newest year is for confirmation.
+
+## Rules for writing hypotheses
+- One mechanism per file. Say in the docstring who loses and why they keep doing it.
+- Choose thresholds from the mechanism, before looking (round numbers: 2 %, 3 %, 5 %, 2x volume). Exploring
+  a hypothesis again with tuned thresholds is allowed (exploration is free) but write down each change and why;
+  thresholds tuned to the exploration window are what the confirmation year will punish.
+- At least ~10 events per coin-year, ideally hundreds of events in total across coins.
+- Our runtime trades hourly (signals at HH:11). An event inside the hour is acted on up to an hour later, so
+  horizons of 240–1440 minutes are tradeable now; 5–60 minute effects wait for the event-driven runtime (still
+  worth confirming: they are forward-tracked on HL and queue for it).
+- Survivorship: the screen universe is coins listed on both exchanges today; delisted coins are missing. Long-side
+  and momentum results are optimistic; fades of collapses are pessimistic.
+- Costs are HL taker round trips (≈ 10–25 bps). An effect smaller than ~2x cost will not survive execution.
+
+## Mechanisms
+
+| # | mechanism (who loses) | example events | side, horizon | data | status |
+|---|---|---|---|---|---|
+| F1 | **Liquidation cascades** — forced, price-insensitive closing overshoots | 15m move ≥ 3 % with OI (coins) −3 % | fade, 15m–4h | close, oi | explored 2026-12-07 (`liq_overshoot`): fade @240m +25 bps, t 2.3 — weak, not confirmed |
+| F2 | **Stop clusters at obvious levels** — stops just beyond recent extremes / round numbers trigger in a burst | close breaks the 24h high/low by ≥ 0.5 % on ≥ 3x volume | follow 5–60m, fade 4–24h | high, low, volume | untested |
+| F3 | **Funding settlement flows** — positions closed just before paying funding and reopened after | Binance settlement hours (00/08/16 UTC) with |premium| high | fade premium side before, follow after; 60–240m | premium, ts | untested |
+| F4 | **Premium dislocation** — perp traded away from index by one-sided leverage demand | |premium| ≥ 3 sd of its 7d distribution | fade perp, 15–240m | premium | untested |
+| D1 | **BTC → alt diffusion** — slow traders reprice alts after BTC moves | BTC 5m move ≥ 1 %, alt moved < 30 % of beta x BTC | follow BTC direction on the laggard, 5–60m | close, btc_close | ledger: lead_lag scanner (forward) |
+| D2 | **Sector propagation** — the sector leader moves first, followers catch up | leader ≥ 3 % in 1h, follower < 1 % | follow, 60–240m | close (needs a sector map) | untested |
+| C1 | **Funding/positioning extremes** — the crowded side pays funding and gets squeezed | 8h funding in top 2 % of the coin's history | fade crowd, 1–3 days | funding (HL ledger), premium | ledger: funding_extreme (forward); hourly strategy rejected before (see wiki/failed) |
+| C2 | **Top-trader vs crowd divergence** — accounts with large positions are better informed than the many | `top_ls_positions` rises while price falls (or vice versa) | follow top traders, 4–24h | top_ls_positions, close | untested |
+| C3 | **Order-flow persistence** — large orders are split over time (TWAP/iceberg) | taker buy share of quote volume ≥ 65 % over 30m on ≥ 2x volume | follow, 15–240m | taker_buy_quote_volume, quote_volume | untested |
+| C4 | **OI build-up without price move** — new crowded positions; the eventual break runs the stops of one side | OI +10 % in 24h with |return| < 1 % | follow the break, 4–24h | oi, close | untested |
+| B1 | **Retail chasing on volume spikes** — late buyers after attention spikes | 1h volume ≥ 5x its 7d median and 1h return ≥ 5 % | fade, 4–24h | volume, close | ledger: volume_spike (forward) |
+| B2 | **Underreaction / time-series momentum** — information is absorbed slowly | 24h return in the top decile of the coin's history with low volume | follow, 24h | close, volume | untested (daily x-sectional reversal rejected 2026-12-07) |
+| B3 | **Weekend illiquidity** — moves made on thin books revert when liquidity returns | Sat–Sun move ≥ 3 % | fade into Monday, 4–24h | close, ts | untested |
+| S1 | **Intraday seasonality** — recurring flows at session opens / funding hours | hour-of-day x sign of the prior hour | follow / fade, 60m | ts, close | untested |
+| W1 | **Informed wallets (HL only)** — addresses with skill trade ahead of the crowd | wallet_markout flags, top-100 positions changes | follow, 5m–24h | HL trades, positions | ledger: wallet_follow (forward, negative so far) |
+
+HL-only mechanisms (W1, liquidation prices from `positions`, HL funding every hour) cannot be screened on Binance
+history; they are tested forward by the signal ledger. Prefer mechanisms that the screen can test on years of data.

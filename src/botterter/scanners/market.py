@@ -3,13 +3,18 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import DAY, Candidate, Scanner, ScanContext, robust_z
+from .base import DAY, Candidate, Scanner, ScanContext, robust_z, sign_of
 
 
 class BasisDivergence(Scanner):
     NAME = "basis_divergence"
     FAMILY = "lead_lag"
     DESCRIPTION = "HL price dislocated from Binance beyond its usual basis"
+    DIRECTIONAL = True
+
+    @classmethod
+    def direction_of(cls, metrics: dict) -> int:
+        return sign_of(metrics.get("basis_bps"))     # +1 = HL rich; fade = convergence
 
     def scan(self, ctx: ScanContext) -> list[Candidate]:
         c = self.cfg
@@ -42,6 +47,11 @@ class VolumeSpike(Scanner):
     NAME = "volume_spike"
     FAMILY = "listing_event"
     DESCRIPTION = "HL notional volume burst vs its own recent baseline"
+    DIRECTIONAL = True
+
+    @classmethod
+    def direction_of(cls, metrics: dict) -> int:
+        return sign_of(metrics.get("price_move"))
 
     def scan(self, ctx: ScanContext) -> list[Candidate]:
         c = self.cfg
@@ -106,6 +116,11 @@ class NewListing(Scanner):
     NAME = "new_listing"
     FAMILY = "listing_event"
     DESCRIPTION = "coin recently listed on HL (first 1h bar within lookback)"
+    DIRECTIONAL = True
+
+    @classmethod
+    def direction_of(cls, metrics: dict) -> int:
+        return 1                                     # follow = long the new listing
 
     def scan(self, ctx: ScanContext) -> list[Candidate]:
         c = self.cfg

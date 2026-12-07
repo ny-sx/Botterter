@@ -57,6 +57,16 @@ holdout_days: 45
 paper_min_days: 21          # calendar days of paper trading
 paper_min_rebalances: 7     # distinct hourly cycles with fills (independent decisions)
 paper_min_z: -1.0           # paper return vs the backtest-implied distribution (same z as the live monitor)
+# Sequential paper evidence (added 2026-12-07, discovery speed): anytime-valid e-values on complete UTC days,
+# scaled by the backtest's daily volatility. Checking every hour does not inflate false alarms.
+#  - e(edge) >= 1/paper_seq_alpha with >= paper_seq_min_days and >= paper_seq_min_rebalances replaces the
+#    paper_min_days / paper_min_rebalances floors (strong strategies need not wait 21 days; all other conditions,
+#    including the review and paper_min_z, still apply). Ordinary Sharpe ratios never get there in weeks.
+#  - e(paper below backtest) >= 1/paper_seq_alpha blocks the approval request and alerts Discord early.
+# paper_* keys are excluded from the rules hash, so changing them does not invalidate gate passes.
+paper_seq_alpha: 0.05
+paper_seq_min_days: 7
+paper_seq_min_rebalances: 3
 
 # --- rule changes (2026-12-07, review) ---
 # Every gate run and review records rules_hash (gate.yaml + reviewer prompt + risk_limits.yaml). A strategy whose

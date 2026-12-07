@@ -9,6 +9,8 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 ## Methods
 - [Backtesting & gate](methods/backtesting.md) — reference — timing, costs, WFO, DSR, known biases
 - [Scanners](methods/scanners.md) — reference — the 9 scanners, caveats, and the inbox workflow
+- [Discovery](methods/discovery.md) — reference — screen hypotheses on 3y Binance history (explore free, confirm once with online FDR), forward ledger on HL (e-values, e-BH), sequential paper, funnel
+- [Hypothesis library](methods/hypothesis_library.md) — reference — mechanisms (who loses) to draw hypotheses from, with test status
 
 ## Edges (live / paper / candidate)
 - (none)
@@ -21,4 +23,5 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [tsmom_majors](failed/tsmom_majors.md) — rejected — BTC/ETH time-series momentum: OOS −5.7%, SR −0.04, DSR 0.17. IS +43%, but the best lookback keeps changing, so WFO picks the wrong one.
 
 ## Logs
+- [Screened hypotheses](hypotheses.md) — one line per hypothesis file: mechanism, best exploration, decision
 - [Research log](research_log.md) — dated notes per agent run, incl. quick checks that never reached the gate

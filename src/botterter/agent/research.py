@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
-from .integrity import Snapshot
+from .integrity import RecordGuard, Snapshot
 
 log = logging.getLogger(__name__)
 
@@ -62,11 +62,13 @@ def find_claude(settings: Settings) -> str:
     raise FileNotFoundError("claude CLI not found; set agent.claude_path in config/settings.yaml")
 
 
-def render_prompt(run_id: str, max_strategies: int) -> str:
+def render_prompt(run_id: str, max_strategies: int, max_hypotheses: int = 8, max_confirms: int = 2) -> str:
     return (PROMPT_FILE.read_text(encoding="utf-8")
             .replace("{run_id}", run_id)
             .replace("{date}", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-            .replace("{max_strategies}", str(max_strategies)))
+            .replace("{max_strategies}", str(max_strategies))
+            .replace("{max_hypotheses}", str(max_hypotheses))
+            .replace("{max_confirms}", str(max_confirms)))
 
 
 def _acquire_lock(max_age_h: float = 6) -> bool:
@@ -82,7 +84,8 @@ def research_env() -> dict[str, str]:
     recent stretch stays unseen until the single recorded gate run (`botterter backtest`, which reads past it)."""
     import yaml
 
-    from ..data.query import CUTOFF_ENV
+    from ..config import load_settings
+    from ..data.query import BULK_CUTOFF_ENV, CUTOFF_ENV
 
     env = dict(os.environ)
     try:
@@ -90,8 +93,13 @@ def research_env() -> dict[str, str]:
         days = float(gate.get("holdout_days", 0) or 0)
     except OSError:
         days = 0.0
+    now = int(time.time() * 1000)
     if days > 0:
-        env[CUTOFF_ENV] = str(int(time.time() * 1000) - int(days * 86_400_000))
+        env[CUTOFF_ENV] = str(now - int(days * 86_400_000))
+    # Binance bulk history: the newest `confirm_days` are reserved for `botterter screen --confirm`
+    confirm = float(load_settings().get("bulk.confirm_days", 365) or 0)
+    if confirm > 0:
+        env[BULK_CUTOFF_ENV] = str(now - int(confirm * 86_400_000))
     return env
 
 
@@ -205,7 +213,8 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
     a = settings.get("agent", {}) or {}
     max_strategies = max_strategies or int(a.get("max_strategies_per_run", 2))
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    prompt = render_prompt(run_id, max_strategies)
+    prompt = render_prompt(run_id, max_strategies, int(a.get("max_hypotheses_per_run", 8)),
+                           int(a.get("max_confirms_per_run", 2)))
     if dry_run:
         print(prompt)
         return None
@@ -230,6 +239,8 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         # 2. snapshot protected files
         snap = Snapshot(run_dir)
         snap.take()
+        guard = RecordGuard()
+        guard.take()
 
         # 3. agent
         cmd = claude_cmd or [find_claude(settings), "-p", "--output-format", "json",
@@ -258,6 +269,15 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         rec.integrity_restored, rec.integrity_quarantined = ir.restored, ir.quarantined
         if ir.violated:
             rec.warnings.append(f"PROTECTED FILES CHANGED (restored {ir.restored}, quarantined {ir.quarantined})")
+        tampered = guard.verify_and_restore()
+        if tampered:
+            rec.warnings.append(f"APPEND-ONLY RECORDS CHANGED (restored: {'; '.join(tampered)})")
+        try:
+            from ..discovery.funnel import write_funnel
+
+            write_funnel()
+        except Exception as e:
+            rec.warnings.append(f"funnel update failed: {e}")
 
         # 5. what happened in the registry; re-validate promotions
         reg = Registry()

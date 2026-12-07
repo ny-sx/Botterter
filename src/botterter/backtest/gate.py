@@ -36,11 +36,21 @@ FAMILIES = ("funding_oi", "wallet", "listing_event", "lead_lag", "other")
 
 def rules_hash(root: Path = PROJECT_ROOT) -> str:
     """Version of the rules a result was judged under (gate thresholds + reviewer prompt + risk limits).
-    Stored with every gate run and review, so a result judged under older rules is visible as such."""
+    Stored with every gate run and review, so a result judged under older rules is visible as such.
+    gate.yaml is hashed as parsed values without the paper_* keys: paper promotion settings and comments do not
+    change how a backtest was judged."""
     import hashlib
+    import json
+
+    import yaml
 
     h = hashlib.sha256()
-    for rel in ("config/gate.yaml", "agents/prompts/reviewer.md", "config/risk_limits.yaml"):
+    g = root / "config" / "gate.yaml"
+    if g.exists():
+        rules = {k: v for k, v in (yaml.safe_load(g.read_text(encoding="utf-8")) or {}).items()
+                 if not str(k).startswith("paper_")}
+        h.update(json.dumps(rules, sort_keys=True, default=str).encode("utf-8"))
+    for rel in ("agents/prompts/reviewer.md", "config/risk_limits.yaml"):
         p = root / rel
         h.update(p.read_bytes() if p.exists() else b"")
     return h.hexdigest()[:12]

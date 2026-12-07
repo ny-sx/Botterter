@@ -4,10 +4,10 @@ This repo is a loop that **discovers market edges and turns them into small bots
 Execution venue: Hyperliquid perps. Reference data: Binance USD-M, Bybit linear (public only).
 
 ## Hard rules (never break)
-1. **Never edit anything in `src/`, `tests/`, `agents/`, `scripts/`, `config/` (except `config/scanners.yaml`), `CLAUDE.md`, `pyproject.toml`, or `state/*.sqlite`.** These are human-owned: the framework, the gate, the risk limits and the safety rails. Unattended runs enforce this: edits are denied, and any change is detected by hash and restored afterwards. Agents write only to `strategies/`, `wiki/`, `reports/`, `research/` (scratch) and `config/scanners.yaml`.
+1. **Never edit anything in `src/`, `tests/`, `agents/`, `scripts/`, `config/` (except `config/scanners.yaml`), `CLAUDE.md`, `pyproject.toml`, or `state/*.sqlite`.** These are human-owned: the framework, the gate, the risk limits and the safety rails. Unattended runs enforce this: edits are denied, and any change is detected by hash and restored afterwards. Agents write only to `hypotheses/`, `strategies/`, `wiki/`, `reports/`, `research/` (scratch) and `config/scanners.yaml`. Append-only records (gate calls, screens, confirmations, ledger events) are verified after every unattended run and restored if changed.
 2. **Never place real orders, create API keys, or touch wallets/secrets.** Live deployment happens only via the deployment ladder after human approval on Discord.
 3. **Never** trade/analyse prediction markets, sanctioned addresses, or mixers.
-4. Record every hypothesis you test in `wiki/` — **including failures** (`wiki/failed/`). Read `wiki/index.md` and search `wiki/` before starting a new idea so you do not repeat work.
+4. Record every hypothesis you test in `wiki/` — **including failures**: strategies in `wiki/failed/`, screened hypotheses as one line each in `wiki/hypotheses.md`. Read `wiki/index.md`, `wiki/hypotheses.md` and search `wiki/` before starting a new idea so you do not repeat work.
 5. Backtests must include fees and slippage (see `wiki/markets/hyperliquid.md`) and out-of-sample validation. Do not report in-sample results as evidence.
 
 ## Layout
@@ -27,9 +27,13 @@ All `ts` are UTC epoch ms.
 - `universe(ts, symbol, day_volume_usd, mark, is_delisted, in_universe)` — hourly point-in-time list of all HL assets (since 2026-12-07).
 - `positions(ts, address, symbol, szi, entry_px, position_value, liquidation_px, leverage, unrealized_pnl, account_value)` — the top-100 HL traders' positions every 15 min (since 2026-12-07).
 - `candles_1h` — 1h bars, ~200 days, all 3 venues. `funding(ts, symbol, rate, interval_h, premium, exchange)` — settled funding history (HL hourly; CEX 4h or 8h per symbol, see `interval_h`).
+- Binance bulk history (`botterter bulk`, 95 coins that also trade on HL; delisted coins missing): `bn_klines(ts, symbol, open, high, low, close, volume, quote_volume, trades, taker_buy_volume, taker_buy_quote_volume)` 1m since 2023-12, `bn_premium(ts, symbol, open, high, low, close)` 1m premium index, `bn_metrics(ts, symbol, oi, oi_usd, top_ls_accounts, top_ls_positions, ls_accounts, taker_buy_sell_ratio)` 5m since 2024-12. Research sessions see rows up to `bulk.confirm_days` (365) before today: the newest year is reserved for confirmations.
 
 ## Where ideas come from
-- `state/candidates/latest.md` is the inbox of scanner hits, refreshed every 15 min. Read `wiki/methods/scanners.md` for each scanner's caveats.
+- **Hypotheses** (`hypotheses/<name>.py`, template `hypotheses/_template.py`, mechanisms in `wiki/methods/hypothesis_library.md`): `botterter screen <file>` explores on Binance history up to a year ago (free, logged); `--confirm` tests the pre-registered `CONFIRM` once per file version on the hidden newest year, with online FDR control across all confirmations ever (each attempt raises the bar for the next). Confirmed hypotheses are forward-tracked on HL by the ledger. See `wiki/methods/discovery.md`.
+- **Leads**: `state/discovery/leads.md` lists what the forward signal ledger promoted on live HL data (scanner hits, wallet_follow, confirmed hypotheses), with false-discovery control. Unpromoted outcomes are hidden from research sessions.
+- `reports/funnel.md` (`botterter funnel`): how many ideas enter and survive each stage per week.
+- `state/candidates/latest.md` is the inbox of scanner hits, refreshed every 15 min. Read `wiki/methods/scanners.md` for each scanner's caveats. Directional hits are forward-tested by the ledger automatically.
 - `botterter candidates [--status new|picked|tested|dismissed|all]`. Mark the one you work on with `--set <id> picked --note "..."`, and close it with `tested` or `dismissed`.
 
 ## Writing a strategy
@@ -69,9 +73,10 @@ All `ts` are UTC epoch ms.
 
 ## Paper results
 - The ops service runs every `paper` strategy hourly, simulating maker fills against the real HL trade tape (only volume that printed through our price fills) and the rest as taker against the real book.
-- Approval is requested only after `paper_min_days` (21), `paper_min_rebalances` (7) and paper z ≥ `paper_min_z` vs the backtest (config/gate.yaml). `botterter paper` (or `state/paper_summary.json`) shows return, DD, fills and **measured slippage**. Use these measurements in wiki `Live notes`.
+- Approval is requested only after `paper_min_days` (21), `paper_min_rebalances` (7) and paper z ≥ `paper_min_z` vs the backtest (config/gate.yaml). Sequential paper evidence (e-values on complete days) can replace the 21-day / 7-rebalance floors when e(edge) ≥ 1/`paper_seq_alpha` after `paper_seq_min_days`, and blocks approval with a Discord alert when paper is significantly below the backtest. `botterter paper` (or `state/paper_summary.json`) shows return, DD, fills and **measured slippage**. Use these measurements in wiki `Live notes`.
 - `secrets/` is off-limits (ledger, approvals, kill switch, keys). Approvals and the kill switch are Discord-only.
 
 ## Commands
 - `.venv\Scripts\botterter.exe status | gaps | compact | scan | candidates | registry | backtest <file> | sql "<query>"`
+- Discovery: `screen hypotheses/<name>.py [--confirm]`, `screen --status`, `funnel`, `ledger` (full table outside research sessions), `bulk [--status]`
 - Tests: `.venv\Scripts\python.exe -m pytest -q`

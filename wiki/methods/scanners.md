@@ -21,3 +21,17 @@ A candidate is **a lead, not an edge**. Every one must become a falsifiable hypo
 2. Check `wiki/index.md` and `wiki/failed/` for prior work on the same idea.
 3. Pick one: `botterter candidates --set <id> picked --note "<hypothesis>"`.
 4. Write the strategy, then backtest it. Mark the candidate `tested` (or `dismissed` with the reason).
+
+## Direction of a hit and the forward ledger (since 2026-12-07)
+Every directional hit is also an event in the forward ledger ([discovery](discovery.md)), which measures what happened after it. `direction` (+1 / −1) fixes the sign only; the ledger tests both **follow** (trade in this direction) and **fade** (the opposite):
+
+| scanner | direction +1 means | follow = | fade = |
+|---|---|---|---|
+| funding_extreme | longs pay (APR > 0) | with the paying crowd | against the crowd (also collects funding) |
+| funding_divergence | HL longs pay more than on the CEX | long HL | short HL (convergence + carry) |
+| oi_surge | price rose during the OI change | momentum | reversal |
+| liquidation_proxy | price rose (shorts liquidated) | continuation | overshoot reversion |
+| basis_divergence | HL rich vs Binance | HL keeps richening | convergence |
+| volume_spike | price rose during the burst | momentum | fade |
+| new_listing | always +1 | long the new coin | short it |
+| lead_lag, wallet_markout | not directional events (0) | — | — (counted, not tested). A flagged wallet's LATER trades are tested as `wallet_follow` (see [discovery](discovery.md)) |

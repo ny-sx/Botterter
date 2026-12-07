@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 
+import numpy as np
 import pandas as pd
 import yaml
 
@@ -27,12 +29,19 @@ def paper_ready(name: str, st: dict, gate: dict) -> tuple[bool, list[str]]:
     from .live_monitor import degradation_z, expected_hourly
 
     why = []
-    if st["days"] < float(gate.get("paper_min_days", 21)):
-        why.append(f"paper {st['days']:.1f}d < {gate.get('paper_min_days', 21)}d")
-    if st.get("rebalances", 0) < int(gate.get("paper_min_rebalances", 7)):
-        why.append(f"rebalances {st.get('rebalances', 0)} < {gate.get('paper_min_rebalances', 7)}")
     oos = strategy_gate_oos(name) or {}
     exp = expected_hourly(oos)
+    seq = paper_sequential(st, exp)
+    need = 1.0 / float(gate.get("paper_seq_alpha", 0.05))
+    early = bool(seq and seq["e_edge"] >= need and st["days"] >= float(gate.get("paper_seq_min_days", 7))
+                 and st.get("rebalances", 0) >= int(gate.get("paper_seq_min_rebalances", 3)))
+    if not early:
+        if st["days"] < float(gate.get("paper_min_days", 21)):
+            why.append(f"paper {st['days']:.1f}d < {gate.get('paper_min_days', 21)}d")
+        if st.get("rebalances", 0) < int(gate.get("paper_min_rebalances", 7)):
+            why.append(f"rebalances {st.get('rebalances', 0)} < {gate.get('paper_min_rebalances', 7)}")
+    if seq and seq["e_short"] >= need:
+        why.append(f"paper is significantly below the backtest (e={seq['e_short']:.3g} >= {need:.0f})")
     if exp is not None:
         z = degradation_z(st["equity"] - st["capital"], st["capital"], st["days"] * 24, *exp)
         if z < float(gate.get("paper_min_z", -1.0)):
@@ -45,6 +54,23 @@ def paper_ready(name: str, st: dict, gate: dict) -> tuple[bool, list[str]]:
     return not why, why
 
 
+def paper_sequential(st: dict, exp: tuple[float, float] | None) -> dict | None:
+    """Anytime-valid paper evidence on complete UTC days, each day's return scaled by the backtest's daily
+    volatility (inflated when paper is more volatile): e_edge against 'no edge' (mean daily return <= 0),
+    e_short against 'as good as the backtest' (mean >= backtest mean). These are e-processes, so checking them
+    every hour does not inflate false alarms. Strong strategies can be approved before paper_min_days; a paper
+    run that falls significantly short of its backtest (costs, implementation, a dead edge) is caught early."""
+    from ..discovery.estats import batch_evidence
+
+    r = np.asarray(st.get("daily_log_returns") or [], dtype=float)
+    if exp is None or len(r) == 0:
+        return None
+    mu_d, sd_d = 24 * exp[0], math.sqrt(24) * exp[1]
+    se, zero = np.full(len(r), sd_d), np.zeros(len(r))
+    return {"days": len(r), "e_edge": batch_evidence(r, zero, se).e_follow,
+            "e_short": batch_evidence(mu_d - r, zero, se).e_follow}
+
+
 def paper_evidence_text(name: str, st: dict, gate: dict) -> str:
     from .live import strategy_gate_oos
     from .live_monitor import degradation_z, expected_hourly
@@ -52,8 +78,33 @@ def paper_evidence_text(name: str, st: dict, gate: dict) -> str:
     exp = expected_hourly(strategy_gate_oos(name) or {})
     z = degradation_z(st["equity"] - st["capital"], st["capital"], st["days"] * 24, *exp) if exp else float("nan")
     ms = st.get("maker_share")
+    seq = paper_sequential(st, exp)
     return (f"paper の証拠: {st.get('rebalances', 0)} 回の独立したリバランス、バックテスト比 z={z:+.2f}"
-            + (f"、メイカー約定率 {ms:.0%}" if ms is not None else ""))
+            + (f"、メイカー約定率 {ms:.0%}" if ms is not None else "")
+            + (f"、逐次検定 e(エッジあり)={seq['e_edge']:.3g}・e(バックテスト未満)={seq['e_short']:.3g}"
+               f"（{seq['days']}日）" if seq else ""))
+
+
+def _fmt(x, spec: str, none: str = "?") -> str:
+    return none if x is None else format(x, spec)
+
+
+def discovery_messages(leads: dict, announced: set[str]) -> tuple[list[str], set[str]]:
+    """Discord lines for forward-ledger promotions not announced yet, and for announced ones that faded.
+    Returns (messages, the set of currently promoted hypothesis:side keys)."""
+    msgs, current = [], set()
+    for h in leads.get("promoted", []):
+        key = f"{h['key']}:{h['side']}"
+        current.add(key)
+        if key not in announced:
+            msgs.append(f"🔎 エッジ候補が昇格しました（フォワード台帳）: `{h['key']}` {h['side']} — "
+                        f"e値 {_fmt(h.get('e_value'), '.0f')}、{h.get('n_events')}件 / {h.get('n_batches')}バッチ、"
+                        f"コスト控除後の平均 {_fmt(h.get('mean_net_bps'), '+.1f')} bps"
+                        f"（中央値 {_fmt(h.get('median_net_bps'), '+.1f')}）、勝率 {_fmt(h.get('hit_rate'), '.0%')}。"
+                        f"次の研究エージェントの実行で戦略化を試みます。")
+    for key in sorted(announced - current):
+        msgs.append(f"🔎 エッジ候補 `{key}` の証拠が昇格ラインを下回りました（フォワード台帳）。")
+    return msgs, current
 
 
 class Monitor:
@@ -136,6 +187,18 @@ class Monitor:
                 await self.emit("alert", f"⚠ agent run {r['run_id']}: {w}")
         self.state["agent_runs_seen"] = len(lines)
 
+    async def check_discovery(self) -> None:
+        """Forward-ledger promotions (state/discovery/leads.json, rewritten by every `botterter scan`)."""
+        p = PROJECT_ROOT / "state" / "discovery" / "leads.json"
+        try:
+            leads = json.loads(p.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return
+        msgs, current = discovery_messages(leads, set(self.state.get("leads_announced", [])))
+        for m in msgs:
+            await self.emit("daily", m)
+        self.state["leads_announced"] = sorted(current)
+
     async def check_paper(self) -> None:
         risk = yaml.safe_load((PROJECT_ROOT / "config" / "risk_limits.yaml").read_text(encoding="utf-8"))
         gate = yaml.safe_load((PROJECT_ROOT / "config" / "gate.yaml").read_text(encoding="utf-8"))
@@ -149,6 +212,16 @@ class Monitor:
             if st["max_drawdown"] < -risk["max_drawdown_pct"] / 100:
                 await self.alert_once(f"paperdd:{r['name']}", f"⚠ paper {r['name']} drawdown {st['max_drawdown']:.1%} "
                                                               f"exceeds the live limit ({risk['max_drawdown_pct']}%)", 6 * 3600)
+            from .live import strategy_gate_oos
+            from .live_monitor import expected_hourly
+
+            seq = paper_sequential(st, expected_hourly(strategy_gate_oos(r["name"]) or {}))
+            need = 1.0 / float(gate.get("paper_seq_alpha", 0.05))
+            if seq and seq["e_short"] >= need:
+                await self.alert_once(f"papershort:{r['name']}",
+                                      f"⚠ paper {r['name']} はバックテストを有意に下回っています（e={seq['e_short']:.3g}、"
+                                      f"{seq['days']}日）。コスト・実装・エッジ消滅を確認し、retire を検討してください。",
+                                      24 * 3600)
             ready, _ = paper_ready(r["name"], st, gate)
             if ready and r["name"] not in self.state["approval_requested"]:
                 self.state["approval_requested"].append(r["name"])
@@ -207,7 +280,8 @@ class Monitor:
 
     async def run(self) -> None:
         while True:
-            for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_paper):
+            for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_discovery,
+                       self.check_paper):
                 try:
                     await fn()
                 except Exception:
