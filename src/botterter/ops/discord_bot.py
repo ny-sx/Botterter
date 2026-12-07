@@ -74,6 +74,38 @@ class ApprovalView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
+class PilotView(discord.ui.View):
+    """Start a pilot (live at a small size in parallel with paper) or skip it."""
+
+    def __init__(self, bot: OpsBot, strategy: str):
+        super().__init__(timeout=None)
+        self.bot = bot
+        go = discord.ui.Button(label=f"Start pilot {strategy}", style=discord.ButtonStyle.success,
+                               custom_id=f"pilot:{strategy}")
+        skip = discord.ui.Button(label="Skip (paper only)", style=discord.ButtonStyle.secondary,
+                                 custom_id=f"pilotskip:{strategy}")
+        go.callback = self._cb
+        skip.callback = self._cb
+        self.add_item(go)
+        self.add_item(skip)
+
+    async def _cb(self, interaction: discord.Interaction) -> None:
+        await self.bot.handle_button(interaction)
+
+
+class PilotStopView(discord.ui.View):
+    def __init__(self, bot: OpsBot, strategy: str):
+        super().__init__(timeout=None)
+        self.bot = bot
+        stop = discord.ui.Button(label=f"Stop pilot {strategy}", style=discord.ButtonStyle.danger,
+                                 custom_id=f"pilotstop:{strategy}")
+        stop.callback = self._cb
+        self.add_item(stop)
+
+    async def _cb(self, interaction: discord.Interaction) -> None:
+        await self.bot.handle_button(interaction)
+
+
 class ReviewView(discord.ui.View):
     """Continue / retire buttons for a live strategy that failed its weekly re-validation."""
 
@@ -157,6 +189,8 @@ class OpsBot(discord.Client):
         for r in Registry().list():  # re-attach persistent approval buttons
             if r["status"] == "paper":
                 self.add_view(ApprovalView(self, r["name"]))
+                self.add_view(PilotView(self, r["name"]))
+                self.add_view(PilotStopView(self, r["name"]))
             if r["status"] in ("live_small", "live"):
                 self.add_view(ReviewView(self, r["name"]))
         self.loop.create_task(self._event_pump())
@@ -183,9 +217,10 @@ class OpsBot(discord.Client):
             ev = await self.events.get()   # {"kind", "text", optional "strategy", optional "file"}
             kind = ev["kind"]
             channel = {"alert": "alerts", "paper": "daily", "daily": "daily", "approval": "approvals",
-                       "review": "approvals"}.get(kind, "alerts")
+                       "review": "approvals", "pilot": "approvals"}.get(kind, "alerts")
             try:
                 view = (ApprovalView(self, ev["strategy"]) if kind == "approval"
+                        else PilotView(self, ev["strategy"]) if kind == "pilot"
                         else ReviewView(self, ev["strategy"]) if kind == "review" else None)
                 file = Path(ev["file"]) if ev.get("file") else None
                 await self.post(channel, ev["text"], file=file, view=view)
@@ -213,6 +248,8 @@ class OpsBot(discord.Client):
             return
         if row is None or row["status"] != "paper":
             return await interaction.response.send_message(f"{strategy} は現在 {row['status'] if row else '未登録'} です", ephemeral=True)
+        if action in ("pilot", "pilotskip", "pilotstop"):
+            return await self._pilot_button(interaction, action, strategy, row)
         code_hash, params = None, json.loads(row["params_json"] or "{}")
         if action == "approve":
             blocked = approval_blockers(strategy, row["path"])
@@ -229,6 +266,43 @@ class OpsBot(discord.Client):
             msg = f"❌ <@{interaction.user.id}> が **{strategy}** を却下しました（retired）"
         await interaction.response.send_message(msg)
 
+    async def _pilot_button(self, interaction: discord.Interaction, action: str, strategy: str, row) -> None:
+        from .protected import pilots
+
+        uid = interaction.user.id
+        if action == "pilotskip":
+            record_approval(strategy, "pilot_decline", uid)
+            return await interaction.response.send_message(
+                f"⏭ <@{uid}> が **{strategy}** のパイロットを見送りました（ペーパー運用は続けます）")
+        if action == "pilotstop":
+            if strategy not in pilots():
+                return await interaction.response.send_message(f"{strategy} のパイロットは動いていません", ephemeral=True)
+            await interaction.response.send_message(f"🧪 <@{uid}> が **{strategy}** のパイロットを停止します。決済します。")
+            if self.live is not None and self.live.monitor is not None:
+                await self.live.monitor.end_pilot(strategy, f"Discordで {uid} が停止")
+            else:
+                record_approval(strategy, "pilot_stop", uid)
+            return
+        from .live import RiskLimits
+
+        L = RiskLimits.load()
+        if L.pilot_loss_budget_pct <= 0:
+            return await interaction.response.send_message("パイロットは無効です（risk_limits.yaml の pilot.enabled）",
+                                                           ephemeral=True)
+        active = pilots()
+        if strategy not in active and len(active) >= L.pilot_max_concurrent:
+            return await interaction.response.send_message(
+                f"パイロットは同時に {L.pilot_max_concurrent} 本までです（稼働中: {', '.join(active)}）", ephemeral=True)
+        blocked = approval_blockers(strategy, row["path"])
+        if isinstance(blocked, list):
+            return await interaction.response.send_message(
+                "パイロットを開始できません:\n" + "\n".join(f"・{b}" for b in blocked), ephemeral=True)
+        record_approval(strategy, "pilot", uid, blocked, json.loads(row["params_json"] or "{}"))
+        await interaction.response.send_message(
+            f"🧪 <@{uid}> が **{strategy}** のパイロットを開始しました。次の毎時の実行から、小さいサイズで本番に出します"
+            f"（損失予算 ${L.pilot_budget_usd():,.2f}）。止めるときは下のボタンを押してください。",
+            view=PilotStopView(self, strategy))
+
     def status_text(self) -> str:
         s = load_settings()
         lines = []
@@ -244,6 +318,10 @@ class OpsBot(discord.Client):
         for r in Registry().list():
             by[r["status"]] = by.get(r["status"], 0) + 1
         lines.append("registry: " + (", ".join(f"{k}={v}" for k, v in by.items()) or "empty"))
+        from .protected import pilots
+
+        p = pilots()
+        lines.append("pilots: " + (", ".join(sorted(p)) if p else "none"))
         ps = PROJECT_ROOT / "state" / "paper_summary.json"
         if ps.exists():
             for x in json.loads(ps.read_text(encoding="utf-8")).get("strategies", []):

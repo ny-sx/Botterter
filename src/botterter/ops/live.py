@@ -37,7 +37,7 @@ from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
 from .paper import HOUR, Fill, PaperLedger
 from .protected import (RUNTIME_DIR, KillSwitch, SecretsUnavailable, approval_matches, approvals,
-                        load_secrets)
+                        load_secrets, pilots)
 
 log = logging.getLogger(__name__)
 LIVE_STATUSES = ("live_small", "live")
@@ -218,6 +218,10 @@ class RiskLimits:
     round_up_ratio: float = 1.0
     data_confidence_sizing: bool = False      # scale bot capital by the gate's data confidence (MinBTL)
     min_data_confidence: float = 0.25         # floor of the data-confidence multiplier
+    # pilot (2026-12-08): a paper strategy trades live at a small size in parallel with paper, on human approval
+    pilot_loss_budget_pct: float = 0.0        # its loss budget, % of the base (0 = pilots disabled)
+    pilot_max_scale_ratio: float = 2.0        # skip if the smallest deployable size exceeds this x the pilot size
+    pilot_max_concurrent: int = 4
 
     @classmethod
     def load(cls, path: Path | None = None) -> RiskLimits:
@@ -229,7 +233,21 @@ class RiskLimits:
                                         "min_data_confidence") if k in d}
         if "data_confidence_sizing" in d:
             opt["data_confidence_sizing"] = bool(d["data_confidence_sizing"])
+        p = d.get("pilot") or {}
+        if p.get("enabled"):
+            opt["pilot_loss_budget_pct"] = float(p.get("loss_budget_pct", 2.5))
+            opt["pilot_max_scale_ratio"] = float(p.get("max_scale_ratio", 2.0))
+            opt["pilot_max_concurrent"] = int(p.get("max_concurrent", 4))
         return cls(**req, **opt)
+
+    def pilot_scale(self) -> float:
+        """Pilot size as a fraction of the full risk-budget size: same stressed-drawdown logic, smaller budget."""
+        if self.pilot_loss_budget_pct <= 0 or self.per_bot_loss_budget_pct <= 0:
+            return 0.0
+        return min(1.0, self.pilot_loss_budget_pct / self.per_bot_loss_budget_pct)
+
+    def pilot_budget_usd(self, equity: float | None = None) -> float:
+        return self.base(equity) * self.pilot_loss_budget_pct / 100
 
     def base(self, equity: float | None = None) -> float:
         """Sizing base: the configured capital, or less if the account is smaller (losses shrink every bot)."""
@@ -318,6 +336,22 @@ def fit_to_scale(weights: pd.Series, full_capital: float, target_scale: float,
         return sub, full_capital, f"size {target_scale:.0%} via {len(sub)} of {int((weights != 0).sum())} names"
     s = min_deployable_scale(weights, full_capital, target_scale, L)
     return weights, full_capital * s, f"size {s:.0%} (smallest deployable >= {target_scale:.0%})"
+
+
+def pilot_fit(weights: pd.Series, full_capital: float, scale: float,
+              L: RiskLimits) -> tuple[pd.Series, float, str] | None:
+    """fit_to_scale for a pilot, or None if the result would be more than pilot_max_scale_ratio x the pilot size
+    (a wide basket whose smallest deployable size is close to full size is not a pilot)."""
+    if scale <= 0:
+        return None
+    w2, cap, note = fit_to_scale(weights, full_capital, scale, L)
+    intended = float(weights.abs().sum()) * full_capital
+    effective = float(w2.abs().sum()) * cap / intended if intended > 0 else 0.0
+    if effective > L.pilot_max_scale_ratio * scale + 1e-9:
+        return None
+    if deployability(w2, cap, L.min_order_usd, L.round_up_ratio)[1] < L.min_deployable:
+        return None
+    return w2, cap, note or f"size {scale:.0%}"
 
 
 def strategy_gate_oos(name: str, registry: Registry | None = None) -> dict | None:
@@ -486,6 +520,15 @@ class LiveRuntime:
         if self.events is not None:
             await self.events.put({"kind": kind, "text": text, **extra})
 
+    async def _alert_daily(self, key: str, text: str) -> None:
+        """Alert at most once per UTC day per key (hourly cycles would repeat it)."""
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        seen = self.risk.state.setdefault("alerted_daily", {})
+        if seen.get(key) != day:
+            seen[key] = day
+            self.risk._save()
+            await self.emit("alert", text)
+
     def _connect(self) -> bool:
         secrets = self._secrets if self._secrets is not None else load_secrets()
         self.enabled = secrets.get("LIVE_ENABLED", "").strip() in ("1", "true", "yes")
@@ -496,10 +539,16 @@ class LiveRuntime:
         return True
 
     def eligible(self) -> list:
-        """Registry live_small/live AND an approval in secrets/. The code hash is checked per cycle against
+        """Registry live_small/live AND an approval in secrets/, or registry paper AND a pilot approval
+        (pilot: live at a small size in parallel with paper). The code hash is checked per cycle against
         the signal (the worker reports the hash of the bytes it executed)."""
-        approved = approvals()
-        return [r for r in Registry().list() if r["status"] in LIVE_STATUSES and r["name"] in approved]
+        approved, piloted = approvals(), self.pilot_names()
+        return [r for r in Registry().list()
+                if (r["status"] in LIVE_STATUSES and r["name"] in approved)
+                or (r["status"] == "paper" and r["name"] in piloted)]
+
+    def pilot_names(self) -> set[str]:
+        return set(pilots()) if self.risk.limits.pilot_loss_budget_pct > 0 else set()
 
     def managed_coins(self) -> set[str]:
         return {r[0] for r in self.ledger.db.execute("select distinct symbol from positions where qty != 0")}
@@ -625,7 +674,8 @@ class LiveRuntime:
         except SignalError as e:
             await self.emit("alert", f"live {r['name']}: no usable signal ({e}) — holding positions")
             return None
-        why = approval_matches(approvals().get(r["name"]), sig["code_hash"], json.loads(r["params_json"] or "{}"))
+        rec = approvals().get(r["name"]) or pilots().get(r["name"])
+        why = approval_matches(rec, sig["code_hash"], json.loads(r["params_json"] or "{}"))
         if why is None and sig["params"] != json.loads(r["params_json"] or "{}"):
             why = "signal params differ from the registry"
         if why:
@@ -647,6 +697,7 @@ class LiveRuntime:
             szd = self.client.sz_decimals()
             L = self.risk.limits
             signals, capital, notes = {}, {}, {}
+            piloted = self.pilot_names()
             for r in rows:
                 name = r["name"]
                 mult = self.monitor.multiplier(name) if self.monitor else 1.0
@@ -659,6 +710,17 @@ class LiveRuntime:
                     continue
                 conf = strategy_data_confidence(name) if L.data_confidence_sizing else 1.0
                 target = mult * max(conf, L.min_data_confidence)
+                if name in piloted:
+                    fitted = pilot_fit(w, full, min(target, L.pilot_scale()), L)
+                    if fitted is None:
+                        await self._alert_daily(f"pilot_unfit:{name}",
+                                                f"🧪 pilot {name} not traded: even its smallest deployable size is more "
+                                                f"than {L.pilot_max_scale_ratio:g}x the pilot size (too many names for "
+                                                f"the ${L.min_order_usd:.0f} minimum order). Paper continues.")
+                        continue
+                    signals[name], capital[name], notes[name] = fitted
+                    notes[name] = "pilot " + notes[name]
+                    continue
                 signals[name], capital[name], notes[name] = fit_to_scale(w, full, target, L)
             self._capital = capital
             sizing = self.risk.size(signals, acct.equity, capital)

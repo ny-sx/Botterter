@@ -82,6 +82,22 @@ def approvals(path: Path | None = None) -> dict[str, dict]:
     return {k: v for k, v in latest.items() if v.get("decision") == "approve"}
 
 
+def pilots(path: Path | None = None) -> dict[str, dict]:
+    """strategy -> its latest record, only for strategies whose latest decision is 'pilot' (decided 2026-12-08):
+    a paper strategy the human allowed to trade live at pilot size in parallel with paper. A later 'approve'
+    (full size), 'reject', 'retire' or 'pilot_stop' supersedes it."""
+    try:
+        lines = (path or APPROVALS_FILE).read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, PermissionError):
+        return {}
+    latest: dict[str, dict] = {}
+    for line in lines:
+        if line.strip():
+            d = json.loads(line)
+            latest[d["strategy"]] = d
+    return {k: v for k, v in latest.items() if v.get("decision") == "pilot"}
+
+
 def approved_strategies() -> set[str]:
     return set(approvals())
 

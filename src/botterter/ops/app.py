@@ -19,6 +19,41 @@ from .protected import KillSwitch, SecretsUnavailable, load_secrets
 log = logging.getLogger(__name__)
 
 
+def gate_config() -> dict:
+    return yaml.safe_load((PROJECT_ROOT / "config" / "gate.yaml").read_text(encoding="utf-8")) or {}
+
+
+def pilot_ready(name: str, st: dict | None, gate: dict, active_pilots: int, max_pilots: int) -> tuple[bool, list[str]]:
+    """A pilot (live at a small size, in parallel with paper; decided 2026-12-08) may be requested as soon as the
+    strategy passed the gate under the current rules, its independent review is done and not a reject, the signal
+    worker produced weights (paper has started), and paper is not already significantly below the backtest."""
+    from ..agent.review import latest_review
+    from ..backtest.gate import rules_hash
+    from .live import strategy_gate_oos
+    from .live_monitor import expected_hourly
+
+    why = []
+    oos = strategy_gate_oos(name) or {}
+    if not oos:
+        why.append("no passing gate run")
+    elif oos.get("rules") and oos["rules"] != rules_hash():
+        why.append("passing gate run was judged under older rules: re-run the gate")
+    rv = latest_review(name)
+    if rv is None:
+        why.append("independent review not done yet")
+    elif rv.get("verdict") in ("reject", "error"):
+        why.append(f"latest independent review is {rv.get('verdict')}")
+    if not st:
+        why.append("paper has not started (no signal yet)")
+    else:
+        seq = paper_sequential(st, expected_hourly(oos))
+        if seq and seq["e_short"] >= 1.0 / float(gate.get("paper_seq_alpha", 0.05)):
+            why.append("paper is significantly below the backtest")
+    if active_pilots >= max_pilots:
+        why.append(f"{active_pilots} pilots already running (max {max_pilots})")
+    return not why, why
+
+
 def paper_ready(name: str, st: dict, gate: dict) -> tuple[bool, list[str]]:
     """Paper is the only real out-of-sample test. Ready for an approval request only when it ran long enough,
     with enough independent rebalances, without falling below what the backtest implies, the latest
@@ -122,6 +157,7 @@ class Monitor:
         self.state.setdefault("agent_runs_seen", self._agent_run_count())
         self.state.setdefault("alerted", {})
         self.state.setdefault("approval_requested", [])
+        self.state.setdefault("pilot_requested", [])
 
     def _save(self) -> None:
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
@@ -199,10 +235,71 @@ class Monitor:
             await self.emit("daily", m)
         self.state["leads_announced"] = sorted(current)
 
+    async def check_pilots(self, reg: Registry, gate: dict) -> None:
+        """Ask once per strategy whether to start a pilot (live at a small size in parallel with paper)."""
+        from .live import RiskLimits
+        from .protected import pilots
+
+        L = RiskLimits.load()
+        if L.pilot_loss_budget_pct <= 0:
+            return
+        active = pilots()
+        for r in reg.list():
+            name = r["name"]
+            if r["status"] != "paper" or name in active or name in self.state["pilot_requested"]:
+                continue
+            st = self.ledger.stats(name)
+            ok, _ = pilot_ready(name, st, gate, len(active), L.pilot_max_concurrent)
+            if not ok:
+                continue
+            self.state["pilot_requested"].append(name)
+            dep = await asyncio.to_thread(self.pilot_size_text, r)
+            await self.emit("pilot", "\n".join([self.pilot_text(r, L), dep, self.review_text(name)]), strategy=name)
+
+    @staticmethod
+    def pilot_text(r, L) -> str:
+        from .live import strategy_gate_oos
+
+        o = strategy_gate_oos(r["name"]) or {}
+        return (f"🧪 **パイロット承認依頼: `{r['name']}` を最小サイズで本番に出しますか？（ペーパー運用と並行）**\n"
+                f"検証ゲート合格: OOS {o.get('total_return', 0):+.2%}, Sharpe {o.get('sharpe', 0):.2f}, "
+                f"最大DD {o.get('max_drawdown', 0):.1%}, 取引 {o.get('trades', 0)}回, "
+                f"データ確信度 {o.get('data_confidence', 0):.0%}\n"
+                f"パイロットの損失予算: 口座の {L.pilot_loss_budget_pct:g}%（${L.pilot_budget_usd():,.2f}）。"
+                f"到達、またはペーパーがバックテストを有意に下回ったら自動で停止・決済します。\n"
+                f"通常サイズへの昇格は、ペーパーの条件（{gate_config().get('paper_min_days', 21)}日など）を満たしたときの"
+                f"別の承認依頼で判断します。\nバックテスト: `{r['last_report']}`")
+
+    @staticmethod
+    def pilot_size_text(r) -> str:
+        from .live import RiskLimits, pilot_fit, strategy_data_confidence, strategy_oos_max_dd
+        from .signals import SIGNAL_DIR
+
+        L = RiskLimits.load()
+        full = L.bot_capital(strategy_oos_max_dd(r["name"]))
+        conf = strategy_data_confidence(r["name"]) if L.data_confidence_sizing else 1.0
+        scale = min(max(conf, L.min_data_confidence), L.pilot_scale())
+        try:
+            d = json.loads((SIGNAL_DIR / f"{r['name']}.json").read_text(encoding="utf-8"))
+            w = pd.Series(d.get("weights") or {}, dtype=float)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return "パイロットのサイズ: 計算できず（シグナルファイルなし）"
+        if w.empty or not (w != 0).any():
+            return f"パイロットのサイズ: 直近シグナルが空（ポジションが出たら bot資金 ${full * scale:,.0f} 相当で建てます）"
+        fitted = pilot_fit(w, full, scale, L)
+        if fitted is None:
+            return (f"パイロットのサイズ: ❌ **このままでは取引されません**（銘柄数が多く、最小注文 ${L.min_order_usd:.0f} を満たす"
+                    f"最小サイズがパイロットの {L.pilot_max_scale_ratio:g} 倍を超えます）")
+        w2, cap, note = fitted
+        gross = float(w2.abs().sum()) * cap
+        return (f"パイロットのサイズ: 通常の bot資金 ${full:,.0f} の約 {scale:.0%}（{note}）→ "
+                f"{int((w2 != 0).sum())} 銘柄、グロス約 ${gross:,.0f}")
+
     async def check_paper(self) -> None:
         risk = yaml.safe_load((PROJECT_ROOT / "config" / "risk_limits.yaml").read_text(encoding="utf-8"))
-        gate = yaml.safe_load((PROJECT_ROOT / "config" / "gate.yaml").read_text(encoding="utf-8"))
+        gate = gate_config()
         reg = Registry()
+        await self.check_pilots(reg, gate)
         for r in reg.list():
             if r["status"] != "paper":
                 continue
@@ -227,8 +324,25 @@ class Monitor:
                 self.state["approval_requested"].append(r["name"])
                 dep = await asyncio.to_thread(self.deployability_text, r)
                 await self.emit("approval", "\n".join([self.approval_text(r, st, risk),
-                                                       paper_evidence_text(r["name"], st, gate), dep,
+                                                       paper_evidence_text(r["name"], st, gate),
+                                                       self.pilot_live_text(r["name"]), dep,
                                                        self.review_text(r["name"])]), strategy=r["name"])
+
+    @staticmethod
+    def pilot_live_text(name: str) -> str:
+        """The pilot's real-money results, if it ran one (shown in the full-size approval request)."""
+        from .protected import RUNTIME_DIR
+
+        p = RUNTIME_DIR / "live_books.sqlite"
+        try:
+            st = PaperLedger(p).stats(name) if p.exists() else {}
+        except Exception:
+            st = {}
+        if not st:
+            return "パイロット（本番・小サイズ）: 実績なし"
+        return (f"パイロット（本番・小サイズ）: {st['days']:.1f}日で ${st['equity'] - st['capital']:+,.2f}"
+                f"（約定 {st['fills']}回、実測スリッページ平均 {st['avg_slip_bps'] or 0:+.2f} bps、"
+                f"手数料 ${st['fees']:.2f}）")
 
     @staticmethod
     def deployability_text(r) -> str:
@@ -270,7 +384,7 @@ class Monitor:
 
     @staticmethod
     def approval_text(r, st: dict, risk: dict) -> str:
-        return (f"🧾 **承認依頼: `{r['name']}` を live_small へ？**\n"
+        return (f"🧾 **承認依頼: `{r['name']}` を通常サイズの本番（live_small）へ？**\n"
                 f"paper {st['days']:.1f}日: リターン {st['return']:+.2%}, 最大DD {st['max_drawdown']:.1%}, "
                 f"約定 {st['fills']}回, 実測スリッページ平均 {st['avg_slip_bps'] or 0:+.2f} bps, "
                 f"手数料 ${st['fees']:.2f}, funding支払 ${st['funding_paid']:.2f}\n"

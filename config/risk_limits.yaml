@@ -33,6 +33,18 @@ live_monitor:
   slip_ratio: 2.0           # live slippage > 2x paper slippage -> warning
   reval_days: 7             # weekly gate re-run on the latest data; fail -> Discord buttons, human decides
 
+# Pilot (decided 2026-12-08: "start live at the minimum size in parallel with paper, scale up after the paper floor").
+# After a strategy passes the gate and its independent review, Discord asks once whether to start a pilot.
+# A pilot trades live at pilot_size = loss_budget_pct / per_bot_loss_budget_pct of the full risk-budget size
+# (2.5 / 10 = 25%), still subject to data confidence and the $10 minimum order. Paper keeps running.
+# Stops automatically (flatten; paper continues) when its loss reaches loss_budget_pct of the base, or when paper is
+# significantly below the backtest (gate.yaml paper_seq_alpha). Full size needs the normal approval (gate.yaml paper_*).
+pilot:
+  enabled: true
+  loss_budget_pct: 2.5        # $12.5 of a $500 base
+  max_scale_ratio: 2.0        # skip a pilot whose smallest deployable size is > 2x the pilot size (too-wide baskets)
+  max_concurrent: 4           # at most 4 pilots at once (4 x 2.5% = 10% of the base at risk)
+
 # legacy fixed allocation, used only if a strategy has no recorded OOS drawdown
 per_bot_alloc_pct_min: 2
 per_bot_alloc_pct_max: 5

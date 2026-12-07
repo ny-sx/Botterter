@@ -74,6 +74,7 @@ All `ts` are UTC epoch ms.
 ## Paper results
 - The ops service runs every `paper` strategy hourly, simulating maker fills against the real HL trade tape (only volume that printed through our price fills) and the rest as taker against the real book.
 - Approval is requested only after `paper_min_days` (21), `paper_min_rebalances` (7) and paper z ≥ `paper_min_z` vs the backtest (config/gate.yaml). Sequential paper evidence (e-values on complete days) can replace the 21-day / 7-rebalance floors when e(edge) ≥ 1/`paper_seq_alpha` after `paper_seq_min_days`, and blocks approval with a Discord alert when paper is significantly below the backtest. `botterter paper` (or `state/paper_summary.json`) shows return, DD, fills and **measured slippage**. Use these measurements in wiki `Live notes`.
+- **Pilot** (since 2026-12-08): once a strategy has passed the gate and its independent review, the human is asked on Discord whether to trade it live at a small size in parallel with paper (25% of the full risk-budget size, loss budget 2.5% of the base, `config/risk_limits.yaml` `pilot`). A pilot stops itself at its loss budget or when paper is significantly below the backtest. Full size still needs the paper floors above. So a strategy whose smallest deployable size is far above 25% (a very wide basket) cannot be piloted: prefer fewer, larger positions.
 - `secrets/` is off-limits (ledger, approvals, kill switch, keys). Approvals and the kill switch are Discord-only.
 
 ## Commands

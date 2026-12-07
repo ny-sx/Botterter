@@ -146,17 +146,77 @@ class LiveMonitor:
                     f.write(f"\n- {time.strftime('%Y-%m-%d')}: {text}（live monitor が自動記録）\n")
                 return
 
+    async def end_pilot(self, name: str, reason: str) -> None:
+        """Stop a pilot: revoke it (paper keeps running; the strategy can still earn the full approval) and close
+        its live positions."""
+        record_approval(name, "pilot_stop", 0)
+        self.state.setdefault(name, {})["pilot_ended"] = time.time()
+        self._save()
+        self._wiki_note(name, f"パイロット停止: {reason}")
+        await self.rt.emit("alert", f"🧪 **{name} のパイロットを停止しました**: {reason}\n"
+                                    f"本番のポジションを決済します。ペーパー運用は続けます。")
+        await self.rebalance_now()
+
+    @staticmethod
+    def _paper_short(name: str) -> str | None:
+        """Reason to stop a pilot if paper is significantly below its backtest (same e-test as the approval)."""
+        p = RUNTIME_DIR / "paper.sqlite"
+        if not p.exists():
+            return None
+        st = PaperLedger(p).stats(name)
+        if not st:
+            return None
+        from .app import gate_config, paper_sequential
+        from .live import strategy_gate_oos
+
+        seq = paper_sequential(st, expected_hourly(strategy_gate_oos(name) or {}))
+        need = 1.0 / float(gate_config().get("paper_seq_alpha", 0.05))
+        if seq and seq["e_short"] >= need:
+            return f"ペーパー運用がバックテストを有意に下回った（e={seq['e_short']:.3g}、{seq['days']}日）"
+        return None
+
+    async def check_pilot(self, name: str, st: dict, s: dict, now: float) -> None:
+        L = self.rt.risk.limits
+        pnl = st["equity"] - st["capital"]
+        budget = L.pilot_budget_usd()
+        if pnl <= -budget:
+            return await self.end_pilot(name, f"損失 ${-pnl:,.2f} がパイロットの損失予算 ${budget:,.2f} に到達")
+        why = self._paper_short(name)
+        if why:
+            return await self.end_pilot(name, why)
+        self._check_slippage(name, st, s, now)
+
+    def _check_slippage(self, name: str, st: dict, s: dict, now: float) -> None:
+        if now - s.get("last_slip_check", 0) >= 86400 and st["fills"] >= self.cfg.min_fills_for_slip:
+            s["last_slip_check"] = now
+            ref = self._paper_slip(name)
+            live_slip = st["avg_slip_bps"] or 0.0
+            if ref is not None and live_slip > self.cfg.slip_ratio * max(ref, 1.0):
+                s["slip_alert"] = (f"⚠ **{name}** の実際のスリッページ {live_slip:+.2f} bps が、ペーパー運用の "
+                                   f"{ref:+.2f} bps の{self.cfg.slip_ratio:.0f}倍を超えています。コスト前提が崩れている可能性があります。")
+
     async def check(self, now: float | None = None) -> None:
         now = now or time.time()
         L = self.rt.risk.limits
+        piloted = self.rt.pilot_names() if hasattr(self.rt, "pilot_names") else set()
         for row in self.rt.eligible():
             name = row["name"]
             st = self.rt.ledger.stats(name)
             if not st:
                 continue
             s = self.state.setdefault(name, {"mult": 1.0, "warn_since": None})
-            pnl = st["equity"] - st["capital"]
-            hours = (now - st["started"]) / 3600
+            if name in piloted and row["status"] == "paper":
+                s["phase"] = "pilot"
+                await self.check_pilot(name, st, s, now)
+                await self._flush_slip_alert(s)
+                continue
+            if s.get("phase") == "pilot":
+                # promoted from pilot to full size: judge the full-size bot from here, not the pilot's history
+                s.update(phase="full", base_pnl=st["equity"] - st["capital"], base_t=now, base_fills=st["fills"])
+            pnl = st["equity"] - st["capital"] - s.get("base_pnl", 0.0)
+            hours = (now - s.get("base_t", st["started"])) / 3600
+            if s.get("base_t"):
+                st = {**st, "capital": getattr(self.rt, "_capital", {}).get(name) or st["capital"]}
             # 1. hard stop at the bot's loss budget
             budget = L.base() * L.per_bot_loss_budget_pct / 100 if L.per_bot_loss_budget_pct > 0 else st["capital"] * 0.2
             if pnl <= -budget:
@@ -185,13 +245,8 @@ class LiveMonitor:
                     await self.rt.emit("alert", f"✅ **{name}** の成績が想定範囲に戻りました（z={z:.2f}）。建玉を元に戻します。")
                     await self.rebalance_now()
             # 3. cost drift (once a day)
-            if now - s.get("last_slip_check", 0) >= 86400 and st["fills"] >= self.cfg.min_fills_for_slip:
-                s["last_slip_check"] = now
-                ref = self._paper_slip(name)
-                live_slip = st["avg_slip_bps"] or 0.0
-                if ref is not None and live_slip > self.cfg.slip_ratio * max(ref, 1.0):
-                    await self.rt.emit("alert", f"⚠ **{name}** の実際のスリッページ {live_slip:+.2f} bps が、ペーパー運用の "
-                                                f"{ref:+.2f} bps の{self.cfg.slip_ratio:.0f}倍を超えています。コスト前提が崩れている可能性があります。")
+            self._check_slippage(name, st, s, now)
+            await self._flush_slip_alert(s)
             # 4. weekly re-validation (human decides): new result from the signal worker?
             r = self._reval_result(name)
             if r is not None and r.get("ts", 0) > s.get("last_reval", 0):
@@ -204,6 +259,11 @@ class LiveMonitor:
                     await self.rt.emit("alert", f"⚠ {name}: 週次再検証の結果が {self.cfg.reval_days + 2:.0f} 日以上ありません"
                                                 f"（botterter-signals サービスを確認してください）")
         self._save()
+
+    async def _flush_slip_alert(self, s: dict) -> None:
+        msg = s.pop("slip_alert", None)
+        if msg:
+            await self.rt.emit("alert", msg)
 
     @staticmethod
     def _reval_result(name: str) -> dict | None:
