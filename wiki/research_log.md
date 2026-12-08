@@ -41,3 +41,15 @@ Dated notes per agent run. Newest at the bottom.
   1. D2 sector propagation (needs a hand-made sector map in the hypothesis file; 60–240m, follow laggards).
   2. Slow funding/positioning: multi-day cumulative funding or OI-weighted crowding with 1–3 day holds (C1 at daily scale, not hourly), conditioning on price *not* reverting yet.
   3. Event-type ideas with a natural "forced" counterparty: Binance delisting/listing announcements are not in data; a proxy is a coin's volume regime change (30d volume ×5 vs prior 90d) → drift over days.
+
+## 2026-12-09 (run 20261208-180108)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses. No strategy gated: nothing had evidence behind it, and a gate run without evidence only raises the family trial counts.
+- **Screened 8 new hypotheses** (one per mechanism, all slower 4–24h variants or new information sources): `btc_diffusion_slow` (D1), `squeeze_exhaustion` (F1 4h), `leveraged_chase` (C1/C4), `crowded_premium_slow` (C1 3d), `volume_regime_shift` (A1, new), `big_trade_size` (I1, new; 1 revision 3x→2x because 44 events was too few), `lottery_fade` (B4, new), `daily_close_chase` (S1). All dropped; no confirmation attempts (best t_day 2.1). Tables in `research/scr_*.txt` and `reports/screens/*_20261209-*.md`.
+- **Cost fix works**: mean_cost is now 18.5–20 bps (was 25 for everything on 12-08), after commit 5f73f2f.
+- **Learned**: big-move fades (`squeeze_exhaustion`, `leveraged_chase`, `lottery_fade`) all show the same shape: hit rate 55 %+, a large positive median (+17 to +99 bps at 12h) and 65–77 % of coins positive, but the mean is thin and the day-clustered t ≈ 0–2 because a few squeeze days carry huge losses. The reversal after big moves is real "on a typical event", but its left tail makes it unconfirmable as a per-event markout. A strategy would need a tail control (stop or small size on many names), not a sharper trigger. This matches xs_reversal_3d / fade_pump_top2.
+- **Learned**: the slow positioning signals carry no price information on Binance: a 3-day sustained premium (gross ≈ 0 both sides) and laggard alts after a BTC hour (gross ≈ 0).
+- **Learned**: a jump in average trade size is mildly *wrong-way* (follow −50 bps @4h, t −2.4): big prints on a move mark its exhaustion, not informed flow. Possible fade idea, but only 788 events and the median is negative.
+- **Next**:
+  1. Big-move fade with a *tail-defining* condition fixed in advance, e.g. fade only if the move has already stalled (no new high in the last 2h) — the squeeze risk is in moves still running. A new mechanism condition (exhaustion confirmed), not threshold tuning.
+  2. D2 sector propagation still untested (needs a sector map in the hypothesis file; events() only sees one coin + BTC, so it needs a different screen input — ask a human whether the screen can expose other coins' closes).
+  3. Hour-of-day × prior-hour-sign grid (S1 proper) is still untested.
