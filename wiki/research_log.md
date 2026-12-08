@@ -30,3 +30,14 @@ Dated notes per agent run. Newest at the bottom.
   1. xs_reversal_3d with a tail cut: skip names still making new highs in the last 1–6h (squeeze in progress), or cap single-name loss. A new structure, not a param tweak.
   2. Once ~2–4 weeks of `market_ctx` exist: oi_surge "new longs" fade, using OI change as the crowding measure instead of funding.
   3. Pair/stat-arb on 2 highly correlated names (e.g. ETH vs SOL residual reversal). Concentrated and deployable at $25.
+
+## 2026-12-08 (run 20261208-040107)
+- **Leads / post-mortems**: no promoted leads, no retired strategies. No strategy gated this run (nothing with evidence to build from; scanner hits are already forward-tested by the ledger).
+- **Screened 8 new hypotheses, one per untested mechanism** (F2, F3, F4, C2, C3, C4, B2, B3): all dead. Details in `wiki/hypotheses.md`, raw tables in `research/screens_20261208.txt` and `reports/screens/*_20261208-*.md`. No confirmation attempts (none came close to t ≥ 4; next #1 still needs e ≥ 36).
+- **Learned**: on Binance 1m with a 1-bar delay and BTC hedging, the high-frequency "microstructure" mechanisms (premium extremes, settlement flows, taker-flow bursts, 24h-range breakouts) have **gross** markouts within ±5 bps of zero across 15m–24h. They are not "real but too small for costs" — they are absent. Whatever overshoot exists is gone within the first minute. Do not spend more slots on 1m price/flow triggers without a new information source.
+- **Learned**: top-trader L/S position divergence (C2) is mildly *wrong-way* at 4h (fade gross +5 bps) and ~0 at 24h: Binance "top trader" ratios are not an informed-flow signal.
+- **Data/tooling concern**: `screen` charges every coin the worst HL cost tier (mean_cost = 25.0 bps everywhere, vs 20.2 for liq_overshoot on 12-07). `hl_costs()` reads HL `market_ctx` for the 2 days before *now*, which the research holdout hides, so all coins fall back to the default. This makes screens ~5 bps too pessimistic inside research sessions (no verdict here would change; gross ≈ 0). Needs a human fix in `src/botterter/discovery/screen.py` (e.g. use the latest volume visible before the cutoff).
+- **Next mechanisms worth a slot** (prefer slower / structural ones, the fast ones are exhausted):
+  1. D2 sector propagation (needs a hand-made sector map in the hypothesis file; 60–240m, follow laggards).
+  2. Slow funding/positioning: multi-day cumulative funding or OI-weighted crowding with 1–3 day holds (C1 at daily scale, not hourly), conditioning on price *not* reverting yet.
+  3. Event-type ideas with a natural "forced" counterparty: Binance delisting/listing announcements are not in data; a proxy is a coin's volume regime change (30d volume ×5 vs prior 90d) → drift over days.
