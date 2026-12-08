@@ -45,3 +45,27 @@ def test_skipped_run_is_posted_once(tmp_path, monkeypatch):
     asyncio.run(A.Monitor.check_agent_skips(m))
     asyncio.run(A.Monitor.check_agent_skips(m))
     assert len(events) == 1 and events[0][0] == "daily" and "スキップ" in events[0][1]
+
+
+def test_screen_costs_use_data_before_the_research_cutoff(tmp_path, monkeypatch):
+    """2026-12-08 agent report: with the holdout cutoff every coin got the worst cost tier."""
+    import time as _t
+
+    import pandas as pd
+
+    from botterter.data.query import CUTOFF_ENV
+    from botterter.discovery import screen as S
+
+    day = 86_400_000
+    cut = int(_t.time() * 1000) - 45 * day
+    ts = [cut - h * 3_600_000 for h in range(1, 30)]
+    for dd in {pd.Timestamp(t, unit="ms", tz="UTC").date().isoformat() for t in ts}:
+        p = tmp_path / "candles_1h" / "exchange=hyperliquid" / f"date={dd}"
+        p.mkdir(parents=True)
+        rows = [t for t in ts if pd.Timestamp(t, unit="ms", tz="UTC").date().isoformat() == dd]
+        pd.DataFrame({"ts": rows, "symbol": "BTC", "open": 1.0, "high": 1.0, "low": 1.0,
+                      "close": 100_000.0, "volume": 1_000.0}).to_parquet(p / "x.parquet")
+    monkeypatch.setenv(CUTOFF_ENV, str(cut))
+    c = S.hl_costs(tmp_path, ["BTC", "NOPE"])
+    worst = S.round_trip_cost_bps(None, *S.load_costs())
+    assert c["BTC"] < worst and c["NOPE"] == worst

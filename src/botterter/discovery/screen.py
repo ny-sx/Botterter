@@ -358,19 +358,32 @@ class ScreenResult:
 
 def hl_costs(data_dir: Path, coins: list[str], root: Path = PROJECT_ROOT) -> dict[str, float]:
     """Round-trip HL taker cost per coin from its latest HL 24h volume (worst tier if unknown)."""
-    from ..data.query import range_sql
+    from ..data.query import range_sql, research_cutoff_ms
 
     fee, tiers, default = load_costs(root)
     vol: dict[str, float] = {}
-    now = int(time.time() * 1000)
-    src = range_sql(data_dir, "market_ctx", now - 2 * DAY, now, "hyperliquid")
-    if src is not None:
-        con = duckdb.connect()
-        try:
+    # Anchor the 2-day window at the newest visible row: in research sessions the lake ends at the holdout
+    # cutoff, and a window ending "now" was empty there, so every coin got the worst tier (fixed 2026-12-08).
+    end = int(time.time() * 1000)
+    cut = research_cutoff_ms()
+    if cut is not None:
+        end = min(end, cut)
+    src = range_sql(data_dir, "market_ctx", end - 2 * DAY, end, "hyperliquid")
+    con = duckdb.connect()
+    try:
+        if src is not None:
             for sym, v in con.execute(f"select symbol, arg_max(day_volume_usd, ts) from {src} t group by 1").fetchall():
                 vol[sym] = float(v) if v is not None else float("nan")
-        finally:
-            con.close()
+        # market_ctx starts 2026-12-06, so a 45-day holdout hides all of it: fall back to the last 24h of HL
+        # 1h bars (backfilled ~200 days), volume x close = USD volume.
+        missing = [c for c in coins if not (vol.get(c) == vol.get(c) and vol.get(c) is not None)]
+        bars = range_sql(data_dir, "candles_1h", end - DAY, end, "hyperliquid") if missing else None
+        if bars is not None:
+            for sym, v in con.execute(f"select symbol, sum(volume * close) from {bars} t group by 1").fetchall():
+                if sym in missing and v is not None:
+                    vol[sym] = float(v)
+    finally:
+        con.close()
     return {c: round_trip_cost_bps(vol.get(c), fee, tiers, default) for c in coins}
 
 
