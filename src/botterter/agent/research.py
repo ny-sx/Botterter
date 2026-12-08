@@ -158,14 +158,28 @@ def _seconds_since_input() -> float | None:
         return None
 
 
+def _input_signal_synthetic(samples: int = 4, gap_seconds: float = 1.5) -> bool:
+    """True when 'last input' is refreshed continuously (idle < 0.1 s on every sample). Real keyboard/mouse use
+    does not do that; something on the PC injects input (seen 2026-12-08: dwTime == GetTickCount all night,
+    so every scheduled run was skipped as 'input 0 min ago'). Then the input signal is ignored."""
+    for i in range(samples):
+        idle = _seconds_since_input()
+        if idle is None or idle >= 0.1:
+            return False
+        if i < samples - 1:
+            time.sleep(gap_seconds)
+    return True
+
+
 def user_busy(sample_seconds: float = 60, idle_minutes: float = 15) -> str | None:
     """Reason the operator seems to be using Claude Code right now, or None. Busy = a Claude Code CLI is
-    running AND (input in the last idle_minutes OR the CLI used CPU during a short sample)."""
+    running AND (input in the last idle_minutes OR the CLI used CPU during a short sample). The input
+    test is skipped when the input signal is synthetic (always fresh); the CPU sample still applies."""
     c0 = _cli_claude_cpu_seconds()
     if c0 is None:
         return None
     idle = _seconds_since_input()
-    if idle is not None and idle < idle_minutes * 60:
+    if idle is not None and idle < idle_minutes * 60 and not _input_signal_synthetic():
         return f"Claude Code CLI running and input {idle / 60:.0f} min ago"
     time.sleep(sample_seconds)
     c1 = _cli_claude_cpu_seconds()

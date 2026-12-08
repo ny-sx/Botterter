@@ -223,6 +223,21 @@ class Monitor:
                 await self.emit("alert", f"⚠ agent run {r['run_id']}: {w}")
         self.state["agent_runs_seen"] = len(lines)
 
+    async def check_agent_skips(self) -> None:
+        """Scheduled research runs skipped because the operator was busy (cli.py writes agent_skips.jsonl)."""
+        sp = PROJECT_ROOT / "state" / "agent_skips.jsonl"
+        skips = sp.read_text(encoding="utf-8").splitlines() if sp.exists() else []
+        seen = self.state.setdefault("agent_skips_seen", len(skips))
+        for line in skips[seen:]:
+            try:
+                k = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            when = time.strftime("%m/%d %H:%M", time.localtime(k.get("scheduled", 0)))
+            await self.emit("daily", f"⏭ 研究エージェント {when} の回をスキップしました（{k.get('reason', '?')}）。"
+                                     f"この回の日報はありません。次の定時に再実行します。")
+        self.state["agent_skips_seen"] = len(skips)
+
     async def check_discovery(self) -> None:
         """Forward-ledger promotions (state/discovery/leads.json, rewritten by every `botterter scan`)."""
         p = PROJECT_ROOT / "state" / "discovery" / "leads.json"
@@ -394,8 +409,8 @@ class Monitor:
 
     async def run(self) -> None:
         while True:
-            for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_discovery,
-                       self.check_paper):
+            for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_agent_skips,
+                       self.check_discovery, self.check_paper):
                 try:
                     await fn()
                 except Exception:

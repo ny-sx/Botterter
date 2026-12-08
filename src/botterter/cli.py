@@ -313,13 +313,22 @@ def cmd_agent(args) -> None:
             print("  WARN", w)
         return
     if args.skip_if_busy and not args.dry_run:
+        import time as _time
+
         from .agent.research import wait_until_idle
 
+        scheduled = _time.time()
         reason = wait_until_idle(float((s.get("agent", {}) or {}).get("busy_wait_minutes", 120)))
         if reason:
+            import json as _json
             import logging
 
+            from .config import PROJECT_ROOT
+
             logging.getLogger("botterter.agent").warning("skipped scheduled run: %s", reason)
+            sp = PROJECT_ROOT / "state" / "agent_skips.jsonl"   # the ops service posts it to Discord #daily
+            with sp.open("a", encoding="utf-8") as f:
+                f.write(_json.dumps({"scheduled": scheduled, "skipped": _time.time(), "reason": reason}) + "\n")
             print(f"skipped: {reason}")
             return
     rec = run_research(s, max_strategies=args.max_strategies, dry_run=args.dry_run)
