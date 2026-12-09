@@ -158,6 +158,11 @@ class Monitor:
         self.state.setdefault("alerted", {})
         self.state.setdefault("approval_requested", [])
         self.state.setdefault("pilot_requested", [])
+        mon = settings.get("monitor", {}) or {}
+        self.err_burst = int(mon.get("collector_error_burst", 3))          # new errors ...
+        self.err_window_s = float(mon.get("collector_error_window_s", 600))  # ... within this window -> alert
+        self._err_seen: dict[str, int] = {}
+        self._err_hist: dict[str, list[float]] = {}
 
     def _save(self) -> None:
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
@@ -184,9 +189,21 @@ class Monitor:
         age = time.time() - d["updated"]
         if age > 300 or d.get("stopped"):
             await self.alert_once("collector_stale", f"⚠ collector not updating ({age:.0f}s). Check the botterter-collector service.")
+        # alert on a burst (>= err_burst new errors within err_window_s), not on the cumulative counter: since
+        # 2026-12-10, after 5 errors since start every single websocket reconnect used to raise an alert
+        now = time.time()
+        seen, hist = self._err_seen, self._err_hist
         for name, c in d["components"].items():
-            if c.get("last_error_at") and time.time() - c["last_error_at"] < 120 and c.get("errors", 0) >= 5:
-                await self.alert_once(f"err:{name}", f"⚠ {name}: {c['errors']} errors, last: {c['last_error'][:300]}", 3600)
+            n = int(c.get("errors", 0) or 0)
+            prev = seen.get(name)
+            seen[name] = n
+            if prev is None or n <= prev:          # first look (after an ops restart) or collector restarted
+                continue
+            h = [t for t in hist.get(name, []) if now - t < self.err_window_s] + [now] * min(n - prev, 50)
+            hist[name] = h
+            if len(h) >= self.err_burst:
+                await self.alert_once(f"err:{name}", f"⚠ {name}: {len(h)} errors in {self.err_window_s / 60:.0f} min "
+                                                     f"({n} since start), last: {c.get('last_error', '')[:300]}", 3600)
 
     async def check_signal_worker(self) -> None:
         """The signal worker (separate low-privilege service) must refresh state/signals/_worker.json hourly."""

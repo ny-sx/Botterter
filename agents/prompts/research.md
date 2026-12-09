@@ -49,7 +49,7 @@ Your job is to **find edges fast without fooling yourself**: generate many mecha
 5. **Leave notes for the next run.** Append dated bullets to `wiki/research_log.md`: what you tried, what you learned about the data or market, which mechanisms look promising next.
 
 ## Final message
-Your final message is the human's **daily report (日報)**. Write it **in Japanese** in Markdown, in this order:
+Your final message is the human's **daily report (日報)**. **Also write the same text to `research/daily_report.md`** (overwrite it) just before you finish: a background-task notification that arrives after your report would otherwise replace it. Stop any background commands you started before writing the report. Write it **in Japanese** in Markdown, in this order:
 - 今日のファネル: hypotheses explored / confirmed attempts (verdicts) / strategies gated (PASS/FAIL with OOS return, Sharpe, DSR, trade count).
 - 有望な仮説: the strongest explorations with their numbers, and what you decided.
 - 学び: 1–3 points about the market or data that a human trader would find useful.

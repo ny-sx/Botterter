@@ -23,6 +23,7 @@ PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "research.md"
 AGENT_SETTINGS = PROJECT_ROOT / "agents" / "agent_settings.json"
 RUNS_DIR = PROJECT_ROOT / "state" / "agent_runs"
 RUNS_LOG = PROJECT_ROOT / "state" / "agent_runs.jsonl"
+REPORT_FILE = PROJECT_ROOT / "research" / "daily_report.md"   # the agent writes its 日報 here too
 LOCK = PROJECT_ROOT / "state" / "agent.lock"
 
 
@@ -309,6 +310,16 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         rec.tokens = {k: u.get(k) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
                                             "cache_creation_input_tokens") if k in u}
         rec.summary = data.get("result") or ""
+        # 2026-12-10: a background-task notification that arrives after the report starts one more short turn,
+        # and the CLI's `result` is only that last reply. The agent also writes the report to a file; prefer it.
+        rf = REPORT_FILE
+        try:
+            if rf.exists() and rf.stat().st_mtime >= rec.started:
+                text = rf.read_text(encoding="utf-8").strip()
+                if text and len(text) >= len(rec.summary.strip()):
+                    rec.summary = text
+        except OSError as e:
+            rec.warnings.append(f"could not read {rf.name}: {e}")
         if timed_out:
             rec.warnings.append("agent timed out and was killed")
         if data.get("is_error") or code not in (0, None):

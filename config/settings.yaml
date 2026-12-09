@@ -123,6 +123,7 @@ discovery:
       new_perp_fade: "alt-bleed base rate: same-age placebo coins fall as much (wiki/hypotheses.md)"
       unlock_cliff_fade: "alt bleed: excess over same-age alts equals the 120/270/450-day placebos"
       ann_delist_follow: "1 of 48 event coins trades on HL"
+      listing_anchor_breakeven: "alt bleed: same-age excess ~ +18 bps @7d (run 20261209-220107)"
       binance_access_follow: "sign reversed after exploring and 2024 negative; re-test only as a new REGIME file"
   # forward watch (2026-12-09, human decision): UNCONFIRMED hypotheses tracked on HL as `watch:<name>` for evidence
   # only ({name: horizon_minutes}). Never in e-BH, never promoted, never a substitute for a confirmation; outcomes
