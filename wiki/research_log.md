@@ -77,3 +77,10 @@ Dated notes per agent run. Newest at the bottom.
   - *Adopted*: five questions per hypothesis → `MECHANISM` memo, required for `--confirm`; edge density column; counterparty map (`methods/counterparty_map.md`).
 - **Framework** (human-approved): event horizons up to 7 days with funding, ceil(h/1d)-day batches, `ENTRY = "hourly"`, HL forward frames with `ann_*` / `listed_days` (announcement hypotheses had silently never fired forward), the confirmed horizon measured by the ledger, announcements refreshed by every scan, and `listed_days` for the ~550 extended-universe coins (from bulk_extra.json).
 - **Lesson — alt bleed**: a BTC-hedged short of a random alt over 7 days in the explore window earned **+250 bps** on average (+95 bps for old HL coins, +680 bps for coins < 30 days old; `research/chk_base_rate_alt_bleed.py`). Every multi-day short-side event screen is inflated by this base rate. Always compare with same-age alts over the same days (`research/chk_listing_excess.py`) before reading a multi-day short result.
+- **Screens (counterparty map 1)**:
+  - `ann_krw_listing_fade` is a lead: t 4.1 @7d, and it beats same-age alts by +1315 bps (t 5.5).
+  - `new_perp_fade` is the alt-bleed base rate, dropped.
+  - `ann_delist_follow` is real but only 1 HL coin, parked.
+  - `ann_spot_listing_fade` is weak.
+- **Statistics gap found**: for multi-day horizons the screen's predicted sigma (1m vol × √h, measured at the event minute) overstates the 7-day SD about 10× on announcement events, and the e-process can only widen its scale. So multi-day event hypotheses cannot reach a confirmation bar however strong they are. A daily-vol sigma prototype gives L1 explore e 10.6, with placebos 0/20. Not adopted yet (human decision: it changes how confirmations are judged).
+- **Next**: human decision on the long-horizon sigma, then (maybe) confirm `ann_krw_listing_fade` @10080 follow. Map 2 candidates: HL liquidation-prone traders (forward-only), Upbit caution (forward-only).
