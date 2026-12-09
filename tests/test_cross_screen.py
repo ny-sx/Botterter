@@ -1,0 +1,139 @@
+"""Cross-sectional screen mode (discovery/cross.py, added 2026-12-09)."""
+from __future__ import annotations
+
+import textwrap
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from botterter.data.bulk import SCHEMAS, write_month
+from botterter.discovery import cross
+from botterter.discovery.screen import DAY, MIN, HypothesisLedger, load_hypothesis, run_screen
+
+NOW = 1_796_688_000_000          # 2026-12-08 00:00 UTC
+N_DAYS = 70
+COINS = [f"C{i:02d}" for i in range(12)]
+
+
+def _write(data, coin, df):
+    df = df.assign(symbol=coin)
+    month = pd.to_datetime(df["ts"], unit="ms", utc=True).dt.strftime("%Y-%m")
+    cols = [f.name for f in SCHEMAS["bn_klines"]]
+    for m, part in df.groupby(month):
+        write_month(data, "bn_klines", m, coin, part[cols].reset_index(drop=True), merge=False)
+
+
+@pytest.fixture
+def root(tmp_path):
+    """12 coins, 1m bars. Planted effect: coins whose PREVIOUS day was weak bounce the next day (daily reversal)."""
+    r = tmp_path / "root"
+    (r / "config").mkdir(parents=True)
+    (r / "hypotheses").mkdir()
+    (r / "config" / "settings.yaml").write_text(
+        "data_dir: data\nlog_dir: logs\nbulk:\n  confirm_days: 10\ndiscovery:\n  screen_alpha: 0.1\n", encoding="utf-8")
+    (r / "config" / "gate.yaml").write_text(
+        "fee_bps: 4.5\ndefault_slippage_bps: 5\nslippage_tiers_bps:\n  - [0, 1]\n", encoding="utf-8")
+    rng = np.random.default_rng(1)
+    ts = np.arange(NOW - N_DAYS * DAY, NOW, MIN, dtype=np.int64)
+    days = (ts - ts[0]) // DAY
+    shocks = rng.normal(0, 0.03, (N_DAYS + 1, len(COINS)))          # one shock per coin per day
+    for j, c in enumerate(COINS + ["BTC"]):
+        if c == "BTC":
+            r1 = rng.normal(0, 3e-4, len(ts))
+        else:
+            # day d drifts by shock[d] - 0.5 * shock[d-1]: yesterday's losers recover half of it today
+            drift = (shocks[days, j] - 0.5 * np.where(days > 0, shocks[np.maximum(days - 1, 0), j], 0)) / 1440
+            r1 = drift + rng.normal(0, 2e-4, len(ts))
+        px = 10 * np.exp(np.cumsum(r1))
+        _write(r / "data", c, pd.DataFrame({"ts": ts, "open": px, "high": px, "low": px, "close": px, "volume": 1.0,
+                                            "quote_volume": 1e6, "trades": 1, "taker_buy_volume": 0.5,
+                                            "taker_buy_quote_volume": 5e5}))
+    return r
+
+
+def _hyp(root, name, body, confirm="None", extra=""):
+    p = root / "hypotheses" / f"{name}.py"
+    p.write_text(textwrap.dedent(f'''
+        """Cross test: yesterday's losers beat yesterday's winners today; the other side chases momentum."""
+        import numpy as np
+        import pandas as pd
+        NAME = "{name}"
+        KIND = "cross"
+        FAMILY = "other"
+        BAR_MINUTES = 60
+        HORIZONS = [1440]
+        QUANTILE = 0.25
+        MIN_COINS = 8
+        WARMUP_DAYS = 10
+        CONFIRM = {confirm}
+        {extra}
+        def scores(panel):
+        ''') + textwrap.indent(textwrap.dedent(body), "    "), encoding="utf-8")
+    return p
+
+
+REVERSAL = """
+close = panel["close"]
+return close / close.shift(24) - 1
+"""
+
+
+def test_validate_rejects_bad_settings(root):
+    p = _hyp(root, "bad_h", REVERSAL, extra="HORIZONS = [90]")
+    with pytest.raises(ValueError, match="multiples"):
+        load_hypothesis(p, root)
+    p = _hyp(root, "bad_q", REVERSAL, extra="QUANTILE = 0.9")
+    with pytest.raises(ValueError, match="QUANTILE"):
+        load_hypothesis(p, root)
+
+
+def test_leg_weights():
+    s = np.array([1.0, 2.0, 3.0, 4.0, np.nan, 5.0, 6.0, 7.0])
+    w = cross.leg_weights(s, np.ones(8), 0.25, 4, "equal")
+    assert w.sum() == pytest.approx(0) and np.abs(w).sum() == pytest.approx(1)
+    assert w[7] == pytest.approx(0.5) and w[0] == pytest.approx(-0.5) and w[4] == 0   # k = floor(0.25*7) = 1
+    assert not cross.leg_weights(s, np.ones(8), 0.25, 8, "equal").any()            # too few scored coins
+    v = np.array([1.0, 2.0, 1, 1, 1, 1, 1.0, 2.0])
+    w2 = cross.leg_weights(s, v, 0.3, 4, "inv_vol")                                  # k = 2: legs {7,6} / {0,1}
+    assert w2[6] == pytest.approx(2 * w2[7]) and w2[0] == pytest.approx(2 * w2[1])
+
+
+def test_explore_finds_the_planted_reversal(root):
+    led = HypothesisLedger(root / "h.sqlite")
+    res = run_screen(_hyp(root, "daily_reversal", REVERSAL), data_dir=root / "data", ledger=led, now_ms=NOW, root=root)
+    assert not res.violations and res.mode == "explore"
+    t = res.table.set_index("side")
+    assert t.loc["fade", "mean_net"] > 0 > t.loc["follow", "mean_net"]
+    assert t.loc["fade", "t_day"] > 3 and t.loc["fade", "e"] > 20
+    assert t.loc["fade", "events"] >= 40                       # ~ one rebalance per day in the explore window
+    assert "Cross-sectional" in res.report.read_text(encoding="utf-8")
+    assert res.window[1] < NOW - 10 * DAY                      # never reads the confirm window
+
+
+def test_lookahead_is_refused(root):
+    led = HypothesisLedger(root / "h.sqlite")
+    cheat = """
+close = panel["close"]
+return close.shift(-24) / close - 1
+"""
+    res = run_screen(_hyp(root, "cheat_x", cheat), data_dir=root / "data", ledger=led, now_ms=NOW, root=root)
+    assert res.violations and res.table.empty
+
+
+def test_confirm_once(root):
+    led = HypothesisLedger(root / "h.sqlite")
+    p = _hyp(root, "rev_c", REVERSAL, confirm='{"horizon": 1440, "side": "fade"}')
+    res = run_screen(p, confirm=True, data_dir=root / "data", ledger=led, now_ms=NOW, root=root)
+    assert res.confirm and res.confirm["side"] == "fade" and res.window[0] >= NOW - 11 * DAY
+    with pytest.raises(PermissionError):
+        run_screen(p, confirm=True, data_dir=root / "data", ledger=led, now_ms=NOW, root=root)
+
+
+def test_template_loads():
+    from botterter.config import PROJECT_ROOT
+
+    mod = load_hypothesis.__globals__["ModuleType"]("t")
+    src = (PROJECT_ROOT / "hypotheses" / "_template_cross.py").read_text(encoding="utf-8")
+    exec(compile(src, "_template_cross.py", "exec"), mod.__dict__)
+    assert cross.validate(mod) == [240, 1440, 4320]

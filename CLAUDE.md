@@ -31,6 +31,7 @@ All `ts` are UTC epoch ms.
 
 ## Where ideas come from
 - **Hypotheses** (`hypotheses/<name>.py`, template `hypotheses/_template.py`, mechanisms in `wiki/methods/hypothesis_library.md`): `botterter screen <file>` explores on Binance history up to a year ago (free, logged); `--confirm` tests the pre-registered `CONFIRM` once per file version on the hidden newest year, with online FDR control across all confirmations ever (each attempt raises the bar for the next). Confirmed hypotheses are forward-tracked on HL by the ledger. See `wiki/methods/discovery.md`.
+- **Cross-sectional hypotheses** (since 2026-12-09): `KIND = "cross"` files (template `hypotheses/_template_cross.py`) rank all coins with `scores(panel)` and screen a long-top / short-bottom book with turnover costs. Same explore / confirm rules; funding is not charged in the screen; confirmed ones are not forward-tracked (gate them as strategies).
 - **Leads**: `state/discovery/leads.md` lists what the forward signal ledger promoted on live HL data (scanner hits, wallet_follow, confirmed hypotheses), with false-discovery control. Unpromoted outcomes are hidden from research sessions.
 - `reports/funnel.md` (`botterter funnel`): how many ideas enter and survive each stage per week.
 - `state/candidates/latest.md` is the inbox of scanner hits, refreshed every 15 min. Read `wiki/methods/scanners.md` for each scanner's caveats. Directional hits are forward-tested by the ledger automatically.

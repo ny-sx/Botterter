@@ -80,7 +80,10 @@ def load_hypothesis(path: Path, root: Path = PROJECT_ROOT) -> Hypothesis:
     mod = ModuleType(f"hypothesis_{path.stem}")
     mod.__file__ = str(path)
     exec(compile(blob, str(path), "exec"), mod.__dict__)
-    for attr in ("NAME", "FAMILY", "HORIZONS", "events"):
+    kind = getattr(mod, "KIND", "event")
+    if kind not in ("event", "cross"):
+        raise ValueError("KIND must be 'event' or 'cross'")
+    for attr in ("NAME", "FAMILY", "HORIZONS", "events" if kind == "event" else "scores"):
         if not hasattr(mod, attr):
             raise ValueError(f"{path.name}: missing {attr}")
     if mod.NAME != path.stem:
@@ -89,6 +92,11 @@ def load_hypothesis(path: Path, root: Path = PROJECT_ROOT) -> Hypothesis:
         raise ValueError(f"FAMILY must be one of {sorted(FAMILIES)}")
     if not mod.__doc__ or len(mod.__doc__.strip()) < 40:
         raise ValueError("the module docstring must state the hypothesis and who is on the other side")
+    if kind == "cross":
+        from .cross import validate
+
+        validate(mod)
+        return Hypothesis(mod, path, hashlib.sha256(blob).hexdigest()[:16])
     hz = [int(h) for h in mod.HORIZONS]
     if not hz or min(hz) < 1 or max(hz) > 1440 or len(hz) > 6:
         raise ValueError("HORIZONS: 1..6 values between 1 and 1440 minutes")
@@ -422,6 +430,8 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
     universe = bulk_coins(data_dir)
     todo = [c for c in (coins or universe) if c in universe]
     cost = hl_costs(data_dir, todo, root)
+    if getattr(mod, "KIND", "event") == "cross":
+        return _run_cross(hyp, led, confirm, horizons, lo, hi, warmup, todo, cost, alpha, data_dir, root, progress)
     parts, violations = [], []
     con = duckdb.connect()
     try:
@@ -464,6 +474,38 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
     return res
 
 
+def _run_cross(hyp: Hypothesis, led: HypothesisLedger, confirm: bool, horizons: list[int], lo: int, hi: int,
+               warmup: int, coins: list[str], cost: dict[str, float], alpha: float, data_dir: Path, root: Path,
+               progress) -> ScreenResult:
+    from . import cross
+
+    mod = hyp.module
+    bar = int(getattr(mod, "BAR_MINUTES", 60))
+    panel, first, nmin = cross.build_panel(data_dir, coins, bar, max(0, lo - warmup), hi, progress)
+    res = ScreenResult(hyp.name, hyp.version, "confirm" if confirm else "explore", (lo, hi), pd.DataFrame(), 0,
+                       int(panel["close"].notna().any().sum()))
+    res.violations = cross.causality_violations(mod, panel)
+    if res.violations:
+        led.log_screen(hyp, "refused", lo, hi, 0, {"violations": res.violations, "kind": "cross"}, "")
+        return res
+    p = cross.periods(mod, panel, first, nmin, horizons, lo, hi, cost)
+    res.table = cross.summarize(p, tau=0.3 if confirm else 0.5)
+    res.n_events = int(p.loc[p["active"], "ts"].nunique()) if len(p) else 0
+    res.hidden = bool(confirm and research_cutoff_ms() is not None)
+    if confirm:
+        side = mod.CONFIRM["side"]
+        row = res.table[res.table["side"] == side] if len(res.table) else res.table
+        e = float(row["e"].iloc[0]) if len(row) else 1.0
+        mean_net = float(row["mean_net"].iloc[0]) if len(row) else float("nan")
+        passed, thr, seq = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net)
+        res.confirm = {"seq": seq, "horizon": horizons[0], "side": side, "e_value": e, "threshold": thr,
+                       "passed": passed, "mean_net_bps": mean_net}
+    res.report = write_report(res, hyp, led, alpha, root)
+    led.log_screen(hyp, res.mode, lo, hi, res.n_events,
+                   {"kind": "cross", "table": res.table.to_dict("records"), "confirm": res.confirm}, str(res.report))
+    return res
+
+
 def _day(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
 
@@ -488,6 +530,10 @@ def write_report(res: ScreenResult, hyp: Hypothesis, led: HypothesisLedger, alph
     if res.hidden:
         lines += ["(Run from a research session: the confirm-window table is kept in state/hypotheses.sqlite for "
                   "humans only, so the hidden year stays hidden.)"]
+    elif not res.table.empty and getattr(hyp.module, "KIND", "event") == "cross":
+        from .cross import report_lines
+
+        lines += report_lines(res.table)
     elif not res.table.empty:
         t = res.table.copy()
         lines += ["| horizon | side | events | days | coins | net bps mean / median | hit | cost | t_day | e | "

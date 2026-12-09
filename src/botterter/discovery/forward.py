@@ -86,6 +86,8 @@ def update_confirmed(led: SignalLedger, data_dir: Path, now_ms: int, root: Path 
         except Exception as e:
             log.warning("confirmed hypothesis %s cannot be loaded: %s", name, e)
             continue
+        if getattr(hyp.module, "KIND", "event") == "cross":
+            continue      # a confirmed cross hypothesis goes on as a strategy (gate -> paper), not as ledger events
         if hyp.version != version:
             log.warning("hypothesis %s changed since its confirmation (%s != %s): not tracked", name, hyp.version,
                         version)

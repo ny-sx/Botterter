@@ -62,6 +62,23 @@ The ledger only learns from the future, so it is slow for rare events. The scree
   forward data proves it on the venue we trade.
 - Speed (2026-12-07): ~0.3 s per coin, ~30 s per exploration of all coins.
 
+### Cross-sectional mode (cross.py, added 2026-12-09)
+Event screens see one coin (and BTC) at a time, so they cannot test "rank all coins, buy the best, sell the
+worst" ideas (sector diffusion, equal-risk reversal of exhausted movers, carry/crowding ranks). A file with
+`KIND = "cross"` (template `hypotheses/_template_cross.py`) defines `scores(panel)` instead of `events(bars)`:
+- panel = wide frames (bar time × coin) at `BAR_MINUTES` (15/60/240/1440) built from the same Binance bulk data:
+  OHLC, volume, quote_volume, trades, taker_buy_quote_volume, oi_usd (≥ 5 min old), premium.
+- At each rebalance (every h minutes, UTC-aligned) the top `QUANTILE` is long and the bottom short, 0.5 gross per
+  leg (dollar neutral), `WEIGHTING` equal or inverse volatility; no book with fewer than `MIN_COINS` scores.
+  Entry = close of the first minute after the decision; cost = turnover × one-way HL taker cost per coin.
+  **Funding is not charged** (multi-day books can pay a lot of it): check it in the gate.
+- Output per horizon and side: periods, names, net mean/median per period, turnover, long / short leg gross,
+  annualised net, Sharpe, max DD (simple sums), t of daily sums, e-value (one batch per period, SE from the
+  coins' trailing volatility), years positive.
+- Same explore / confirm windows, logging, look-ahead refusal (scores() re-run on a truncated panel) and e-LOND.
+  A confirmed cross hypothesis is **not** forward-tracked by the ledger: implement it as a strategy and gate it.
+- Speed (2026-12-09): ~5 s to build a 1h panel of 95 coins × 2 years, ~1 s to score 3 horizons.
+
 ## Bulk data (data.binance.vision, `botterter bulk`)
 - `bn_klines` (1m, 3 years), `bn_premium` (1m premium index, 3 years), `bn_metrics` (5m OI, long/short ratios,
   taker buy/sell ratio, 2 years: Binance publishes it only as daily files). SHA-256 checked; one parquet per
