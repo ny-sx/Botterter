@@ -13,6 +13,14 @@ SYSTEM rights and could read secrets/. Now:
 
 A forged signal file can at worst ask for positions inside the risk limits (bot capital, account leverage, kill
 switch); it cannot read keys or run code with SYSTEM rights.
+
+Who can write a signal file (review round 2, 2026-12-09): the weights are NOT signed; ops trusts any file whose code
+hash and params match the approval. Since 2026-12-09 state/signals/ and state/revalidation/ are writable only by
+NT SERVICE\\botterter-signals, SYSTEM and Administrators (scripts/lock_signal_dirs.ps1, also run by
+install_signal_service.ps1); the research agent and the interactive user can only read them.
+Open (not done): (a) an HMAC over the whole file with a key only the worker and ops can read, so a file written by
+any other account is rejected even if an ACL is loosened later; (b) the data lake (data/) is still writable by the
+interactive user, so the INPUTS the worker reads could be altered (bounded by the same risk limits).
 """
 from __future__ import annotations
 

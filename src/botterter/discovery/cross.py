@@ -265,6 +265,7 @@ def summarize(p: pd.DataFrame, tau: float = 0.5) -> pd.DataFrame:
                          "t_day": estats.naive_t(daily.to_numpy()),
                          "e": ev.e_follow if side == "follow" else ev.e_fade,
                          "years_pos": f"{int((by_year > 0).sum())}/{len(by_year)}",
+                         "by_year": {str(int(y)): float(v) for y, v in by_year.items()},
                          "coins_pos": float("nan"),
                          "funding_bps": float(sgn * g["funding"].mean()) if "funding" in g else float("nan"),
                          "mean_net_maker": float(net_mk.mean()),

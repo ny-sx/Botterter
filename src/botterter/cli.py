@@ -188,6 +188,25 @@ def cmd_screen(args) -> None:
                              for c in h["confirmations"]) or "-"
             print(f"  {h['name']} [{h['family']}] x{h['explorations']}: {best} | confirm: {conf}")
         return
+    if args.queue or args.confirm_next:
+        from .config import PROJECT_ROOT
+        from .discovery.queue import write_queue
+
+        items, out = write_queue(PROJECT_ROOT)
+        ok = [i for i in items if i.eligible]
+        print(f"confirmation queue: {len(ok)} eligible of {len(items)} | {out}")
+        for k, i in enumerate(items[:args.top], 1):
+            hs = f"{i.horizon}m {i.side}{' (post hoc)' if i.post_hoc and i.horizon else ''}" if i.horizon else "-"
+            print(f"  {k}. {i.name} [{i.status}] {hs} e={i.e:.3g} t={'' if i.t == float('-inf') else f'{i.t:+.2f}'}"
+                  f"{'' if i.eligible else ' | ' + '; '.join(i.reasons)[:160]}")
+        if args.confirm_next:
+            if not ok:
+                print("nothing eligible: no confirmation spent")
+                return
+            args.file, args.confirm = str(PROJECT_ROOT / "hypotheses" / f"{ok[0].name}.py"), True
+            print(f"confirming the top eligible entry: {ok[0].name}")
+        else:
+            return
     if args.pending:
         from .config import PROJECT_ROOT
 
@@ -211,7 +230,8 @@ def cmd_screen(args) -> None:
                   f"{b['mean_net']:+.1f} bps, t_day {b['t_day']:+.2f}, years+ {b['years_pos']} | {r.report}")
         return
     if not args.file:
-        raise SystemExit("usage: botterter screen hypotheses/<name>.py [--confirm] | --pending | --status")
+        raise SystemExit("usage: botterter screen hypotheses/<name>.py [--confirm] | --pending | --status | --queue "
+                         "| --confirm-next")
 
     def progress(done, total):
         sys.stdout.write(f"\r  {done}/{total} coins")
@@ -226,7 +246,8 @@ def cmd_screen(args) -> None:
 
     if not res.hidden:
         with pd.option_context("display.width", 200, "display.max_columns", 20):
-            print(res.table.round(3).to_string(index=False) if not res.table.empty else "no events")
+            tb = res.table.drop(columns=["by_year"], errors="ignore")
+            print(tb.round(3).to_string(index=False) if not tb.empty else "no events")
     if res.confirm:
         c = res.confirm
         verdict = {"strict": "PASSED", "pilot": "PASSED (pilot lane only)"}.get(c.get("tier"), "FAILED")
@@ -652,6 +673,11 @@ def main(argv: list[str] | None = None) -> None:
     scr.add_argument("--status", action="store_true")
     scr.add_argument("--pending", action="store_true",
                      help="explore every hypothesis file whose current version was never explored (batch)")
+    scr.add_argument("--queue", action="store_true",
+                     help="rank hypotheses by the fixed confirmation rule (reports/confirm_queue.md)")
+    scr.add_argument("--confirm-next", action="store_true",
+                     help="confirm the top eligible queue entry (nothing if none is eligible)")
+    scr.add_argument("--top", type=int, default=20, help="queue entries to print")
     scr.set_defaults(fn=cmd_screen)
     an = sub.add_parser("announcements", help="Binance / Upbit listing and delisting notices "
                                               "(data/announcements.parquet)")

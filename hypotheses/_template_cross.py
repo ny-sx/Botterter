@@ -22,7 +22,15 @@ QUANTILE = 0.2              # long the top 20%, short the bottom 20% of coins wi
 WEIGHTING = "equal"         # "equal" | "inv_vol" (equal risk within each leg, trailing 30-day volatility)
 MIN_COINS = 10              # no position at a rebalance with fewer scored coins
 WARMUP_DAYS = 30            # history scores() needs before the first rebalance
-CONFIRM = None              # e.g. {"horizon": 1440, "side": "fade"}  (follow = long high scores, fade = opposite)
+CONFIRM = None              # REQUIRED before the first explore (since 2026-12-09): the ONE test you would confirm,
+                            # e.g. {"horizon": 1440, "side": "fade"}  (follow = long high scores, fade = opposite)
+MECHANISM = {               # REQUIRED before the first explore (the five questions; one or two sentences each)
+    "counterparty": "<who is on the other side>",
+    "why_they_lose": "<the constraint, mistake or forced flow that makes them pay>",
+    "why_not_arbitraged": "<friction, capital, capacity, risk or attention that keeps it alive>",
+    "cost_budget_bps": "<turnover x round-trip cost the edge must beat>",
+    "kill_rule": "<when you would stop trading it>",
+}
 
 
 def scores(panel: dict[str, pd.DataFrame]) -> pd.DataFrame:

@@ -22,12 +22,15 @@ HORIZONS = [15, 60, 240]    # minutes after entry to measure (1..10080 = 7 days,
                             # ceil(h / 1 day)-day blocks
 REFRACTORY_MINUTES = 120    # one event per coin and direction within this window
 WARMUP_DAYS = 2             # history events() needs before it can fire
-CONFIRM = None              # e.g. {"horizon": 60, "side": "fade"}  (side: follow = trade `direction`, fade = opposite)
+CONFIRM = None              # REQUIRED before the first explore (since 2026-12-09): the ONE test you would confirm,
+                            # e.g. {"horizon": 60, "side": "fade"}  (side: follow = trade `direction`, fade = opposite)
+# REGIME = {"since": "2025-01-01", "cause": "...", "earlier_years": "...", "post_hoc": "..."}  # only for a dated
+#          structural change: then only the years since `since` must be positive in the confirmation queue
 ENTRY = "next_bar"          # "next_bar": enter at the close of the bar after the decision (1 minute later).
                             # "hourly": at the close of the first HH:11 bar >= 15 min after the decision, the way the
                             # hourly signal worker would act (use it for announcement events and anything that the
                             # hourly runtime must trade; the forward ledger records such events at that time too)
-MECHANISM = {               # required for --confirm (the five questions; one or two sentences each)
+MECHANISM = {               # REQUIRED before the first explore (the five questions; one or two sentences each)
     "counterparty": "<who is on the other side>",
     "why_they_lose": "<the constraint, mistake or forced flow that makes them pay>",
     "why_not_arbitraged": "<friction, capital, capacity, risk or attention that keeps it alive>",

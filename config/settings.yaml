@@ -109,6 +109,21 @@ discovery:
   # hypothesis confirmations (discovery/screen.py): strict = e-LOND at screen_alpha (default 0.10); pilot lane
   # (2026-12-09) = fixed bar below: may go to gate -> paper -> loss-capped pilot, never full size on it alone.
   pilot_confirm_e: 10
+  # 2026-12-09 (review round 2): a NEW hypothesis file must pre-register CONFIRM (one horizon, one side) and its
+  # MECHANISM before the first explore; confirmations go through the fixed queue rule (discovery/queue.py).
+  # The rule is the one the research prompt used; do not loosen it (each confirmation raises the next bar).
+  require_preregistration: true
+  queue:
+    enforce: true
+    event: {t_day: 3.0, mean_net_bps: 5.0, coins_pos: 0.55, events: 300, coins: 20}
+    rare_event: {events: 50, coins: 15}      # FAMILY listing_event (notices are rare)
+    rare_families: [listing_event]
+    cross: {t_day: 3.0, sharpe: 1.0, periods: 100, names: 10}
+    blocked:                                 # dropped for reasons the numbers do not show; human-curated
+      new_perp_fade: "alt-bleed base rate: same-age placebo coins fall as much (wiki/hypotheses.md)"
+      unlock_cliff_fade: "alt bleed: excess over same-age alts equals the 120/270/450-day placebos"
+      ann_delist_follow: "1 of 48 event coins trades on HL"
+      binance_access_follow: "sign reversed after exploring and 2024 negative; re-test only as a new REGIME file"
   tau: 0.5
   min_prior_batches: 5       # batches that only calibrate the scale
   scale_floor_bps: 2.0

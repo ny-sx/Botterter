@@ -12,7 +12,8 @@ Safety layers, all deterministic and outside the LLM:
   5. Execution: post-only (ALO) at our side's best price for `maker_wait_seconds`, then the remainder as IOC limit
      orders capped at max_slippage from mid (never an unbounded market order). execution: taker skips the ALO step.
   6. Integrity: target weights come from the signal worker as numbers (this process never runs strategy code);
-     the code hash the worker executed must equal the hash the human approved on Discord.
+     the code hash the worker executed must equal the hash the human approved on Discord. The weights are not
+     signed: only the folder ACL keeps other accounts from writing them (see ops/signals.py, open item: HMAC).
   7. Protective stops: reduce-only stop-market orders on the exchange at protective_stop_pct from entry, so a
      position is bounded even when this PC is off.
   8. Reconciliation: per-strategy books are booked from actual fills; book total vs exchange position is checked

@@ -147,6 +147,37 @@ def mechanism_problems(mod: ModuleType, strict: bool = False) -> list[str]:
     return out
 
 
+REGIME_KEYS = ("since", "cause", "earlier_years", "post_hoc")
+
+
+def regime_problems(mod: ModuleType) -> list[str]:
+    """Optional REGIME = {since: 'YYYY-MM-DD', cause, earlier_years, post_hoc}: a mechanism that exists only since a
+    dated structural change (human decision 2026-12-09). Then only the years since `since` must all be positive."""
+    r = getattr(mod, "REGIME", None)
+    if r is None:
+        return []
+    if not isinstance(r, dict):
+        return ["REGIME must be a dict with keys " + ", ".join(REGIME_KEYS)]
+    out = [f"REGIME['{k}'] is missing or empty" for k in REGIME_KEYS if not str(r.get(k) or "").strip()]
+    try:
+        pd.Timestamp(str(r.get("since")))
+    except Exception:
+        out.append("REGIME['since'] must be a date (YYYY-MM-DD)")
+    return out
+
+
+def registration_problems(mod: ModuleType) -> list[str]:
+    """What a hypothesis file must state before its first exploration (2026-12-09): one (horizon, side) in CONFIRM,
+    the MECHANISM memo, and a well-formed REGIME if it claims one."""
+    out = []
+    spec = getattr(mod, "CONFIRM", None)
+    hz = {int(h) for h in getattr(mod, "HORIZONS", [])}
+    if not isinstance(spec, dict) or int(spec.get("horizon", -1)) not in hz \
+            or spec.get("side") not in ("follow", "fade"):
+        out.append("CONFIRM = {'horizon': <one of HORIZONS>, 'side': 'follow'|'fade'} is missing")
+    return out + mechanism_problems(mod) + regime_problems(mod)
+
+
 def entry_ms(decision_close_ms: int, mode: str = "next_bar") -> int:
     """Open time of the bar whose CLOSE is the entry price, for a decision known at `decision_close_ms`.
     next_bar: the bar right after the decision bar. hourly: the first HH:11 bar opening at least
@@ -432,6 +463,7 @@ def summarize(m: pd.DataFrame, cost: dict[str, float], tau: float = 0.5,
                    "mean_cost": float(g["cost"].mean()), "t_day": t,
                    "e": ev.e_follow if side == "follow" else ev.e_fade,
                    "years_pos": f"{int((by_year > 0).sum())}/{len(by_year)}",
+                   "by_year": {str(int(y)): float(v) for y, v in by_year.items()},
                    "coins_pos": float((by_coin["mean"] > 0).mean()) if len(by_coin) else float("nan"),
                    "funding": float(sgn * g["funding"].mean()),
                    "density": float(sgn * g["gross"].mean() / g["cost"].mean()) if g["cost"].mean() > 0
@@ -477,6 +509,22 @@ class HypothesisLedger:
         if name:
             q, a = q + " and name = ?", (name,)
         return int(self.db.execute(q, a).fetchone()[0])
+
+    def has_screens(self, name: str) -> bool:
+        return self.db.execute("select 1 from screens where name = ? limit 1", (name,)).fetchone() is not None
+
+    def latest_explore(self, name: str, version: str) -> tuple[float, dict] | None:
+        """(ts, result) of the latest full-universe exploration of this exact version, or None."""
+        for ts, rj in self.db.execute("select ts, result_json from screens where name = ? and version = ? and "
+                                      "mode = 'explore' order by id desc", (name, version)):
+            r = json.loads(rj or "{}")
+            if not r.get("subset"):
+                return float(ts), r
+        return None
+
+    def other_versions_explored(self, name: str, version: str) -> int:
+        return int(self.db.execute("select count(distinct version) from screens where name = ? and version != ? "
+                                   "and mode = 'explore'", (name, version)).fetchone()[0])
 
     def confirmed_before(self, name: str, version: str) -> bool:
         return self.db.execute("select 1 from confirmations where name = ? and version = ?",
@@ -609,17 +657,31 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
     horizons = sorted({int(h) for h in mod.HORIZONS})
     refractory = int(getattr(mod, "REFRACTORY_MINUTES", max(horizons)))
     warmup = int(float(getattr(mod, "WARMUP_DAYS", 3)) * DAY)
+    prereg = bool(s.get("discovery.require_preregistration", False))
+    if not confirm and prereg and not led.has_screens(hyp.name):
+        # 2026-12-09: a NEW hypothesis states its one (horizon, side) and its mechanism before any result exists
+        problems = registration_problems(mod)
+        if problems:
+            raise ValueError("new hypothesis files must pre-register CONFIRM and MECHANISM before the first "
+                             "explore: " + "; ".join(problems))
     if confirm:
         spec = getattr(mod, "CONFIRM", None) or {}
         if int(spec.get("horizon", -1)) not in horizons or spec.get("side") not in ("follow", "fade"):
             raise ValueError("--confirm needs CONFIRM = {'horizon': <one of HORIZONS>, 'side': 'follow'|'fade'}")
-        if getattr(mod, "KIND", "event") == "event":
+        if getattr(mod, "KIND", "event") == "event" or prereg:
             problems = mechanism_problems(mod)
             if problems:
                 raise ValueError("--confirm needs the mechanism memo, pre-registered with CONFIRM: " + "; ".join(problems))
         if led.confirmed_before(hyp.name, hyp.version):
             raise PermissionError(f"{hyp.name} (version {hyp.version}) was already confirmed once; change the "
                                   "hypothesis (a new version) to test again")
+        if s.get("discovery.queue.enforce", False):
+            from .queue import assess
+
+            item = assess(hyp, led, s)
+            if not item.eligible:
+                raise PermissionError(f"{hyp.name} is not eligible for confirmation (no attempt was spent): "
+                                      + "; ".join(item.reasons) + ". See `botterter screen --queue`.")
         horizons = [int(spec["horizon"])]
         lo, hi = c0, c1
     else:
@@ -634,7 +696,8 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
     todo = [c for c in (coins or universe) if c in universe]
     cost = hl_costs(data_dir, todo, root)
     if getattr(mod, "KIND", "event") == "cross":
-        return _run_cross(hyp, led, confirm, horizons, lo, hi, warmup, todo, cost, alpha, data_dir, root, progress)
+        return _run_cross(hyp, led, confirm, horizons, lo, hi, warmup, todo, cost, alpha, data_dir, root, progress,
+                          subset=coins is not None)
     parts, violations = [], []
     con = duckdb.connect()
     try:
@@ -673,13 +736,14 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
                        "passed": passed, "mean_net_bps": mean_net, "tier": tier, "pilot_threshold": pe}
     res.report = write_report(res, hyp, led, alpha, root)
     led.log_screen(hyp, res.mode, lo, hi, res.n_events,
-                   {"table": res.table.to_dict("records"), "confirm": res.confirm}, str(res.report))
+                   {"table": res.table.to_dict("records"), "confirm": res.confirm, "subset": coins is not None},
+                   str(res.report))
     return res
 
 
 def _run_cross(hyp: Hypothesis, led: HypothesisLedger, confirm: bool, horizons: list[int], lo: int, hi: int,
                warmup: int, coins: list[str], cost: dict[str, float], alpha: float, data_dir: Path, root: Path,
-               progress) -> ScreenResult:
+               progress, subset: bool = False) -> ScreenResult:
     from . import cross
 
     mod = hyp.module
@@ -706,7 +770,8 @@ def _run_cross(hyp: Hypothesis, led: HypothesisLedger, confirm: bool, horizons: 
                        "passed": passed, "mean_net_bps": mean_net, "tier": tier, "pilot_threshold": pe}
     res.report = write_report(res, hyp, led, alpha, root)
     led.log_screen(hyp, res.mode, lo, hi, res.n_events,
-                   {"kind": "cross", "table": res.table.to_dict("records"), "confirm": res.confirm}, str(res.report))
+                   {"kind": "cross", "table": res.table.to_dict("records"), "confirm": res.confirm, "subset": subset},
+                   str(res.report))
     return res
 
 
