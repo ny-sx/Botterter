@@ -303,8 +303,14 @@ class Monitor:
             return f"パイロットのサイズ: 直近シグナルが空（ポジションが出たら bot資金 ${full * scale:,.0f} 相当で建てます）"
         fitted = pilot_fit(w, full, scale, L)
         if fitted is None:
+            from .live import capital_needed
+
+            need = capital_needed(w, strategy_oos_max_dd(r["name"]), conf, L, pilot=True)
+            need_txt = (f"パイロットに必要な資金の目安: **${need:,.0f}**（今の設定 ${L.capital_usd:,.0f}。"
+                        f"`config/risk_limits.yaml` の capital_usd と口座残高の両方が必要）" if need else
+                        "現実的な資金では動かせません")
             return (f"パイロットのサイズ: ❌ **このままでは取引されません**（銘柄数が多く、最小注文 ${L.min_order_usd:.0f} を満たす"
-                    f"最小サイズがパイロットの {L.pilot_max_scale_ratio:g} 倍を超えます）")
+                    f"最小サイズがパイロットの {L.pilot_max_scale_ratio:g} 倍を超えます）。{need_txt}")
         w2, cap, note = fitted
         gross = float(w2.abs().sum()) * cap
         return (f"パイロットのサイズ: 通常の bot資金 ${full:,.0f} の約 {scale:.0%}（{note}）→ "
@@ -380,6 +386,12 @@ class Monitor:
         w2, cap, note = fit_to_scale(w, full, floor, L)
         kept, frac = deployability(w2, cap, L.min_order_usd, L.round_up_ratio)
         verdict = "✅ 取引可能" if frac >= L.min_deployable else "❌ **このままでは本番で取引されません**"
+        if frac < L.min_deployable:
+            from .live import capital_needed
+
+            need = capital_needed(w, dd, conf, L, pilot=False)
+            verdict += (f"（必要な資金の目安: **${need:,.0f}**、今の設定 ${L.capital_usd:,.0f}）" if need
+                        else "（現実的な資金では動かせません）")
         worst = full * max(abs(dd or 0), L.min_dd_assumed) * L.dd_stress_factor
         return (f"本番サイズ: bot資金 ${full:,.0f}（損失予算 {L.per_bot_loss_budget_pct:.0f}% = 想定最悪 ${worst:,.0f}、"
                 f"バックテストDD {abs(dd or 0):.1%} × {L.dd_stress_factor}、データ確信度 {conf:.0%} → {note or 'size 100%'}）\n"

@@ -74,7 +74,7 @@ def update_confirmed(led: SignalLedger, data_dir: Path, now_ms: int, root: Path 
     from .screen import HypothesisLedger, clean_events, load_hypothesis
 
     hl = hyp_ledger or HypothesisLedger()
-    confirmed = hl.confirmed()
+    confirmed = hl.confirmed(include_pilot=True)     # pilot-lane confirmations are forward-tracked too
     if not confirmed:
         return 0
     frames_cache: dict[int, dict[str, pd.DataFrame]] = {}

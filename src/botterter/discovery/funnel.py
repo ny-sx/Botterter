@@ -59,12 +59,17 @@ def funnel(root: Path = PROJECT_ROOT, weeks: int = 8, now: float | None = None) 
     new_names = [n for n, t in first_explore.items() if t >= since]
     for n in new_names:
         per[_week(first_explore[n])]["new_hypotheses"] += 1
-    conf = _rows(st / "hypotheses.sqlite", "select ts, name, passed from confirmations order by seq")
+    conf4 = (_rows(st / "hypotheses.sqlite", "select ts, name, passed, tier from confirmations order by seq")
+             or [(ts, n, p, None) for ts, n, p in _rows(st / "hypotheses.sqlite",
+                                                          "select ts, name, passed from confirmations order by seq")])
+    conf = [(ts, n, p) for ts, n, p, _ in conf4]
+    pilot_total = sum(1 for *_, tier in conf4 if tier == "pilot")
     days_to_confirm = []
-    for ts, name, passed in conf:
+    for ts, name, passed, tier in conf4:
         if ts >= since:
             per[_week(ts)]["confirm_attempts"] += 1
             per[_week(ts)]["confirmed"] += int(bool(passed))
+            per[_week(ts)]["pilot_lane"] += int(tier == "pilot")
         if passed and name in first_explore:
             days_to_confirm.append((ts - first_explore[name]) / 86400)
 
@@ -78,6 +83,25 @@ def funnel(root: Path = PROJECT_ROOT, weeks: int = 8, now: float | None = None) 
             elif to in ("live_small", "live") and frm == "paper":
                 per[_week(ts)]["to_live"] += 1
 
+    import json as _json
+
+    hyps_per_run = []
+    runs_log = st / "agent_runs.jsonl"
+    for line in (runs_log.read_text(encoding="utf-8").splitlines() if runs_log.exists() else []):
+        try:
+            r = _json.loads(line)
+        except ValueError:
+            continue
+        t0 = float(r.get("started") or 0)
+        if t0 >= since:
+            w = _week(t0)
+            per[w]["agent_runs"] += 1
+            per[w]["agent_cost_c"] += int(round(100 * float(r.get("cost_usd_equiv") or 0)))
+    runs_total = sum(v.get("agent_runs", 0) for v in per.values())
+    new_total = sum(v.get("new_hypotheses", 0) for v in per.values())
+    if runs_total:
+        hyps_per_run.append(new_total / runs_total)
+
     fam: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     fam_of = dict(_rows(st / "hypotheses.sqlite", "select name, family from screens"))
     for _, name, passed in conf:
@@ -88,13 +112,17 @@ def funnel(root: Path = PROJECT_ROOT, weeks: int = 8, now: float | None = None) 
             "median_days_to_confirm": (sorted(days_to_confirm)[len(days_to_confirm) // 2]
                                        if days_to_confirm else None),
             "hypotheses_total": len(first_explore), "confirm_attempts_total": len(conf),
-            "confirmed_total": sum(int(bool(p)) for _, _, p in conf)}
+            "confirmed_total": sum(int(bool(p)) for _, _, p in conf), "pilot_lane_total": pilot_total,
+            "pilot_lane_attempts": len(conf) - sum(int(bool(p)) for _, _, p in conf),
+            "hypotheses_per_run": hyps_per_run[0] if hyps_per_run else None}
 
 
 COLUMNS = [("events_scanner", "scanner hits"), ("events_wallet", "wallet_follow"), ("events_hyp", "hyp events"),
            ("ledger_promoted", "ledger promoted"), ("new_hypotheses", "new hyps"), ("explorations", "explores"),
-           ("confirm_attempts", "confirm tries"), ("confirmed", "confirmed"), ("gate_runs", "gate runs"),
-           ("to_paper", "-> paper"), ("to_live", "-> live")]
+           ("confirm_attempts", "confirm tries"), ("confirmed", "confirmed"), ("pilot_lane", "pilot lane"),
+           ("gate_runs", "gate runs"),
+           ("to_paper", "-> paper"), ("to_live", "-> live"), ("agent_runs", "agent runs"),
+           ("agent_cost_c", "agent $ (cents)")]
 
 
 def render(f: dict) -> str:
@@ -105,7 +133,11 @@ def render(f: dict) -> str:
     for w, v in f["weeks"].items():
         lines.append(f"| {w} | " + " | ".join(str(v.get(c[0], 0)) for c in COLUMNS) + " |")
     lines += ["", f"- hypotheses explored (all time): {f['hypotheses_total']}; confirmation attempts: "
-                  f"{f['confirm_attempts_total']}; confirmed: {f['confirmed_total']}",
+                  f"{f['confirm_attempts_total']}; confirmed: {f['confirmed_total']}; pilot lane only: "
+                  f"{f.get('pilot_lane_total', 0)} (expected false pilot-lane passes <= "
+                  f"{f.get('pilot_lane_attempts', 0) / 10:.1f}: attempts that missed the strict bar / 10)",
+              f"- new hypotheses per agent run (last weeks): "
+              f"{'n/a' if f.get('hypotheses_per_run') is None else round(f['hypotheses_per_run'], 1)}",
               f"- median days from first exploration to confirmation: "
               f"{'n/a' if f['median_days_to_confirm'] is None else round(f['median_days_to_confirm'], 1)}"]
     if f["families"]:

@@ -386,3 +386,91 @@ async def sync(data_dir: Path, datasets: list[str], days: dict[str, int], coins:
         stats["requests"] = f.requests
     stats["coins"] = len(symbols)
     return stats
+
+
+# ---------------------------------------------------------------------------------------------------- extended
+# Extended universe (2026-12-09): 1m klines of EVERY Binance USD-M USDT perpetual, including settled / delisted
+# ones that exchangeInfo still lists, for event studies (announcements, listings, delistings) that need more
+# events than the ~95 coins we can trade on HL, and with less survivorship bias. Klines only. Canonical name =
+# base asset without the 1000.. prefix; names that clash with an HL coin are skipped. The list is in
+# data/bulk_extra.json; `discovery.screen.bulk_coins(data_dir, "hl")` excludes these coins.
+EXTRA_FILE = "bulk_extra.json"
+EXCHANGE_INFO = "https://fapi.binance.com/fapi/v1/exchangeInfo"
+
+
+def extra_coins(data_dir: Path) -> dict[str, dict]:
+    import json
+
+    p = data_dir / EXTRA_FILE
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+
+def _exchange_info(timeout: float = 30) -> list[dict]:
+    import json
+    import urllib.request
+
+    req = urllib.request.Request(EXCHANGE_INFO, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8")).get("symbols", [])
+
+
+def plan_extra(info: list[dict], taken_symbols: set[str], hl_names: set[str]) -> dict[str, dict]:
+    """canonical coin -> {symbol, onboard_ms, delivery_ms, status} for USDT perpetuals not already in the HL set."""
+    import re
+
+    out: dict[str, dict] = {}
+    for s in info:
+        if s.get("contractType") != "PERPETUAL" or s.get("quoteAsset") != "USDT" or s["symbol"] in taken_symbols:
+            continue
+        coin = re.sub(r"^1000+", "", s.get("baseAsset") or "")
+        if not coin or coin in hl_names or ("k" + coin) in hl_names or coin in out:
+            continue
+        deliv = float(s.get("deliveryDate") or 0)
+        out[coin] = {"symbol": s["symbol"], "onboard_ms": float(s.get("onboardDate") or 0),
+                     "delivery_ms": deliv if 0 < deliv < 4e12 else None, "status": s.get("status")}
+    return out
+
+
+async def sync_extra(data_dir: Path, days: int, concurrency: int = 8, progress=None,
+                     info: list[dict] | None = None) -> dict:
+    """Download / update bn_klines for the extended universe (idempotent, like sync)."""
+    import json
+
+    man = Manifest()
+    hl = man.symbols()
+    plan = plan_extra(info if info is not None else _exchange_info(), set(hl.values()), set(hl))
+    old = extra_coins(data_dir)
+    old.update(plan)
+    (data_dir / EXTRA_FILE).write_text(json.dumps(old, indent=0, sort_keys=True), encoding="utf-8")
+    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+    first = yesterday - timedelta(days=int(days))
+    stats = {"done": 0, "partial": 0, "absent": 0, "failed": 0, "pending": 0}
+    jobs = []
+    for coin, m in sorted(plan.items()):
+        start = max(first, datetime.fromtimestamp(m["onboard_ms"] / 1000, tz=timezone.utc).date()
+                    if m["onboard_ms"] else first)
+        end = yesterday
+        if m.get("delivery_ms"):
+            end = min(end, datetime.fromtimestamp(m["delivery_ms"] / 1000, tz=timezone.utc).date())
+        if start > end:
+            continue
+        for month in months_between(start.replace(day=1), end):
+            jobs.append(("bn_klines", coin, m["symbol"], month))
+    total = len(jobs)
+    async with Fetcher(concurrency) as f:
+        async def run(job):
+            ds, coin, sym, month = job
+            try:
+                st = await sync_unit(f, man, data_dir, ds, coin, sym, month, yesterday)
+            except Exception as e:
+                log.warning("bulk extra %s %s failed: %s", coin, month, e)
+                st = "failed"
+            stats[st] += 1
+            if progress:
+                progress(sum(stats.values()), total, f.requests)
+
+        for i in range(0, len(jobs), 64):
+            await asyncio.gather(*(run(j) for j in jobs[i:i + 64]))
+        stats["requests"] = f.requests
+    stats["coins"] = len(plan)
+    return stats

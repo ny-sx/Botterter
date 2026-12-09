@@ -68,7 +68,7 @@ def cmd_bulk(args) -> None:
     """Binance USD-M bulk history (data.binance.vision) for coins we trade on HL. Idempotent and resumable."""
     import sys
 
-    from .data.bulk import Manifest, sync
+    from .data.bulk import Manifest, extra_coins, sync, sync_extra
 
     s = load_settings()
     setup_logging(s.log_dir, "bulk")
@@ -86,16 +86,33 @@ def cmd_bulk(args) -> None:
             sys.stdout.flush()
 
     t0 = time.time()
+    if args.extra:      # only the extended universe (every Binance USDT perpetual, klines only)
+        stats = asyncio.run(sync_extra(s.data_dir, int(args.days or (cfg.get("days", {}) or {}).get("bn_klines", 1095)),
+                                       args.concurrency or int(cfg.get("concurrency", 8)), progress))
+        print(f"\nbulk extended universe: {stats} in {(time.time() - t0) / 60:.1f} min")
+        return
     stats = asyncio.run(sync(s.data_dir, datasets, days, args.coins.split(",") if args.coins else None,
                              args.concurrency or int(cfg.get("concurrency", 8)), progress))
     print(f"\nbulk {datasets} {days}: {stats} in {(time.time() - t0) / 60:.1f} min")
     try:
         from .data.listings import refresh
 
-        print(f"listings: {refresh(s.data_dir, Manifest().symbols())} coins -> data/listings.parquet")
+        syms = {**{c: m["symbol"] for c, m in extra_coins(s.data_dir).items()}, **Manifest().symbols()}
+        print(f"listings: {refresh(s.data_dir, syms)} coins -> data/listings.parquet")
     except Exception as e:      # the listing calendar is optional; never fail the bulk update for it
         print(f"listings: not refreshed ({type(e).__name__}: {e})")
-    if not args.coins and not args.datasets:   # daily full update: refresh the factor sweep on the new window
+    try:
+        print(f"announcements: {_refresh_announcements(s.data_dir)} notices -> data/announcements.parquet")
+    except Exception as e:      # optional too
+        print(f"announcements: not refreshed ({type(e).__name__}: {e})")
+    if not args.coins and not args.datasets:   # daily full update: extended universe, then the factor sweep
+        if extra_coins(s.data_dir):            # only once the extended universe was downloaded (bulk --extra)
+            try:
+                st = asyncio.run(sync_extra(s.data_dir, int((cfg.get("days", {}) or {}).get("bn_klines", 1095)),
+                                            int(cfg.get("concurrency", 8))))
+                print(f"bulk extended universe: {st}")
+            except Exception as e:
+                print(f"bulk extended universe: not updated ({type(e).__name__}: {e})")
         try:
             from .discovery.factors import run as run_factors
 
@@ -104,6 +121,52 @@ def cmd_bulk(args) -> None:
                   f"-> reports/factors.md")
         except Exception as e:
             print(f"factors: not refreshed ({type(e).__name__}: {e})")
+
+
+def _refresh_announcements(data_dir: Path, full: bool = False) -> int:
+    from .data.announcements import refresh
+    from .data.listings import load as load_listings
+    from .discovery.screen import bulk_coins
+
+    known = set(bulk_coins(data_dir, "all")) | set(load_listings(data_dir)["coin"].dropna())
+    return refresh(data_dir, known, full=full)
+
+
+def cmd_announcements(args) -> None:
+    """Binance / Upbit listing, delisting and warning notices -> data/announcements.parquet."""
+    import pandas as pd
+
+    from .data.announcements import load
+
+    s = load_settings()
+    setup_logging(s.log_dir, "announcements")
+    n = _refresh_announcements(s.data_dir, full=args.full)
+    df = load(s.data_dir)
+    print(f"announcements: {n} notices, {int(df['symbol'].notna().sum())} rows on known coins")
+    g = df.groupby(["source", "kind"]).agg(notices=("id", "nunique"), on_known_coins=("symbol", "count"),
+                                           first=("ts", "min"))
+    g["first"] = pd.to_datetime(g["first"], unit="ms").dt.date
+    print(g.to_string())
+
+
+def _pending_hypotheses(root: Path) -> list[Path]:
+    """Hypothesis files whose current version has never been explored (or refused)."""
+    from .discovery.screen import HypothesisLedger, load_hypothesis
+
+    led = HypothesisLedger()
+    done = set(led.db.execute("select name, version from screens where mode in ('explore', 'refused')").fetchall())
+    out = []
+    for f in sorted((root / "hypotheses").glob("*.py")):
+        if f.name.startswith("_"):
+            continue
+        try:
+            h = load_hypothesis(f, root)
+        except Exception as e:
+            print(f"  {f.name}: cannot load ({e})")
+            continue
+        if (h.name, h.version) not in done:
+            out.append(f)
+    return out
 
 
 def cmd_screen(args) -> None:
@@ -115,17 +178,43 @@ def cmd_screen(args) -> None:
     if args.status:
         led = HypothesisLedger()
         i, thr = led.next_threshold(float(s.get("discovery.screen_alpha", 0.10)))
-        print(f"explorations: {led.explore_count()}; next confirmation #{i} needs e >= {thr:.3g}")
+        from .discovery.screen import pilot_confirm_e
+
+        print(f"explorations: {led.explore_count()}; next confirmation #{i} needs e >= {thr:.3g} "
+              f"(pilot lane: e >= {pilot_confirm_e():.3g})")
         for h in led.overview():
             b = h["best"]
             best = (f"best {b['side']} @ {b['horizon']}m: net {b['mean_net']:+.1f} bps, t_day {b['t_day']:+.2f}, "
                     f"years+ {b['years_pos']}" if b else "no events")
             conf = "; ".join(f"#{c['seq']} {c['side']}@{c['horizon']}m e={c['e']:.3g}/{c['threshold']:.3g} "
-                             f"{'PASSED' if c['passed'] else 'failed'}" for c in h["confirmations"]) or "-"
+                             f"{ {'strict': 'PASSED', 'pilot': 'PASSED(pilot lane)'}.get(c.get('tier'), 'failed') }"
+                             for c in h["confirmations"]) or "-"
             print(f"  {h['name']} [{h['family']}] x{h['explorations']}: {best} | confirm: {conf}")
         return
+    if args.pending:
+        from .config import PROJECT_ROOT
+
+        todo = _pending_hypotheses(PROJECT_ROOT)
+        print(f"pending hypotheses: {len(todo)}")
+        for f in todo:
+            try:
+                r = run_screen(f)
+            except Exception as e:
+                print(f"  {f.stem}: ERROR {type(e).__name__}: {e}")
+                continue
+            if r.violations:
+                print(f"  {f.stem}: REFUSED (look-ahead): {'; '.join(r.violations)[:200]}")
+                continue
+            tb = r.table
+            if tb.empty or tb["t_day"].notna().sum() == 0:
+                print(f"  {f.stem}: no events")
+                continue
+            b = tb.loc[tb["t_day"].fillna(-99).idxmax()]
+            print(f"  {f.stem}: {r.n_events} events; best {b['side']} @ {int(b['horizon'])}m net "
+                  f"{b['mean_net']:+.1f} bps, t_day {b['t_day']:+.2f}, years+ {b['years_pos']} | {r.report}")
+        return
     if not args.file:
-        raise SystemExit("usage: botterter screen hypotheses/<name>.py [--confirm] | --status")
+        raise SystemExit("usage: botterter screen hypotheses/<name>.py [--confirm] | --pending | --status")
 
     def progress(done, total):
         sys.stdout.write(f"\r  {done}/{total} coins")
@@ -143,8 +232,9 @@ def cmd_screen(args) -> None:
             print(res.table.round(3).to_string(index=False) if not res.table.empty else "no events")
     if res.confirm:
         c = res.confirm
-        print(f"CONFIRMATION #{c['seq']} {'PASSED' if c['passed'] else 'FAILED'}: e={c['e_value']:.3g} "
-              f"(needed {c['threshold']:.3g}), net {c['mean_net_bps']:+.1f} bps")
+        verdict = {"strict": "PASSED", "pilot": "PASSED (pilot lane only)"}.get(c.get("tier"), "FAILED")
+        print(f"CONFIRMATION #{c['seq']} {verdict}: e={c['e_value']:.3g} (strict needs {c['threshold']:.3g}, "
+              f"pilot lane {c.get('pilot_threshold', float('nan')):.3g}), net {c['mean_net_bps']:+.1f} bps")
     print(f"report: {res.report}")
 
 
@@ -344,10 +434,11 @@ def cmd_agent(args) -> None:
     if args.skip_if_busy and not args.dry_run:
         import time as _time
 
-        from .agent.research import wait_until_idle
+        from .agent.research import limit_cooldown_reason, wait_until_idle
 
         scheduled = _time.time()
-        reason = wait_until_idle(float((s.get("agent", {}) or {}).get("busy_wait_minutes", 120)))
+        reason = limit_cooldown_reason() or wait_until_idle(float((s.get("agent", {}) or {}).get("busy_wait_minutes",
+                                                                                                120)))
         if reason:
             import json as _json
             import logging
@@ -552,13 +643,21 @@ def main(argv: list[str] | None = None) -> None:
     bu.add_argument("--coins", help="comma-separated canonical coins (default: all with Binance 1h history)")
     bu.add_argument("--concurrency", type=int)
     bu.add_argument("--status", action="store_true")
+    bu.add_argument("--extra", action="store_true",
+                    help="extended universe: 1m klines of every Binance USDT perpetual (incl. delisted) for event studies")
     bu.set_defaults(fn=cmd_bulk)
     scr = sub.add_parser("screen", help="event study of hypotheses/<name>.py on Binance bulk history")
     scr.add_argument("file", nargs="?")
     scr.add_argument("--confirm", action="store_true", help="one-shot test of CONFIRM on the hidden newest year")
     scr.add_argument("--coins", help="comma-separated subset (explore only makes sense on all coins)")
     scr.add_argument("--status", action="store_true")
+    scr.add_argument("--pending", action="store_true",
+                     help="explore every hypothesis file whose current version was never explored (batch)")
     scr.set_defaults(fn=cmd_screen)
+    an = sub.add_parser("announcements", help="Binance / Upbit listing and delisting notices "
+                                              "(data/announcements.parquet)")
+    an.add_argument("--full", action="store_true", help="re-read the whole history (default: new notices only)")
+    an.set_defaults(fn=cmd_announcements)
     ha = sub.add_parser("hl-archive", help="HL public S3 archive (needs secrets/aws.env; elevated shell)")
     ha.add_argument("--probe", action="store_true", help="list layout and fetch one day of asset_ctxs")
     ha.set_defaults(fn=cmd_hl_archive)

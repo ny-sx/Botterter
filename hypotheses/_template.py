@@ -17,6 +17,9 @@ HORIZONS = [15, 60, 240]    # minutes after entry to measure (1..1440, at most 6
 REFRACTORY_MINUTES = 120    # one event per coin and direction within this window
 WARMUP_DAYS = 2             # history events() needs before it can fire
 CONFIRM = None              # e.g. {"horizon": 60, "side": "fade"}  (side: follow = trade `direction`, fade = opposite)
+UNIVERSE = "hl"             # "hl": the ~95 coins we can trade on Hyperliquid (default). "all": also every other
+                            # Binance USDT perpetual incl. delisted ones (klines only: oi/premium/funding are NaN;
+                            # costs = the worst HL tier) - for rare events such as announcements. Slower (~5x).
 
 
 def events(bars: pd.DataFrame) -> pd.DataFrame:
@@ -26,6 +29,10 @@ def events(bars: pd.DataFrame) -> pd.DataFrame:
     premium                                                                 (1m premium index close)
     funding_rate_h                                                          (last settled funding rate, per hour)
     listed_days                                                             (days since the Binance USD-M listing)
+    ann_kind ann_source ann_effective_ms   (exchange announcement naming this coin, on the minute it was published;
+                                            None / NaN on other bars. Kinds: data/announcements.py KINDS, e.g.
+                                            upbit_krw_listing, binance_spot_listing, binance_futures_launch,
+                                            upbit_caution, binance_delist; several in one minute are joined by ",")
     btc_close                                                               (BTC close, same minute)
 
     Decide at the CLOSE of bar t using rows <= t only: rolling windows and shift(+n) are fine; shift(-n), centred

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -201,6 +202,41 @@ def wait_until_idle(max_wait_minutes: float, poll_minutes: float = 15) -> str | 
         time.sleep(poll_minutes * 60)
 
 
+LIMIT_FILE = PROJECT_ROOT / "state" / "agent_limit.json"
+LIMIT_COOLDOWN_H = 4.0
+_LIMIT_RE = re.compile(r"usage limit|limit reached|rate[ _-]?limit|out of (?:extra )?usage|hit your limit|"
+                       r"5-hour limit|weekly limit", re.I)
+
+
+def usage_limit_message(summary: str, stderr_path: Path | None = None, data: dict | None = None) -> str | None:
+    """The CLI's message when the Claude plan's usage limit stopped the run, else None."""
+    texts = [summary or ""]
+    if data and data.get("api_error_status") == 429:
+        texts.append("HTTP 429 rate limit")
+    if stderr_path and stderr_path.exists():
+        texts.append(stderr_path.read_text(encoding="utf-8", errors="replace")[-2000:])
+    for t in texts:
+        m = _LIMIT_RE.search(t)
+        if m:
+            line = next((ln for ln in t.splitlines() if _LIMIT_RE.search(ln)), m.group(0))
+            return line.strip()
+    return None
+
+
+def limit_cooldown_reason(now: float | None = None) -> str | None:
+    """Reason to skip a scheduled run while a recently hit usage limit recovers, else None."""
+    if not LIMIT_FILE.exists():
+        return None
+    try:
+        at = float(json.loads(LIMIT_FILE.read_text(encoding="utf-8")).get("at", 0))
+    except (ValueError, OSError):
+        return None
+    left = at + LIMIT_COOLDOWN_H * 3600 - (now or time.time())
+    if left > 0:
+        return f"Claude の利用上限の回復待ち（あと約 {left / 3600:.1f} 時間）"
+    return None
+
+
 def _registry_snapshot(reg: Registry) -> dict[str, str]:
     return {r["name"]: r["status"] for r in reg.list()}
 
@@ -277,6 +313,11 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             rec.warnings.append("agent timed out and was killed")
         if data.get("is_error") or code not in (0, None):
             rec.warnings.append(f"agent exit={code} subtype={data.get('subtype')} api_error={data.get('api_error_status')}")
+        limit = usage_limit_message(rec.summary, run_dir / "claude_stderr.txt", data)
+        if limit:
+            LIMIT_FILE.write_text(json.dumps({"at": time.time(), "message": limit[:300]}), encoding="utf-8")
+            rec.warnings.append(f"Claude の利用上限に達したため、この回は途中で終了しました: {limit[:200]}。"
+                                f"次の {LIMIT_COOLDOWN_H:.0f} 時間の定時実行は自動でスキップします")
 
         # 4. integrity
         ir = snap.verify_and_restore()

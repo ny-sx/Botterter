@@ -61,6 +61,25 @@ The ledger only learns from the future, so it is slow for rare events. The scree
   where they get the same markouts, e-values and promotion as scanner hits. Binance history proves the pattern; HL
   forward data proves it on the venue we trade.
 - Speed (2026-12-07): ~0.3 s per coin, ~30 s per exploration of all coins.
+- **Pilot lane** (2026-12-09): a confirmation that misses the e-LOND bar but reaches e ≥ `discovery.pilot_confirm_e`
+  (10) is recorded as tier `pilot` (`PASSED (pilot lane only)`). It is forward-tracked like a strict pass and may
+  become a strategy, but on that evidence alone it can only reach a small, loss-capped live pilot (2.5 % of the
+  base); full size still needs the paper floors. Why: simulating the confirm statistics, a real edge with an annual
+  Sharpe of 2 passes the strict #1 bar only ~15 % of the time (Sharpe 1.5: ~6 %), so real edges were being lost.
+  A fixed bar b keeps each attempt's false-pass chance ≤ 1/b (~1 % in simulations at b = 10), so expected false
+  pilot-lane passes ≤ attempts / 10, shown in `reports/funnel.md`. Strict passes still count as e-LOND discoveries;
+  pilot-lane passes do not.
+- **Batch screening**: `botterter screen --pending` explores every hypothesis file whose current version was never
+  explored, one summary line each. Write several hypotheses, then screen them together.
+- **Exchange announcements** (2026-12-09, `data/announcements.parquet`, `botterter announcements`): Binance
+  listing / futures-launch / delisting / monitoring-tag notices since 2020 and Upbit trade notices (Korean: KRW
+  listings, caution designations, delistings), one row per (notice, coin) with a rule-based `kind`. Event bars get
+  `ann_kind`, `ann_source`, `ann_effective_ms` on the minute of publication. On the 95 HL coins they are rare
+  (~140 in the explore window), so such hypotheses usually set `UNIVERSE = "all"`.
+- **Extended universe** (`UNIVERSE = "all"`, event hypotheses only): adds 1m klines of every other Binance USDT
+  perpetual, including ~135 settled (delisted) ones (`botterter bulk --extra`, list in `data/bulk_extra.json`).
+  Klines only (OI / premium / funding are NaN), costs at the worst HL tier, about 5× slower. Cross panels and the
+  factor sweep stay on the HL coins (memory).
 
 ### Cross-sectional mode (cross.py, added 2026-12-09)
 Event screens see one coin (and BTC) at a time, so they cannot test "rank all coins, buy the best, sell the
@@ -105,9 +124,12 @@ implementation, and e(short) catches a broken one early.
 `botterter funnel` (also refreshed after every agent run) writes `reports/funnel.md`: per week, scanner hits,
 wallet_follow and hypothesis events, ledger promotions, new hypotheses, explorations, confirmation attempts and
 passes, gate runs, transitions to paper and live, and confirmation hit rate by family. Counts only.
+Since 2026-12-09 also: pilot-lane passes (with the bound on expected false ones), agent runs and their API-equivalent
+cost per week, and new hypotheses per agent run.
 
 ## Commands
-- `botterter screen hypotheses/<name>.py [--confirm]`, `botterter screen --status` — screening.
+- `botterter screen hypotheses/<name>.py [--confirm]`, `botterter screen --pending`, `botterter screen --status` — screening.
+- `botterter announcements [--full]` — exchange notices; `botterter bulk --extra` — extended universe.
 - `botterter funnel` — discovery funnel.
 - `botterter bulk [--status]` — Binance bulk history (sync is incremental).
 - `botterter ledger` — full table (human).

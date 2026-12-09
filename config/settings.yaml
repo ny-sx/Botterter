@@ -94,7 +94,7 @@ agent:
   model: ""                  # empty = CLI default for the account
   timeout_minutes: 90
   max_strategies_per_run: 2
-  max_hypotheses_per_run: 8  # new hypotheses/<name>.py explored per run (exploration is free and logged)
+  max_hypotheses_per_run: 20 # new hypotheses/<name>.py explored per run (exploration is free and logged; 8 -> 20 on 2026-12-09)
   max_confirms_per_run: 2    # one-shot confirmations per run: each raises the bar for every later one
   busy_wait_minutes: 120     # scheduled runs wait this long while you use Claude Code, then skip
 
@@ -106,6 +106,9 @@ discovery:
   horizons_minutes: [5, 15, 60, 240, 1440]
   entry_delay_seconds: 60
   alpha: 0.10                # false discovery rate of promotions
+  # hypothesis confirmations (discovery/screen.py): strict = e-LOND at screen_alpha (default 0.10); pilot lane
+  # (2026-12-09) = fixed bar below: may go to gate -> paper -> loss-capped pilot, never full size on it alone.
+  pilot_confirm_e: 10
   tau: 0.5
   min_prior_batches: 5       # batches that only calibrate the scale
   scale_floor_bps: 2.0

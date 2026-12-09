@@ -11,6 +11,11 @@ the 1m bars at whose close it would act, with a direction. The engine measures w
             attempt i passes if e >= 1 / (alpha * gamma_i * (discoveries so far + 1)), gamma_i = elond_gamma(i).
             Each attempt raises the bar for later ones, so confirm only what explored strongly. A research
             session sees only the verdict of its confirmations (the table stays in the ledger for humans).
+            Pilot lane (decided 2026-12-09): an attempt that misses the e-LOND bar but reaches the fixed
+            `discovery.pilot_confirm_e` (10) is recorded as tier "pilot": it may become a strategy for the gate,
+            paper and a small loss-capped live pilot, never full size on this evidence alone. A fixed e-value bar
+            b keeps each attempt's false-pass chance <= 1/b (Markov; ~1-2 % in simulations), so the number of
+            false pilot-lane passes is at most attempts / b in expectation - reported in the funnel.
 
 Markout of an event at bar t (decision at the bar's close): entry = close of bar t+1 (one-bar delay), exit = close of
 bar t+1+h, minus BTC's move over the same minutes (hedged; raw for BTC). Cost: Hyperliquid round-trip taker cost for
@@ -126,6 +131,8 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
     - premium: the premium-index bar of the same minute (closes with the price bar);
     - funding_rate_h: the last settled Binance funding rate per hour (settlement minute's bar onward);
     - listed_days: days since the coin's Binance USD-M listing (data/listings.parquet; NaN if unknown);
+    - ann_kind, ann_source, ann_effective_ms: an exchange announcement naming the coin, on the minute it was
+      published (data/announcements.py; None / NaN on other bars);
     - btc_close: BTC's close in the same minute.
     Rows of a decision at bar t may use only columns at rows <= t."""
     own = con is None
@@ -157,6 +164,7 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
 
         ob = onboard_ms(data_dir).get(coin)
         f["listed_days"] = (f["ts"] - ob) / DAY if ob else np.nan
+        _announcements(data_dir, coin, f)
         if coin == "BTC":
             f["btc_close"] = f["close"]
         else:
@@ -170,9 +178,41 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
             con.close()
 
 
-def bulk_coins(data_dir: Path) -> list[str]:
+def _announcements(data_dir: Path, coin: str, f: pd.DataFrame) -> None:
+    """ann_kind / ann_effective_ms / ann_source on the bar whose minute contains the publication time (known at
+    that bar's close); None / NaN elsewhere. Several notices in one minute: kinds joined with ','."""
+    from ..data.announcements import for_coin
+
+    f["ann_kind"] = None
+    f["ann_effective_ms"] = np.nan
+    f["ann_source"] = None
+    a = for_coin(data_dir, coin)
+    if a.empty or f.empty:
+        return
+    a = a.assign(bar=(a["ts"] // MIN) * MIN)
+    a = a[(a["bar"] >= f["ts"].iloc[0]) & (a["bar"] <= f["ts"].iloc[-1])]
+    if a.empty:
+        return
+    g = a.groupby("bar").agg(kind=("kind", lambda s: ",".join(sorted(set(s)))),
+                             eff=("effective_ms", "max"), src=("source", lambda s: ",".join(sorted(set(s)))))
+    pos = ((g.index.to_numpy() - int(f["ts"].iloc[0])) // MIN).astype(int)
+    f.iloc[pos, f.columns.get_loc("ann_kind")] = g["kind"].to_numpy()
+    f.iloc[pos, f.columns.get_loc("ann_effective_ms")] = g["eff"].to_numpy()
+    f.iloc[pos, f.columns.get_loc("ann_source")] = g["src"].to_numpy()
+
+
+def bulk_coins(data_dir: Path, universe: str = "hl") -> list[str]:
+    """Coins with Binance 1m bulk history. "hl": the coins we can trade on Hyperliquid (default; cross panels and
+    the factor sweep always use these). "all": also the extended universe (every Binance USDT perpetual incl.
+    delisted ones, klines only; data/bulk_extra.json) for event studies that need more events."""
+    from ..data.bulk import extra_coins
+
     d = data_dir / "bn_klines"
-    return sorted({p.stem for p in d.glob("month=*/*.parquet")}) if d.exists() else []
+    coins = sorted({p.stem for p in d.glob("month=*/*.parquet")}) if d.exists() else []
+    if universe == "all":
+        return coins
+    extra = set(extra_coins(data_dir))
+    return [c for c in coins if c not in extra]
 
 
 def bulk_first_ms(data_dir: Path) -> int:
@@ -308,6 +348,11 @@ class HypothesisLedger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, timeout=60)
         self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("pragma table_info(confirmations)")}
+        if "tier" not in cols:      # 2026-12-09: strict | pilot | fail
+            self.db.execute("alter table confirmations add column tier text")
+            self.db.execute("update confirmations set tier = case when passed = 1 then 'strict' else 'fail' end")
+            self.db.commit()
 
     def log_screen(self, hyp: Hypothesis, mode: str, start: int, end: int, n: int, result: dict, report: str) -> None:
         self.db.execute("insert into screens (ts, name, version, mode, family, window_start, window_end, n_events, "
@@ -345,27 +390,34 @@ class HypothesisLedger:
                 rows = (json.loads(last[2]) or {}).get("table") or []
                 rows = [r for r in rows if r.get("t_day") is not None and np.isfinite(r["t_day"])]
                 best = max(rows, key=lambda r: r["t_day"], default=None)
-            conf = self.db.execute("select seq, version, horizon, side, e_value, threshold, passed from "
+            conf = self.db.execute("select seq, version, horizon, side, e_value, threshold, passed, tier from "
                                    "confirmations where name = ? order by seq", (name,)).fetchall()
             out.append({"name": name, "explorations": n, "version": last[0] if last else None,
                         "family": last[1] if last else None, "best": best,
-                        "confirmations": [dict(zip(("seq", "version", "horizon", "side", "e", "threshold", "passed"),
+                        "confirmations": [dict(zip(("seq", "version", "horizon", "side", "e", "threshold", "passed",
+                                                    "tier"),
                                                    c)) for c in conf]})
         return out
 
     def record_confirmation(self, hyp: Hypothesis, horizon: int, side: str, e: float, alpha: float, n: int,
-                            mean_net: float) -> tuple[bool, float, int]:
+                            mean_net: float, pilot_e: float = float("inf")) -> tuple[bool, float, int, str]:
+        """Strict pass = e-LOND (`passed` = 1, counts as a discovery). Pilot lane = e >= pilot_e (fixed bar)."""
         i, thr = self.next_threshold(alpha)
-        passed = bool(np.isfinite(e) and e >= thr)
-        self.db.execute("insert into confirmations values (?,?,?,?,?,?,?,?,?,?,?)",
-                        (i, time.time(), hyp.name, hyp.version, horizon, side, e, thr, int(passed), n, mean_net))
+        ok = bool(np.isfinite(e))
+        passed = ok and e >= thr
+        tier = "strict" if passed else ("pilot" if ok and e >= pilot_e else "fail")
+        self.db.execute("insert into confirmations (seq, ts, name, version, horizon, side, e_value, threshold, passed, "
+                        "n_events, mean_net_bps, tier) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (i, time.time(), hyp.name, hyp.version, horizon, side, e, thr, int(passed), n, mean_net, tier))
         self.db.commit()
-        return passed, thr, i
+        return passed, thr, i, tier
 
-    def confirmed(self) -> list[dict]:
+    def confirmed(self, include_pilot: bool = False) -> list[dict]:
         cols = ["seq", "ts", "name", "version", "horizon", "side", "e_value", "threshold", "passed", "n_events",
-                "mean_net_bps"]
-        return [dict(zip(cols, r)) for r in self.db.execute("select * from confirmations where passed = 1 order by seq")]
+                "mean_net_bps", "tier"]
+        where = "tier in ('strict', 'pilot')" if include_pilot else "passed = 1"
+        return [dict(zip(cols, r)) for r in self.db.execute(f"select {', '.join(cols)} from confirmations "
+                                                            f"where {where} order by seq")]
 
 
 # ---------------------------------------------------------------------------------------------------- run
@@ -415,6 +467,11 @@ def hl_costs(data_dir: Path, coins: list[str], root: Path = PROJECT_ROOT) -> dic
     return {c: round_trip_cost_bps(vol.get(c), fee, tiers, default) for c in coins}
 
 
+def pilot_confirm_e(root: Path = PROJECT_ROOT) -> float:
+    """Fixed e-value bar of the pilot lane (see the module docstring)."""
+    return float(load_settings(root).get("discovery.pilot_confirm_e", 10) or 10)
+
+
 def maker_fee_bps(root: Path = PROJECT_ROOT) -> float:
     """HL maker fee per side (the paper / live execution setting), for the optimistic maker-cost columns."""
     return float(load_settings(root).get("paper.maker_fee_bps", 1.5) or 1.5)
@@ -452,7 +509,13 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
         lo, hi = c0, c1
     else:
         lo, hi = max(e0, bulk_first_ms(data_dir)), e1
-    universe = bulk_coins(data_dir)
+    uni = getattr(mod, "UNIVERSE", "hl")
+    if uni not in ("hl", "all"):
+        raise ValueError("UNIVERSE must be 'hl' (coins tradable on Hyperliquid, default) or 'all' (every Binance "
+                         "USDT perpetual incl. delisted; event hypotheses only)")
+    if uni == "all" and getattr(mod, "KIND", "event") == "cross":
+        raise ValueError("UNIVERSE = 'all' is for event hypotheses only (cross panels stay on the HL coins)")
+    universe = bulk_coins(data_dir, uni)
     todo = [c for c in (coins or universe) if c in universe]
     cost = hl_costs(data_dir, todo, root)
     if getattr(mod, "KIND", "event") == "cross":
@@ -490,9 +553,10 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
         row = res.table[res.table["side"] == side]
         e = float(row["e"].iloc[0]) if len(row) else 1.0
         mean_net = float(row["mean_net"].iloc[0]) if len(row) else float("nan")
-        passed, thr, seq = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net)
+        pe = pilot_confirm_e(root)
+        passed, thr, seq, tier = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net, pe)
         res.confirm = {"seq": seq, "horizon": horizons[0], "side": side, "e_value": e, "threshold": thr,
-                       "passed": passed, "mean_net_bps": mean_net}
+                       "passed": passed, "mean_net_bps": mean_net, "tier": tier, "pilot_threshold": pe}
     res.report = write_report(res, hyp, led, alpha, root)
     led.log_screen(hyp, res.mode, lo, hi, res.n_events,
                    {"table": res.table.to_dict("records"), "confirm": res.confirm}, str(res.report))
@@ -522,9 +586,10 @@ def _run_cross(hyp: Hypothesis, led: HypothesisLedger, confirm: bool, horizons: 
         row = res.table[res.table["side"] == side] if len(res.table) else res.table
         e = float(row["e"].iloc[0]) if len(row) else 1.0
         mean_net = float(row["mean_net"].iloc[0]) if len(row) else float("nan")
-        passed, thr, seq = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net)
+        pe = pilot_confirm_e(root)
+        passed, thr, seq, tier = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net, pe)
         res.confirm = {"seq": seq, "horizon": horizons[0], "side": side, "e_value": e, "threshold": thr,
-                       "passed": passed, "mean_net_bps": mean_net}
+                       "passed": passed, "mean_net_bps": mean_net, "tier": tier, "pilot_threshold": pe}
     res.report = write_report(res, hyp, led, alpha, root)
     led.log_screen(hyp, res.mode, lo, hi, res.n_events,
                    {"kind": "cross", "table": res.table.to_dict("records"), "confirm": res.confirm}, str(res.report))
@@ -549,9 +614,14 @@ def write_report(res: ScreenResult, hyp: Hypothesis, led: HypothesisLedger, alph
              "t_day = day-clustered t (reading aid only)", ""]
     if res.confirm:
         c = res.confirm
-        lines += [f"## Confirmation #{c['seq']}: {'PASSED' if c['passed'] else 'FAILED'}", "",
+        verdict = {"strict": "PASSED", "pilot": "PASSED (pilot lane only)"}.get(c.get("tier"), "FAILED")
+        lines += [f"## Confirmation #{c['seq']}: {verdict}", "",
                   f"`{res.name}` {c['side']} @ {c['horizon']}m: e = {c['e_value']:.3g} vs required "
-                  f"{c['threshold']:.3g} (e-LOND, alpha {alpha:.0%}); mean net {c['mean_net_bps']:+.1f} bps.", ""]
+                  f"{c['threshold']:.3g} (e-LOND, alpha {alpha:.0%}); pilot lane needs {c.get('pilot_threshold', 10):.3g}; "
+                  f"mean net {c['mean_net_bps']:+.1f} bps.", ""]
+        if c.get("tier") == "pilot":
+            lines += ["Pilot lane: may become a strategy for the gate, paper and a small loss-capped live pilot; not "
+                      "full size on this evidence alone.", ""]
     if res.hidden:
         lines += ["(Run from a research session: the confirm-window table is kept in state/hypotheses.sqlite for "
                   "humans only, so the hidden year stays hidden.)"]

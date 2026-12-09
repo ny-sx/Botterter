@@ -354,6 +354,30 @@ def pilot_fit(weights: pd.Series, full_capital: float, scale: float,
     return w2, cap, note or f"size {scale:.0%}"
 
 
+def capital_needed(weights: pd.Series, oos_max_dd: float | None, conf: float, L: RiskLimits,
+                   pilot: bool, max_factor: float = 200.0) -> float | None:
+    """Smallest sizing base (risk_limits capital_usd) at which the strategy would trade: as a pilot, or at its
+    data-confidence size. Every size is proportional to the base, so this scans the base upwards (x1.1 steps).
+    None if even max_factor x the current base is not enough."""
+    from dataclasses import replace
+
+    if weights.empty or not (weights != 0).any() or (pilot and L.pilot_scale() <= 0):
+        return None
+    k = 1.0
+    while k <= max_factor:
+        Lk = replace(L, capital_usd=L.capital_usd * k)
+        full = Lk.bot_capital(oos_max_dd)
+        if pilot:
+            ok = pilot_fit(weights, full, min(max(conf, L.min_data_confidence), L.pilot_scale()), Lk) is not None
+        else:
+            w2, cap, _ = fit_to_scale(weights, full, max(conf, L.min_data_confidence), Lk)
+            ok = deployability(w2, cap, L.min_order_usd, L.round_up_ratio)[1] >= L.min_deployable
+        if ok:
+            return math.ceil(Lk.capital_usd / 50) * 50
+        k *= 1.1
+    return None
+
+
 def strategy_gate_oos(name: str, registry: Registry | None = None) -> dict | None:
     """OOS stats of the strategy's latest passing gate run (None if there is none)."""
     reg = registry or Registry()
