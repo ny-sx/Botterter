@@ -393,3 +393,34 @@ def test_scan_announcement_refresh_never_raises_and_is_throttled(tmp_path, monke
     pd.DataFrame(columns=A.COLS).to_parquet(A.path(tmp_path), index=False)
     r = refresh_announcements(tmp_path)
     assert r["ok"] and r["skipped"]                                         # fresh file: no fetch this scan
+
+
+def test_long_horizon_sigma_comes_from_daily_returns_not_the_event_minute():
+    """A pump minute makes 1m vol huge; for h > 1 day the predicted SD uses the last 30 daily changes instead."""
+    from botterter.discovery.screen import LONG_SIGMA_MULT
+
+    rng = np.random.default_rng(2)
+    n = 40 * 1440
+    lr = rng.normal(0, 0.03 / math.sqrt(1440), n)                         # random walk, 3 % daily SD
+    lr[35 * 1440 - 30: 35 * 1440] += np.tile([0.01, -0.01], 15)            # a wild, flat 30 minutes before the event
+    bars = _bars(n, 100 * np.exp(np.cumsum(lr)))
+    ev = pd.DataFrame({"direction": [-1]}, index=bars.index[[35 * 1440]])
+    m = markouts(bars, ev, [1440, 4320], "AAA").set_index("horizon")
+    one_minute_rule_3d = m.loc[1440, "sigma"] * math.sqrt(3)               # what the 1m rule would say at 3 days
+    assert m.loc[4320, "sigma"] < one_minute_rule_3d / 3
+    assert m.loc[4320, "sigma"] == pytest.approx(300 * math.sqrt(3) * LONG_SIGMA_MULT, rel=0.35)
+
+
+def test_skewed_null_with_underestimated_scale_stays_controlled():
+    """Long-horizon sigma can still be too small at events (Upbit listings: ~1.6x). With 60 batches a skewed null
+    (steady small gains, rare large losses) must rarely reach e >= 10 at 1.6x; it starts to break near 2x."""
+    from botterter.discovery import estats
+
+    rng = np.random.default_rng(3)
+    hits = 0
+    for _ in range(300):
+        lot = np.where(rng.random(60) < 0.05, 300.0, -300.0 * 0.05 / 0.95)
+        x = -lot * 69 / (300 * math.sqrt(0.05 * 0.95) / 0.95)
+        f, d, _ = estats.evidence_path(x + 20.0, 20.0, 69.0 / 1.6, min_prior=5, inflation=1.15)
+        hits += max(f.max(), d.max()) >= 10
+    assert hits / 300 <= 0.03

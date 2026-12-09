@@ -25,6 +25,8 @@ for the coin's current HL liquidity tier (we trade on HL).
 Funding (since 2026-12-09, horizons > 1 day only, so results of shorter horizons are unchanged): the long side pays
 the coin's last settled Binance rate per hour and receives BTC's (the hedge leg is short BTC), accrued per minute
 over the holding period; included in `gross` (NaN rates, e.g. UNIVERSE "all" coins without funding data, count as 0).
+Predicted SD per event (for the e-values): 1m hedged vol x sqrt(h) up to 1 day; beyond, the SD of the last 30
+daily hedged changes ending at the decision x sqrt(h / 1 day) x 1.25 (since 2026-12-09; see _daily_sd).
 Statistics: events whose decision falls in one block of ceil(h / 1 day) UTC days form a batch (one UTC day for
 h <= 1 day; longer blocks keep the overlap of multi-day holding periods between batches small); anytime-valid
 e-values on batch means standardised by volatility measured before each event (discovery/estats.py), plus a
@@ -66,6 +68,8 @@ MAX_EVENT_HORIZON = 7 * 1440        # minutes (same cap as cross hypotheses)
 ENTRY_MODES = ("next_bar", "hourly")
 HOURLY_MINUTE = 11                  # the signal worker writes signals at HH:11
 HOURLY_DATA_LAG_MIN = 15            # announcements are refreshed by the 15-minute scan
+LONG_SIGMA_DAYS = 30               # horizons > 1 day: predicted SD from this many daily hedged returns ...
+LONG_SIGMA_MULT = 1.25             # ... times this safety factor (events come at volatile moments)
 MECHANISM_KEYS = ("counterparty", "why_they_lose", "why_not_arbitraged", "cost_budget_bps", "kill_rule")
 HYP_DB = PROJECT_ROOT / "state" / "hypotheses.sqlite"
 
@@ -343,6 +347,7 @@ def markouts(bars: pd.DataFrame, ev: pd.DataFrame, horizons: list[int], coin: st
     s1m = np.fmax(rs.rolling(1440, min_periods=720).std().to_numpy(), rs.rolling(60, min_periods=30).std().to_numpy())
     ts = bars["ts"].to_numpy(dtype=np.int64)
     pos = bars.index.get_indexer(ev.index)
+    sd_day = _daily_sd(lc - lb, pos)
     if entry == "next_bar":
         e0 = pos + 1
     else:
@@ -362,11 +367,32 @@ def markouts(bars: pd.DataFrame, ev: pd.DataFrame, horizons: list[int], coin: st
         hedged = (lc[b] - lc[a]) - (lb[b] - lb[a])
         d = ev["direction"].to_numpy()[ok]
         fund = -(cum[b + 1] - cum[a + 1]) * 1e4 * d if h > 1440 else np.zeros(len(a))   # minutes a+1 .. b held
+        sig = s1m[pos[ok]] * 1e4 * math.sqrt(h)
+        if h > 1440:     # 1m vol x sqrt(h) overstates multi-day SD (~10x at a pump minute): use daily returns
+            sd = sd_day[ok] * 1e4 * math.sqrt(h / 1440) * LONG_SIGMA_MULT
+            sig = np.where(np.isfinite(sd) & (sd > 0), sd, sig)
         out.append(pd.DataFrame({"ts": ts[pos[ok]], "coin": coin, "horizon": h,
-                                 "gross": d * hedged * 1e4 + fund, "sigma": s1m[pos[ok]] * 1e4 * math.sqrt(h),
+                                 "gross": d * hedged * 1e4 + fund, "sigma": sig,
                                  "funding": fund, "exit_ts": ts[b]}))
     m = pd.concat(out, ignore_index=True)
     return m[np.isfinite(m["gross"]) & np.isfinite(m["sigma"]) & (m["sigma"] > 0)]
+
+
+def _daily_sd(lh: np.ndarray, pos: np.ndarray) -> np.ndarray:
+    """SD of the last LONG_SIGMA_DAYS daily changes of the hedged log price, ending at each decision bar (known at
+    its close); NaN with fewer than 10 days. Since 2026-12-09, for horizons > 1 day: the 1m vol x sqrt(h) rule
+    predicted a 7-day SD of ~30,800 bps for Upbit-listing events whose realised SD was ~2,950, and the e-process
+    can only widen a scale, so multi-day event hypotheses could never gather evidence."""
+    if not len(pos):
+        return np.zeros(0)
+    k = pos[:, None] - 1440 * np.arange(LONG_SIGMA_DAYS + 1)[None, :]
+    v = np.where(k >= 0, lh[np.clip(k, 0, None)], np.nan)
+    d = v[:, :-1] - v[:, 1:]
+    n = np.isfinite(d).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mu = np.nansum(d, axis=1) / np.maximum(n, 1)
+        var = np.nansum((d - mu[:, None]) ** 2, axis=1) / np.maximum(n - 1, 1)
+    return np.where(n >= 10, np.sqrt(var), np.nan)
 
 
 def batch_ms(horizon_min: int) -> int:
