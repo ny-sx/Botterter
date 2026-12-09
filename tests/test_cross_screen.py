@@ -137,3 +137,28 @@ def test_template_loads():
     src = (PROJECT_ROOT / "hypotheses" / "_template_cross.py").read_text(encoding="utf-8")
     exec(compile(src, "_template_cross.py", "exec"), mod.__dict__)
     assert cross.validate(mod) == [240, 1440, 4320]
+
+
+def test_funding_is_charged_to_the_book():
+    """Flat prices; coin A (top score, long) pays 1 bp per hourly settlement, coin B (short) receives 1 bp."""
+    from types import SimpleNamespace
+
+    idx = pd.date_range("2026-01-01", periods=24 * 12, freq="60min", tz="UTC")
+    coins = ["A", "B"]
+    flat = pd.DataFrame(10.0, index=idx, columns=coins)
+    panel = {f: flat.copy() for f in cross.PANEL_FIELDS}
+    panel["quote_volume"] = flat * 1e6
+    nmin = pd.DataFrame(60, index=idx, columns=coins)
+    fund = pd.DataFrame({"A": 1e-4, "B": 1e-4}, index=idx)
+    mod = SimpleNamespace(BAR_MINUTES=60, QUANTILE=0.5, MIN_COINS=2, WEIGHTING="equal",
+                          scores=lambda p: pd.DataFrame({"A": 1.0, "B": 0.0}, index=p["close"].index))
+    lo = int(idx[24 * 8].value // 1_000_000)
+    hi = int(idx[-1].value // 1_000_000)
+    p = cross.periods(mod, panel, flat, nmin, [1440], lo, hi, {"A": 2.0, "B": 2.0}, fund, 1.5)
+    assert len(p) >= 2
+    # long 0.5 x 24 settlements x 1 bp paid, short 0.5 x 24 x 1 bp received: net zero; A rate 2 bp -> pays 12 bp
+    assert p["funding"].abs().max() == pytest.approx(0.0, abs=1e-9)
+    fund["A"] = 2e-4
+    p2 = cross.periods(mod, panel, flat, nmin, [1440], lo, hi, {"A": 2.0, "B": 2.0}, fund, 1.5)
+    assert p2["funding"].iloc[0] == pytest.approx(-12.0) and p2["gross"].iloc[0] == pytest.approx(-12.0)
+    assert p2["cost_maker"].iloc[0] == pytest.approx(1.0 * 1.5) and p2["cost"].iloc[0] == pytest.approx(1.0)

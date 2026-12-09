@@ -38,7 +38,8 @@ def hl_frames(data_dir: Path, start_ms: int, end_ms: int) -> dict[str, pd.DataFr
         c = con.execute(f"select symbol, ts, open, high, low, close, volume, trades from {csrc} t "
                         f"order by symbol, ts").df()
         xsrc = range_sql(data_dir, "market_ctx", start_ms - HOUR, end_ms, "hyperliquid")
-        x = (con.execute(f"select symbol, ts, open_interest as oi, open_interest_usd as oi_usd, premium "
+        x = (con.execute(f"select symbol, ts, open_interest as oi, open_interest_usd as oi_usd, premium, "
+                         f"funding_rate / coalesce(nullif(funding_interval_h, 0), 1) as funding_rate_h "
                          f"from {xsrc} t order by symbol, ts").df() if xsrc is not None else pd.DataFrame())
     finally:
         con.close()
@@ -58,7 +59,7 @@ def hl_frames(data_dir: Path, start_ms: int, end_ms: int) -> dict[str, pd.DataFr
                               right_on="_ctx_ts", direction="backward", tolerance=10 * MIN)
             f = f.drop(columns=["_close_ts", "_ctx_ts"])
         else:
-            f[["oi", "oi_usd", "premium"]] = np.nan
+            f[["oi", "oi_usd", "premium", "funding_rate_h"]] = np.nan
         for col in ("taker_buy_quote_volume", "taker_buy_sell_ratio", "top_ls_positions"):
             f[col] = np.nan
         f["btc_close"] = f["ts"].map(btc).astype(float) if sym != "BTC" else f["close"]

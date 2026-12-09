@@ -7,6 +7,7 @@ Datasets (one file per canonical coin and month: data/<dataset>/month=YYYY-MM/<C
 - bn_klines   1m OHLCV + quote volume, trade count, taker-buy volume
 - bn_metrics  5m open interest (base / USD), top-trader and global long/short ratios, taker buy/sell volume ratio
 - bn_premium  1m premium index (perp vs index) OHLC
+- bn_funding  settled funding rates (rate per interval, interval_h; monthly archives only, added 2026-12-09)
 Coins use Hyperliquid names (kPEPE = Binance 1000PEPEUSDT). Every file is checked against Binance's SHA-256 before
 it is stored. state/bulk_manifest.sqlite makes the download resumable and remembers what does not exist.
 Complete months come from monthly archives; the current month (and metrics, which are daily-only) from daily files.
@@ -54,6 +55,8 @@ SCHEMAS: dict[str, pa.Schema] = {
                              ("oi_usd", pa.float64()), ("top_ls_accounts", pa.float64()),
                              ("top_ls_positions", pa.float64()), ("ls_accounts", pa.float64()),
                              ("taker_buy_sell_ratio", pa.float64())]),
+    "bn_funding": pa.schema([("ts", pa.int64()), ("symbol", pa.string()), ("rate", pa.float64()),
+                             ("interval_h", pa.float64())]),
 }
 
 
@@ -62,12 +65,14 @@ class Spec:
     path: str          # under {BASE_URL}/{monthly|daily}/
     file: str          # file name; {sym} and {period}
     monthly: bool      # monthly archives exist
+    daily: bool = True # daily archives exist
 
 
 SPECS = {
     "bn_klines": Spec("klines/{sym}/1m", "{sym}-1m-{period}.zip", True),
     "bn_premium": Spec("premiumIndexKlines/{sym}/1m", "{sym}-1m-{period}.zip", True),
     "bn_metrics": Spec("metrics/{sym}", "{sym}-metrics-{period}.zip", False),
+    "bn_funding": Spec("fundingRate/{sym}", "{sym}-fundingRate-{period}.zip", True, daily=False),
 }
 
 
@@ -107,6 +112,12 @@ def parse(dataset: str, blob: bytes, coin: str) -> pd.DataFrame:
             out["trades"] = pd.to_numeric(df["count"], errors="coerce").fillna(0).astype("int64")
             out["taker_buy_volume"] = pd.to_numeric(df["taker_buy_volume"], errors="coerce")
             out["taker_buy_quote_volume"] = pd.to_numeric(df["taker_buy_quote_volume"], errors="coerce")
+    elif dataset == "bn_funding":
+        if not isinstance(df.columns[0], str) or df.columns[0] != "calc_time":
+            df.columns = ["calc_time", "funding_interval_hours", "last_funding_rate"][: len(df.columns)]
+        out = pd.DataFrame({"ts": _ms(df["calc_time"]), "symbol": coin,
+                            "rate": pd.to_numeric(df["last_funding_rate"], errors="coerce"),
+                            "interval_h": pd.to_numeric(df["funding_interval_hours"], errors="coerce")})
     else:
         ts = pd.to_datetime(df["create_time"], utc=True, format="%Y-%m-%d %H:%M:%S", errors="coerce")
         ok = ts.notna().to_numpy()
@@ -295,6 +306,8 @@ async def sync_unit(f: Fetcher, man: Manifest, data_dir: Path, dataset: str, coi
             return "done"
         except NotFound:
             pass   # not listed for the whole month (or the monthly archive is not published yet): try daily
+    if not SPECS[dataset].daily:
+        return "pending"   # monthly-only dataset (funding): the current month arrives once its archive is published
     last = st[2] if st else None
     days = [d for d in days_of(month, yesterday) if last is None or d > last]
     frames, got_any, last_ok = [], False, last
@@ -343,7 +356,7 @@ async def sync(data_dir: Path, datasets: list[str], days: dict[str, int], coins:
     if coins:
         lake = {c: v for c, v in lake.items() if c in coins}
     yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
-    stats = {"done": 0, "partial": 0, "absent": 0, "failed": 0}
+    stats = {"done": 0, "partial": 0, "absent": 0, "failed": 0, "pending": 0}
     async with Fetcher(concurrency) as f:
         symbols = await resolve_symbols(f, man, {c: (v[0], v[1]) for c, v in lake.items()})
         jobs = []

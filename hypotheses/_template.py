@@ -24,6 +24,7 @@ def events(bars: pd.DataFrame) -> pd.DataFrame:
     open high low close volume quote_volume trades taker_buy_quote_volume  (the bar)
     oi oi_usd taker_buy_sell_ratio top_ls_positions                         (5m metrics, forward-filled)
     premium                                                                 (1m premium index close)
+    funding_rate_h                                                          (last settled funding rate, per hour)
     btc_close                                                               (BTC close, same minute)
 
     Decide at the CLOSE of bar t using rows <= t only: rolling windows and shift(+n) are fine; shift(-n), centred

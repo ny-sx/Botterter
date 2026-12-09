@@ -130,8 +130,8 @@ discovery:
 # Binance USD-M bulk history (`botterter bulk`; daily task botterter-bulk). data/bn_klines|bn_metrics|bn_premium,
 # one file per coin-month, for coins with Binance 1h history in the lake. See src/botterter/data/bulk.py.
 bulk:
-  datasets: [bn_klines, bn_metrics, bn_premium]
-  days: {bn_klines: 1095, bn_metrics: 730, bn_premium: 1095}
+  datasets: [bn_klines, bn_metrics, bn_premium, bn_funding]
+  days: {bn_klines: 1095, bn_metrics: 730, bn_premium: 1095, bn_funding: 1095}
   concurrency: 8
   # explore / confirm split: research sessions see only rows older than this (BOTTERTER_BULK_CUTOFF_MS); the newest
   # year is reserved for confirming screened hypotheses once each (`botterter screen --confirm`). HUMAN-OWNED.

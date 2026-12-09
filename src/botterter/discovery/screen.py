@@ -124,6 +124,7 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
       before the bar's open
       (so known at its close with >= 1 minute to spare), forward-filled;
     - premium: the premium-index bar of the same minute (closes with the price bar);
+    - funding_rate_h: the last settled Binance funding rate per hour (settlement minute's bar onward);
     - btc_close: BTC's close in the same minute.
     Rows of a decision at bar t may use only columns at rows <= t."""
     own = con is None
@@ -144,6 +145,13 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
         p = _read(con, _files(data_dir, "bn_premium", coin, start_ms, end_ms), "ts, close as premium",
                   start_ms, end_ms)
         f = f.merge(p, on="ts", how="left") if not p.empty else f.assign(premium=np.nan)
+        fr = _read(con, _files(data_dir, "bn_funding", coin, start_ms - 2 * DAY, end_ms),
+                   "ts, rate / coalesce(nullif(interval_h, 0), 8) as funding_rate_h", start_ms - 2 * DAY, end_ms)
+        if not fr.empty:      # the last settled rate, per hour; a settlement at ts is known at the close of its bar
+            fr = fr.assign(ts=(fr["ts"] // MIN) * MIN).sort_values("ts").drop_duplicates("ts", keep="last")
+            f = pd.merge_asof(f, fr, on="ts", direction="backward", tolerance=10 * DAY)
+        else:
+            f["funding_rate_h"] = np.nan
         if coin == "BTC":
             f["btc_close"] = f["close"]
         else:
@@ -243,8 +251,11 @@ def markouts(bars: pd.DataFrame, ev: pd.DataFrame, horizons: list[int], coin: st
 
 
 # ---------------------------------------------------------------------------------------------------- stats
-def summarize(m: pd.DataFrame, cost: dict[str, float], tau: float = 0.5) -> pd.DataFrame:
-    """One row per (horizon, side): events, mean/median net bps, hit rate, day-clustered t, e-value, stability."""
+def summarize(m: pd.DataFrame, cost: dict[str, float], tau: float = 0.5,
+              maker_round_trip_bps: float | None = None) -> pd.DataFrame:
+    """One row per (horizon, side): events, mean/median net bps, hit rate, day-clustered t, e-value, stability.
+    maker_round_trip_bps adds mean_net_maker / t_day_maker: the same with maker fees only (optimistic: every order
+    fills at its posted price, no adverse selection)."""
     if m.empty:
         return pd.DataFrame()
     m = m.assign(cost=m["coin"].map(cost).astype(float), day=m["ts"] // DAY,
@@ -262,13 +273,17 @@ def summarize(m: pd.DataFrame, cost: dict[str, float], tau: float = 0.5) -> pd.D
             by_year = (sgn * g["gross"] - g["cost"]).groupby(g["year"]).mean()
             by_coin = (sgn * g["gross"] - g["cost"]).groupby(g["coin"]).agg(["mean", "size"])
             by_coin = by_coin[by_coin["size"] >= 5]
-            rows.append({"horizon": h, "side": side, "events": len(g), "days": len(daily),
-                         "coins": int(g["coin"].nunique()), "mean_net": float(net.mean()),
-                         "median_net": float(net.median()), "hit": float((net > 0).mean()),
-                         "mean_cost": float(g["cost"].mean()), "t_day": t,
-                         "e": ev.e_follow if side == "follow" else ev.e_fade,
-                         "years_pos": f"{int((by_year > 0).sum())}/{len(by_year)}",
-                         "coins_pos": float((by_coin["mean"] > 0).mean()) if len(by_coin) else float("nan")})
+            row = {"horizon": h, "side": side, "events": len(g), "days": len(daily),
+                   "coins": int(g["coin"].nunique()), "mean_net": float(net.mean()),
+                   "median_net": float(net.median()), "hit": float((net > 0).mean()),
+                   "mean_cost": float(g["cost"].mean()), "t_day": t,
+                   "e": ev.e_follow if side == "follow" else ev.e_fade,
+                   "years_pos": f"{int((by_year > 0).sum())}/{len(by_year)}",
+                   "coins_pos": float((by_coin["mean"] > 0).mean()) if len(by_coin) else float("nan")}
+            if maker_round_trip_bps is not None:
+                row["mean_net_maker"] = float((sgn * g["gross"]).mean() - maker_round_trip_bps)
+                row["t_day_maker"] = estats.naive_t((sgn * daily["gross"] - maker_round_trip_bps).to_numpy())
+            rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -395,6 +410,11 @@ def hl_costs(data_dir: Path, coins: list[str], root: Path = PROJECT_ROOT) -> dic
     return {c: round_trip_cost_bps(vol.get(c), fee, tiers, default) for c in coins}
 
 
+def maker_fee_bps(root: Path = PROJECT_ROOT) -> float:
+    """HL maker fee per side (the paper / live execution setting), for the optimistic maker-cost columns."""
+    return float(load_settings(root).get("paper.maker_fee_bps", 1.5) or 1.5)
+
+
 def windows(confirm_days: float, now_ms: int | None = None) -> tuple[tuple[int, int], tuple[int, int]]:
     """(explore window, confirm window) in ms. Explore ends where confirm begins; confirm ends at the last full day."""
     now = int(now_ms or time.time() * 1000)
@@ -458,7 +478,7 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
     if violations:
         led.log_screen(hyp, "refused", lo, hi, 0, {"violations": violations}, "")
         return res
-    res.table = summarize(m, cost, tau=0.3 if confirm else 0.5)
+    res.table = summarize(m, cost, tau=0.3 if confirm else 0.5, maker_round_trip_bps=2 * maker_fee_bps(root))
     res.hidden = bool(confirm and research_cutoff_ms() is not None)
     if confirm:
         side = mod.CONFIRM["side"]
@@ -481,14 +501,14 @@ def _run_cross(hyp: Hypothesis, led: HypothesisLedger, confirm: bool, horizons: 
 
     mod = hyp.module
     bar = int(getattr(mod, "BAR_MINUTES", 60))
-    panel, first, nmin = cross.build_panel(data_dir, coins, bar, max(0, lo - warmup), hi, progress)
+    panel, first, nmin, funding_paid = cross.build_panel(data_dir, coins, bar, max(0, lo - warmup), hi, progress)
     res = ScreenResult(hyp.name, hyp.version, "confirm" if confirm else "explore", (lo, hi), pd.DataFrame(), 0,
                        int(panel["close"].notna().any().sum()))
     res.violations = cross.causality_violations(mod, panel)
     if res.violations:
         led.log_screen(hyp, "refused", lo, hi, 0, {"violations": res.violations, "kind": "cross"}, "")
         return res
-    p = cross.periods(mod, panel, first, nmin, horizons, lo, hi, cost)
+    p = cross.periods(mod, panel, first, nmin, horizons, lo, hi, cost, funding_paid, maker_fee_bps(root))
     res.table = cross.summarize(p, tau=0.3 if confirm else 0.5)
     res.n_events = int(p.loc[p["active"], "ts"].nunique()) if len(p) else 0
     res.hidden = bool(confirm and research_cutoff_ms() is not None)
@@ -536,12 +556,19 @@ def write_report(res: ScreenResult, hyp: Hypothesis, led: HypothesisLedger, alph
         lines += report_lines(res.table)
     elif not res.table.empty:
         t = res.table.copy()
+        mk = "mean_net_maker" in t.columns
         lines += ["| horizon | side | events | days | coins | net bps mean / median | hit | cost | t_day | e | "
-                  "years + | coins + |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+                  "years + | coins + |" + (" maker net (t) |" if mk else ""),
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|" + ("---|" if mk else "")]
         for r in t.itertuples():
             lines.append(f"| {r.horizon}m | {r.side} | {r.events} | {r.days} | {r.coins} | {r.mean_net:+.1f} / "
                          f"{r.median_net:+.1f} | {r.hit:.0%} | {r.mean_cost:.1f} | {r.t_day:+.2f} | {r.e:.3g} | "
-                         f"{r.years_pos} | {r.coins_pos:.0%} |")
+                         f"{r.years_pos} | {r.coins_pos:.0%} |"
+                         + (f" {r.mean_net_maker:+.1f} ({r.t_day_maker:+.2f}) |" if mk else ""))
+        if mk:
+            lines += ["", "maker net = gross minus maker fees only: optimistic (assumes the entry and exit orders fill "
+                          "at their posted prices). An edge that exists only in this column needs passive execution "
+                          "and must survive the gate and paper with realistic maker fills."]
     i, thr = led.next_threshold(alpha)
     lines += ["", f"Next confirmation (#{i}) would need e >= {thr:.3g}."]
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")

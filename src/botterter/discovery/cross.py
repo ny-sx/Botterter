@@ -30,7 +30,7 @@ MIN = 60_000
 DAY = 86_400_000
 BAR_CHOICES = (15, 60, 240, 1440)
 PANEL_FIELDS = ("open", "high", "low", "close", "volume", "quote_volume", "trades", "taker_buy_quote_volume",
-                "oi_usd", "premium")
+                "oi_usd", "premium", "funding_h")
 
 
 def validate(mod) -> list[int]:
@@ -52,7 +52,8 @@ def validate(mod) -> list[int]:
 
 
 # ---------------------------------------------------------------------------------------------------- data
-def _coin_bars(con, files_k: list[str], files_m: list[str], files_p: list[str], bar: int, lo: int, hi: int):
+def _coin_bars(con, files_k: list[str], files_m: list[str], files_p: list[str], bar: int, lo: int, hi: int,
+               files_f: list[str] | None = None):
     B = bar * MIN
     if not files_k:
         return None
@@ -80,19 +81,35 @@ def _coin_bars(con, files_k: list[str], files_m: list[str], files_p: list[str], 
         k = k.join(p, how="left")
     else:
         k["premium"] = np.nan
+    if files_f:
+        ff = ", ".join(f"'{f}'" for f in files_f)
+        src = f"(select * from read_parquet([{ff}]) where ts between {lo - 2 * DAY} and {hi})"
+        # funding_h (feature): a settlement at ts is known at the close of the bar containing it
+        fh = con.execute(f"select (ts // {B}) * {B} as t, arg_max(rate / coalesce(nullif(interval_h, 0), 8), ts) "
+                         f"funding_h from {src} group by 1").df().set_index("t")
+        # funding_paid (engine): stamped one minute earlier, so a settlement exactly at a bar's open is paid by the
+        # book held during the previous bar (positions change one minute after the open)
+        fp = con.execute(f"select ((ts - 60000) // {B}) * {B} as t, sum(rate) funding_paid from {src} "
+                         f"group by 1").df().set_index("t")
+        k = k.join(fh, how="left").join(fp, how="left")
+        k["funding_h"] = k["funding_h"].ffill(limit=max(1, 24 * 60 // bar))
+        k["funding_paid"] = k["funding_paid"].fillna(0.0)
+    else:
+        k["funding_h"], k["funding_paid"] = np.nan, 0.0
     return k
 
 
 def build_panel(data_dir, coins: list[str], bar: int, lo: int, hi: int, progress=None):
-    """(panel dict of wide frames, first-minute close frame, minute-count frame)."""
+    """(panel dict of wide frames, first-minute close frame, minute-count frame, funding settled per bar)."""
     from .screen import _files
 
     con = duckdb.connect()
-    cols: dict[str, dict[str, pd.Series]] = {f: {} for f in (*PANEL_FIELDS, "first_close", "n")}
+    cols: dict[str, dict[str, pd.Series]] = {f: {} for f in (*PANEL_FIELDS, "first_close", "n", "funding_paid")}
     try:
         for i, c in enumerate(coins):
             k = _coin_bars(con, _files(data_dir, "bn_klines", c, lo, hi), _files(data_dir, "bn_metrics", c, lo - DAY, hi),
-                           _files(data_dir, "bn_premium", c, lo, hi), bar, lo, hi)
+                           _files(data_dir, "bn_premium", c, lo, hi), bar, lo, hi,
+                           _files(data_dir, "bn_funding", c, lo - 2 * DAY, hi))
             if k is not None:
                 for f in cols:
                     cols[f][c] = k[f]
@@ -108,7 +125,8 @@ def build_panel(data_dir, coins: list[str], bar: int, lo: int, hi: int, progress
         df.index = pd.to_datetime(df.index.astype(np.int64), unit="ms", utc=True)
         out[f] = df.reindex(idx).reindex(columns=coins)
     first, n = out.pop("first_close"), out.pop("n")
-    return out, first, n
+    funding_paid = out.pop("funding_paid").fillna(0.0)                 # settled rates per bar, for the engine
+    return out, first, n, funding_paid
 
 
 # ---------------------------------------------------------------------------------------------------- engine
@@ -158,8 +176,11 @@ def leg_weights(s: np.ndarray, vol: np.ndarray, q: float, min_coins: int, weight
 
 
 def periods(mod, panel, first: pd.DataFrame, nmin: pd.DataFrame, horizons: list[int], lo: int, hi: int,
-            cost: dict[str, float]) -> pd.DataFrame:
-    """One row per (horizon, rebalance): gross / cost / se (bps of capital), turnover, long / short leg gross."""
+            cost: dict[str, float], funding_paid: pd.DataFrame | None = None,
+            maker_fee_bps: float = 1.5) -> pd.DataFrame:
+    """One row per (horizon, rebalance): gross (price + funding) / taker cost / maker cost / se (bps of capital),
+    funding, turnover, long / short leg gross. Funding: longs pay settled rates, shorts receive them (Binance rates
+    as a proxy for HL)."""
     bar = int(getattr(mod, "BAR_MINUTES", 60))
     q = float(getattr(mod, "QUANTILE", 0.2))
     min_coins = int(getattr(mod, "MIN_COINS", 10))
@@ -174,6 +195,9 @@ def periods(mod, panel, first: pd.DataFrame, nmin: pd.DataFrame, horizons: list[
     one_way = np.array([cost.get(c, np.nan) for c in close.columns]) / 2.0
     ts_ms = close.index.as_unit("ms").asi8.astype(np.int64)
     sc, entry, vol = sc.to_numpy(), entry.to_numpy(dtype=float), vol.to_numpy(dtype=float)
+    fp = (funding_paid.reindex(index=close.index, columns=close.columns).fillna(0.0).to_numpy()
+          if funding_paid is not None else np.zeros(close.shape))
+    cum_f = np.vstack([np.zeros((1, fp.shape[1])), np.cumsum(fp, axis=0)])   # cum_f[k] = settlements in bars < k
     rows = []
     for h in horizons:
         step = h // bar
@@ -189,11 +213,14 @@ def periods(mod, panel, first: pd.DataFrame, nmin: pd.DataFrame, horizons: list[
             r = np.where(np.isfinite(e0) & np.isfinite(e1) & (e0 > 0), np.log(e1 / e0), 0.0)
             turn = np.abs(w - prev)
             c_bps = float(np.nansum(turn * np.where(np.isfinite(one_way), one_way, np.nanmax(one_way))))
-            g = float((w * r).sum()) * 1e4
+            fund = cum_f[i + step + 1] - cum_f[i + 1]                  # settlements in bars i+1 .. i+step
+            f_bps = -float((w * fund).sum()) * 1e4                     # long pays a positive rate
+            g = float((w * r).sum()) * 1e4 + f_bps
             v_fill = np.where(np.isfinite(v), v, np.nanmedian(v) if np.isfinite(v).any() else np.nan)
             se = float(math.sqrt(np.nansum((w * v_fill) ** 2) * step)) * 1e4 if np.isfinite(v_fill).any() else float("nan")
             rows.append({"horizon": h, "ts": int(ts_ms[i]) + bar * MIN, "active": bool((w != 0).any()),
-                         "gross": g, "cost": c_bps, "se": se, "turnover": float(turn.sum()),
+                         "gross": g, "cost": c_bps, "cost_maker": float(turn.sum()) * maker_fee_bps, "funding": f_bps,
+                         "se": se, "turnover": float(turn.sum()),
                          "long": float((np.clip(w, 0, None) * r).sum()) * 1e4,
                          "short": float((np.clip(w, None, 0) * r).sum()) * 1e4,
                          "names": int((w != 0).sum())})
@@ -216,6 +243,8 @@ def summarize(p: pd.DataFrame, tau: float = 0.5) -> pd.DataFrame:
         years = pd.to_datetime(g["ts"], unit="ms", utc=True).dt.year
         for side, sgn in (("follow", 1.0), ("fade", -1.0)):
             net = sgn * g["gross"] - g["cost"]
+            net_mk = sgn * g["gross"] - g["cost_maker"] if "cost_maker" in g else net * np.nan
+            day_mk = net_mk.groupby(g["ts"] // DAY).sum()
             daily = net.groupby(g["ts"] // DAY).sum()
             eq = net.cumsum()
             by_year = net.groupby(years).sum()
@@ -231,20 +260,25 @@ def summarize(p: pd.DataFrame, tau: float = 0.5) -> pd.DataFrame:
                          "t_day": estats.naive_t(daily.to_numpy()),
                          "e": ev.e_follow if side == "follow" else ev.e_fade,
                          "years_pos": f"{int((by_year > 0).sum())}/{len(by_year)}",
-                         "coins_pos": float("nan")})
+                         "coins_pos": float("nan"),
+                         "funding_bps": float(sgn * g["funding"].mean()) if "funding" in g else float("nan"),
+                         "mean_net_maker": float(net_mk.mean()),
+                         "t_day_maker": estats.naive_t(day_mk.to_numpy())})
     return pd.DataFrame(rows)
 
 
 def report_lines(table: pd.DataFrame) -> list[str]:
     lines = ["Cross-sectional: long top / short bottom QUANTILE, gross 1 (0.5 per leg). Per period (bps of capital): "
-             "net mean / median, cost, turnover (sum |dw|), long / short leg gross. Funding not included. ann. net and max DD are simple sums of period returns "
-             "(no compounding).", "",
+             "net mean / median after taker costs, taker cost, turnover (sum |dw|), long / short leg price gross, "
+             "funding received (+) or paid (-) at Binance rates (included in net). maker net = the same with maker "
+             "fees only (optimistic: assumes every order fills at its posted price). ann. net and max DD are simple "
+             "sums of period returns (no compounding).", "",
              "| horizon | side | periods | names | net bps mean / median | hit | cost | turnover | long / short bps | "
-             "ann. net | Sharpe | max DD | t_day | e | years + |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+             "funding | ann. net | Sharpe | max DD | t_day | e | years + | maker net (t) |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in table.itertuples():
         lines.append(f"| {r.horizon}m | {r.side} | {r.events} | {r.coins} | {r.mean_net:+.1f} / {r.median_net:+.1f} | "
                      f"{r.hit:.0%} | {r.mean_cost:.1f} | {r.turnover:.2f} | {r.long_bps:+.1f} / {r.short_bps:+.1f} | "
-                     f"{r.ann_net_pct:+.0f}% | {r.sharpe:+.2f} | {r.max_dd_pct:+.0f}% | {r.t_day:+.2f} | {r.e:.3g} | "
-                     f"{r.years_pos} |")
+                     f"{r.funding_bps:+.1f} | {r.ann_net_pct:+.0f}% | {r.sharpe:+.2f} | {r.max_dd_pct:+.0f}% | "
+                     f"{r.t_day:+.2f} | {r.e:.3g} | {r.years_pos} | {r.mean_net_maker:+.1f} ({r.t_day_maker:+.2f}) |")
     return lines
