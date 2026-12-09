@@ -31,9 +31,11 @@ def scores(panel: dict[str, pd.DataFrame]) -> pd.DataFrame:
     close = panel["close"]
     r = np.log(close / close.shift(1))
     r = r.sub(r.mean(axis=1), axis=0)
-    h = r.index.hour
-    us = r.where((h >= 13) & (h < 21), 0.0).where(r.notna())
-    asia = r.where(h < 8, 0.0).where(r.notna())
+    h = pd.Series(r.index.hour, index=r.index)
+    us_m = pd.DataFrame(np.repeat(((h >= 13) & (h < 21)).to_numpy()[:, None], r.shape[1], axis=1), r.index, r.columns)
+    as_m = pd.DataFrame(np.repeat((h < 8).to_numpy()[:, None], r.shape[1], axis=1), r.index, r.columns)
+    us = r.where(us_m, 0.0).where(r.notna())
+    asia = r.where(as_m, 0.0).where(r.notna())
     s = us.rolling(24 * 7, min_periods=24 * 5).sum() - asia.rolling(24 * 7, min_periods=24 * 5).sum()
     liquid = panel["quote_volume"].rolling(24 * 7, min_periods=24 * 3).mean() > 2e6
     return s.where(liquid)
