@@ -52,7 +52,12 @@ def root(tmp_path):
     return r
 
 
-def _hyp(root, name: str, body: str, confirm: str = "None") -> "Path":  # noqa: F821
+MEMO = ("{'counterparty': 'slow sellers', 'why_they_lose': 'they sell late', 'why_not_arbitraged': 'too small', "
+        "'cost_budget_bps': 25, 'kill_rule': 'ledger net < 0 after 60 events'}")
+
+
+def _hyp(root, name: str, body: str, confirm: str = "None", horizons: str = "[5, 15]", extra: str = "",
+         mechanism: bool = True) -> "Path":  # noqa: F821
     p = root / "hypotheses" / f"{name}.py"
     p.write_text(textwrap.dedent(f'''
         """Test hypothesis: volume spikes are followed by a move up; the other side is a slow seller."""
@@ -60,10 +65,12 @@ def _hyp(root, name: str, body: str, confirm: str = "None") -> "Path":  # noqa: 
         import pandas as pd
         NAME = "{name}"
         FAMILY = "listing_event"
-        HORIZONS = [5, 15]
+        HORIZONS = {horizons}
         REFRACTORY_MINUTES = 30
         WARMUP_DAYS = 1
         CONFIRM = {confirm}
+        MECHANISM = {MEMO if mechanism else None}
+        {extra}
         def events(bars):
         ''') + textwrap.indent(textwrap.dedent(body), "    "), encoding="utf-8")
     return p
@@ -213,3 +220,176 @@ def test_confirm_in_a_research_session_shows_only_the_verdict(root, monkeypatch)
     assert res.hidden and "Confirmation #1" in text and "| horizon |" not in text
     stored = led.db.execute("select result_json from screens where mode = 'confirm'").fetchone()[0]
     assert '"table": [{' in stored                                   # kept for humans
+
+
+# ---------------------------------------------------------------------------- 2026-12-09: counterparty / events
+def test_confirm_needs_the_mechanism_memo_but_explore_does_not(root):
+    led = HypothesisLedger(root / "h.sqlite")
+    p = _hyp(root, "vol_spike_up", SPIKE, confirm="{'horizon': 15, 'side': 'follow'}", mechanism=False)
+    res = run_screen(p, data_dir=root / "data", ledger=led, now_ms=NOW, root=root)
+    assert "Warning" in res.report.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="mechanism memo"):
+        run_screen(p, confirm=True, data_dir=root / "data", ledger=led, now_ms=NOW, root=root)
+    assert led.next_threshold(0.1)[0] == 1                              # the refusal used no confirmation slot
+
+
+def test_entry_ms_hourly_waits_for_the_next_hh11_after_the_data_lag():
+    from botterter.discovery.screen import HOUR, entry_ms
+
+    h0 = NOW                                                            # 00:00 UTC
+    assert entry_ms(h0 + 3 * MIN) == h0 + 3 * MIN                       # next_bar: the bar after the decision
+    assert entry_ms(h0 - 10 * MIN, "hourly") == h0 + 11 * MIN           # 23:50 + 15 min lag -> 00:11
+    assert entry_ms(h0 + 3 * MIN, "hourly") == h0 + HOUR + 11 * MIN     # 00:03 + 15 = 00:18 -> 01:11
+    assert entry_ms(h0 - 4 * MIN, "hourly") == h0 + 11 * MIN            # exactly on the slot
+
+
+def _bars(n: int, close, fund=0.0, btc_fund=0.0, start=NOW):
+    ts = start + np.arange(n, dtype=np.int64) * MIN
+    idx = pd.to_datetime(ts, unit="ms", utc=True)
+    return pd.DataFrame({"ts": ts, "close": close, "btc_close": 50.0, "funding_rate_h": fund,
+                         "btc_funding_rate_h": btc_fund}, index=idx)
+
+
+def test_markouts_hourly_entry_starts_at_the_hh11_bar():
+    n = 4000
+    close = np.full(n, 100.0) * (1 + 1e-4 * np.sin(np.arange(n)))
+    close[1520:] *= 1.02                                                # 25:20 after start: before the entry
+    close[1600:] *= 1.03                                                # after the entry
+    bars = _bars(n, close)
+    ev = pd.DataFrame({"direction": [1]}, index=bars.index[[1500]])     # decision bar 25:00, closes 25:01
+    m = markouts(bars, ev, [120], "AAA", entry="hourly").iloc[0]
+    # 25:01 + 15 min -> entry bar opens 26:11 (index 1571), exit 120 bars later
+    assert m["exit_ts"] == bars["ts"].iloc[1571 + 120]
+    assert m["gross"] == pytest.approx(1e4 * math.log(1.03), abs=3)
+
+
+def test_long_horizon_markouts_charge_funding_net_of_the_btc_hedge():
+    n = 7000
+    close = 100 * (1 + 1e-4 * np.sin(np.arange(n)))
+    bars = _bars(n, close, fund=0.0010, btc_fund=0.0002)                # per hour: long pays 8 bps/h net
+    ev = pd.DataFrame({"direction": [1, -1]}, index=bars.index[[100, 200]])
+    m = markouts(bars, ev, [1440, 2880], "AAA").set_index(["horizon", "ts"])
+    short = m.xs(1440)
+    assert (short["funding"] == 0).all()                                # <= 1 day: unchanged (no funding)
+    long_ = m.xs(2880)
+    up, down = long_.iloc[0], long_.iloc[1]
+    assert up["funding"] == pytest.approx(-8.0 * 48, rel=1e-6)          # 48 h x 8 bps paid by the long
+    assert down["funding"] == pytest.approx(+8.0 * 48, rel=1e-6)        # the short receives it
+    assert up["gross"] - up["funding"] == pytest.approx(0.0, abs=3)
+
+
+def test_long_horizons_batch_by_multi_day_blocks(root):
+    led = HypothesisLedger(root / "h.sqlite")
+    p = _hyp(root, "vol_spike_up", SPIKE, horizons="[15, 4320]")
+    res = run_screen(p, data_dir=root / "data", ledger=led, now_ms=NOW, root=root)
+    t = res.table.set_index(["horizon", "side"])
+    assert t.loc[(4320, "follow"), "days"] <= math.ceil(t.loc[(15, "follow"), "days"] / 3) + 1
+    assert "density" in res.table.columns and "funding |" in res.report.read_text(encoding="utf-8")
+
+
+def test_horizon_and_entry_are_validated(root):
+    with pytest.raises(ValueError, match="HORIZONS"):
+        load_hypothesis(_hyp(root, "too_long", SPIKE, horizons="[20000]"), root)
+    with pytest.raises(ValueError, match="ENTRY"):
+        load_hypothesis(_hyp(root, "bad_entry", SPIKE, extra='ENTRY = "daily"'), root)
+    assert load_hypothesis(_hyp(root, "ok_entry", SPIKE, horizons="[60, 10080]", extra='ENTRY = "hourly"'), root)
+
+
+def test_null_long_horizon_screen_rarely_reaches_the_pilot_bar():
+    """No edge, 7-day horizon, events every day sharing one market path (overlapping holding periods, same side):
+    with one-day batches this null reached e >= 10 in ~27 % of runs; ceil(h / 1 day)-day blocks keep it ~0.5 %."""
+    from botterter.discovery.screen import summarize
+
+    rng = np.random.default_rng(7)
+    hits, runs = 0, 60
+    for _ in range(runs):
+        days = 400
+        n = days * 6                                                   # ~6 events a day
+        ts = np.sort(rng.integers(0, days * DAY, n)) + NOW
+        # a common market path: events within a week share most of their markout (strong overlap)
+        path = np.cumsum(rng.normal(0, 60, days + 8))
+        d0 = (ts - NOW) // DAY
+        gross = (path[d0 + 7] - path[d0]) + rng.normal(0, 80, n)
+        m = pd.DataFrame({"ts": ts, "coin": "AAA", "horizon": 10080, "gross": gross,
+                          "sigma": 160.0, "funding": 0.0})
+        t = summarize(m, {"AAA": 0.0})
+        hits += int((t["e"] >= 10).any())
+    assert hits / runs <= 0.05
+
+
+def _hl_data(tmp_path, days: int = 3):
+    from botterter.data.store import write_rows
+
+    data = tmp_path / "hl"
+    t0 = NOW - days * DAY
+    candles, ctx = [], []
+    for sym, base in (("BTC", 100.0), ("AAA", 10.0)):
+        for k in range(days * 1440):
+            ts = t0 + k * MIN
+            candles.append({"ts": ts, "symbol": sym, "open": base, "high": base, "low": base, "close": base,
+                            "volume": 10.0, "trades": 1})
+            ctx.append({"ts": ts + 30_000, "symbol": sym, "mark": base, "index": base, "mid": base,
+                        "funding_rate": 1e-5, "funding_interval_h": 1.0, "open_interest": 5.0,
+                        "open_interest_usd": 5.0 * base, "premium": 0.0, "day_volume_usd": 1e6})
+    write_rows(data, "candles", "hyperliquid", candles)
+    write_rows(data, "market_ctx", "hyperliquid", ctx)
+    return data, t0
+
+
+ANN = """
+hit = bars["ann_kind"].fillna("").str.contains("upbit_krw_listing")
+return pd.DataFrame({"direction": -1}, index=bars.index[hit])
+"""
+
+
+def test_announcement_hypothesis_fires_on_hl_with_hourly_entry_and_its_confirmed_horizon(root, tmp_path):
+    """hl_frames carry ann_* (before 2026-12-09 they did not, so announcement hypotheses never fired forward); the
+    event is stamped when the hourly signal worker would act, and the ledger measures the confirmed 3-day horizon."""
+    from botterter.data.announcements import COLS, path as ann_path
+    from botterter.discovery.forward import hl_frames, update_confirmed
+    from botterter.discovery.ledger import DEFAULTS, SignalLedger
+
+    data, t0 = _hl_data(tmp_path)
+    pub = t0 + DAY + 5 * 3_600_000 + 2 * MIN + 17_000                       # day 2, 05:02:17
+    ann = pd.DataFrame([{"ts": pub, "source": "upbit", "catalog": "trade", "kind": "upbit_krw_listing",
+                         "symbol": "AAA", "ticker": "AAA", "effective_ms": np.nan, "title": "t", "id": "1"}])[COLS]
+    ann_path(data).parent.mkdir(parents=True, exist_ok=True)
+    ann.to_parquet(ann_path(data), index=False)
+    f = hl_frames(data, t0, NOW)
+    assert f["AAA"]["ann_kind"].notna().sum() == 1 and "btc_funding_rate_h" in f["AAA"] and "listed_days" in f["AAA"]
+
+    p = _hyp(root, "krw_fade", ANN, confirm="{'horizon': 4320, 'side': 'follow'}", horizons="[60, 4320]",
+             extra='ENTRY = "hourly"')
+    hl = HypothesisLedger(root / "h.sqlite")
+    hyp = load_hypothesis(p, root)
+    hl.record_confirmation(hyp, 4320, "follow", 1e6, 0.1, 50, 30.0)
+    cfg = json.loads(json.dumps(DEFAULTS))
+    led = SignalLedger(tmp_path / "l.sqlite", cfg)
+    led.db.execute("insert into meta values ('hyp_wm:krw_fade:' || ?, ?)", (hyp.version, str(t0 + DAY)))
+    assert update_confirmed(led, data, NOW, root=root, hyp_ledger=hl) == 1
+    ts, meta = led.db.execute("select ts, metrics_json from events").fetchone()
+    decision = (pub // MIN) * MIN + MIN                                     # close of the 05:02 bar
+    from botterter.discovery.screen import entry_ms
+
+    assert ts + int(cfg["entry_delay_seconds"]) * 1000 == entry_ms(decision, "hourly") + MIN   # close of 06:11
+    assert json.loads(meta)["horizon"] == 4320
+    led.update_markouts(data, now_ms=NOW)
+    hs = {r[0] for r in led.db.execute("select horizon from markouts where status = 'done'")}
+    assert 4320 not in hs and 1440 in hs                                    # 3 days have not passed yet ...
+    res = led.evaluate(now_ms=NOW)
+    assert any(h.key == "hyp:krw_fade@4320m" for h in res.hypotheses)       # ... but it is a ledger hypothesis
+
+
+def test_scan_announcement_refresh_never_raises_and_is_throttled(tmp_path, monkeypatch):
+    import botterter.data.announcements as A
+    from botterter.scanners.runner import refresh_announcements
+
+    def boom(*a, **k):
+        raise OSError("network down")
+
+    monkeypatch.setattr(A, "refresh", boom)
+    assert refresh_announcements(tmp_path)["ok"] is False                   # no file yet -> tries, fails quietly
+    A.path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(columns=A.COLS).to_parquet(A.path(tmp_path), index=False)
+    r = refresh_announcements(tmp_path)
+    assert r["ok"] and r["skipped"]                                         # fresh file: no fetch this scan

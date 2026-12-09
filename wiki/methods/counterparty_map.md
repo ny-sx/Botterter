@@ -1,0 +1,41 @@
+# Counterparty map — start from who pays, not from a pattern
+
+_Created 2026-12-09 after an external review ("from pattern search to counterparty search") was checked against the repo. Summary of that check: `research_log.md` 2026-12-09 (review)._
+
+## Why
+Discovery has screened 23 hypotheses over 4 runs with 0 confirmation attempts, and the factor sweep found 0 candidates in 114 cells (`reports/factors.md`). Every hypothesis named a "who loses" in its docstring, but all of them were triggered by Binance 1m price, volume, OI, premium or taker-flow patterns. The counterparty was asserted, never observed. Their gross markouts were ≈ 0 or carried by a few tail days (`wiki/hypotheses.md`). Price/volume triggers on the ~100 liquid coins are the most crowded place to search.
+
+So new hypotheses start from a **counterparty whose behaviour we can observe or date**: a forced, constrained or one-off flow. Each must answer five questions **before** exploration. Those answers are the file's `MECHANISM` memo, and a confirmation is refused without it.
+1. **counterparty** — who is on the other side?
+2. **why_they_lose** — the constraint, mistake or forced flow.
+3. **why_not_arbitraged** — the friction, capacity, risk or attention that keeps it alive.
+4. **cost_budget_bps** — round trip plus funding over the horizon, and the gross needed.
+5. **kill_rule** — what forward evidence or market change retires it.
+
+Durability ranking (most to least durable): structure / risk transfer → execution / microstructure → information / events → behavioural flow. The funding/basis structure has already failed twice (see `failed/`). Microstructure needs the event-driven runtime and longer HL data (HL L2/trades/positions start 2026-12-06/07). **Exchange events are the first map** because they are dated, forced or one-off, testable over years (`data/announcements.parquet` + the extended universe incl. delisted coins), and suit small capital: thin coins and few, timed trades.
+
+## Map 1: listing and delisting events (2026-12-09)
+Tools: `ann_kind` / `listed_days` on event bars, `UNIVERSE = "all"`, `ENTRY = "hourly"` (the hourly runtime cannot catch the first minutes after a notice), horizons up to 7 days with funding.
+
+| # | event | counterparty | why they lose | why not arbitraged | side, horizon | hypothesis | status |
+|---|---|---|---|---|---|---|---|
+| L1 | Upbit KRW listing | Korean retail chasing the listing pump | one-off attention shock, demand front-loaded into the first hours | shorting a pump is squeeze-prone, small caps, slow drift | short, 1–7 d | `ann_krw_listing_fade` | **lead**: t 4.1 @7d, same-age excess +1315 bps (t 5.5); confirmation blocked by the e-process sigma (see hypotheses.md) |
+| L2 | Binance USD-M perp launch | launch-week longs | pent-up hedging / short supply (airdrops, unlocks, spot holders) arrives over days | low OI caps, squeezes, negative funding for shorts | short from day 1, 1–7 d | `new_perp_fade` | dropped: alt-bleed base rate, excess t 1.4 |
+| L3 | Binance spot / perp delisting notice | holders forced to exit before the deadline; dip buyers | price-insensitive selling spread over the days before the effective date | illiquid, leaving the main venue, capacity-limited | short, 1–7 d | `ann_delist_follow` | parked: strong (excess t 2.7) but 1 HL coin |
+| L4 | Upbit caution designation (거래 유의 종목) | Korean holders of a flagged coin | holders leave before a possible delisting | as L3 | short, 1–7 d | — | **not testable yet**: 8 events in the explore window (43 in the confirm year); revisit as a forward-only lead |
+| L5 | Binance spot listing of a coin with a perp | announcement chasers | early holders finally get liquidity ("sell the news") | slow, squeeze-prone drift in small caps | short, 1–7 d | `ann_spot_listing_fade` | dropped: 20 events, t 1.6 |
+
+Excluded: `binance_monitoring_tag` (4 notices in total). `binance_delist_other` is mostly margin-pair removals, not forced selling.
+
+Known biases of this map:
+- Extra-universe coins have no funding data, so funding counts as 0. That is optimistic for shorts in coins whose funding is negative.
+- Perps that stop trading before the exit drop out of the markout. For delistings this is pessimistic for the short.
+- `listed_days` for extra-universe coins comes from Binance `onboardDate` (data/bulk_extra.json; since 2026-12-09).
+
+## Next maps (not started)
+- **Leveraged / liquidation-prone traders on HL**: liquidation prices of the top-100 accounts (`positions`, since 2026-12-07), and HL trades with addresses. Forward-only until about 4 weeks of data exist.
+- **Funding payers**: only with a new angle. Plain carry failed twice.
+- **Maker / microstructure**: needs the event-driven runtime (not built) and HL L2 history.
+
+## How to add a row
+Write the five answers first (one line each), then one hypothesis file per row with `MECHANISM`, explore it, and record the result in `hypotheses.md` and in the status column here. Do not add a row whose counterparty you cannot name or date.

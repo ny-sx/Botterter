@@ -33,6 +33,15 @@ The ledger covers the gate's 45-day holdout. If the agent could browse every hyp
 - Horizon < 1 h: needs the event-driven runtime (not built yet; hourly strategies cannot hold 5–15 minutes). Record it in the research log.
 - Hourly strategies act on an event up to an hour after it (signals at HH:11), so 240–1440 minute horizons are the realistic ones today.
 
+## Event screens: long horizons, hourly entry, mechanism memo (2026-12-09)
+- Event hypotheses may use horizons up to 7 days (10080 min). Beyond 1 day the markout includes funding: the coin's last settled Binance rate per hour minus BTC's (the hedge leg), accrued per minute held. Coins without funding data count 0. Batches become ceil(h / 1 day)-day blocks. In a null simulation with overlapping 7-day holds, one-day batches reached e ≥ 10 in ~27 % of runs; blocks reach it in ~0.5 % (`tests/test_screen.py`).
+- `ENTRY = "hourly"` enters at the close of the first HH:11 bar at least 15 minutes after the decision, the way the hourly signal worker would act on announcements refreshed every 15 minutes. The forward ledger records such events at that time.
+- The forward ledger also measures a confirmed hypothesis at its confirmed horizon (e.g. 3 or 7 days), not only at 5 m–24 h.
+- HL forward frames now carry `ann_*`, `listed_days` and `btc_funding_rate_h`. Before this change a confirmed announcement hypothesis would never have fired on HL.
+- `botterter scan` (every 15 min) refreshes `data/announcements.parquet` incrementally, at most every 10 minutes.
+- `--confirm` refuses an event hypothesis without a complete `MECHANISM` memo (counterparty, why_they_lose, why_not_arbitraged, cost_budget_bps, kill_rule). See [counterparty map](counterparty_map.md).
+- Screens show `density` = gross / cost. Below ~2 an edge rarely survives execution.
+
 ## Known simplifications
 - The BTC hedge leg pays no cost and no funding in the markout. Hedging is a variance-reduction device; it is only free if the edge is idiosyncratic.
 - Taker costs on both legs; maker execution would be cheaper but slower.

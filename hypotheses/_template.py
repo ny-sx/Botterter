@@ -1,5 +1,9 @@
 r"""<One paragraph: the event, the move you expect after it, and WHO IS ON THE OTHER SIDE (why the edge exists).>
 
+Start from the counterparty, not from a pattern (wiki/methods/counterparty_map.md): who loses, why, why nobody
+arbitrages it away, what harvesting it costs, and when you would stop. Write MECHANISM below BEFORE exploring;
+a confirmation is refused without it.
+
 Copy this file to hypotheses/<name>.py (NAME = file name), then:
   .venv\Scripts\botterter.exe screen hypotheses/<name>.py            explore: years of Binance 1m data minus the
                                                                     newest year; repeatable, every run is logged
@@ -13,10 +17,23 @@ import pandas as pd
 
 NAME = "_template"
 FAMILY = "other"            # funding_oi | wallet | listing_event | lead_lag | other
-HORIZONS = [15, 60, 240]    # minutes after entry to measure (1..1440, at most 6)
+HORIZONS = [15, 60, 240]    # minutes after entry to measure (1..10080 = 7 days, at most 6). Horizons > 1 day
+                            # are charged funding (coin's Binance rate minus BTC's, the hedge leg) and batched by
+                            # ceil(h / 1 day)-day blocks
 REFRACTORY_MINUTES = 120    # one event per coin and direction within this window
 WARMUP_DAYS = 2             # history events() needs before it can fire
 CONFIRM = None              # e.g. {"horizon": 60, "side": "fade"}  (side: follow = trade `direction`, fade = opposite)
+ENTRY = "next_bar"          # "next_bar": enter at the close of the bar after the decision (1 minute later).
+                            # "hourly": at the close of the first HH:11 bar >= 15 min after the decision, the way the
+                            # hourly signal worker would act (use it for announcement events and anything that the
+                            # hourly runtime must trade; the forward ledger records such events at that time too)
+MECHANISM = {               # required for --confirm (the five questions; one or two sentences each)
+    "counterparty": "<who is on the other side>",
+    "why_they_lose": "<the constraint, mistake or forced flow that makes them pay>",
+    "why_not_arbitraged": "<friction, capital, capacity, risk or attention that keeps it alive>",
+    "cost_budget_bps": "<round-trip cost + funding over the horizon, and the gross edge needed to clear it>",
+    "kill_rule": "<what forward evidence or market change would retire it>",
+}
 UNIVERSE = "hl"             # "hl": the ~95 coins we can trade on Hyperliquid (default). "all": also every other
                             # Binance USDT perpetual incl. delisted ones (klines only: oi/premium/funding are NaN;
                             # costs = the worst HL tier) - for rare events such as announcements. Slower (~5x).

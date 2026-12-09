@@ -124,12 +124,9 @@ def cmd_bulk(args) -> None:
 
 
 def _refresh_announcements(data_dir: Path, full: bool = False) -> int:
-    from .data.announcements import refresh
-    from .data.listings import load as load_listings
-    from .discovery.screen import bulk_coins
+    from .data.announcements import refresh_known
 
-    known = set(bulk_coins(data_dir, "all")) | set(load_listings(data_dir)["coin"].dropna())
-    return refresh(data_dir, known, full=full)
+    return refresh_known(data_dir, full=full)
 
 
 def cmd_announcements(args) -> None:
@@ -345,6 +342,8 @@ def cmd_scan(args) -> None:
             continue
         info = f"found={r['found']}" if r["ok"] else f"ERROR {r['error']}"
         print(f"  {name:20} {r['seconds']:6.1f}s  {info}")
+    if report.get("_announcements"):
+        print(f"  announcements: {report['_announcements']}")
     if report.get("_ledger"):
         print(f"  ledger: {report['_ledger']}")
     shown = found if args.dry_run else added

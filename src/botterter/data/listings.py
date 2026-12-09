@@ -79,5 +79,12 @@ def load(data_dir: Path) -> pd.DataFrame:
 
 
 def onboard_ms(data_dir: Path) -> dict[str, float]:
+    """Binance USD-M listing time per coin: the listing calendar (HL coins), else the extended universe's
+    onboardDate (data/bulk_extra.json; since 2026-12-09, before that listed_days was NaN for those ~550 coins)."""
+    from .bulk import extra_coins
+
+    out = {k: float(v["onboard_ms"]) for k, v in extra_coins(data_dir).items()
+           if isinstance(v, dict) and v.get("onboard_ms") is not None and pd.notna(v.get("onboard_ms"))}
     df = load(data_dir)
-    return {r.coin: float(r.bn_onboard_ms) for r in df.itertuples() if pd.notna(r.bn_onboard_ms)}
+    out.update({r.coin: float(r.bn_onboard_ms) for r in df.itertuples() if pd.notna(r.bn_onboard_ms)})
+    return out

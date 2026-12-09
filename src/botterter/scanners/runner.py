@@ -34,6 +34,24 @@ def run_scanners(only: list[str] | None = None, ctx: ScanContext | None = None,
     return found, report
 
 
+ANNOUNCEMENT_MIN_AGE_S = 600     # at most one refresh per 10 minutes, however often scan runs
+
+
+def refresh_announcements(data_dir=None) -> dict:
+    """Incremental Binance / Upbit announcement refresh before the forward ledger runs (never raises), so confirmed
+    announcement hypotheses and announcement strategies see a notice within one scan interval."""
+    t0 = time.time()
+    try:
+        from ..config import load_settings
+        from ..data.announcements import refresh_known
+
+        n = refresh_known(data_dir or load_settings().data_dir, min_age_s=ANNOUNCEMENT_MIN_AGE_S)
+        return {"ok": True, "notices": n, "skipped": n is None, "seconds": round(time.time() - t0, 2)}
+    except Exception as e:
+        log.warning("announcement refresh failed: %s", e)
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "seconds": round(time.time() - t0, 2)}
+
+
 def scan_and_store(only: list[str] | None = None, dry_run: bool = False) -> tuple[list[Candidate], list[Candidate], dict]:
     cfg = load_scanner_config()
     found, report = run_scanners(only, cfg=cfg)
@@ -43,6 +61,7 @@ def scan_and_store(only: list[str] | None = None, dry_run: bool = False) -> tupl
     added = store.add(found, cfg["cooldown_hours"], cfg["rescore_ratio"])
     store.expire()
     store.write_digest()
+    report["_announcements"] = refresh_announcements()
     # forward ledger: every hit (before the inbox cooldown) becomes a pre-registered event (never raises)
     from ..discovery.ledger import on_scan
 

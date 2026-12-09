@@ -46,6 +46,11 @@ trades taker_buy_quote_volume`, 5m metrics `oi oi_usd taker_buy_sell_ratio top_l
 | X1 | **Flow–price divergence (absorption)** — a patient passive trader absorbs one-sided taker flow | 24h taker buy share ≤ 46 % while price rises ≥ 2 % vs BTC | follow price, 4–24h | taker_buy_quote_volume, close | explored 2026-12-09 (`absorption`): follow −23 bps, t −3.4 — dead |
 | X2 | **Relative strength under stress** — coin-specific demand that survives a BTC shock | BTC 24h ≤ −5 %, coin ≥ +5 % vs BTC | follow, 24h | close, btc_close | explored 2026-12-09 (`btc_shock_resilience`): t −0.9 — dead |
 | W1 | **Informed wallets (HL only)** — addresses with skill trade ahead of the crowd | wallet_markout flags, top-100 positions changes | follow, 5m–24h | HL trades, positions | ledger: wallet_follow (forward, negative so far) |
+| L1 | **Upbit KRW listing pump** — Korean retail chases a one-off attention shock | `ann_kind` upbit_krw_listing | short from HH:11, 1–7 d | ann_*, UNIVERSE all | see counterparty_map.md / hypotheses.md (`ann_krw_listing_fade`) |
+| L2 | **New perp short supply** — hedgers / unlock holders can short only after the perp launch | `listed_days` crosses 1 | short, 1–7 d | listed_days, UNIVERSE all | see hypotheses.md (`new_perp_fade`) |
+| L3 | **Delisting forced sellers** — holders must exit before the Binance deadline | `ann_kind` binance_delist / binance_futures_delist | short, 1–7 d | ann_* | see hypotheses.md (`ann_delist_follow`) |
+| L4 | **Upbit caution designation** — Korean holders leave a flagged coin | `ann_kind` upbit_caution | short, 1–7 d | ann_* | not testable: 8 events in the explore window |
+| L5 | **Spot listing, sell the news** — early holders sell into new Binance spot liquidity | `ann_kind` binance_spot_listing | short, 1–7 d | ann_* | see hypotheses.md (`ann_spot_listing_fade`) |
 
 HL-only mechanisms (W1, liquidation prices from `positions`, HL funding every hour) cannot be screened on Binance
 history; they are tested forward by the signal ledger. Prefer mechanisms that the screen can test on years of data.

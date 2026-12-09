@@ -304,6 +304,16 @@ def closed_batches(ev_ts: np.ndarray, marks: pd.DataFrame, horizon_min: int, now
     return out.drop(columns="var").reset_index().sort_values("block").reset_index(drop=True)
 
 
+def _hyp_horizon(metrics_json) -> int | None:
+    """The confirmed horizon (minutes) stored with a forward-tracked hypothesis event (discovery/forward.py), so a
+    hypothesis confirmed at e.g. 3 or 7 days is also measured there, not only at the standard horizons."""
+    try:
+        h = json.loads(metrics_json or "{}").get("horizon")
+        return int(h) if h else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def _loo(b: pd.DataFrame, side: str, cfg: dict) -> float:
     """Two-sided e-value with the batch that helps the winning side most removed (outlier dependence)."""
     if len(b) < 2:
@@ -400,14 +410,16 @@ class SignalLedger:
         delay = int(float(cfg["entry_delay_seconds"]) * 1000)
         give_up = int(float(cfg["give_up_hours"]) * HOUR)
         rows = self.db.execute("""
-            select e.id, e.ts, e.symbol, e.direction, group_concat(m.horizon) as have
+            select e.id, e.ts, e.symbol, e.direction, e.scanner, e.metrics_json, group_concat(m.horizon) as have
             from events e left join markouts m on m.event_id = e.id
             where e.direction != 0 and e.ts <= ?
-            group by e.id having count(m.horizon) < ?""", (now, len(H))).fetchall()
+            group by e.id having count(m.horizon) < ? or e.scanner like 'hyp:%'""", (now, len(H))).fetchall()
         todo = []
         for r in rows:
             have = {int(x) for x in (r["have"] or "").split(",") if x}
-            due = [h for h in H if h not in have and r["ts"] + delay + h * MIN <= now]
+            hs = sorted(set(H) | ({_hyp_horizon(r["metrics_json"])} - {None}
+                                  if str(r["scanner"]).startswith("hyp:") else set()))
+            due = [h for h in hs if h not in have and r["ts"] + delay + h * MIN <= now]
             if due:
                 todo.append((r, due))
         if not todo:
@@ -464,14 +476,16 @@ class SignalLedger:
         cfg = self.cfg
         alpha = float(cfg["alpha"])
         H = sorted(int(h) for h in cfg["horizons_minutes"])
-        ev = pd.read_sql_query("select id, ts, scanner, version from events where direction != 0", self.db)
+        ev = pd.read_sql_query("select id, ts, scanner, version, metrics_json from events where direction != 0",
+                               self.db)
         mk = pd.read_sql_query("""select e.scanner, e.ts, m.horizon, m.status, m.follow_bps, m.cost_bps, m.sigma_bps
                                   from markouts m join events e on e.id = m.event_id where e.direction != 0""", self.db)
         names = sorted(set(directional_scanners()) | set(EXTRA_SOURCES) | set(ev["scanner"]))
         res = LedgerResult(updated=now, alpha=alpha)
         for sc in names:
             e_sc = ev[ev["scanner"] == sc]
-            for h in H:
+            extra = ({_hyp_horizon(j) for j in e_sc["metrics_json"]} - {None}) if sc.startswith("hyp:") else set()
+            for h in sorted(set(H) | extra):
                 hr = HypothesisResult(key=f"{sc}@{h}m", scanner=sc, horizon=h,
                                       versions=int(e_sc["version"].nunique()),
                                       first_event=int(e_sc["ts"].min()) if len(e_sc) else None)

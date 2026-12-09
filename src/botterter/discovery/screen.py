@@ -17,11 +17,21 @@ the 1m bars at whose close it would act, with a direction. The engine measures w
             b keeps each attempt's false-pass chance <= 1/b (Markov; ~1-2 % in simulations), so the number of
             false pilot-lane passes is at most attempts / b in expectation - reported in the funnel.
 
-Markout of an event at bar t (decision at the bar's close): entry = close of bar t+1 (one-bar delay), exit = close of
-bar t+1+h, minus BTC's move over the same minutes (hedged; raw for BTC). Cost: Hyperliquid round-trip taker cost for
-the coin's current HL liquidity tier (we trade on HL). Funding is not included (horizons <= 24 h).
-Statistics: events of one UTC day form a batch; anytime-valid e-values on batch means standardised by volatility
-measured before each event (discovery/estats.py), plus a day-clustered t-statistic for reading.
+Markout of an event at bar t (decision at the bar's close): entry = close of bar t+1 (one-bar delay; or, with
+ENTRY = "hourly", the close of the first HH:11 bar at least HOURLY_DATA_LAG_MIN after the decision, the way the
+hourly signal worker and the 15-minute announcement refresh would act on it), exit = close of the bar h minutes after
+the entry bar, minus BTC's move over the same minutes (hedged; raw for BTC). Cost: Hyperliquid round-trip taker cost
+for the coin's current HL liquidity tier (we trade on HL).
+Funding (since 2026-12-09, horizons > 1 day only, so results of shorter horizons are unchanged): the long side pays
+the coin's last settled Binance rate per hour and receives BTC's (the hedge leg is short BTC), accrued per minute
+over the holding period; included in `gross` (NaN rates, e.g. UNIVERSE "all" coins without funding data, count as 0).
+Statistics: events whose decision falls in one block of ceil(h / 1 day) UTC days form a batch (one UTC day for
+h <= 1 day; longer blocks keep the overlap of multi-day holding periods between batches small); anytime-valid
+e-values on batch means standardised by volatility measured before each event (discovery/estats.py), plus a
+batch-clustered t-statistic (t_day) for reading.
+
+Mechanism memo (since 2026-12-09): a confirmation needs MECHANISM = {counterparty, why_they_lose,
+why_not_arbitraged, cost_budget_bps, kill_rule} in the hypothesis file, pre-registered with CONFIRM.
 """
 from __future__ import annotations
 
@@ -50,7 +60,13 @@ from .ledger import load_costs, round_trip_cost_bps
 log = logging.getLogger(__name__)
 
 MIN = 60_000
+HOUR = 3_600_000
 DAY = 86_400_000
+MAX_EVENT_HORIZON = 7 * 1440        # minutes (same cap as cross hypotheses)
+ENTRY_MODES = ("next_bar", "hourly")
+HOURLY_MINUTE = 11                  # the signal worker writes signals at HH:11
+HOURLY_DATA_LAG_MIN = 15            # announcements are refreshed by the 15-minute scan
+MECHANISM_KEYS = ("counterparty", "why_they_lose", "why_not_arbitraged", "cost_budget_bps", "kill_rule")
 HYP_DB = PROJECT_ROOT / "state" / "hypotheses.sqlite"
 
 SCHEMA = """
@@ -103,9 +119,40 @@ def load_hypothesis(path: Path, root: Path = PROJECT_ROOT) -> Hypothesis:
         validate(mod)
         return Hypothesis(mod, path, hashlib.sha256(blob).hexdigest()[:16])
     hz = [int(h) for h in mod.HORIZONS]
-    if not hz or min(hz) < 1 or max(hz) > 1440 or len(hz) > 6:
-        raise ValueError("HORIZONS: 1..6 values between 1 and 1440 minutes")
+    if not hz or min(hz) < 1 or max(hz) > MAX_EVENT_HORIZON or len(hz) > 6:
+        raise ValueError(f"HORIZONS: 1..6 values between 1 and {MAX_EVENT_HORIZON} minutes (7 days)")
+    if getattr(mod, "ENTRY", "next_bar") not in ENTRY_MODES:
+        raise ValueError(f"ENTRY must be one of {ENTRY_MODES}")
+    if getattr(mod, "MECHANISM", None) is not None and not isinstance(mod.MECHANISM, dict):
+        raise ValueError("MECHANISM must be a dict with keys " + ", ".join(MECHANISM_KEYS))
     return Hypothesis(mod, path, hashlib.sha256(blob).hexdigest()[:16])
+
+
+def mechanism_problems(mod: ModuleType, strict: bool = False) -> list[str]:
+    """What is missing from the module's MECHANISM memo (the five questions every hypothesis must answer before its
+    confirmation: who loses, why, why it is not arbitraged away, what harvesting it costs, when to stop).
+    strict: raise ValueError instead of returning the list."""
+    m = getattr(mod, "MECHANISM", None)
+    if not isinstance(m, dict):
+        out = ["no MECHANISM memo (dict with keys " + ", ".join(MECHANISM_KEYS) + ")"]
+    else:
+        out = [f"MECHANISM['{k}'] is missing or empty" for k in MECHANISM_KEYS
+               if not str(m.get(k, "") if m.get(k) is not None else "").strip()]
+    if out and strict:
+        raise ValueError("; ".join(out))
+    return out
+
+
+def entry_ms(decision_close_ms: int, mode: str = "next_bar") -> int:
+    """Open time of the bar whose CLOSE is the entry price, for a decision known at `decision_close_ms`.
+    next_bar: the bar right after the decision bar. hourly: the first HH:11 bar opening at least
+    HOURLY_DATA_LAG_MIN after the decision (the signal worker runs at HH:11 on data refreshed every 15 minutes)."""
+    t = int(decision_close_ms)
+    if mode == "next_bar":
+        return t
+    target = t + HOURLY_DATA_LAG_MIN * MIN
+    slot = target - target % HOUR + HOURLY_MINUTE * MIN
+    return slot if slot >= target else slot + HOUR
 
 
 def _files(data_dir: Path, dataset: str, coin: str, start_ms: int, end_ms: int) -> list[str]:
@@ -133,7 +180,7 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
     - listed_days: days since the coin's Binance USD-M listing (data/listings.parquet; NaN if unknown);
     - ann_kind, ann_source, ann_effective_ms: an exchange announcement naming the coin, on the minute it was
       published (data/announcements.py; None / NaN on other bars);
-    - btc_close: BTC's close in the same minute.
+    - btc_close, btc_funding_rate_h: BTC's close and funding rate per hour in the same minute.
     Rows of a decision at bar t may use only columns at rows <= t."""
     own = con is None
     con = con or duckdb.connect()
@@ -153,13 +200,7 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
         p = _read(con, _files(data_dir, "bn_premium", coin, start_ms, end_ms), "ts, close as premium",
                   start_ms, end_ms)
         f = f.merge(p, on="ts", how="left") if not p.empty else f.assign(premium=np.nan)
-        fr = _read(con, _files(data_dir, "bn_funding", coin, start_ms - 2 * DAY, end_ms),
-                   "ts, rate / coalesce(nullif(interval_h, 0), 8) as funding_rate_h", start_ms - 2 * DAY, end_ms)
-        if not fr.empty:      # the last settled rate, per hour; a settlement at ts is known at the close of its bar
-            fr = fr.assign(ts=(fr["ts"] // MIN) * MIN).sort_values("ts").drop_duplicates("ts", keep="last")
-            f = pd.merge_asof(f, fr, on="ts", direction="backward", tolerance=10 * DAY)
-        else:
-            f["funding_rate_h"] = np.nan
+        f = _merge_funding(con, data_dir, coin, f, start_ms, end_ms, "funding_rate_h")
         from ..data.listings import onboard_ms
 
         ob = onboard_ms(data_dir).get(coin)
@@ -167,15 +208,29 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
         _announcements(data_dir, coin, f)
         if coin == "BTC":
             f["btc_close"] = f["close"]
+            f["btc_funding_rate_h"] = f["funding_rate_h"]
         else:
             b = _read(con, _files(data_dir, "bn_klines", "BTC", start_ms, end_ms), "ts, close as btc_close",
                       start_ms, end_ms)
             f = f.merge(b, on="ts", how="left") if not b.empty else f.assign(btc_close=np.nan)
+            f = _merge_funding(con, data_dir, "BTC", f, start_ms, end_ms, "btc_funding_rate_h")
         f.index = pd.to_datetime(f["ts"], unit="ms", utc=True)
         return f
     finally:
         if own:
             con.close()
+
+
+def _merge_funding(con, data_dir: Path, coin: str, f: pd.DataFrame, start_ms: int, end_ms: int,
+                   col: str) -> pd.DataFrame:
+    """Add `col` = the coin's last settled Binance funding rate per hour (a settlement at ts is known at the close
+    of its bar), NaN without data."""
+    fr = _read(con, _files(data_dir, "bn_funding", coin, start_ms - 2 * DAY, end_ms),
+               f"ts, rate / coalesce(nullif(interval_h, 0), 8) as {col}", start_ms - 2 * DAY, end_ms)
+    if fr.empty:
+        return f.assign(**{col: np.nan})
+    fr = fr.assign(ts=(fr["ts"] // MIN) * MIN).sort_values("ts").drop_duplicates("ts", keep="last")
+    return pd.merge_asof(f, fr, on="ts", direction="backward", tolerance=10 * DAY)
 
 
 def _announcements(data_dir: Path, coin: str, f: pd.DataFrame) -> None:
@@ -271,28 +326,52 @@ def causality_violations(hyp: Hypothesis, bars: pd.DataFrame, n_events: int = 6,
     return out
 
 
-def markouts(bars: pd.DataFrame, ev: pd.DataFrame, horizons: list[int], coin: str) -> pd.DataFrame:
-    """Per event and horizon: gross follow markout (bps, BTC-hedged), predicted sigma (bps), decision ts."""
+MARKOUT_COLS = ["ts", "coin", "horizon", "gross", "sigma", "funding", "exit_ts"]
+
+
+def markouts(bars: pd.DataFrame, ev: pd.DataFrame, horizons: list[int], coin: str,
+             entry: str = "next_bar") -> pd.DataFrame:
+    """Per event and horizon: gross follow markout (bps, BTC-hedged, funding included for horizons > 1 day),
+    predicted sigma (bps), decision ts, funding part of gross (bps, follow side; 0 for horizons <= 1 day) and the
+    exit bar's open time. bars must be on a complete minute grid (coin_frame / hl_frames)."""
     if ev.empty:
-        return pd.DataFrame(columns=["ts", "coin", "horizon", "gross", "sigma"])
+        return pd.DataFrame(columns=MARKOUT_COLS)
     lc = np.log(bars["close"].to_numpy(dtype=float))
     lb = np.log(bars["btc_close"].to_numpy(dtype=float)) if coin != "BTC" else np.zeros(len(bars))
     r = np.diff(lc, prepend=np.nan) - np.diff(lb, prepend=np.nan)
     rs = pd.Series(r, index=bars.index)
     s1m = np.fmax(rs.rolling(1440, min_periods=720).std().to_numpy(), rs.rolling(60, min_periods=30).std().to_numpy())
+    ts = bars["ts"].to_numpy(dtype=np.int64)
     pos = bars.index.get_indexer(ev.index)
+    if entry == "next_bar":
+        e0 = pos + 1
+    else:
+        want = np.array([entry_ms(int(t) + MIN, entry) for t in ts[pos]], dtype=np.int64)
+        e0 = np.searchsorted(ts, want)              # complete grid: the bar opening at `want` (or n if beyond)
+    # funding paid by the hedged long per minute held (rates are per hour): coin's minus BTC's
+    fc = bars["funding_rate_h"].to_numpy(dtype=float) if "funding_rate_h" in bars else np.zeros(len(bars))
+    fb = (bars["btc_funding_rate_h"].to_numpy(dtype=float) if "btc_funding_rate_h" in bars and coin != "BTC"
+          else np.zeros(len(bars)))
+    cum = np.concatenate([[0.0], np.cumsum((np.nan_to_num(fc) - np.nan_to_num(fb)) / 60.0)])
     out = []
     n = len(bars)
     for h in horizons:
-        i0, i1 = pos + 1, pos + 1 + h
+        i0, i1 = e0, e0 + h
         ok = i1 < n
         a, b = i0[ok], i1[ok]
         hedged = (lc[b] - lc[a]) - (lb[b] - lb[a])
         d = ev["direction"].to_numpy()[ok]
-        out.append(pd.DataFrame({"ts": bars["ts"].to_numpy()[pos[ok]], "coin": coin, "horizon": h,
-                                 "gross": d * hedged * 1e4, "sigma": s1m[pos[ok]] * 1e4 * math.sqrt(h)}))
+        fund = -(cum[b + 1] - cum[a + 1]) * 1e4 * d if h > 1440 else np.zeros(len(a))   # minutes a+1 .. b held
+        out.append(pd.DataFrame({"ts": ts[pos[ok]], "coin": coin, "horizon": h,
+                                 "gross": d * hedged * 1e4 + fund, "sigma": s1m[pos[ok]] * 1e4 * math.sqrt(h),
+                                 "funding": fund, "exit_ts": ts[b]}))
     m = pd.concat(out, ignore_index=True)
     return m[np.isfinite(m["gross"]) & np.isfinite(m["sigma"]) & (m["sigma"] > 0)]
+
+
+def batch_ms(horizon_min: int) -> int:
+    """Batch length for a horizon: one UTC day up to 1 day, ceil(h / 1 day) days beyond."""
+    return DAY * max(1, math.ceil(int(horizon_min) / 1440))
 
 
 # ---------------------------------------------------------------------------------------------------- stats
@@ -303,10 +382,13 @@ def summarize(m: pd.DataFrame, cost: dict[str, float], tau: float = 0.5,
     fills at its posted price, no adverse selection)."""
     if m.empty:
         return pd.DataFrame()
-    m = m.assign(cost=m["coin"].map(cost).astype(float), day=m["ts"] // DAY,
+    m = m.assign(cost=m["coin"].map(cost).astype(float),
                  year=pd.to_datetime(m["ts"], unit="ms", utc=True).dt.year)
+    if "funding" not in m:
+        m["funding"] = 0.0
     rows = []
     for h, g in m.groupby("horizon"):
+        g = g.assign(day=g["ts"] // batch_ms(int(h)))
         daily = g.groupby("day").agg(gross=("gross", "mean"), cost=("cost", "mean"), n=("gross", "size"),
                                      var=("sigma", lambda s: float((s ** 2).sum())))
         se = np.sqrt(daily["var"]) / daily["n"]
@@ -324,7 +406,10 @@ def summarize(m: pd.DataFrame, cost: dict[str, float], tau: float = 0.5,
                    "mean_cost": float(g["cost"].mean()), "t_day": t,
                    "e": ev.e_follow if side == "follow" else ev.e_fade,
                    "years_pos": f"{int((by_year > 0).sum())}/{len(by_year)}",
-                   "coins_pos": float((by_coin["mean"] > 0).mean()) if len(by_coin) else float("nan")}
+                   "coins_pos": float((by_coin["mean"] > 0).mean()) if len(by_coin) else float("nan"),
+                   "funding": float(sgn * g["funding"].mean()),
+                   "density": float(sgn * g["gross"].mean() / g["cost"].mean()) if g["cost"].mean() > 0
+                   else float("nan")}
             if maker_round_trip_bps is not None:
                 row["mean_net_maker"] = float((sgn * g["gross"]).mean() - maker_round_trip_bps)
                 row["t_day_maker"] = estats.naive_t((sgn * daily["gross"] - maker_round_trip_bps).to_numpy())
@@ -502,6 +587,10 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
         spec = getattr(mod, "CONFIRM", None) or {}
         if int(spec.get("horizon", -1)) not in horizons or spec.get("side") not in ("follow", "fade"):
             raise ValueError("--confirm needs CONFIRM = {'horizon': <one of HORIZONS>, 'side': 'follow'|'fade'}")
+        if getattr(mod, "KIND", "event") == "event":
+            problems = mechanism_problems(mod)
+            if problems:
+                raise ValueError("--confirm needs the mechanism memo, pre-registered with CONFIRM: " + "; ".join(problems))
         if led.confirmed_before(hyp.name, hyp.version):
             raise PermissionError(f"{hyp.name} (version {hyp.version}) was already confirmed once; change the "
                                   "hypothesis (a new version) to test again")
@@ -533,14 +622,13 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
                     break
             ev = clean_events(mod.events(bars.copy()), bars, refractory)
             ev = ev[(ev.index >= pd.Timestamp(lo, unit="ms", tz="UTC"))]
-            parts.append(markouts(bars, ev, horizons, coin))
+            parts.append(markouts(bars, ev, horizons, coin, getattr(mod, "ENTRY", "next_bar")))
             if progress:
                 progress(i + 1, len(todo))
     finally:
         con.close()
-    m = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["ts", "coin", "horizon", "gross",
-                                                                                "sigma"])
-    m = m[m["ts"] + (m["horizon"] + 2) * MIN <= hi + 1] if len(m) else m   # exit bar closes inside the window
+    m = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=MARKOUT_COLS)
+    m = m[m["exit_ts"] + MIN <= hi + 1] if len(m) else m                   # exit bar closes inside the window
     res = ScreenResult(hyp.name, hyp.version, "confirm" if confirm else "explore", (lo, hi), pd.DataFrame(),
                        int(m["ts"].nunique()) if len(m) else 0, int(m["coin"].nunique()) if len(m) else 0, violations)
     if violations:
@@ -610,8 +698,18 @@ def write_report(res: ScreenResult, hyp: Hypothesis, led: HypothesisLedger, alph
              f"- window {_day(res.window[0])} .. {_day(res.window[1])}, {res.n_events} events on {res.coins} coins",
              f"- explorations of this hypothesis so far: {led.explore_count(res.name) + (res.mode == 'explore')}; "
              f"of all hypotheses: {led.explore_count() + (res.mode == 'explore')}",
-             "- net = after Hyperliquid round-trip taker cost; e = anytime-valid evidence on daily batches; "
-             "t_day = day-clustered t (reading aid only)", ""]
+             f"- entry `{getattr(hyp.module, 'ENTRY', 'next_bar')}`; universe `{getattr(hyp.module, 'UNIVERSE', 'hl')}`",
+             "- net = after Hyperliquid round-trip taker cost (and funding for horizons > 1 day); e = anytime-valid "
+             "evidence on batches (one UTC day, or ceil(h / 1 day) days for longer horizons); t_day = "
+             "batch-clustered t (reading aid only); density = gross / cost (< 2 rarely survives execution)", ""]
+    if getattr(hyp.module, "KIND", "event") == "event":
+        mech = getattr(hyp.module, "MECHANISM", None)
+        if isinstance(mech, dict):
+            lines += ["## Mechanism memo", ""] + [f"- **{k}**: {mech.get(k, '')}" for k in MECHANISM_KEYS] + [""]
+        problems = mechanism_problems(hyp.module)
+        if problems:
+            lines += ["**Warning**: " + "; ".join(problems) + ". A confirmation will be refused until the memo is "
+                      "complete.", ""]
     if res.confirm:
         c = res.confirm
         verdict = {"strict": "PASSED", "pilot": "PASSED (pilot lane only)"}.get(c.get("tier"), "FAILED")
@@ -632,13 +730,18 @@ def write_report(res: ScreenResult, hyp: Hypothesis, led: HypothesisLedger, alph
     elif not res.table.empty:
         t = res.table.copy()
         mk = "mean_net_maker" in t.columns
-        lines += ["| horizon | side | events | days | coins | net bps mean / median | hit | cost | t_day | e | "
+        fu = "funding" in t.columns and bool((t["horizon"] > 1440).any())
+        dn = "density" in t.columns
+        lines += ["| horizon | side | events | batches | coins | net bps mean / median | hit | cost |"
+                  + (" funding |" if fu else "") + (" density |" if dn else "") + " t_day | e | "
                   "years + | coins + |" + (" maker net (t) |" if mk else ""),
-                  "|---|---|---|---|---|---|---|---|---|---|---|---|" + ("---|" if mk else "")]
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|" + ("---|" if fu else "") + ("---|" if dn else "")
+                  + ("---|" if mk else "")]
         for r in t.itertuples():
             lines.append(f"| {r.horizon}m | {r.side} | {r.events} | {r.days} | {r.coins} | {r.mean_net:+.1f} / "
-                         f"{r.median_net:+.1f} | {r.hit:.0%} | {r.mean_cost:.1f} | {r.t_day:+.2f} | {r.e:.3g} | "
-                         f"{r.years_pos} | {r.coins_pos:.0%} |"
+                         f"{r.median_net:+.1f} | {r.hit:.0%} | {r.mean_cost:.1f} |"
+                         + (f" {r.funding:+.1f} |" if fu else "") + (f" {r.density:+.2f} |" if dn else "")
+                         + f" {r.t_day:+.2f} | {r.e:.3g} | {r.years_pos} | {r.coins_pos:.0%} |"
                          + (f" {r.mean_net_maker:+.1f} ({r.t_day_maker:+.2f}) |" if mk else ""))
         if mk:
             lines += ["", "maker net = gross minus maker fees only: optimistic (assumes the entry and exit orders fill "

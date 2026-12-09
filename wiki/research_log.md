@@ -66,3 +66,14 @@ Dated notes per agent run. Newest at the bottom.
   1. Wait for ledger promotions (funding_divergence 212 events, volume_spike 163) before spending gate trials.
   2. If the screen gains a cross-sectional input: D2 sector propagation, and XS reversal restricted to stalled names with an equal-risk basket.
   3. HL-only mechanisms via `positions` (liquidation-price clusters of top-100 accounts) once ≥ 4 weeks of positions exist (since 2026-12-07) — ad hoc check only, as a `research/` script, then a strategy if strong.
+
+## 2026-12-09 (interactive, human + Claude): external review "from pattern search to counterparty search"
+- **Review checked against the repo** (plan: counterparty map first, listing/delisting events chosen by the human):
+  - *Correct*: all 23 screened hypotheses were Binance 1m price/volume/OI/premium/flow triggers; the counterparty was asserted in docstrings, never observed; gross ≈ 0 or tail-carried; 0 confirmation attempts; factor sweep 0/114.
+  - *Inaccurate*: "xs_reversal_3d died because ~1 bps net vs 10–20 bps cost". The +1.17 bps/trade was already net; it was rejected for a point-in-time universe (OOS −0.5 %) and regime dependence (Binance 3y −55 %).
+  - *Not supported*: "the gate kills weak true edges, make live the experiment". Nothing has reached the gate or a confirmation. Free forward experiments already exist (ledger) and so does the pilot (25 %, $12.5 loss cap). Not implemented.
+  - *Deferred*: portfolio-level evaluation of weak, uncorrelated edges (there is no edge to combine yet).
+  - *Conflict*: "narrow to fit $500" contradicts the human's 2026-12-09 decision; only "thin / new coins and timed events" was adopted.
+  - *Adopted*: five questions per hypothesis → `MECHANISM` memo, required for `--confirm`; edge density column; counterparty map (`methods/counterparty_map.md`).
+- **Framework** (human-approved): event horizons up to 7 days with funding, ceil(h/1d)-day batches, `ENTRY = "hourly"`, HL forward frames with `ann_*` / `listed_days` (announcement hypotheses had silently never fired forward), the confirmed horizon measured by the ledger, announcements refreshed by every scan, and `listed_days` for the ~550 extended-universe coins (from bulk_extra.json).
+- **Lesson — alt bleed**: a BTC-hedged short of a random alt over 7 days in the explore window earned **+250 bps** on average (+95 bps for old HL coins, +680 bps for coins < 30 days old; `research/chk_base_rate_alt_bleed.py`). Every multi-day short-side event screen is inflated by this base rate. Always compare with same-age alts over the same days (`research/chk_listing_excess.py`) before reading a multi-day short result.

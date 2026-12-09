@@ -11,6 +11,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [Scanners](methods/scanners.md) — reference — the 9 scanners, caveats, and the inbox workflow
 - [Discovery](methods/discovery.md) — reference — screen hypotheses on 3y Binance history (explore free, confirm once with online FDR), forward ledger on HL (e-values, e-BH), sequential paper, funnel
 - [Hypothesis library](methods/hypothesis_library.md) — reference — mechanisms (who loses) to draw hypotheses from, with test status
+- [Counterparty map](methods/counterparty_map.md) — reference — start from who pays (five questions, MECHANISM memo); map 1 = listing/delisting events (L1–L5)
 
 ## Edges (live / paper / candidate)
 - (none)

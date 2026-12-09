@@ -204,6 +204,20 @@ def refresh(data_dir: Path, known: set[str], full: bool = False) -> int:
     return int(df["id"].nunique())
 
 
+def refresh_known(data_dir: Path, full: bool = False, min_age_s: float = 0.0) -> int | None:
+    """refresh() with the coin list of the bulk history and the listing calendar. Skipped (None) when the file is
+    younger than min_age_s: the 15-minute scan calls it so that the hourly signal worker and the forward ledger see
+    a notice within ~15 minutes instead of a day (since 2026-12-09)."""
+    p = path(data_dir)
+    if min_age_s and not full and p.exists() and time.time() - p.stat().st_mtime < min_age_s:
+        return None
+    from ..discovery.screen import bulk_coins
+    from .listings import load as load_listings
+
+    known = set(bulk_coins(data_dir, "all")) | set(load_listings(data_dir)["coin"].dropna())
+    return refresh(data_dir, known, full=full)
+
+
 def load(data_dir: Path) -> pd.DataFrame:
     p = path(data_dir)
     return pd.read_parquet(p) if p.exists() else pd.DataFrame(columns=COLS)
