@@ -466,7 +466,7 @@ async def run_ops(settings: Settings) -> None:
 
     from .live_monitor import LiveMonitor
 
-    live = LiveRuntime(settings, events)
+    live = LiveRuntime(settings, events, limiter=paper.hl.limiter)   # one HL REST budget for this process
     live_monitor = LiveMonitor(live)
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
              "live_monitor": live_monitor.run}

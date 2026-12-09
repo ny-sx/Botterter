@@ -28,7 +28,7 @@ import pandas as pd
 
 from ..config import PROJECT_ROOT
 from ..data.query import range_sql
-from .ledger import HOUR, MIN, SignalLedger
+from .ledger import HOUR, MIN, WATCH_PREFIX, SignalLedger
 
 log = logging.getLogger(__name__)
 DAY = 24 * HOUR
@@ -100,21 +100,50 @@ def _event_columns(data_dir: Path, frames: dict[str, pd.DataFrame]) -> None:
 def update_confirmed(led: SignalLedger, data_dir: Path, now_ms: int, root: Path = PROJECT_ROOT,
                      hyp_ledger=None) -> int:
     """Record new HL events of every confirmed hypothesis. Returns events added."""
-    from .screen import HypothesisLedger, clean_events, entry_ms, load_hypothesis
+    from .screen import HypothesisLedger
 
     hl = hyp_ledger or HypothesisLedger()
     confirmed = hl.confirmed(include_pilot=True)     # pilot-lane confirmations are forward-tracked too
-    if not confirmed:
-        return 0
+    return _track(led, data_dir, now_ms, root, confirmed, "hyp:", "hyp_wm") if confirmed else 0
+
+
+def update_watch(led: SignalLedger, data_dir: Path, now_ms: int, root: Path = PROJECT_ROOT,
+                 watch: dict | None = None) -> int:
+    """Forward watch (2026-12-09): UNCONFIRMED hypotheses a human listed in `discovery.watch` ({name: horizon_min})
+    are tracked on HL as scanner `watch:<name>`. Evidence only: the ledger keeps them out of e-BH promotion
+    (ledger.evaluate), so a watch can never become a lead without a confirmation. The current file version is
+    tracked (the version is stored with every event). Their outcomes are visible to humans (`botterter ledger`),
+    never to research sessions."""
+    from .screen import load_hypothesis
+
+    if watch is None:
+        from ..config import load_settings
+
+        watch = load_settings(root).get("discovery.watch", {}) or {}
+    items = []
+    for name, horizon in watch.items():
+        try:
+            hyp = load_hypothesis(root / "hypotheses" / f"{name}.py", root)
+        except Exception as e:
+            log.warning("watched hypothesis %s cannot be loaded: %s", name, e)
+            continue
+        items.append({"name": name, "version": hyp.version, "horizon": int(horizon), "side": None})
+    return _track(led, data_dir, now_ms, root, items, WATCH_PREFIX, "watch_wm") if items else 0
+
+
+def _track(led: SignalLedger, data_dir: Path, now_ms: int, root: Path, items: list[dict], prefix: str,
+           wm_prefix: str) -> int:
+    from .screen import clean_events, entry_ms, load_hypothesis
+
     frames_cache: dict[int, dict[str, pd.DataFrame]] = {}
     added = 0
-    for c in confirmed:
+    for c in items:
         name, version = c["name"], c["version"]
         path = root / "hypotheses" / f"{name}.py"
         try:
             hyp = load_hypothesis(path, root)
         except Exception as e:
-            log.warning("confirmed hypothesis %s cannot be loaded: %s", name, e)
+            log.warning("hypothesis %s cannot be loaded: %s", name, e)
             continue
         if getattr(hyp.module, "KIND", "event") == "cross":
             continue      # a confirmed cross hypothesis goes on as a strategy (gate -> paper), not as ledger events
@@ -122,7 +151,7 @@ def update_confirmed(led: SignalLedger, data_dir: Path, now_ms: int, root: Path 
             log.warning("hypothesis %s changed since its confirmation (%s != %s): not tracked", name, hyp.version,
                         version)
             continue
-        key = f"hyp_wm:{name}:{version}"
+        key = f"{wm_prefix}:{name}:{version}"
         row = led.db.execute("select value from meta where key = ?", (key,)).fetchone()
         last = int(row[0]) if row else now_ms - HOUR
         warm = int(float(getattr(hyp.module, "WARMUP_DAYS", 2)) * DAY)
@@ -151,9 +180,9 @@ def update_confirmed(led: SignalLedger, data_dir: Path, now_ms: int, root: Path 
                     # hourly entry: record the event when the signal worker would act (the ledger enters at
                     # ts + entry_delay_seconds, i.e. at the close of the HH:11 bar like the screen)
                     ets = ts if entry == "next_bar" else entry_ms(ts, entry) + MIN - delay
-                    rows.append((ets, f"hyp:{name}", hyp.module.FAMILY, sym, int(d), 0.0,
+                    rows.append((ets, f"{prefix}{name}", hyp.module.FAMILY, sym, int(d), 0.0,
                                  f"{name} {'up' if d > 0 else 'down'} {sym}", meta,
-                                 version, "live", f"hyp:{name}:{version}:{sym}:{ts}:{int(d)}"))
+                                 version, "live", f"{prefix}{name}:{version}:{sym}:{ts}:{int(d)}"))
         cur = led.db.executemany(
             "insert or ignore into events (ts, scanner, family, symbol, direction, score, headline, metrics_json, "
             "version, source, dedup_key) values (?,?,?,?,?,?,?,?,?,?,?)", rows)

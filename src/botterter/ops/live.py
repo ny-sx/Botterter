@@ -84,7 +84,12 @@ class ExchangeClient(Protocol):
 class HyperliquidClient:
     """Thin synchronous wrapper over the official SDK. Call from a worker thread."""
 
-    def __init__(self, secrets: dict[str, str]):
+    # Hyperliquid REST weights (docs): exchange actions 1; l2Book / allMids / clearinghouseState /
+    # spotClearinghouseState 2; most other info requests (meta, openOrders, userFunding, ...) 20.
+    W_ACTION, W_LIGHT, W_HEAVY = 1, 2, 20
+    limiter = None
+
+    def __init__(self, secrets: dict[str, str], limiter=None):
         import eth_account
         from hyperliquid.exchange import Exchange
         from hyperliquid.utils import constants
@@ -102,9 +107,18 @@ class HyperliquidClient:
                                      f"{prefix}API_WALLET_PRIVATE_KEY are not set")
         url = constants.TESTNET_API_URL if self.network == "testnet" else constants.MAINNET_API_URL
         wallet = eth_account.Account.from_key(key)
+        # shared with the paper engine's REST budget in the same process (review round 2: live calls used to
+        # bypass it); the SDK constructor itself reads meta + spot meta
+        self.limiter = limiter
+        self._w(2 * self.W_HEAVY)
         self.ex = Exchange(wallet, url, account_address=self.address)
         self.info = self.ex.info
+        self._w(self.W_HEAVY)
         self._szd = {a["name"]: int(a["szDecimals"]) for a in self.info.meta()["universe"]}
+
+    def _w(self, weight: float) -> None:
+        if self.limiter is not None:
+            self.limiter.acquire_blocking(weight)
 
     def account(self) -> Account:
         """Equity = the whole account in USDC terms. HL accounts in unified / portfolio-margin mode keep the
@@ -113,6 +127,7 @@ class HyperliquidClient:
           standard ('default'/'disabled'/other): perp accountValue + spot USDC (separate pools, no overlap)
           unified / portfolio margin:            spot USDC + unrealised PnL of open perp positions
         Other spot tokens are ignored (the bots trade perps only)."""
+        self._w(2 * self.W_LIGHT + self.W_HEAVY)          # clearinghouse + spot state + userAbstraction
         st = self.info.user_state(self.address)
         pos = {p["position"]["coin"]: float(p["position"]["szi"]) for p in st.get("assetPositions", [])
                if float(p["position"]["szi"]) != 0}
@@ -133,12 +148,14 @@ class HyperliquidClient:
         return Account(equity=equity, positions=pos, detail=how)
 
     def mids(self) -> dict[str, float]:
+        self._w(self.W_LIGHT)
         return {k: float(v) for k, v in self.info.all_mids().items() if not k.startswith("@")}
 
     def sz_decimals(self) -> dict[str, int]:
         return self._szd
 
     def ioc(self, coin: str, size: float, limit_px: float, reduce_only: bool) -> OrderResult:
+        self._w(self.W_ACTION)
         r = self.ex.order(coin, size > 0, abs(size), limit_px, {"limit": {"tif": "Ioc"}}, reduce_only=reduce_only)
         if r.get("status") != "ok":
             return OrderResult(0.0, None, str(r)[:300])
@@ -149,16 +166,20 @@ class HyperliquidClient:
         return OrderResult(0.0, None, str(st.get("error", st))[:300])
 
     def cancel_all(self) -> int:
+        self._w(self.W_HEAVY)
         oo = self.info.open_orders(self.address)
         for o in oo:
+            self._w(self.W_ACTION)
             self.ex.cancel(o["coin"], o["oid"])
         return len(oo)
 
     def best(self, coin: str) -> tuple[float, float]:
+        self._w(self.W_LIGHT)
         lv = self.info.l2_snapshot(coin)["levels"]
         return float(lv[0][0]["px"]), float(lv[1][0]["px"])
 
     def _post(self, coin: str, size: float, px: float, order_type: dict, reduce_only: bool) -> PostResult:
+        self._w(self.W_ACTION)
         r = self.ex.order(coin, size > 0, abs(size), px, order_type, reduce_only=reduce_only)
         if r.get("status") != "ok":
             return PostResult(None, 0.0, str(r)[:300])
@@ -178,14 +199,17 @@ class HyperliquidClient:
                           True)
 
     def cancel(self, coin: str, oid: int) -> None:
+        self._w(self.W_ACTION)
         self.ex.cancel(coin, oid)
 
     def open_orders(self) -> list[dict]:
+        self._w(self.W_HEAVY)
         return self.info.frontend_open_orders(self.address)
 
     def funding_since(self, start_ms: int) -> list[tuple[int, str, float, float]]:
         """Settled funding payments from start_ms on: (time ms, coin, usdc received (+) / paid (-), position size
         it was charged on)."""
+        self._w(self.W_HEAVY)
         out = []
         for e in self.info.user_funding_history(self.address, int(start_ms)) or []:
             d = e.get("delta") or {}
@@ -566,8 +590,9 @@ def plan_orders(targets_usd: dict[str, float], account: Account, mids: dict[str,
 class LiveRuntime:
     def __init__(self, settings: Settings, events: asyncio.Queue | None, kill: KillSwitch | None = None,
                  client: ExchangeClient | None = None, risk: RiskManager | None = None,
-                 ledger: PaperLedger | None = None, secrets: dict | None = None):
+                 ledger: PaperLedger | None = None, secrets: dict | None = None, limiter=None):
         self.s = settings
+        self.limiter = limiter            # REST weight budget shared with the paper engine (adapters/ratelimit.py)
         cfg = settings.get("live", {}) or {}
         self.max_slippage = float(cfg.get("max_slippage", 0.01))
         self.fee_rate = float(cfg.get("fee_bps", 4.5)) / 1e4
@@ -611,7 +636,7 @@ class LiveRuntime:
         if not self.enabled:
             return False
         if self.client is None:
-            self.client = HyperliquidClient(secrets)
+            self.client = HyperliquidClient(secrets, self.limiter)
         return True
 
     def eligible(self) -> list:

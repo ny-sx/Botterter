@@ -124,6 +124,13 @@ discovery:
       unlock_cliff_fade: "alt bleed: excess over same-age alts equals the 120/270/450-day placebos"
       ann_delist_follow: "1 of 48 event coins trades on HL"
       binance_access_follow: "sign reversed after exploring and 2024 negative; re-test only as a new REGIME file"
+  # forward watch (2026-12-09, human decision): UNCONFIRMED hypotheses tracked on HL as `watch:<name>` for evidence
+  # only ({name: horizon_minutes}). Never in e-BH, never promoted, never a substitute for a confirmation; outcomes
+  # are shown to humans (`botterter ledger`), not to research sessions. HL-tradable events: KRW listings ~20 a year
+  # (2025-26), Upbit caution designations 9 in 2026.
+  watch:
+    ann_krw_listing_fade: 10080
+    upbit_warning_exit: 1440
   tau: 0.5
   min_prior_batches: 5       # batches that only calibrate the scale
   scale_floor_bps: 2.0

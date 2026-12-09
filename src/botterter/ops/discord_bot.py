@@ -145,6 +145,8 @@ class OpsBot(discord.Client):
 
         @self.tree.command(name="status", description="botterter の稼働状況", guild=g)
         async def status(interaction: discord.Interaction):
+            if not self.is_admin(interaction):          # equity, HWM and positions are private (review round 2)
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
             await interaction.response.send_message(self.status_text()[:MAX_MSG], ephemeral=True)
 
         @self.tree.command(name="kill", description="キルスイッチ: 全戦略を停止・フラット化", guild=g)
@@ -179,6 +181,8 @@ class OpsBot(discord.Client):
 
         @self.tree.command(name="registry", description="戦略レジストリ", guild=g)
         async def registry(interaction: discord.Interaction):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
             rows = Registry().list()
             text = "\n".join(f"`{r['name']}` **{r['status']}** ({r['family']})" for r in rows) or "empty"
             await interaction.response.send_message(text[:MAX_MSG], ephemeral=True)

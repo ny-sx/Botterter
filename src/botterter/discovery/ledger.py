@@ -136,6 +136,7 @@ def scanner_versions(scanner_cfg: dict) -> dict[str, str]:
 
 # hypotheses generated outside the scanners (discovery/wallets.py)
 EXTRA_SOURCES = ["wallet_follow"]
+WATCH_PREFIX = "watch:"          # forward.update_watch: evidence-only, excluded from promotion
 
 
 def directional_scanners() -> list[str]:
@@ -484,7 +485,8 @@ class SignalLedger:
         res = LedgerResult(updated=now, alpha=alpha)
         for sc in names:
             e_sc = ev[ev["scanner"] == sc]
-            extra = ({_hyp_horizon(j) for j in e_sc["metrics_json"]} - {None}) if sc.startswith("hyp:") else set()
+            extra = (({_hyp_horizon(j) for j in e_sc["metrics_json"]} - {None})
+                     if sc.startswith(("hyp:", WATCH_PREFIX)) else set())
             for h in sorted(set(H) | extra):
                 hr = HypothesisResult(key=f"{sc}@{h}m", scanner=sc, horizon=h,
                                       versions=int(e_sc["version"].nunique()),
@@ -508,13 +510,19 @@ class SignalLedger:
                     hr.t_naive = estats.naive_t(sgn * b["gross"] - b["cost"])
                     hr.e_loo = _loo(b, e.side, cfg)
                 res.hypotheses.append(hr)
-        sel = estats.e_bh([h.e_value for h in res.hypotheses], alpha)
+        # watch:<name> = unconfirmed hypotheses tracked for evidence only (2026-12-09): never in e-BH, never
+        # promoted, so forward data cannot stand in for a confirmation (that would be a second FDR budget)
+        pool = [h for h in res.hypotheses if not h.scanner.startswith(WATCH_PREFIX)]
+        sel = estats.e_bh([h.e_value for h in pool], alpha)
         min_b = int(cfg["min_batches_promote"])
-        for h, s in zip(res.hypotheses, sel):
+        for h, s in zip(pool, sel):
             if s:
                 h.status = "promoted" if (h.e_loo >= 1.0 / alpha and h.n_batches >= min_b) else "fragile"
             elif h.e_value >= 1.0 / alpha:
                 h.status = "watch"
+        for h in res.hypotheses:
+            if h.scanner.startswith(WATCH_PREFIX):
+                h.status = "evidence-only"
         self._log_changes(res)
         return res
 
@@ -600,12 +608,13 @@ def refresh(led: SignalLedger, data_dir: Path, found=None, scanner_cfg: dict | N
     """record hits -> wallet-follow events -> due markouts -> evidence -> leads files."""
     from .wallets import update_wallet_follow
 
-    from .forward import update_confirmed
+    from .forward import update_confirmed, update_watch
 
     added = led.record(found, scanner_versions(scanner_cfg or {})) if found else []
     now = int(time.time() * 1000)
     extra = {}
-    for name, fn in (("wallet_follow", update_wallet_follow), ("confirmed_hypotheses", update_confirmed)):
+    for name, fn in (("wallet_follow", update_wallet_follow), ("confirmed_hypotheses", update_confirmed),
+                     ("watch_hypotheses", update_watch)):
         try:
             extra[name] = fn(led, data_dir, now)
         except Exception:
