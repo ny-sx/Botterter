@@ -831,6 +831,7 @@ class LiveRuntime:
             await asyncio.sleep(hold_seconds)
             mid_acct = await asyncio.to_thread(self.client.account)
             lines.append(f"after open: positions={mid_acct.positions}")
+            stops_ok = await self._smoke_stops(mid_acct, mids, szd, lines)
             closes = [PlannedOrder(c, -mid_acct.positions[c] + acct.positions.get(c, 0), True)
                       for c in ("BTC", "ETH") if mid_acct.positions.get(c, 0) != acct.positions.get(c, 0)]
             mids = await asyncio.to_thread(self.client.mids)
@@ -838,10 +839,51 @@ class LiveRuntime:
             for o in closes:
                 r = res[o.coin]
                 lines.append(f"close {o.coin} {o.size:+g}: filled {r.filled:+g} @ {r.avg_px}" + (f" ERROR {r.error}" if r.error else ""))
+            if stops_ok is not None:                 # the test's stops must not outlive its positions
+                left = [o for o in await asyncio.to_thread(self.client.open_orders)
+                        if o.get("isTrigger") and o.get("coin") in ("BTC", "ETH")
+                        and not acct.positions.get(o.get("coin"), 0)]
+                for o in left:
+                    await asyncio.to_thread(self.client.cancel, o["coin"], o["oid"])
+                lines.append(f"stops cleaned up: {len(left)}")
+            if hasattr(self.client, "funding_since"):
+                try:
+                    fr = await asyncio.to_thread(self.client.funding_since, int(time.time() * 1000) - 7 * 86_400_000)
+                    lines.append(f"funding history readable: {len(fr)} record(s) in 7 days")
+                except Exception as e:
+                    lines.append(f"funding history ERROR {type(e).__name__}: {e}")
             end = await asyncio.to_thread(self.client.account)
             lines.append(f"end: equity=${end.equity:,.2f} (Δ ${end.equity - acct.equity:+.4f}) positions={end.positions or 'none'}")
-        ok = all(not r.error for r in res.values()) and end.positions == acct.positions and acct.equity > 0
+        ok = (all(not r.error for r in res.values()) and end.positions == acct.positions and acct.equity > 0
+              and stops_ok is not False)
         return ("✅ live_test OK\n" if ok else "⚠ live_test 要確認\n") + "\n".join(lines)
+
+    async def _smoke_stops(self, acct: Account, mids: dict, szd: dict, lines: list[str]) -> bool | None:
+        """live_test: place the protective stops twice, as two cycles would. The second round places each new stop
+        BEFORE cancelling the old one, so the exchange must accept two stops on one position for a moment.
+        Passes when every test position ends with exactly one stop and it is a new one. None = client has no stops."""
+        if not all(hasattr(self.client, m) for m in ("stop", "open_orders", "cancel")):
+            return None
+        coins = {c for c in ("BTC", "ETH") if acct.positions.get(c, 0)}
+
+        async def stops() -> dict[int, str]:
+            return {o["oid"]: o["coin"] for o in await asyncio.to_thread(self.client.open_orders)
+                    if o.get("isTrigger") and o.get("reduceOnly") and o.get("coin") in coins}
+        saved = self.stop_pct
+        self.stop_pct = saved or 0.15
+        try:
+            n1 = await self.place_stops(acct, mids, szd)
+            first = await stops()
+            n2 = await self.place_stops(acct, mids, szd)
+            second = await stops()
+        finally:
+            self.stop_pct = saved
+        per_coin = {c: sum(1 for v in second.values() if v == c) for c in sorted(coins)}
+        ok = (n2 == len(coins) and all(v == 1 for v in per_coin.values())
+              and not (set(first) & set(second)) and n1 >= 0)
+        lines.append(f"stops: round 1 placed {n1}, round 2 placed {n2} (new before old); now per coin {per_coin}, "
+                     f"old ones replaced: {not (set(first) & set(second))} -> {'OK' if ok else 'CHECK'}")
+        return ok
 
     async def _signal(self, r, hour_open_ms: int) -> pd.Series | None:
         """Target weights for this bar from the signal worker, or None (alert sent) if unusable."""

@@ -379,3 +379,16 @@ def test_testnet_needs_its_own_keys():
     with pytest.raises(L.SecretsUnavailable, match="HL_TESTNET_"):
         L.HyperliquidClient({"HL_NETWORK": "testnet", "HL_ACCOUNT_ADDRESS": "0xa",
                              "HL_API_WALLET_PRIVATE_KEY": "0x" + "1" * 64})
+
+
+def test_smoke_test_checks_stop_replacement_and_cleans_up(tmp_path, monkeypatch):
+    rt, client, _ = _book_rt(tmp_path, monkeypatch)
+    client.funding = [(int(__import__("time").time() * 1000) - 1000, "BTC", -0.01, 0.001)]
+    out = asyncio.run(rt.smoke_test(hold_seconds=0))
+    assert out.startswith("✅"), out
+    assert "old ones replaced: True -> OK" in out and "funding history readable: 1" in out
+    assert client.pos == {} and not client.orders                   # no position, no stop left behind
+    assert rt.stop_pct == float(load_settings().get("live.protective_stop_pct", 0) or 0) / 100   # restored
+    client.stop_fails = {"ETH"}                                      # exchange refuses a second stop
+    out = asyncio.run(rt.smoke_test(hold_seconds=0))
+    assert out.startswith("⚠") and "CHECK" in out and not client.orders

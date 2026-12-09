@@ -164,7 +164,7 @@ class OpsBot(discord.Client):
             await interaction.response.send_message("✅ キルスイッチ解除")
             await self.post("alerts", f"✅ kill switch released by <@{interaction.user.id}>")
 
-        @self.tree.command(name="live_test", description="テストネット専用: BTC/ETH を $12 ずつ建てて即決済（発注経路の疎通確認）", guild=g)
+        @self.tree.command(name="live_test", description="テストネット専用: BTC/ETH を $12 ずつ建て、ストップ置き直しと funding 読取を確認して決済", guild=g)
         async def live_test(interaction: discord.Interaction):
             if not self.is_admin(interaction):
                 return await interaction.response.send_message("権限がありません", ephemeral=True)
