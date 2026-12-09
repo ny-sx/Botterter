@@ -126,6 +126,11 @@ def build_panel(data_dir, coins: list[str], bar: int, lo: int, hi: int, progress
         out[f] = df.reindex(idx).reindex(columns=coins)
     first, n = out.pop("first_close"), out.pop("n")
     funding_paid = out.pop("funding_paid").fillna(0.0)                 # settled rates per bar, for the engine
+    from ..data.listings import onboard_ms
+
+    ob = onboard_ms(data_dir)
+    t_ms = idx.as_unit("ms").asi8.astype(float) + B                    # bar close
+    out["age_days"] = pd.DataFrame({c: (t_ms - ob[c]) / DAY if c in ob else np.nan for c in coins}, index=idx)
     return out, first, n, funding_paid
 
 

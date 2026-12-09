@@ -125,6 +125,7 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
       (so known at its close with >= 1 minute to spare), forward-filled;
     - premium: the premium-index bar of the same minute (closes with the price bar);
     - funding_rate_h: the last settled Binance funding rate per hour (settlement minute's bar onward);
+    - listed_days: days since the coin's Binance USD-M listing (data/listings.parquet; NaN if unknown);
     - btc_close: BTC's close in the same minute.
     Rows of a decision at bar t may use only columns at rows <= t."""
     own = con is None
@@ -152,6 +153,10 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
             f = pd.merge_asof(f, fr, on="ts", direction="backward", tolerance=10 * DAY)
         else:
             f["funding_rate_h"] = np.nan
+        from ..data.listings import onboard_ms
+
+        ob = onboard_ms(data_dir).get(coin)
+        f["listed_days"] = (f["ts"] - ob) / DAY if ob else np.nan
         if coin == "BTC":
             f["btc_close"] = f["close"]
         else:

@@ -162,3 +162,15 @@ def test_funding_is_charged_to_the_book():
     p2 = cross.periods(mod, panel, flat, nmin, [1440], lo, hi, {"A": 2.0, "B": 2.0}, fund, 1.5)
     assert p2["funding"].iloc[0] == pytest.approx(-12.0) and p2["gross"].iloc[0] == pytest.approx(-12.0)
     assert p2["cost_maker"].iloc[0] == pytest.approx(1.0 * 1.5) and p2["cost"].iloc[0] == pytest.approx(1.0)
+
+
+def test_factor_sweep_finds_the_planted_reversal(root, monkeypatch):
+    from botterter.discovery import factors as F
+
+    monkeypatch.setattr(F, "MIN_COINS", 8)
+    monkeypatch.setattr(F, "FACTORS", {k: F.FACTORS[k] for k in ("mom_1d", "low_vol")})
+    led = HypothesisLedger(root / "h.sqlite")
+    out = F.run(data_dir=root / "data", root=root, now_ms=NOW, ledger=led)
+    r = {(x["factor"], x["side"], x["horizon"]): x for x in out["rows"]}
+    assert r[("mom_1d", "fade", 1440)]["t_day"] > 3 > r[("mom_1d", "follow", 1440)]["t_day"]
+    assert (root / "reports" / "factors.md").exists() and led.explore_count("factor:mom_1d") == 1

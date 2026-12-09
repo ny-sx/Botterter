@@ -89,6 +89,21 @@ def cmd_bulk(args) -> None:
     stats = asyncio.run(sync(s.data_dir, datasets, days, args.coins.split(",") if args.coins else None,
                              args.concurrency or int(cfg.get("concurrency", 8)), progress))
     print(f"\nbulk {datasets} {days}: {stats} in {(time.time() - t0) / 60:.1f} min")
+    try:
+        from .data.listings import refresh
+
+        print(f"listings: {refresh(s.data_dir, Manifest().symbols())} coins -> data/listings.parquet")
+    except Exception as e:      # the listing calendar is optional; never fail the bulk update for it
+        print(f"listings: not refreshed ({type(e).__name__}: {e})")
+    if not args.coins and not args.datasets:   # daily full update: refresh the factor sweep on the new window
+        try:
+            from .discovery.factors import run as run_factors
+
+            out = run_factors()
+            print(f"factors: {out['cells']} cells, {sum(r['candidate'] for r in out['rows'])} candidates "
+                  f"-> reports/factors.md")
+        except Exception as e:
+            print(f"factors: not refreshed ({type(e).__name__}: {e})")
 
 
 def cmd_screen(args) -> None:
@@ -131,6 +146,20 @@ def cmd_screen(args) -> None:
         print(f"CONFIRMATION #{c['seq']} {'PASSED' if c['passed'] else 'FAILED'}: e={c['e_value']:.3g} "
               f"(needed {c['threshold']:.3g}), net {c['mean_net_bps']:+.1f} bps")
     print(f"report: {res.report}")
+
+
+def cmd_factors(args) -> None:
+    """Textbook cross-sectional factors on the explore window, no LLM: writes reports/factors.md."""
+    from .discovery.factors import run
+
+    s = load_settings()
+    setup_logging(s.log_dir, "factors")
+    out = run(progress=lambda d, t: (sys.stdout.write(f"\r  panel {d}/{t} coins"), sys.stdout.flush()))
+    cands = [r for r in out["rows"] if r["candidate"]]
+    print(f"\nfactors: {out['cells']} cells in {out['seconds']} s, candidates: {len(cands)} -> reports/factors.md")
+    for r in cands:
+        print(f"  {r['factor']} {r['side']} @ {r['horizon'] // 1440}d: net {r['mean_net']:+.1f} bps, "
+              f"Sharpe {r['sharpe']:+.2f}, t {r['t_day']:+.2f}, years {r['years_pos']}")
 
 
 def cmd_funnel(args) -> None:
@@ -535,6 +564,8 @@ def main(argv: list[str] | None = None) -> None:
     ha.set_defaults(fn=cmd_hl_archive)
     fn = sub.add_parser("funnel", help="discovery funnel per week (writes reports/funnel.md)")
     fn.set_defaults(fn=cmd_funnel)
+    fa = sub.add_parser("factors", help="mechanical sweep of textbook cross-sectional factors (reports/factors.md)")
+    fa.set_defaults(fn=cmd_factors)
     bl = sub.add_parser("backfill-long")
     bl.add_argument("--exchange", default="binanceusdm")
     bl.add_argument("--days", type=float, default=1100)

@@ -3,13 +3,12 @@ and WHO IS ON THE OTHER SIDE (why the spread exists and is not arbitraged away).
 
 Cross-sectional hypothesis (KIND = "cross"): at every rebalance the engine ranks all coins by scores(), goes long
 the top QUANTILE and short the bottom QUANTILE (0.5 gross per leg, dollar neutral), holds for the horizon and pays
-Hyperliquid taker costs on the turnover. Copy to hypotheses/<name>.py (NAME = file name), then:
+Hyperliquid taker costs on the turnover and funding (Binance rates) on the positions. Copy to hypotheses/<name>.py (NAME = file name), then:
   .venv\Scripts\botterter.exe screen hypotheses/<name>.py            explore (repeatable, logged)
   .venv\Scripts\botterter.exe screen hypotheses/<name>.py --confirm  ONCE per file version, hidden newest year
 Same rules as event hypotheses: decide CONFIRM from the exploration before confirming; every confirmation raises
 the bar for all later ones. A confirmed cross hypothesis is not forward-tracked by the ledger: write it as a
-strategy in strategies/ and take it through the gate. Funding is not in the screen: say in the docstring whether
-the book is likely to pay it (e.g. long the most crowded coins) and check funding in the gate.
+strategy in strategies/ and take it through the gate. Funding is charged at Binance rates (HL rates differ: check them in the gate).
 """
 import numpy as np
 import pandas as pd
@@ -31,6 +30,8 @@ def scores(panel: dict[str, pd.DataFrame]) -> pd.DataFrame:
     open high low close volume quote_volume trades taker_buy_quote_volume   (Binance perp bars)
     oi_usd                                                                 (last 5m open interest, >= 5 min old)
     premium                                                                (premium index, last close of the bar)
+    funding_h                                                              (last settled funding rate, per hour)
+    age_days                                                               (days since the Binance USD-M listing)
     NaN where a coin did not trade (not listed yet, delisted, gaps).
 
     Decide at the CLOSE of bar t using rows <= t only (rolling windows and shift(+n) are fine; shift(-n), centred

@@ -71,11 +71,18 @@ worst" ideas (sector diffusion, equal-risk reversal of exhausted movers, carry/c
 - At each rebalance (every h minutes, UTC-aligned) the top `QUANTILE` is long and the bottom short, 0.5 gross per
   leg (dollar neutral), `WEIGHTING` equal or inverse volatility; no book with fewer than `MIN_COINS` scores.
   Entry = close of the first minute after the decision; cost = turnover × one-way HL taker cost per coin.
-  **Funding is not charged** (multi-day books can pay a lot of it): check it in the gate.
+  Funding is charged at Binance settled rates (bulk `bn_funding`, since 2026-12-09; HL rates differ, check
+  them in the gate). Panels also carry `funding_h` and `age_days` (Binance listing date, `data/listings.parquet`).
+- Both screen modes show **maker net**: the same result with maker fees only and no slippage. It is optimistic
+  (every order filled at its posted price); an edge that exists only there needs passive execution.
+- **Factor sweep** (`botterter factors`, `reports/factors.md`, refreshed by the daily bulk update): ~20 textbook
+  factors × 1/3/7 days × follow/fade on liquid coins, no LLM. Under noise the best |t| of ~120 cells is ~3, so a
+  candidate needs t ≥ 3.5, Sharpe ≥ 1, every year positive, both legs positive. Logged as `factor:<name>`.
 - Output per horizon and side: periods, names, net mean/median per period, turnover, long / short leg gross,
   annualised net, Sharpe, max DD (simple sums), t of daily sums, e-value (one batch per period, SE from the
   coins' trailing volatility), years positive.
 - Same explore / confirm windows, logging, look-ahead refusal (scores() re-run on a truncated panel) and e-LOND.
+  (The output also reports funding received/paid per period.)
   A confirmed cross hypothesis is **not** forward-tracked by the ledger: implement it as a strategy and gate it.
 - Speed (2026-12-09): ~5 s to build a 1h panel of 95 coins × 2 years, ~1 s to score 3 horizons.
 

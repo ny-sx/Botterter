@@ -19,7 +19,7 @@ Your job is to **find edges fast without fooling yourself**: generate many mecha
 - Keep shell output small. Use `| Select-Object -First N` and aggregate in SQL. The machine has limited memory.
 
 ## Procedure
-1. **Orient** (keep it short). Read `wiki/index.md`, `wiki/methods/discovery.md`, `wiki/methods/hypothesis_library.md`, `wiki/hypotheses.md`, `reports/funnel.md`, `state/discovery/leads.md`, and the output of `.venv\Scripts\botterter.exe registry` and `.venv\Scripts\botterter.exe screen --status`.
+1. **Orient** (keep it short). Read `wiki/index.md`, `wiki/methods/discovery.md`, `wiki/methods/hypothesis_library.md`, `wiki/hypotheses.md`, `reports/funnel.md`, `reports/factors.md` (mechanical sweep of textbook cross-sectional factors; a near-candidate there is a good starting point for a cross hypothesis with a stated mechanism), `state/discovery/leads.md`, and the output of `.venv\Scripts\botterter.exe registry` and `.venv\Scripts\botterter.exe screen --status`.
    - **Post-mortems come first.** If the registry shows a `retired` strategy whose wiki page has a "自動退役" line but no "事後検証" section, write one before new research (live vs backtest from `state/live_summary.json`, `botterter paper` and the backtest report; decayed edge, wrong costs or bad luck; move the page to `wiki/failed/` if the edge is gone and update `wiki/index.md`).
 2. **Promoted leads and confirmed hypotheses** (strongest evidence, handle first).
    - `state/discovery/leads.md` lists (scanner or confirmed hypothesis) x horizon x side that the forward ledger promoted on live HL data, with false-discovery control.
