@@ -213,3 +213,169 @@ def test_unapproved_strategy_positions_get_closed(tmp_path, monkeypatch):
     monkeypatch.setattr(rt, "eligible", lambda: [])        # approval revoked / retired
     asyncio.run(rt.cycle(3_600_000))
     assert client.pos == {}
+
+
+# ---- 2026-12-09 review: orphaned orders, stop order of operations, flatten retry, risk state, funding ----------
+class BookClient(FakeClient):
+    """FakeClient with resting orders: ALO rests (optionally raising AFTER it reached the exchange, like a lost
+    reply), stops, open_orders / cancel, settled funding history."""
+
+    def __init__(self):
+        super().__init__()
+        self.orders = {}            # oid -> dict like HL frontend_open_orders
+        self.next_oid = 1
+        self.alo_raises = False
+        self.stop_fails = set()
+        self.cancel_all_raises = False
+        self.funding = []
+        self.log = []
+
+    def best(self, coin):
+        m = self.mids()[coin]
+        return m * 0.9999, m * 1.0001
+
+    def _rest(self, coin, size, px, trigger=False):
+        oid = self.next_oid
+        self.next_oid += 1
+        self.orders[oid] = {"coin": coin, "oid": oid, "sz": size, "px": px, "isTrigger": trigger,
+                            "reduceOnly": trigger}
+        return oid
+
+    def alo(self, coin, size, px, reduce_only):
+        oid = self._rest(coin, size, px)
+        if self.alo_raises:
+            raise TimeoutError("reply lost")
+        return L.PostResult(oid)
+
+    def stop(self, coin, size, trig, lim):
+        self.log.append(("stop", coin))
+        if coin in self.stop_fails:
+            return L.PostResult(None, 0.0, "rejected")
+        return L.PostResult(self._rest(coin, size, trig, trigger=True))
+
+    def cancel(self, coin, oid):
+        self.log.append(("cancel", coin, oid))
+        self.orders.pop(oid, None)
+
+    def open_orders(self):
+        return list(self.orders.values())
+
+    def cancel_all(self):
+        if self.cancel_all_raises:
+            raise ConnectionError("exchange down")
+        n = len(self.orders)
+        self.orders.clear()
+        return n
+
+    def funding_since(self, start_ms):
+        return [f for f in self.funding if f[0] >= start_ms]
+
+
+def _book_rt(tmp_path, monkeypatch):
+    client = BookClient()
+    rt, _ = make_runtime(tmp_path, monkeypatch)
+    rt.client = client
+    rt.maker_wait_s = 0
+    rt.execution = "maker"
+    events = []
+
+    async def emit(kind, text, **kw):
+        events.append(text)
+    rt.emit = emit
+    return rt, client, events
+
+
+def test_orphaned_alo_is_cancelled_and_not_doubled(tmp_path, monkeypatch):
+    rt, client, _ = _book_rt(tmp_path, monkeypatch)
+    client.alo_raises = True          # every ALO reaches the book but the reply is lost
+    asyncio.run(rt.cycle(0))
+    assert not [o for o in client.orders.values() if not o["isTrigger"]]   # nothing left resting
+    assert client.pos == {"BTC": 0.00025, "ETH": -0.0083}                  # IOC once, not doubled
+    # an order left over from an earlier cycle (e.g. sweep failed then) is cleared at the next cycle start
+    client.alo_raises = False
+    stale = client._rest("BTC", 0.001, 99_000.0)
+    asyncio.run(rt.cycle(3_600_000))
+    assert stale not in client.orders
+
+
+def test_stops_placed_before_old_ones_cancelled_and_kept_on_failure(tmp_path, monkeypatch):
+    rt, client, events = _book_rt(tmp_path, monkeypatch)
+    rt.stop_pct = 0.15
+    asyncio.run(rt.cycle(0))
+    first = {o["coin"]: oid for oid, o in client.orders.items() if o["isTrigger"]}
+    assert set(first) == {"BTC", "ETH"}
+    client.log.clear()
+    asyncio.run(rt.cycle(3_600_000))
+    i_stop = client.log.index(("stop", "BTC"))
+    i_cancel = client.log.index(("cancel", "BTC", first["BTC"]))
+    assert i_stop < i_cancel                                     # new stop before the old one goes
+    # the exchange rejects the new ETH stop -> the previous ETH stop stays
+    eth_before = [oid for oid, o in client.orders.items() if o["isTrigger"] and o["coin"] == "ETH"]
+    client.stop_fails = {"ETH"}
+    asyncio.run(rt.cycle(2 * 3_600_000))
+    assert all(oid in client.orders for oid in eth_before)
+    assert any("previous stop kept" in e for e in events)
+
+
+def test_flatten_continues_when_cancel_fails_and_guard_retries(tmp_path, monkeypatch):
+    rt, client, events = _book_rt(tmp_path, monkeypatch)
+    asyncio.run(rt.cycle(0))
+    client.cancel_all_raises = True
+    assert asyncio.run(rt.flatten_all("t")) is False             # closes went out, but not clean
+    assert client.pos == {}
+    assert any("cancel_all failed" in e for e in events)
+    client.cancel_all_raises = False
+    assert asyncio.run(rt.flatten_all("t")) is True
+
+
+def test_risk_state_backup_and_lost_hwm_engages_kill(tmp_path, monkeypatch):
+    p = tmp_path / "s.json"
+    rm = RiskManager(LIMITS, p)
+    rm.check_account(1000.0, 1_800_000_000)
+    rm.check_account(900.0, 1_800_000_060)
+    assert (tmp_path / "s.json.bak").exists()
+    p.write_text("{truncated", encoding="utf-8")                 # crash mid-write / disk error
+    rm2 = RiskManager(LIMITS, p)
+    assert rm2.lost is None and rm2.state["hwm"] == 1000.0       # restored from the backup
+    p.write_text("{x", encoding="utf-8")
+    (tmp_path / "s.json.bak").write_text("[", encoding="utf-8")
+    rm3 = RiskManager(LIMITS, p)
+    assert rm3.lost and rm3.state == {}
+    assert list(tmp_path.glob("s.json.corrupt-*"))               # kept for inspection
+
+    rt, client, events = _book_rt(tmp_path, monkeypatch)
+    rt.risk = rm3
+    asyncio.run(rt.cycle(0))
+    assert client.pos == {}                                       # no trading on a lost high-water mark
+
+    async def one_guard_tick():
+        rt.guard_seconds = 0
+        task = asyncio.create_task(rt.guard())
+        await asyncio.sleep(0.05)
+        task.cancel()
+    asyncio.run(one_guard_tick())
+    assert rt.kill.engaged and "unreadable" in rt.kill.state()["reason"]
+    assert rt.risk.lost is None
+
+
+def test_live_funding_booked_per_strategy(tmp_path, monkeypatch):
+    rt, client, _ = _book_rt(tmp_path, monkeypatch)
+    asyncio.run(rt.cycle(0))                                      # opens BTC long / ETH short; funding cursor set
+    start = rt.risk.state["funding_ms"]
+    btc, eth = client.pos["BTC"], client.pos["ETH"]
+    client.funding = [(start + 1000, "BTC", -0.02, btc),          # long pays 2 cents
+                      (start + 1000, "ETH", +0.01, eth),          # short receives 1 cent
+                      (start + 1000, "SOL", -5.0, 1.0)]           # not ours
+    asyncio.run(rt.cycle(3_600_000))
+    paid = dict(rt.ledger.db.execute("select symbol, sum(amount) from funding where strategy='tight' group by symbol"))
+    assert paid["BTC"] == pytest.approx(0.02) and paid["ETH"] == pytest.approx(-0.01) and "SOL" not in paid
+    assert rt.risk.state["funding_ms"] == start + 1001
+    asyncio.run(rt.cycle(2 * 3_600_000))                          # same payments are not booked twice
+    assert rt.ledger.db.execute("select count(*) from funding").fetchone()[0] == 2
+
+
+def test_testnet_needs_its_own_keys():
+    # no fallback to the HL_* keys; raises before any key is used or the network is contacted
+    with pytest.raises(L.SecretsUnavailable, match="HL_TESTNET_"):
+        L.HyperliquidClient({"HL_NETWORK": "testnet", "HL_ACCOUNT_ADDRESS": "0xa",
+                             "HL_API_WALLET_PRIVATE_KEY": "0x" + "1" * 64})

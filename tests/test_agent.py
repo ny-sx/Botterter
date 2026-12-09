@@ -53,3 +53,51 @@ def test_run_claude_parses_json_and_handles_timeout(tmp_path):
     code, timed_out, data = _run_claude([sys.executable, str(fake)], "SLEEP", 1, tmp_path)
     assert timed_out and data == {}
     assert json.loads(json.dumps(data)) == {}
+
+
+def _git(root, *args):
+    import subprocess
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout
+
+
+def test_commit_all_only_agent_paths_and_refuses_secrets(tmp_path):
+    from botterter.agent.gitlog import commit_all, git_exe
+
+    if git_exe() is None:
+        import pytest
+        pytest.skip("git not available")
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.invalid")
+    _git(root, "config", "user.name", "t")
+    _mk(root, "src/engine.py", "x = 1\n")
+    _mk(root, "wiki/index.md", "start\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "init")
+
+    _mk(root, "src/engine.py", "x = 2  # human work in progress\n")
+    _mk(root, "wiki/index.md", "start\nnew line\n")
+    _mk(root, "hypotheses/h.py", "CONFIRM = None\n")
+    _mk(root, "notes.txt", "stray file\n")
+    assert commit_all("agent run 1", root)
+    committed = set(_git(root, "show", "--name-only", "--format=", "HEAD").split())
+    assert committed == {"wiki/index.md", "hypotheses/h.py"}
+    status = _git(root, "status", "--porcelain")
+    assert "src/engine.py" in status and "notes.txt" in status          # left for the human
+
+    assert commit_all("agent run 2", root) is None                        # nothing new in agent paths
+
+    _mk(root, "reports/r.md", "HL_API_WALLET_PRIVATE_KEY=0x" + "ab" * 32 + "\n")
+    head = _git(root, "rev-parse", "HEAD")
+    assert commit_all("agent run 3", root) is None                        # refused
+    assert _git(root, "rev-parse", "HEAD") == head
+    assert "reports/" not in _git(root, "diff", "--cached", "--name-only")   # unstaged again
+
+
+def test_find_secrets_ignores_tx_hashes():
+    from botterter.agent.gitlog import find_secrets
+
+    diff = "+++ b/reports/x.md\n+trade hash 0x" + "cd" * 32 + " by 0x" + "ef" * 20 + "\n"
+    assert find_secrets(diff) == []
+    assert find_secrets("+++ b/wiki/a.md\n+-----BEGIN EC PRIVATE KEY-----\n") == ["wiki/a.md: pattern #1"]

@@ -77,6 +77,7 @@ class ExchangeClient(Protocol):
     # optional (maker execution / protective stops); a client without them trades taker-only, without stops
     # def best(self, coin) -> tuple[float, float]; def alo(coin, size, px, reduce_only) -> PostResult
     # def cancel(coin, oid) -> None; def stop(coin, size, trigger_px) -> PostResult; def open_orders() -> list[dict]
+    # def funding_since(start_ms) -> list[(time_ms, coin, usdc, szi)]   (live funding booked per strategy)
 
 
 class HyperliquidClient:
@@ -90,11 +91,14 @@ class HyperliquidClient:
         self.network = (secrets.get("HL_NETWORK") or "testnet").strip().lower()
         if self.network not in ("testnet", "mainnet"):
             raise SecretsUnavailable(f"HL_NETWORK must be testnet or mainnet, got {self.network!r}")
-        prefix = "HL_TESTNET_" if self.network == "testnet" and secrets.get("HL_TESTNET_API_WALLET_PRIVATE_KEY") else "HL_"
+        # each network has its own keys; no fallback (2026-12-09, review): testnet used to fall back to the HL_*
+        # (mainnet) keys when the HL_TESTNET_* ones were empty, which hid a mis-set network
+        prefix = "HL_TESTNET_" if self.network == "testnet" else "HL_"
         key = secrets.get(f"{prefix}API_WALLET_PRIVATE_KEY", "")
         self.address = secrets.get(f"{prefix}ACCOUNT_ADDRESS", "")
         if not key or not self.address:
-            raise SecretsUnavailable(f"{prefix}ACCOUNT_ADDRESS / {prefix}API_WALLET_PRIVATE_KEY not set")
+            raise SecretsUnavailable(f"HL_NETWORK={self.network} but {prefix}ACCOUNT_ADDRESS / "
+                                     f"{prefix}API_WALLET_PRIVATE_KEY are not set")
         url = constants.TESTNET_API_URL if self.network == "testnet" else constants.MAINNET_API_URL
         wallet = eth_account.Account.from_key(key)
         self.ex = Exchange(wallet, url, account_address=self.address)
@@ -177,6 +181,17 @@ class HyperliquidClient:
 
     def open_orders(self) -> list[dict]:
         return self.info.frontend_open_orders(self.address)
+
+    def funding_since(self, start_ms: int) -> list[tuple[int, str, float, float]]:
+        """Settled funding payments from start_ms on: (time ms, coin, usdc received (+) / paid (-), position size
+        it was charged on)."""
+        out = []
+        for e in self.info.user_funding_history(self.address, int(start_ms)) or []:
+            d = e.get("delta") or {}
+            if d.get("type", "funding") != "funding" or "coin" not in d:
+                continue
+            out.append((int(e["time"]), str(d["coin"]), float(d.get("usdc") or 0), float(d.get("szi") or 0)))
+        return out
 
 
 # ---- price / size rounding (HL rules) ----------------------------------------------------------------------
@@ -412,14 +427,49 @@ class RiskManager:
     def __init__(self, limits: RiskLimits, state_path: Path | None = None):
         self.limits = limits
         self.state_path = state_path or RUNTIME_DIR / "live_state.json"
-        try:
-            self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            self.state = {}
+        # Set when the saved high-water mark could not be read: the guard engages the kill switch instead of
+        # silently restarting the drawdown limit from the current equity (2026-12-09, review).
+        self.lost: str | None = None
+        self.state = self._load()
+
+    @property
+    def backup_path(self) -> Path:
+        return self.state_path.with_name(self.state_path.name + ".bak")
+
+    def _load(self) -> dict:
+        """The state file, else its backup (the previous save). Both missing = first run. A file that exists but
+        cannot be parsed is kept aside as *.corrupt-<ts> and reported through `lost`."""
+        problems = []
+        for p in (self.state_path, self.backup_path):
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(d, dict):
+                    raise ValueError("not an object")
+            except FileNotFoundError:
+                continue
+            except Exception as e:
+                problems.append(f"{p.name}: {type(e).__name__}")
+                try:
+                    p.replace(p.with_name(f"{p.name}.corrupt-{int(time.time())}"))
+                except OSError:
+                    pass
+                continue
+            if p != self.state_path:
+                log.warning("live risk state restored from %s (%s)", p.name, "; ".join(problems) or "main file missing")
+            return d
+        if problems:
+            self.lost = "live risk state (high-water mark) unreadable: " + "; ".join(problems)
+            log.error(self.lost)
+        return {}
 
     def _save(self) -> None:
+        """Atomic: write a temp file, keep the previous version as the backup, then move the new one in."""
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
+        tmp = self.state_path.with_name(self.state_path.name + ".tmp")
+        tmp.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
+        if self.state_path.exists():
+            self.state_path.replace(self.backup_path)
+        tmp.replace(self.state_path)
 
     def size(self, signals: dict[str, pd.Series], equity: float, capital: dict[str, float]) -> SizingResult:
         """signals: strategy -> target weights; capital: strategy -> bot capital (RiskLimits.bot_capital)."""
@@ -537,6 +587,7 @@ class LiveRuntime:
         self._lock = asyncio.Lock()
         self._capital: dict[str, float] = {}
         self._flattened_for_kill = False
+        self._flatten_attempts = 0
         self.monitor = None       # LiveMonitor sets itself here; supplies per-bot size multipliers
 
     async def emit(self, kind: str, text: str, **extra) -> None:
@@ -590,14 +641,26 @@ class LiveRuntime:
         measured from the account position (exact, whatever the exchange's partial-fill reporting)."""
         maker = (self.execution == "maker") if maker is None else maker
         maker = maker and all(hasattr(self.client, m) for m in ("best", "alo", "cancel"))
+        sent = set(self.risk.state.get("sent_coins", []))
+        if not {o.coin for o in orders} <= sent:          # coins the next cycle's stale-order sweep covers
+            self.risk.state["sent_coins"] = sorted(sent | {o.coin for o in orders})
+            self.risk._save()
         if not maker or not orders:
             return {o.coin: await self._ioc(o, mids, szd) for o in orders}
         before = (await asyncio.to_thread(self.client.account)).positions
         posted: dict[str, tuple[PlannedOrder, float, int]] = {}
+        # every coin an ALO was SENT for, with its price: a call that raised (timeout) may still have reached the
+        # exchange and be resting there, so its fill is measured from the account like a posted one
+        attempted: dict[str, float] = {}
         for o in orders:
             try:
                 bid, ask = await asyncio.to_thread(self.client.best, o.coin)
                 px = valid_px(bid if o.size > 0 else ask, szd[o.coin])
+            except Exception as e:
+                log.warning("ALO %s: no book: %s", o.coin, e)
+                continue
+            attempted[o.coin] = px
+            try:
                 pr = await asyncio.to_thread(self.client.alo, o.coin, o.size, px, o.reduce_only)
             except Exception as e:
                 log.warning("ALO %s failed: %s", o.coin, e)
@@ -611,11 +674,15 @@ class LiveRuntime:
                     await asyncio.to_thread(self.client.cancel, c, oid)
                 except Exception as e:                   # already filled / gone
                     log.info("cancel %s %s: %s", c, oid, e)
+        if attempted:
+            # anything still resting on these coins (a cancel that failed, an ALO whose reply was lost) would
+            # fill later, outside the books, and the IOC below would double the trade
+            await self.sweep_orders(set(attempted))
         after = (await asyncio.to_thread(self.client.account)).positions
         out = {}
         mids2 = await asyncio.to_thread(self.client.mids)
         for o in orders:
-            made = after.get(o.coin, 0.0) - before.get(o.coin, 0.0) if o.coin in posted else 0.0
+            made = after.get(o.coin, 0.0) - before.get(o.coin, 0.0) if o.coin in attempted else 0.0
             made = math.copysign(min(abs(made), abs(o.size)), o.size) if made * o.size > 0 else 0.0
             rest = round_size(o.size - made, szd[o.coin])
             m = mids2.get(o.coin, mids[o.coin])
@@ -625,27 +692,114 @@ class LiveRuntime:
             filled = made + r_taker.filled
             px = None
             if filled:
-                mpx = posted[o.coin][1] if o.coin in posted else 0.0
+                mpx = attempted.get(o.coin, 0.0)
                 px = (abs(made) * mpx + abs(r_taker.filled) * (r_taker.avg_px or m)) / abs(filled)
             out[o.coin] = OrderResult(filled, px, r_taker.error, maker_filled=made)
         return out
 
-    async def flatten_all(self, reason: str) -> None:
+    async def sweep_orders(self, coins: set[str] | None = None) -> int:
+        """Cancel resting NON-trigger orders on `coins` (None = every coin); protective stops stay. Catches maker
+        orders orphaned by a lost reply or a failed cancel before they fill outside the books."""
+        if not all(hasattr(self.client, m) for m in ("open_orders", "cancel")):
+            return 0
+        try:
+            oo = await asyncio.to_thread(self.client.open_orders)
+        except Exception as e:
+            await self._alert_daily("sweep_failed", f"live: could not list open orders to clear stale ones: "
+                                                    f"{type(e).__name__}: {e}")
+            return 0
+        n = 0
+        for o in oo:
+            if o.get("isTrigger") or (coins is not None and o.get("coin") not in coins):
+                continue
+            try:
+                await asyncio.to_thread(self.client.cancel, o["coin"], o["oid"])
+                n += 1
+            except Exception as e:
+                log.info("sweep cancel %s %s: %s", o.get("coin"), o.get("oid"), e)
+        if n:
+            log.warning("live: cancelled %d stale resting order(s) on %s", n, sorted(coins) if coins else "all coins")
+        return n
+
+    async def book_funding(self) -> int:
+        """Book the funding the exchange actually settled since the last call into the strategy ledgers (paper
+        does this from the hourly rate; live used to leave it out, so a strategy's live P&L missed its carry).
+        A payment is split by each strategy's share of the position it was charged on (funding is linear in
+        size, so opposite books netting on one coin each get their own sign). Positions change only inside
+        cycles, which book funding first, so the ledger holds the positions the payments were charged on."""
+        if not hasattr(self.client, "funding_since"):
+            return 0
+        now_ms = int(time.time() * 1000)
+        start = self.risk.state.get("funding_ms")
+        if start is None:                        # first run on this account: start counting now
+            self.risk.state["funding_ms"] = now_ms
+            self.risk._save()
+            return 0
+        holders: dict[str, list[tuple[str, float]]] = {}
+        for s, c, q in self.ledger.db.execute("select strategy, symbol, qty from positions where qty != 0"):
+            holders.setdefault(c, []).append((s, q))
+        n, cursor = 0, int(start)
+        for _ in range(20):                      # the endpoint pages (~500 rows per reply)
+            try:
+                rows = await asyncio.to_thread(self.client.funding_since, cursor)
+            except Exception as e:
+                log.warning("live funding history unavailable: %s", e)
+                break
+            rows = [r for r in rows if r[0] >= cursor]
+            if not rows:
+                break
+            for t, coin, usdc, szi in rows:
+                if szi == 0:
+                    continue
+                paid_per_unit = -usdc / szi          # ledger convention: amount > 0 = paid by us
+                for s, q in holders.get(coin, []):
+                    self.ledger.apply_funding(s, coin, paid_per_unit * q)
+                    n += 1
+            cursor = max(r[0] for r in rows) + 1
+            if len(rows) < 500:
+                break
+        if cursor != int(start):
+            self.risk.state["funding_ms"] = cursor
+            self.risk._save()
+            self.ledger.commit()
+        return n
+
+    async def flatten_all(self, reason: str) -> bool:
+        """Cancel everything and close every position reduce-only. Returns True when the account is flat (the
+        guard retries until it is). A failing cancel no longer stops the closes."""
         async with self._lock:
-            n = await asyncio.to_thread(self.client.cancel_all)
+            ok, problems = True, []
+            try:
+                await self.book_funding()
+            except Exception:
+                log.exception("live funding booking failed before flatten")
+            try:
+                n = await asyncio.to_thread(self.client.cancel_all)
+            except Exception as e:
+                ok, n = False, 0
+                problems.append(f"cancel_all failed: {type(e).__name__}: {e}")
             acct = await asyncio.to_thread(self.client.account)
             mids = await asyncio.to_thread(self.client.mids)
             szd = self.client.sz_decimals()
             orders = [PlannedOrder(c, -q, True) for c, q in acct.positions.items() if c in mids and c in szd]
             res = await self._execute(orders, mids, szd, maker=False)      # emergency: take liquidity
             left = {c: q for c, q in (await asyncio.to_thread(self.client.account)).positions.items()}
+            if any(c in mids and c in szd for c in left):
+                ok = False
             # book the closes into each strategy's ledger at the actual fill price (cash moves with them)
             books = {n: {c: -q for c, q in self.ledger.positions(n).items()}
                      for n in [r[0] for r in self.ledger.db.execute("select strategy from books")]}
             self._book_fills(books, res, mids)
             self.ledger.commit()
-            await self.emit("alert", f"🛑 live flatten ({reason}): cancelled {n} orders, sent {len(orders)} closes, "
-                                     f"filled {sum(1 for r in res.values() if r.filled)}; remaining positions: {left or 'none'}")
+            self._flatten_attempts = 0 if ok else self._flatten_attempts + 1
+            k = self._flatten_attempts
+            if ok or k <= 3 or k % 20 == 0:     # a stuck flatten retries every guard tick: do not flood Discord
+                await self.emit("alert", f"🛑 live flatten ({reason}){'' if ok else f' attempt {k}, will retry'}: "
+                                         f"cancelled {n} orders, sent {len(orders)} closes, "
+                                         f"filled {sum(1 for r in res.values() if r.filled)}; "
+                                         f"remaining positions: {left or 'none'}"
+                                         + (f"; {'; '.join(problems)}" if problems else ""))
+            return ok
 
     async def smoke_test(self, usd: float = 12.0, hold_seconds: float = 5.0) -> str:
         """TESTNET ONLY: open BTC long / ETH short of ~$usd each, then close both reduce-only. Exercises
@@ -710,12 +864,17 @@ class LiveRuntime:
     async def cycle(self, hour_open_ms: int) -> None:
         if not self._connect():
             return
-        if self.kill.engaged:
-            return  # the guard loop flattens; nothing new opens while engaged
+        if self.kill.engaged or self.risk.lost:
+            return  # the guard loop flattens; nothing new opens while engaged (or before it engages on `lost`)
         rows = self.eligible()
         if not rows and not self.managed_coins():
             return
         async with self._lock:
+            # funding settled since the last cycle, on the positions held since then (before they change)
+            await self.book_funding()
+            # resting maker orders left over from an earlier cycle (protective stops are kept)
+            ever = {r[0] for r in self.ledger.db.execute("select distinct symbol from positions")}
+            await self.sweep_orders(ever | set(self.risk.state.get("sent_coins", [])))
             acct = await asyncio.to_thread(self.client.account)
             mids = await asyncio.to_thread(self.client.mids)
             szd = self.client.sz_decimals()
@@ -851,24 +1010,37 @@ class LiveRuntime:
         if self.stop_pct <= 0 or not all(hasattr(self.client, m) for m in ("stop", "open_orders", "cancel")):
             return 0
         try:
-            for o in await asyncio.to_thread(self.client.open_orders):
-                if o.get("isTrigger") and o.get("reduceOnly"):
-                    await asyncio.to_thread(self.client.cancel, o["coin"], o["oid"])
+            old = [o for o in await asyncio.to_thread(self.client.open_orders)
+                   if o.get("isTrigger") and o.get("reduceOnly")]
         except Exception as e:
-            await self.emit("alert", f"live: could not refresh protective stops: {type(e).__name__}: {e}")
+            await self.emit("alert", f"live: could not refresh protective stops (existing ones stay): "
+                                     f"{type(e).__name__}: {e}")
             return 0
-        n = 0
+        # new stop first, then remove the old one: a position is never without a stop between the two calls,
+        # and if the new one fails the old one (reduce-only, so it can only close) keeps protecting
+        placed: set[str] = set()
         for c, q in acct.positions.items():
             if c not in mids or c not in szd or q == 0:
                 continue
             trig = valid_px(mids[c] * (1 - self.stop_pct) if q > 0 else mids[c] * (1 + self.stop_pct), szd[c])
             lim = limit_price(trig, q < 0, self.max_slippage, szd[c])
-            r = await asyncio.to_thread(self.client.stop, c, -q, trig, lim)
+            try:
+                r = await asyncio.to_thread(self.client.stop, c, -q, trig, lim)
+            except Exception as e:
+                r = PostResult(None, 0.0, f"{type(e).__name__}: {e}")
             if r.error:
-                await self.emit("alert", f"live: protective stop {c} failed: {r.error}")
+                await self.emit("alert", f"live: protective stop {c} failed: {r.error}"
+                                         + (" (previous stop kept)" if any(o.get("coin") == c for o in old) else
+                                            " — position has NO exchange-side stop"))
             else:
-                n += 1
-        return n
+                placed.add(c)
+        for o in old:
+            if o.get("coin") in placed or not acct.positions.get(o.get("coin"), 0):
+                try:
+                    await asyncio.to_thread(self.client.cancel, o["coin"], o["oid"])
+                except Exception as e:
+                    log.info("cancel old stop %s %s: %s", o.get("coin"), o.get("oid"), e)
+        return len(placed)
 
     def write_summary(self, acct: Account, sizing: SizingResult | None = None, notes: dict | None = None) -> None:
         out = {"updated": time.time(), "network": self.client.network if self.client else None,
@@ -884,10 +1056,17 @@ class LiveRuntime:
         while True:
             try:
                 if self._connect():
+                    if self.risk.lost and not self.kill.engaged:
+                        # the drawdown limit cannot be enforced without the saved high-water mark: stop instead
+                        # of silently restarting it from today's equity. /resume starts a new mark knowingly.
+                        self.kill.engage(self.risk.lost, "risk_manager")
+                        await self.emit("alert", f"🛑 {self.risk.lost} — kill switch engaged, flattening. "
+                                                 "`/resume` restarts the high-water mark from the current equity.")
+                    self.risk.lost = None if self.kill.engaged else self.risk.lost
                     if self.kill.engaged:
                         if not self._flattened_for_kill:
-                            await self.flatten_all(self.kill.state().get("reason", "kill switch"))
-                            self._flattened_for_kill = True
+                            self._flattened_for_kill = await self.flatten_all(
+                                self.kill.state().get("reason", "kill switch"))
                     else:
                         self._flattened_for_kill = False
                         acct = await asyncio.to_thread(self.client.account)

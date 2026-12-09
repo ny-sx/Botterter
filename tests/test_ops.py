@@ -58,3 +58,28 @@ def test_chunks():
     parts = chunks(text, 1000)
     assert all(len(p) <= 1000 for p in parts)
     assert "".join(parts) == text
+
+
+def test_supervise_restarts_a_crashed_task_and_alerts():
+    import asyncio
+
+    from botterter.ops.app import supervise
+
+    runs = []
+
+    async def flaky():
+        runs.append(1)
+        if len(runs) < 3:
+            raise RuntimeError("boom")
+        await asyncio.sleep(10)
+
+    async def main():
+        q = asyncio.Queue()
+        t = asyncio.create_task(supervise("flaky", flaky, q, base_delay=0.01, max_delay=0.02))
+        await asyncio.sleep(0.2)
+        t.cancel()
+        return [q.get_nowait() for _ in range(q.qsize())]
+
+    alerts = asyncio.run(main())
+    assert len(runs) == 3                                  # restarted twice, then kept running
+    assert len(alerts) == 2 and all("flaky" in a["text"] and "boom" in a["text"] for a in alerts)

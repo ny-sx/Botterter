@@ -21,7 +21,7 @@ DISCORD_ADMIN_USER_IDS=
 # Phase 4b (live). LIVE_ENABLED=1 turns order placement on. HL_NETWORK = testnet | mainnet
 LIVE_ENABLED=0
 HL_NETWORK=testnet
-# testnet API wallet (used when HL_NETWORK=testnet and these are set)
+# testnet API wallet (required when HL_NETWORK=testnet; there is no fallback to the HL_* keys below)
 HL_TESTNET_ACCOUNT_ADDRESS=
 HL_TESTNET_API_WALLET_PRIVATE_KEY=
 # mainnet: main wallet ADDRESS (not its key!) + API wallet private key (agent wallet, NO withdraw rights)

@@ -431,6 +431,32 @@ class Monitor:
             await asyncio.sleep(60)
 
 
+async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay: float = 30.0,
+                    max_delay: float = 600.0, healthy_after: float = 3600.0) -> None:
+    """Run `factory()` (a coroutine function) forever. If it raises or returns, alert and start it again after a
+    backoff (30 s doubling to 10 min; reset once a run lasted an hour). One failing loop (paper, a monitor, live,
+    Discord) no longer takes the whole ops process down with it (2026-12-09, review)."""
+    delay = base_delay
+    while True:
+        t0 = time.monotonic()
+        try:
+            await factory()
+            why = "returned"
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.exception("ops task %s crashed", name)
+            why = f"crashed: {type(e).__name__}: {e}"
+        if time.monotonic() - t0 >= healthy_after:
+            delay = base_delay
+        text = f"⚠ ops task `{name}` {why}"[:1500] + f" — restarting in {delay:.0f} s"
+        log.warning(text)
+        if events is not None:
+            await events.put({"kind": "alert", "text": text})
+        await asyncio.sleep(delay)
+        delay = min(max_delay, delay * 2)
+
+
 async def run_ops(settings: Settings) -> None:
     events: asyncio.Queue = asyncio.Queue()
     ledger = PaperLedger()
@@ -442,16 +468,24 @@ async def run_ops(settings: Settings) -> None:
 
     live = LiveRuntime(settings, events)
     live_monitor = LiveMonitor(live)
-    tasks = [paper.run(), monitor.run(), live.run(), live.guard(), live_monitor.run()]
+    tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
+             "live_monitor": live_monitor.run}
     try:
         secrets = load_secrets()
         if not secrets.get("DISCORD_BOT_TOKEN"):
             raise SecretsUnavailable("DISCORD_BOT_TOKEN empty")
         from .discord_bot import OpsBot
 
-        bot = OpsBot(secrets, events)
-        bot.live = live
-        tasks.append(bot.start(secrets["DISCORD_BOT_TOKEN"]))
+        async def discord_bot():
+            # a fresh client per (re)start: a crashed discord.Client cannot be started again
+            bot = OpsBot(secrets, events)
+            bot.live = live
+            try:
+                await bot.start(secrets["DISCORD_BOT_TOKEN"])
+            finally:
+                if not bot.is_closed():
+                    await bot.close()
+        tasks["discord"] = discord_bot
     except SecretsUnavailable as e:
         log.warning("Discord disabled: %s — events will only be logged", e)
 
@@ -459,5 +493,5 @@ async def run_ops(settings: Settings) -> None:
             while True:
                 ev = await events.get()
                 log.info("[%s] %s", ev["kind"], ev["text"])
-        tasks.append(drain())
-    await asyncio.gather(*tasks)
+        tasks["drain"] = drain
+    await asyncio.gather(*(supervise(n, f, events) for n, f in tasks.items()))
