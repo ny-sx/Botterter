@@ -16,8 +16,10 @@ ENTRY = "hourly"                 # the signal worker acts at HH:11 on announceme
 HORIZONS = [240, 1440, 4320, 10080]
 REFRACTORY_MINUTES = 7 * 1440    # follow-up notices about the same listing (order types, start time) count once
 WARMUP_DAYS = 1
-CONFIRM = {"horizon": 10080, "side": "follow"}   # pre-registered 2026-12-09 after exploration (short, 7 days):
-                                 # t 4.07, years 3/3; same-age-alt excess +1315 bps, t 5.5
+CONFIRM = None                   # HELD by human decision 2026-12-09: explore e only 5.7 (< pilot bar 10), so a
+                                 # confirmation would likely fail and spend attempt #1. If ever confirmed, the spec
+                                 # decided after exploration is {"horizon": 10080, "side": "follow"} (short, 7 days).
+                                 # Do not confirm without asking the human.
 MECHANISM = {
     "counterparty": "Korean retail buying a coin on its new Upbit KRW market (late chasers of the listing pump)",
     "why_they_lose": "a one-off attention shock: demand is front-loaded into the first hours, then fades while "
