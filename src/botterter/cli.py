@@ -455,7 +455,22 @@ def cmd_sql(args) -> None:
     print(connect().execute(args.query).df().to_string(index=False))
 
 
+def _safe_stdio() -> None:
+    """Windows consoles and pipes default to cp932, which cannot encode '—', '×', '↓' in notes and headings
+    (2026-12-09: `botterter candidates` crashed in research sessions). Pipes get UTF-8; a console keeps its
+    code page but replaces what it cannot show instead of raising."""
+    for s in (sys.stdout, sys.stderr):
+        try:
+            if s.isatty():
+                s.reconfigure(errors="replace")
+            else:
+                s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> None:
+    _safe_stdio()
     p = argparse.ArgumentParser(prog="botterter")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("collect").set_defaults(fn=cmd_collect)
