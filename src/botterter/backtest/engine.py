@@ -24,10 +24,22 @@ class CostModel:
     delay_bars: int = 1
     include_funding: bool = True
     max_gross: float = 3.0                  # sum |w| cap (risk_limits.max_leverage)
+    # point-in-time slippage (bps per side, bar x symbol), e.g. from trailing volume: a coin that was thin at the
+    # time costs more then than today's measurement says. NaN / missing bars or symbols use slippage_by_symbol.
+    slippage_frame: pd.DataFrame | None = None
 
     def per_side(self, columns) -> pd.Series:
         slip = pd.Series({c: self.slippage_by_symbol.get(c, self.slippage_bps) for c in columns}, dtype=float)
         return (self.fee_bps + slip) / 10_000.0
+
+    def per_side_frame(self, index: pd.Index, columns) -> pd.DataFrame | pd.Series:
+        """Per-side cost per bar and symbol (fraction). Falls back to the static per-symbol cost."""
+        static = self.per_side(columns)
+        if self.slippage_frame is None:
+            return static
+        f = self.slippage_frame.reindex(index=index, columns=columns)
+        static_slip = static * 10_000.0 - self.fee_bps        # a Series fills a DataFrame column by column
+        return (f.fillna(static_slip) + self.fee_bps) / 10_000.0
 
 
 @dataclass
@@ -94,7 +106,8 @@ def run_backtest(weights: pd.DataFrame, close: pd.DataFrame, cost: CostModel,
     ret = close.pct_change(fill_method=None).fillna(0.0)
     # trade happens at close of bar t+d -> cost on that bar
     trade = w.diff().fillna(w).shift(d).fillna(0.0).abs()
-    cost_df = trade.mul(cost.per_side(close.columns), axis=1)
+    per_side = cost.per_side_frame(close.index, close.columns)
+    cost_df = trade * per_side if isinstance(per_side, pd.DataFrame) else trade.mul(per_side, axis=1)
     if cost.include_funding and funding_paid is not None:
         fund_df = pos * funding_paid.reindex_like(pos).fillna(0.0)
     else:

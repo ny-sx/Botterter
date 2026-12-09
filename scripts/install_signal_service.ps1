@@ -73,6 +73,8 @@ foreach ($d in @("state", "logs", "reports\backtests", "data")) {
 }
 # (no /T and no inheritance changes: icacls propagates these to children that inherit, and secrets\ has
 #  inheritance disabled by setup_secrets.ps1, so it stays closed)
+# signal output folders: writable only by this account (ops trades the weights in them)
+& (Join-Path $PSScriptRoot "lock_signal_dirs.ps1") -Root $root -Service $Name
 
 # secrets\ must stay closed to this account (inheritance is disabled there by setup_secrets.ps1)
 $sec = Join-Path $root "secrets"

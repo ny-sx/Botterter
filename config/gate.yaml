@@ -14,6 +14,7 @@ slippage_tiers_bps:
   - [10000000, 3]
   - [2000000, 4]
   - [0, 8]
+point_in_time_slippage: true   # charge each bar at least the tier of the coin's trailing 7-day volume then
 delay_bars: 1              # execute one bar after the signal bar closes
 include_funding: true
 

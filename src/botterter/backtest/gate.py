@@ -86,15 +86,38 @@ def tiered_slippage_bps(md: MarketData, tiers: list[list[float]]) -> dict[str, f
     return out
 
 
+def tier_frame_bps(md: MarketData, tiers: list[list[float]]) -> pd.DataFrame:
+    """Point-in-time liquidity tier per bar and symbol: per-side bps from the trailing 7-day average daily
+    notional volume as of that bar (NaN where the coin has no data yet)."""
+    b = md.bars(md.venue)
+    per_day = max(1, 86_400_000 // md.tf_ms)
+    usd = b["volume"] * b["close"]
+    avg_day = usd.rolling(7 * per_day, min_periods=per_day).mean() * per_day
+    tiers = sorted(tiers, key=lambda t: -t[0])
+    v = avg_day.to_numpy()
+    out = np.select([v >= lo for lo, _ in tiers], [float(bps) for _, bps in tiers], default=float(tiers[-1][1]))
+    return pd.DataFrame(np.where(np.isnan(v), np.nan, out), index=avg_day.index, columns=avg_day.columns)
+
+
 def build_cost_model(md: MarketData, cfg: dict) -> CostModel:
     # measured L2 half-spread where we have enough samples (our orders are tiny, so top of book is the
     # relevant cost); otherwise a conservative liquidity tier from daily notional volume
     tiers = cfg.get("slippage_tiers_bps")
     slip = tiered_slippage_bps(md, tiers) if tiers else {}
     slip.update(estimate_slippage_bps(md, float(cfg["min_slippage_bps"])))
+    # point in time (since 2026-12-09): today's estimate says nothing about the thin book of a coin's first weeks
+    # after listing. When a coin's trailing-volume tier at a bar was worse than its tier at the end of the window,
+    # its cost then is today's estimate x (tier then / tier now). Never below today's estimate; NaN = no data.
+    frame = None
+    if tiers and cfg.get("point_in_time_slippage", True):
+        pit = tier_frame_bps(md, tiers)
+        static = pd.Series({c: slip.get(c, float(cfg["default_slippage_bps"])) for c in pit.columns}, dtype=float)
+        now = pit.ffill().iloc[-1] if len(pit) else pd.Series(dtype=float)
+        ratio = pit.div(now, axis=1).clip(lower=1.0)
+        frame = ratio.mul(static, axis=1)
     return CostModel(
         fee_bps=float(cfg["fee_bps"]), slippage_bps=float(cfg["default_slippage_bps"]),
-        slippage_by_symbol=slip,
+        slippage_by_symbol=slip, slippage_frame=frame,
         delay_bars=int(cfg["delay_bars"]), include_funding=bool(cfg["include_funding"]),
         max_gross=load_max_gross(),
     )
@@ -177,7 +200,8 @@ class GateReport:
 
 def scaled_costs(cost: CostModel, mult: float) -> CostModel:
     return dataclasses.replace(cost, fee_bps=cost.fee_bps * mult, slippage_bps=cost.slippage_bps * mult,
-                               slippage_by_symbol={k: v * mult for k, v in cost.slippage_by_symbol.items()})
+                               slippage_by_symbol={k: v * mult for k, v in cost.slippage_by_symbol.items()},
+                               slippage_frame=None if cost.slippage_frame is None else cost.slippage_frame * mult)
 
 
 def walk_forward(pnls: list[pd.Series], trades: list[pd.DataFrame], grid: list[dict], index: pd.DatetimeIndex,
@@ -460,6 +484,9 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
         cost={"fee_bps": cost.fee_bps, "default_slippage_bps": cost.slippage_bps,
               "per_symbol_slippage": len(cost.slippage_by_symbol),
               "median_slippage_bps": float(np.median(list(cost.slippage_by_symbol.values()))) if cost.slippage_by_symbol else None,
+              "point_in_time_p90_bps": (float(np.nanpercentile(cost.slippage_frame.to_numpy(), 90))
+                                        if cost.slippage_frame is not None
+                                        and np.isfinite(cost.slippage_frame.to_numpy()).any() else None),
               "delay_bars": cost.delay_bars,
               "funding": cost.include_funding, "max_gross": cost.max_gross},
         robustness={"stressed": {"mult": mult, "oos": s_oos, "folds": s_folds}, "long": long,
