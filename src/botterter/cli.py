@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -211,8 +213,31 @@ def cmd_screen(args) -> None:
         from .config import PROJECT_ROOT
 
         todo = _pending_hypotheses(PROJECT_ROOT)
-        print(f"pending hypotheses: {len(todo)}")
-        for f in todo:
+        # review round 2: one extended-universe file ran past the agent's 20-minute tool timeout and the whole
+        # batch was lost. Extended-universe files go last, each runs in its own process with the remaining time
+        # budget, and files not started within the budget are listed to run individually.
+        def _extended(f: Path) -> bool:
+            return bool(re.search(r'^UNIVERSE\s*=\s*["\']all["\']', f.read_text(encoding="utf-8"), re.M))
+        todo.sort(key=_extended)
+        budget = float(args.budget_min) * 60
+        t0 = time.monotonic()
+        print(f"pending hypotheses: {len(todo)} (time budget {args.budget_min:g} min)")
+        for k, f in enumerate(todo):
+            left = budget - (time.monotonic() - t0)
+            if left < 30:
+                rest = ", ".join(x.stem for x in todo[k:])
+                print(f"  time budget used up; not started (run each with `botterter screen <file>`): {rest}")
+                break
+            if _extended(f):
+                try:
+                    p = subprocess.run([sys.executable, "-m", "botterter.cli", "screen", str(f)], timeout=left,
+                                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                    tail = [ln for ln in (p.stdout or "").splitlines() if ln.strip()][-3:]
+                    print(f"  {f.stem} (extended universe): " + (" | ".join(tail) or f"exit {p.returncode}"))
+                except subprocess.TimeoutExpired:
+                    print(f"  {f.stem} (extended universe): TIMEOUT after {left / 60:.0f} min, not logged; "
+                          f"run it alone with `botterter screen {f.relative_to(PROJECT_ROOT)}`")
+                continue
             try:
                 r = run_screen(f)
             except Exception as e:
@@ -673,6 +698,9 @@ def main(argv: list[str] | None = None) -> None:
     scr.add_argument("--status", action="store_true")
     scr.add_argument("--pending", action="store_true",
                      help="explore every hypothesis file whose current version was never explored (batch)")
+    scr.add_argument("--budget-min", type=float, default=15,
+                     help="--pending: stop starting files after this many minutes (extended-universe files run "
+                          "last, each in its own process, killed at the budget)")
     scr.add_argument("--queue", action="store_true",
                      help="rank hypotheses by the fixed confirmation rule (reports/confirm_queue.md)")
     scr.add_argument("--confirm-next", action="store_true",

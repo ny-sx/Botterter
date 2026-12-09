@@ -30,8 +30,12 @@ log = logging.getLogger(__name__)
 BINANCE_URL = ("https://www.binance.com/bapi/composite/v1/public/cms/article/list/query?type=1&catalogId={cat}"
                "&pageNo={page}&pageSize=20")
 BINANCE_CATALOGS = {48: "listing", 161: "delisting"}
+BINANCE_DETAIL_URL = "https://www.binance.com/bapi/composite/v1/public/cms/article/detail/query?articleCode={code}"
+BODY_CACHE = "announcement_bodies.json"      # {id: [tickers]} read from notice bodies (pair removals)
+PAIR_RE = re.compile(r"\b([A-Z0-9]{2,15})/(?:USDT|USDC|FDUSD|TUSD|BTC|ETH|BNB|TRY|EUR|BRL|JPY|PLN|UAH|ARS|MXN|COP|ZAR)\b")
 UPBIT_URL = "https://api-manager.upbit.com/api/v1/announcements?os=web&page={page}&per_page=20&category=trade"
 COLS = ["ts", "source", "catalog", "kind", "symbol", "ticker", "effective_ms", "title", "id"]
+# stored after COLS: the Binance article code (to fetch a notice body); not part of the event contract
 UA = {"User-Agent": "botterter-announcements/1.0", "Accept": "application/json"}
 
 KINDS = (
@@ -144,7 +148,7 @@ def fetch_binance(max_pages: int = 130, pause: float = 0.4, stop_before_ms: floa
                 break
             for a in arts:
                 rows.append({"ts": int(a["releaseDate"]), "source": "binance", "catalog": catalog,
-                             "id": f"binance:{a['id']}", "title": a.get("title") or ""})
+                             "id": f"binance:{a['id']}", "title": a.get("title") or "", "code": a.get("code")})
             if stop_before_ms and min(int(a["releaseDate"]) for a in arts) < stop_before_ms:
                 break
             time.sleep(pause)
@@ -172,17 +176,63 @@ def fetch_upbit(max_pages: int = 60, pause: float = 0.4, stop_before_ms: float |
     return rows
 
 
-def build(raw: list[dict], known: set[str]) -> pd.DataFrame:
+def body_tickers(code: str, tries: int = 4) -> list[str]:
+    """Base assets of the trading pairs a Binance notice body lists (e.g. "Notice of Removal of Spot Trading
+    Pairs": the coins are only in the body; review round 2: 116 of 121 such rows had no symbol)."""
+    d = _get(BINANCE_DETAIL_URL.format(code=code), tries=tries).get("data") or {}
+    seen, out = set(), []
+    for m in PAIR_RE.findall(str(d.get("body") or "")):
+        b = re.sub(r"^1000+", "", m)
+        if b not in STOP and b not in seen:
+            seen.add(b)
+            out.append(b)
+    return out
+
+
+def needs_body(r: dict) -> bool:
+    return (r.get("source") == "binance" and r.get("catalog") == "delisting" and not tickers(r.get("title") or "")
+            and label("binance", "delisting", r.get("title") or "") == "binance_delist_other")
+
+
+def body_tickers_cached(data_dir: Path, raw: list[dict], pause: float = 1.5,
+                        max_fetch: int = 30) -> dict[str, list[str]]:
+    """{id: tickers from the body} for notices whose title names no coin; fetched once, cached in BODY_CACHE."""
+    cp = data_dir / BODY_CACHE
+    cache = json.loads(cp.read_text(encoding="utf-8")) if cp.exists() else {}
+    changed, n = False, 0
+    for r in raw:
+        code = r.get("code")
+        if r["id"] in cache or not needs_body(r) or not isinstance(code, str) or not code:
+            continue
+        if n >= max_fetch:          # the rest on later runs (the 15-minute scan also refreshes announcements)
+            break
+        n += 1
+        try:
+            cache[r["id"]] = body_tickers(code, tries=1)
+            changed = True
+        except Exception as e:      # throttled (429) or down: stop here, keep what we have, retry next run
+            log.warning("notice body %s: %s (remaining bodies on a later run)", r["id"], e)
+            break
+        time.sleep(pause)
+    if changed:
+        tmp = cp.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        tmp.replace(cp)
+    return cache
+
+
+def build(raw: list[dict], known: set[str], body: dict[str, list[str]] | None = None) -> pd.DataFrame:
     rows = []
     for r in raw:
         kind = label(r["source"], r["catalog"], r["title"])
         eff = effective_ms(r["title"])
-        tk = tickers(r["title"])
+        tk = tickers(r["title"]) or list((body or {}).get(r["id"], []))
         syms = [(t, canonical(t, known)) for t in tk] or [(None, None)]
         for t, s in syms:
             rows.append({"ts": r["ts"], "source": r["source"], "catalog": r["catalog"], "kind": kind, "symbol": s,
-                         "ticker": t, "effective_ms": eff, "title": r["title"], "id": r["id"]})
-    df = pd.DataFrame(rows, columns=COLS)
+                         "ticker": t, "effective_ms": eff, "title": r["title"], "id": r["id"],
+                         "code": r.get("code") if isinstance(r.get("code"), str) else None})
+    df = pd.DataFrame(rows, columns=COLS + ["code"])
     return df.drop_duplicates(["id", "ticker"]).sort_values("ts").reset_index(drop=True)
 
 
@@ -190,14 +240,19 @@ def refresh(data_dir: Path, known: set[str], full: bool = False) -> int:
     """Fetch announcements and rewrite data/announcements.parquet. Incremental unless `full` or no file yet:
     then only pages newer than the newest stored announcement (minus a day) are read."""
     p = path(data_dir)
-    old = pd.read_parquet(p) if p.exists() and not full else None
-    since = float(old["ts"].max()) - 86_400_000 if old is not None and len(old) else None
+    # stored rows are always merged back: a full re-read cut short by rate limiting (HTTP 429) must not drop
+    # older notices from the file
+    old = pd.read_parquet(p) if p.exists() else None
+    since = float(old["ts"].max()) - 86_400_000 if old is not None and len(old) and not full else None
     raw = fetch_binance(stop_before_ms=since) + fetch_upbit(stop_before_ms=since)
     if old is not None:     # re-label old rows too (rules or the coin list may have changed)
         ids = {r["id"] for r in raw}
-        keep = old.drop_duplicates("id")[["ts", "source", "catalog", "id", "title"]]
+        cols = [c for c in ("ts", "source", "catalog", "id", "title", "code") if c in old.columns]
+        keep = old.drop_duplicates("id")[cols]
         raw += [r for r in keep.to_dict("records") if r["id"] not in ids]
-    df = build(raw, known)
+        if len({r["id"] for r in raw}) < old["id"].nunique():
+            raise RuntimeError("announcements: refusing to write fewer notices than stored")
+    df = build(raw, known, body_tickers_cached(data_dir, raw))
     tmp = p.with_suffix(".parquet.tmp")
     df.to_parquet(tmp, index=False)
     tmp.replace(p)

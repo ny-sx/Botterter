@@ -86,6 +86,24 @@ def tiered_slippage_bps(md: MarketData, tiers: list[list[float]]) -> dict[str, f
     return out
 
 
+def explore_screens_in_family(family: str, db: Path | None = None) -> str:
+    """Hypothesis explorations of the same family before this gate run, reported next to the deflated Sharpe but
+    NOT added to its N (review round 2, 2026-12-09): explorations use Binance history older than a year, the gate
+    uses recent HL data, so selection there does not bias this OOS; adding them would penalise twice."""
+    import sqlite3
+
+    p = db or PROJECT_ROOT / "state" / "hypotheses.sqlite"
+    try:
+        con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+        try:
+            n = con.execute("select count(*) from screens where mode = 'explore' and family = ?", (family,)).fetchone()[0]
+        finally:
+            con.close()
+    except Exception:
+        return "explore screens in family n/a"
+    return f"{int(n)} explore screens in family '{family}' (Binance history > 1 year old, disjoint from this OOS)"
+
+
 def tier_frame_bps(md: MarketData, tiers: list[list[float]]) -> pd.DataFrame:
     """Point-in-time liquidity tier per bar and symbol: per-side bps from the trailing 7-day average daily
     notional volume as of that bar (NaN where the coin has no data yet)."""
@@ -458,7 +476,8 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
                             f"(SR/bar {dsr['sr_per_bar']:.4f} vs SR0 {dsr['sr0_per_bar']:.4f}, "
                             f"trial SR var max(grid {grid_var:.2e}, null {null_var:.2e}), "
                             f"N={n_eff} = grid {len(grid)} + earlier in family {int(prior_trials)} "
-                            f"+ earlier versions of this file {variants})"),
+                            f"+ earlier versions of this file {variants}; not in N: "
+                            f"{explore_screens_in_family(strategy_cls.FAMILY)})"),
         "oos_drawdown": (abs(oos["max_drawdown"]) <= cfg["max_oos_drawdown"],
                          f"|{oos['max_drawdown']:.4f}| <= {cfg['max_oos_drawdown']}"),
         "costs_stressed": (s_oos["total_return"] > 0,

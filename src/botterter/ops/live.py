@@ -25,6 +25,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -178,9 +179,18 @@ class HyperliquidClient:
         lv = self.info.l2_snapshot(coin)["levels"]
         return float(lv[0][0]["px"]), float(lv[1][0]["px"])
 
-    def _post(self, coin: str, size: float, px: float, order_type: dict, reduce_only: bool) -> PostResult:
+    @staticmethod
+    def _cloid(cloid: str | None):
+        if not cloid:
+            return None
+        from hyperliquid.utils.types import Cloid
+
+        return Cloid.from_str(cloid)
+
+    def _post(self, coin: str, size: float, px: float, order_type: dict, reduce_only: bool,
+              cloid: str | None = None) -> PostResult:
         self._w(self.W_ACTION)
-        r = self.ex.order(coin, size > 0, abs(size), px, order_type, reduce_only=reduce_only)
+        r = self.ex.order(coin, size > 0, abs(size), px, order_type, reduce_only=reduce_only, cloid=self._cloid(cloid))
         if r.get("status") != "ok":
             return PostResult(None, 0.0, str(r)[:300])
         st = r["response"]["data"]["statuses"][0]
@@ -190,8 +200,26 @@ class HyperliquidClient:
             return PostResult(None, math.copysign(float(st["filled"]["totalSz"]), size))
         return PostResult(None, 0.0, str(st.get("error", st))[:300])
 
-    def alo(self, coin: str, size: float, px: float, reduce_only: bool) -> PostResult:
-        return self._post(coin, size, px, {"limit": {"tif": "Alo"}}, reduce_only)
+    def alo(self, coin: str, size: float, px: float, reduce_only: bool, cloid: str | None = None) -> PostResult:
+        return self._post(coin, size, px, {"limit": {"tif": "Alo"}}, reduce_only, cloid)
+
+    def oid_by_cloid(self, cloid: str) -> int | None:
+        """The exchange order id of an order we sent with this client order id (None if it never arrived)."""
+        self._w(self.W_LIGHT)
+        r = self.info.query_order_by_cloid(self.address, self._cloid(cloid))
+        try:
+            return int(r["order"]["order"]["oid"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def fills_since(self, start_ms: int) -> list[dict]:
+        """Our fills from start_ms on: {oid, coin, sz (signed, + = bought), px}."""
+        self._w(self.W_HEAVY)
+        out = []
+        for f in self.info.user_fills_by_time(self.address, int(start_ms)) or []:
+            sz = float(f["sz"]) * (1.0 if f.get("side") == "B" else -1.0)
+            out.append({"oid": int(f["oid"]), "coin": str(f["coin"]), "sz": sz, "px": float(f["px"])})
+        return out
 
     def stop(self, coin: str, size: float, trigger_px: float, limit_px: float) -> PostResult:
         """Reduce-only stop-market (trigger) order: closes `size` when the mark crosses trigger_px."""
@@ -673,11 +701,17 @@ class LiveRuntime:
             self.risk._save()
         if not maker or not orders:
             return {o.coin: await self._ioc(o, mids, szd) for o in orders}
+        # per-order attribution (review round 2, 2026-12-09): each ALO carries a client order id; its fill is
+        # read from the exchange's fills of that order. Clients without fills_since fall back to the account
+        # position difference (also used if the fills query fails).
+        by_fills = hasattr(self.client, "fills_since")
+        t_start = int(time.time() * 1000) - 5_000
         before = (await asyncio.to_thread(self.client.account)).positions
         posted: dict[str, tuple[PlannedOrder, float, int]] = {}
         # every coin an ALO was SENT for, with its price: a call that raised (timeout) may still have reached the
-        # exchange and be resting there, so its fill is measured from the account like a posted one
+        # exchange and be resting there, so its fill is measured like a posted one
         attempted: dict[str, float] = {}
+        cloids: dict[str, str] = {}
         for o in orders:
             try:
                 bid, ask = await asyncio.to_thread(self.client.best, o.coin)
@@ -687,7 +721,11 @@ class LiveRuntime:
                 continue
             attempted[o.coin] = px
             try:
-                pr = await asyncio.to_thread(self.client.alo, o.coin, o.size, px, o.reduce_only)
+                if by_fills:
+                    cloids[o.coin] = "0x" + os.urandom(16).hex()
+                    pr = await asyncio.to_thread(self.client.alo, o.coin, o.size, px, o.reduce_only, cloids[o.coin])
+                else:
+                    pr = await asyncio.to_thread(self.client.alo, o.coin, o.size, px, o.reduce_only)
             except Exception as e:
                 log.warning("ALO %s failed: %s", o.coin, e)
                 continue
@@ -704,11 +742,17 @@ class LiveRuntime:
             # anything still resting on these coins (a cancel that failed, an ALO whose reply was lost) would
             # fill later, outside the books, and the IOC below would double the trade
             await self.sweep_orders(set(attempted))
-        after = (await asyncio.to_thread(self.client.account)).positions
+        maker_fills = await self._maker_fills(attempted, posted, cloids, t_start) if by_fills else None
+        after = (await asyncio.to_thread(self.client.account)).positions if maker_fills is None else {}
         out = {}
         mids2 = await asyncio.to_thread(self.client.mids)
         for o in orders:
-            made = after.get(o.coin, 0.0) - before.get(o.coin, 0.0) if o.coin in attempted else 0.0
+            if maker_fills is not None:
+                made, mpx_fill = maker_fills.get(o.coin, (0.0, None))
+                if mpx_fill:
+                    attempted[o.coin] = mpx_fill            # the exchange's average fill price, not our post price
+            else:
+                made = after.get(o.coin, 0.0) - before.get(o.coin, 0.0) if o.coin in attempted else 0.0
             made = math.copysign(min(abs(made), abs(o.size)), o.size) if made * o.size > 0 else 0.0
             rest = round_size(o.size - made, szd[o.coin])
             m = mids2.get(o.coin, mids[o.coin])
@@ -721,6 +765,31 @@ class LiveRuntime:
                 mpx = attempted.get(o.coin, 0.0)
                 px = (abs(made) * mpx + abs(r_taker.filled) * (r_taker.avg_px or m)) / abs(filled)
             out[o.coin] = OrderResult(filled, px, r_taker.error, maker_filled=made)
+        return out
+
+    async def _maker_fills(self, attempted: dict[str, float], posted: dict, cloids: dict[str, str],
+                           t_start: int) -> dict[str, tuple[float, float | None]] | None:
+        """{coin: (signed size filled by our ALO, average fill price)} from the exchange's fills of those exact
+        orders. An ALO whose reply was lost is found by its client order id. None = could not tell (the caller
+        falls back to the account position difference)."""
+        oids = {c: posted[c][2] for c in posted}
+        try:
+            for c in attempted:
+                if c not in oids and c in cloids:
+                    oid = await asyncio.to_thread(self.client.oid_by_cloid, cloids[c])
+                    if oid is not None:              # None: the order never reached the exchange
+                        oids[c] = oid
+            fills = await asyncio.to_thread(self.client.fills_since, t_start) if oids else []
+        except Exception as e:
+            await self._alert_daily("fills_failed", f"live: could not read our fills ({type(e).__name__}: {e}); "
+                                                    "maker fills measured from the account position instead")
+            return None
+        out = {}
+        for c, oid in oids.items():
+            fs = [f for f in fills if f["oid"] == oid and f["coin"] == c]
+            sz = sum(f["sz"] for f in fs)
+            n = sum(abs(f["sz"]) for f in fs)
+            out[c] = (sz, sum(abs(f["sz"]) * f["px"] for f in fs) / n if n else None)
         return out
 
     async def sweep_orders(self, coins: set[str] | None = None) -> int:

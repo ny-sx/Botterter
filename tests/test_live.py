@@ -392,3 +392,44 @@ def test_smoke_test_checks_stop_replacement_and_cleans_up(tmp_path, monkeypatch)
     client.stop_fails = {"ETH"}                                      # exchange refuses a second stop
     out = asyncio.run(rt.smoke_test(hold_seconds=0))
     assert out.startswith("⚠") and "CHECK" in out and not client.orders
+
+
+# ---- review round 2 (2026-12-09): maker fills attributed per order (client order id), not by account diff ----
+class FillClient(BookClient):
+    """ALO rests and fills half at once; an unrelated fill (another order, a stop) also moves the position."""
+
+    def __init__(self):
+        super().__init__()
+        self.fills = []
+        self.cloid_oid = {}
+
+    def alo(self, coin, size, px, reduce_only, cloid=None):
+        oid = self._rest(coin, size, px)
+        self.cloid_oid[cloid] = oid
+        half = round(size / 2, 5)
+        self.pos[coin] = round(self.pos.get(coin, 0.0) + half + 0.001, 8)      # + 0.001 from something else
+        self.fills += [{"oid": oid, "coin": coin, "sz": half, "px": px},
+                       {"oid": 999, "coin": coin, "sz": 0.001, "px": px}]
+        self.orders[oid]["sz"] = size - half
+        if self.alo_raises:
+            raise TimeoutError("reply lost")
+        return L.PostResult(oid)
+
+    def oid_by_cloid(self, cloid):
+        return self.cloid_oid.get(cloid)
+
+    def fills_since(self, start_ms):          # noqa: D401  (overrides the funding stub's name on purpose)
+        return list(self.fills)
+
+
+@pytest.mark.parametrize("lost_reply", [False, True])
+def test_maker_fill_comes_from_the_orders_own_fills(tmp_path, monkeypatch, lost_reply):
+    rt, _, _ = _book_rt(tmp_path, monkeypatch)
+    client = FillClient()
+    client.alo_raises = lost_reply
+    rt.client = client
+    o = L.PlannedOrder("BTC", 0.002, False)
+    res = asyncio.run(rt._execute([o], client.mids(), client.sz_decimals(), maker=True))["BTC"]
+    assert res.maker_filled == pytest.approx(0.001)                  # not 0.002 (= account diff incl. the other fill)
+    iocs = [s for s in client.sent if s[0] == "BTC"]
+    assert iocs and iocs[-1][1] == pytest.approx(0.001)              # IOC takes exactly the unfilled remainder
