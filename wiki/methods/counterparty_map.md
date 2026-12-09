@@ -27,6 +27,7 @@ Tools: `ann_kind` / `listed_days` on event bars, `UNIVERSE = "all"`, `ENTRY = "h
 | L7 | Binance HODLer airdrop / Launchpool / Megadrop notice on an existing perp | perp longs absorbing airdropped supply | recipients are price-insensitive sellers | as L6 | short, 1–7 d | `airdrop_supply_fade` | 24 events, short @7d +3294 bps, t 3.9, years 1/2 — same 2025 regime, too few |
 | L8 | Perp age crosses 180 / 365 days (vesting-cliff proxy) | holders absorbing unlocked tokens | dated supply | public calendars | short, 1–7 d | `unlock_cliff_fade` | dead: same-age excess ≈ 0, identical to placebo ages |
 | L9 | Binance spot / margin pair removal | inattentive holders of a demoted coin | — | — | short | `pair_removal_fade` | **not testable**: 116 of 121 notices have no coin symbol (coins are in the notice body) |
+| L10 | Listing-day VWAP regained after a −25 % drawdown (30–365 days old) | rally buyers meeting the listing cohort's breakeven supply | disposition effect at the largest cost basis | thin young coins | short, 3 d | `listing_anchor_breakeven` | dropped 2026-12-10: t 3.03 @3d, but same-age excess +18 bps (t 0.13): alt bleed |
 | L5 | Binance spot listing of a coin with a perp | announcement chasers | early holders finally get liquidity ("sell the news") | slow, squeeze-prone drift in small caps | short, 1–7 d | `ann_spot_listing_fade` | dropped: 20 events, t 1.6 |
 
 Excluded: `binance_monitoring_tag` (4 notices in total). `binance_delist_other` is mostly margin-pair removals, not forced selling.

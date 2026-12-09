@@ -121,3 +121,20 @@ Dated notes per agent run. Newest at the bottom.
   1. A human decision on `xs_volume_shock_follow` (eligible, e 6.3, held).
   2. Split the `binance_listing_other` label (margin add vs new trading pairs vs retail channels), then test margin access as a short-constraint mechanism (it needs the label, not a title filter in the hypothesis).
   3. Map 2 (HL liquidation-prone accounts from `positions`) once ~4 weeks of data exist (from about 2027-01-04).
+
+## 2026-12-10 (run 20261209-220107)
+- **Leads / post-mortems**: no promoted leads, no retired strategies → no strategy gated. Scanner inbox left to the forward ledger.
+- **Announcement space on explore data is nearly exhausted**: untested kinds have too few explore-window events with coins. Pair removals with coins: 2024 = 2, 2025 = 3 (the 321 parsed ones are 2026, i.e. the hidden year); monitoring tags = 4 (all 2026); `binance_alpha` notices are "Alpha and Binance Futures" launches (= L2, blocked); Upbit caution lifted 21. Pair removal and monitoring tags become testable only as forward evidence (or once 2026 leaves the confirm window).
+- **Screened 10 new hypotheses** (3 event, 7 cross), all pre-registered. Outputs `research/scr_pending_20261210b.txt`, `reports/screens/*_20261210-07*.md`.
+  - `xs_spot_led_momentum` (new, funding_oi): rank(14d return) − rank(7d funding). Explore @7d t 3.10, e 21.7, Sharpe 2.2, years 3/3, both legs +. Score = momentum and −funding in equal parts (uncorrelated; vol-shock ρ 0.29). **Confirmation #1 (the first ever) FAILED**: hidden-year e 1.32, net +44 bps per period (positive, but far below e 10). Frozen.
+  - Near-misses not confirmed: `xs_frog_in_pan` (t 2.80), `xs_participation_shock` (t 3.31, e 5.5, held: it is the attention factor again, e < 10).
+  - Dead: `round_number_cross`, `xs_quiet_reversal`, `xs_realized_skew`, `xs_weekday_seasonality`.
+  - Alt bleed (same-age control, `research/chk_young_excess.py`): `young_attention_exit` (explore e 18.0!, excess −82 bps @7d), `listing_anchor_breakeven` (t 3.03, excess +18 bps @3d).
+- **Learned**:
+  1. **Explore e roughly halves in log on the one-year confirm window**: e 21.7 on ~2 years went to 1.32 on the hidden year (net still +44 bps). A rough rule: expect confirm log-e ≈ explore log-e × (1 year / explore years), so explore e must be ≳ 100 (strict ~36 needs ≳ 1300) for a pass to be likely. Files with explore e 5–20 will mostly fail; holding `xs_volume_shock_follow` (e 6.3) was right.
+  2. **The queue rule cannot see the alt bleed**: two young-coin shorts reached t 3.0 / e 18 on the base rate alone, and `listing_anchor_breakeven` is queue-eligible. Short-side young-coin files need the same-age control before anyone confirms them (for a human: a same-age-excess check in the queue, or block the name).
+  3. On the 95 HL coins, the cross books that clear t ≈ 3 are all slow (7d) blends of trend and attention: volume shock, participation shock, frog-in-pan, spot-led momentum (t 2.8–3.3, Sharpe 2.0–2.4). They are likely one weak common factor (alt trend persistence), not four edges.
+- **Next**:
+  1. A combined trend/attention book (one file, pre-registered) is the natural next cross test, but only if a human accepts that it is post hoc from four near-misses; otherwise stop adding variants of this factor.
+  2. Map 2 (HL liquidation-prone accounts from `positions`) from about 2027-01-04.
+  3. Pair-removal / monitoring-tag notices: forward evidence only (their coin lists start in 2026).
