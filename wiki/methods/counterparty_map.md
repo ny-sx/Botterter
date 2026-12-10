@@ -39,7 +39,7 @@ Known biases of this map:
 
 ## Next maps (not started)
 - **Leveraged / liquidation-prone traders on HL**: liquidation prices of the top-100 accounts (`positions`, since 2026-12-07), and HL trades with addresses. Forward-only until about 4 weeks of data exist.
-- **Funding payers**: only with a new angle. Plain carry failed twice.
+- **Funding payers**: only with a new angle. Plain carry failed twice; following the payer of deep negative funding (hedger-supply angle, `neg_funding_supply_short`, 2026-12-10) is flat too (gross ~ -18 bps @3d).
 - **Maker / microstructure**: needs the event-driven runtime (not built) and HL L2 history.
 
 ## How to add a row

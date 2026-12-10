@@ -158,3 +158,21 @@ Dated notes per agent run. Newest at the bottom.
   1. A human decision on the confirm bar: with e-LOND at attempt #2 = 112, no realistic explore result qualifies. Either accept that confirmations are rare, or let near-misses (`crash_overshoot_rebound`, `delist_risk_short`, the trend/attention cross family) collect evidence via `discovery.watch` (human-only config) on HL.
   2. Map 2 (HL liquidation-prone accounts from `positions`) from about 2027-01-04: forward evidence on F5 (crash-day overshoot) from real HL liquidation prices.
   3. Pair-removal / monitoring-tag notices: forward evidence only (their coin lists start in 2026).
+
+## 2026-12-10 (run 20261210-100107)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses → no strategy gated (a gate run without evidence only raises a family's trial count). Scanner inbox left to the forward ledger.
+- **Announcement space re-checked**: on coins with a Binance perp, the explore window has only 12 `upbit_other`, 8 `upbit_caution`, 5 `upbit_delist` and 5 `binance_delist_other` events. No futures-side notices (leverage / margin-tier / funding-cap changes) exist in the catalog. Nothing new is testable there before 2026 data leaves the confirm window.
+- **Screened 4 new hypotheses** (1 event, 3 cross), all pre-registered, 0 confirmation attempts. Outputs `research/scr_pending_20261210d.txt`, `research/scr_xs_bab_leverage_price.txt`, `reports/screens/*_20261210-190*.md`.
+  - `neg_funding_supply_short` (C7: follow the payer of deep negative funding, hedger-supply angle): @3d gross ≈ −18 bps, funding −47 → net −85, t −0.7. Dead.
+  - `xs_stress_reversal` (R4, Nagel: reversal only in BTC vol spikes): gross ≈ 0 on 127 active days. Dead.
+  - `xs_oi_confirmed_trend` (C8: follow moves made on new OI, fade moves made on closing): t 0.2 @3d. Dead.
+  - `xs_bab_leverage_price` (B6: betting against beta only when funding is high): +49 bps per 3 d, Sharpe 1.5, t 1.3, both legs +, fade negative everywhere. The pattern the mechanism predicts is there (≈ +49 active vs ≈ +11 inactive by subtraction from the sweep's unconditional low_beta), but t ≪ 3.
+- **Queue**: unchanged, 2 eligible (`xs_volume_shock_follow` e 6.3, `xs_participation_shock` e 5.5), both still held; attempt #2 needs e >= 112.
+- **Learned**:
+  1. Deep negative funding on Binance carries no price information over 1–7 d: the shorts paying it are not informed sellers ahead of supply, and following them just pays the funding. With the two failed carry strategies, both directions of funding extremes are now dead at the coin level.
+  2. On HL coins, conditioning short-horizon (1–3 d) cross-sectional signals on market state (vol spikes, OI flow) does not create gross edge: gross stays ≈ 0, as for the unconditional versions. Only slow (3–7 d) books show anything, and only weakly (BAB t 1.3, attention t 3.2).
+  3. The number of fresh, mechanism-backed ideas that can be screened on the 95 HL coins with the current panel fields is running out. The next real gains need new data: HL `positions` (map 2), the 2026 notice bodies (pair removals, monitoring tags), or fields the cross panel lacks (Binance `ls_accounts` / `top_ls_accounts` are in `bn_metrics`, but only `top_ls_positions` reaches event bars and none reach the cross panel).
+- **Next**:
+  1. For a human: exposing `ls_accounts` (retail account long/short ratio) on event bars and in the cross panel would allow a retail-crowding test (short coins where most retail accounts are long). That is a mechanism with no prior test here, and the data exists from 2024-12.
+  2. Map 2 (HL liquidation-prone accounts from `positions`) from about 2027-01-04.
+  3. A human decision on whether the held, queue-eligible attention files are worth attempt #2 (needs e >= 112; unlikely).
