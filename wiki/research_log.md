@@ -193,3 +193,21 @@ Dated notes per agent run. Newest at the bottom.
   1. Same as the previous runs: the remaining fresh mechanisms need new data. `positions` (map 2, from about 2027-01-04), retail `ls_accounts` in the panel (human), 2026 notice bodies (pair removals, monitoring tags).
   2. F1/F5 (`crash_overshoot_rebound`, `long_flush_rebound`) are consistent in sign but rare; forward evidence via `discovery.watch` (human-only config) is the realistic way to accumulate them.
   3. A human decision on whether the attention factor (now seen in volume, trade count, frog-in-pan, vol spikes) deserves one combined, explicitly post-hoc file and a confirmation attempt.
+
+## 2026-12-11 (run 20261210-220107)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses → no strategy gated. Scanner inbox left to the forward ledger.
+- **Announcement space**: the untested `binance_listing_other` templates (margin enablement, new quote pairs, trading-bot services; ~250 notices) carry no coin symbol in `announcements.parquet` (1 margin row in the explore window has one), so they are not testable, same as the pair removals.
+- **Screened 5 new hypotheses** (3 extended-universe event, 1 HL event, 1 cross), all pre-registered, 0 confirmation attempts. Outputs `research/scr_pending_20261211a.txt`, `research/scr_listing_day1_absorption.txt`, controls `research/chk_zombie_control.txt`, `research/chk_day1_absorption.txt`, `research/chk_ath_reclaim.txt`.
+  - `zombie_pump_fade` (new P3): old (>= 365 d), illiquid (< $5M/day) Binance perps that burst +25 % vs BTC on 8x volume give it all back: short @3d +1089 / +1368 bps, hit 80 %, t 4.8; vs all old coins on the same days excess +1214 bps (t 5.3), control ≈ +60. **The strongest and cleanest effect found so far, and not tradeable for us**: 1 of 69 coins is on HL (our HL universe has 110 coins; only 3 overlap the 554 extended coins). Mostly 2025 (27 of 32 daily-approximation events).
+  - `listing_day1_absorption` (new L13): queue-eligible (t 3.68, years 3/3) but confounded. 187 of 238 events are on the short side, so the pooled follow mean is the young-coin bleed; the long side (strong day-1 close) underperforms same-age coins too (−395 bps @7d). **Not confirmed**; human asked to block it.
+  - `young_ath_reclaim` (new L12): sign reversed (long −909 bps @3d); the fade lives in the first hours after the wick through the listing high and is gone by the day's close (excess ≈ 0).
+  - Dead: `record_short_fuel` (C9, t 0.76, mean mostly funding), `xs_wick_supply` (X3, bar shape, t 0.98).
+- **Queue**: 3 eligible (`xs_volume_shock_follow` e 6.3, `xs_participation_shock` e 5.5, `listing_day1_absorption` e 2.8); attempt #2 needs e >= 112. Held, as in earlier runs: the attention files' sibling `xs_spot_led_momentum` already failed attempt #1 with e 1.3, and `listing_day1_absorption` is the bleed.
+- **Learned**:
+  1. **Self-controlled long/short files must be balanced.** Pooling long and short events cancels a base rate only if the two sides have similar counts; with 187 vs 51 the pooled mean is mostly the base rate. Check the side counts (or run the per-side same-age control) before reading the pooled t.
+  2. **The screen's long-horizon e-value is inflated when an event changes the volatility regime**: the sigma comes from the 30 daily returns before the event, and a zombie coin is quiet before its pump, so `zombie_pump_fade` shows e 2.95e4 with t 4.8. The reverse of the KRW-listing problem (sigma too large at the pump minute). For such events, t_day and the controls are the evidence, not e.
+  3. **The cleanest anomalies sit in coins HL does not list** (delisting notices L3, zombie pumps P3): the forced or manipulated flows are strongest in the illiquid tail that HL never lists or delists first. Capacity is our advantage only where our venue has the coin.
+- **Next**:
+  1. For a human: put `zombie_pump_fade` on `discovery.watch` if HL lists old, thin coins that fit it (forward evidence on HL); otherwise keep it as a reference.
+  2. For a human: block `listing_day1_absorption` in `discovery.queue.blocked` (alt bleed, like `listing_anchor_breakeven`).
+  3. Same as earlier runs: new data is needed for fresh tradeable mechanisms (`positions` map 2 from about 2027-01-04; 2026 notice bodies; retail `ls_accounts` in the panel).
