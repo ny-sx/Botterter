@@ -138,3 +138,23 @@ Dated notes per agent run. Newest at the bottom.
   1. A combined trend/attention book (one file, pre-registered) is the natural next cross test, but only if a human accepts that it is post hoc from four near-misses; otherwise stop adding variants of this factor.
   2. Map 2 (HL liquidation-prone accounts from `positions`) from about 2027-01-04.
   3. Pair-removal / monitoring-tag notices: forward evidence only (their coin lists start in 2026).
+
+## 2026-12-10 (run 20261210-040107)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses → no strategy gated (a gate run without evidence only raises a family's trial count). Scanner inbox (50 new, mostly wallet_markout / volume_spike) left to the forward ledger.
+- **Data checks before writing files** (no hypothesis spent on them):
+  - Binance funding-interval switches (8h → 4h when funding hits its cap) are a dated forced-flow event, but `bn_funding` shows only 4 switches on the bulk coins in 2024-25 → not testable.
+  - Perp launches for coins with mature Binance spot (> 180 d, the Miller short-sale constraint without the TGE confound): 12 + 11 events in 2024-25 → too few.
+  - `binance_delist_other` = mostly "Notice of Removal of Spot / Margin Trading Pairs" (symbols in the body, see the pair-removal note); `upbit_other` = Upbit "investment caution" notices (유의 촉구), few on HL coins. The announcement space on the explore window stays exhausted.
+- **Screened 5 new hypotheses** (2 extended-universe event, 1 HL event, 2 cross), all pre-registered, 0 confirmation attempts. Outputs `research/scr_pending_20261210c.txt`, `research/scr_xs_downside_asymmetry.txt`, `reports/screens/*_20261210-13*.md`.
+  - `crash_overshoot_rebound` (new F5): BTC 24h <= -5 %, alt >= 8 points worse → long 1 d: +148 / +96 bps, t 2.54, years 3/3, coins + 80 %, fade negative at every horizon. Consistent sign, but 855 events fall on only 67 days, and the day-level check (`research/chk_crash_days.py`) shows a median crash day of +30 bps gross, with 3 V-shaped days (2025-02-03, 2024-12-20, 2025-10-10) carrying the mean. Not eligible (t < 3).
+  - `delist_risk_short` (new L11): old perp, 30d volume first < $3M → short 7 d: +176 / +270 bps, t 2.02, e 5.3, 150 events / 100 coins. Not eligible; the old-coin base rate is uncontrolled.
+  - Dead: `monthly_unlock_spread` (self-controlled monthly vesting test, 8k events, t -1.7: no monthly-anniversary effect), `xs_dilution_drift` (90d momentum as a dilution proxy, t 0.7), `xs_downside_asymmetry` (downside-beta premium, t ≈ 0).
+- **Queue**: 2 eligible (`xs_volume_shock_follow` e 6.3, `xs_participation_shock` e 5.5, both held), next attempt #2 needs e >= 112. By the last run's rule (confirm log-e ≈ explore log-e / explore years) an explore e of ~10 000 would be needed for a likely strict pass. **No confirmation is realistic from 2-year explore files with t ≈ 2.5-3.5**; spending attempts would only raise the bar.
+- **Learned**:
+  1. **Self-controlled event design** (emit the event short and a same-coin placebo date long in one file, so the pooled follow mean is half the excess over the placebo) removes the alt-bleed confound without a separate script. Use it for any young-coin calendar idea. With it, monthly unlocks show nothing (gross ≈ -2.5 bps).
+  2. In market-wide crashes, the alts that over-fall rebound on most crash days, but the mean comes from a few V-shaped days. It is a tail bet on recovery, not a steady premium, and the weekly cross version (downside beta) has no premium at all.
+  3. Old coins drifting into the delisting zone keep falling (+176 bps @7d short), but with t 2 on 150 events it is a lead, not evidence.
+- **Next**:
+  1. A human decision on the confirm bar: with e-LOND at attempt #2 = 112, no realistic explore result qualifies. Either accept that confirmations are rare, or let near-misses (`crash_overshoot_rebound`, `delist_risk_short`, the trend/attention cross family) collect evidence via `discovery.watch` (human-only config) on HL.
+  2. Map 2 (HL liquidation-prone accounts from `positions`) from about 2027-01-04: forward evidence on F5 (crash-day overshoot) from real HL liquidation prices.
+  3. Pair-removal / monitoring-tag notices: forward evidence only (their coin lists start in 2026).
