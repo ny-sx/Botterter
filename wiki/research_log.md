@@ -176,3 +176,20 @@ Dated notes per agent run. Newest at the bottom.
   1. For a human: exposing `ls_accounts` (retail account long/short ratio) on event bars and in the cross panel would allow a retail-crowding test (short coins where most retail accounts are long). That is a mechanism with no prior test here, and the data exists from 2024-12.
   2. Map 2 (HL liquidation-prone accounts from `positions`) from about 2027-01-04.
   3. A human decision on whether the held, queue-eligible attention files are worth attempt #2 (needs e >= 112; unlikely).
+
+## 2026-12-11 (run 20261210-160107)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses → no strategy gated. Scanner inbox left to the forward ledger.
+- **Screened 6 new hypotheses** (4 event incl. 1 extended-universe, 2 cross), all pre-registered, 0 confirmation attempts. Outputs `research/scr_pending_20261210e.txt`, `research/scr_month_end_marking.txt`, `research/scr_xs_beta_overshoot_reversal.txt`, `reports/screens/*_20261211-01*.md`.
+  - New counterparties, dead: grid bots as range liquidity (`grid_range_break`, t 0.7, tail-driven), vol-targeting de-risking (`xs_vol_target_pressure`, sign reversed, t −2.6), month-end NAV marking (`month_end_marking`, self-controlled vs a mid-month placebo, t −0.5).
+  - `capitulation_low_long` (UNIVERSE all): event mean +587 bps @3d, median +808, hit 71 %, but batch-clustered t −0.96. **The batch-weighted mean is negative**: single-coin capitulations at a 90-day low keep falling; the positive event mean comes from a few batches where many coins capitulate together (market-wide crash days).
+  - `long_flush_rebound` (F1 at days, BTC calm, OI −20 %): +363 / +335 bps @3d, t 1.38, only 110 events (OI history starts 2024-12). Weak but consistent; forward-only.
+  - `xs_beta_overshoot_reversal` (post hoc from the capitulation result, stated): +74 bps per 3 d, Sharpe 2.6, t 1.6, 47 active periods, long leg only.
+- **Queue**: unchanged, 2 eligible (`xs_volume_shock_follow` e 6.3, `xs_participation_shock` e 5.5), both still held (attempt #2 needs e >= 112).
+- **Learned**:
+  1. **When event mean and t_day disagree in sign, the events are clustered**: t_day is the mean of batch means, so a big crash day with 40 coins counts once. Read both. Here it separated two mechanisms: market-wide overshoot rebounds (F5), idiosyncratic capitulation does not (it behaves like news, i.e. continues).
+  2. Volatility spikes, like volume spikes, are followed by a week of **outperformance**, not de-risking pressure (`xs_vol_target_pressure` fade @7d t 2.0, years 3/3). It is the same attention factor (`volume_shock`, `participation_shock`) seen from a third angle, not a new edge.
+  3. Calendar ideas with ~24 dates in the explore window (month-end) have no power under day clustering; only test them if the expected effect is very large.
+- **Next**:
+  1. Same as the previous runs: the remaining fresh mechanisms need new data. `positions` (map 2, from about 2027-01-04), retail `ls_accounts` in the panel (human), 2026 notice bodies (pair removals, monitoring tags).
+  2. F1/F5 (`crash_overshoot_rebound`, `long_flush_rebound`) are consistent in sign but rare; forward evidence via `discovery.watch` (human-only config) is the realistic way to accumulate them.
+  3. A human decision on whether the attention factor (now seen in volume, trade count, frog-in-pan, vol spikes) deserves one combined, explicitly post-hoc file and a confirmation attempt.
