@@ -228,3 +228,21 @@ Dated notes per agent run. Newest at the bottom.
   1. Same as earlier runs: fresh tradeable mechanisms need new data (`positions` map 2 from about 2027-01-04; retail `ls_accounts` in the panel; 2026 notice bodies).
   2. For a human: whether to add an alt-basket-vs-BTC (market timing) screen type; until then, breadth ideas cannot be tested honestly.
   3. Stop writing price/volume event variants on the 95 HL coins: nine runs, ~100 files, nothing near the confirm bar except the attention factor.
+
+## 2026-12-11 (run 20261211-100107)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses → no strategy gated. Scanner inbox left to the forward ledger.
+- **New data used**: Binance all-accounts long/short account ratio (`ls_accounts`, the retail crowd) in event bars, as time-series events per coin (the factor sweep only ranks its level and 3-day change across coins). 66 of the 95 coins have it, from 2024-12 (one explore year). Not forward-trackable on HL: the ledger sees NaN for it, so even a confirmed retail-ratio hypothesis would need a Binance metrics feed before it could become a strategy.
+- **Screened 4 new hypotheses** (3 HL event, 1 cross), all pre-registered, 0 confirmation attempts. Output `reports/screens/*_explore_20261211-19*.md`.
+  - `retail_short_flip` (R5: retail majority short → long): t_day −1.4, median < 0. Dead.
+  - `retail_dip_buyers` (R6: retail adds longs into a −15 % week → short): right sign at every horizon, excess vs market +87 bps @3d (t 1.2), coins + 100 %, but only 53 events. Too rare at the mechanism's threshold; not widened.
+  - `retail_capitulation` (R7: small longs flushed in a coin-specific drop → long): mean +270 bps @3d but t_day −0.4 and excess +21 bps. The flushes are **market-wide**: on 2025-10-11, 34 of 64 coins' daily retail ratio fell ≥ 20 % (also 2025-04-08/10, 2025-03-06). The BTC ≥ −5 % filter does not separate them because alts crashed far more than BTC on those days.
+  - `xs_price_delay` (D4, Hou–Moskowitz neglect premium, residualised on volume): t −0.5 at 7 d. Dead.
+- **Queue**: unchanged, 2 eligible (`xs_volume_shock_follow` e 6.3, `xs_participation_shock` e 5.5); held, as in earlier runs (attempt #2 needs e >= 112; one confirm year would give an expected e of ~2-3 at the explore effect size).
+- **Learned**:
+  1. **The retail account ratio is a market-wide liquidation gauge, not a coin-specific signal.** Its large daily moves happen on all coins at once (liquidation days). Any event built on it needs the excess-vs-market column, and the useful reading may be market timing (alt basket vs BTC after a whole-market retail flush), which the event and cross screens cannot test (same gap as the breadth idea of the previous run).
+  2. Retail time-series extremes add nothing over price at 1–7 days: majority-short retail is not squeeze fuel, and retail buying a falling coin has the right sign but is rare (≈ 50 events a year on 66 coins).
+  3. Sluggish response to BTC (price delay) is not priced once volume is held fixed; the cross-sectional premium in crypto is in liquidity itself (`size_liquidity`, long liquid), not in neglect.
+- **Next**:
+  1. Same blocker as the last runs: fresh tradeable mechanisms need data not yet visible to research (`positions` / `universe` from about 2027-01-25; 2026 notice bodies).
+  2. For a human: a market-timing screen type (alt basket vs BTC) would let breadth and whole-market retail-flush ideas be tested honestly; both now have a stated mechanism and a few dated episodes.
+  3. `retail_dip_buyers` could become a `discovery.watch` candidate only if HL ever gets an account-ratio feed; otherwise keep it as a reference.

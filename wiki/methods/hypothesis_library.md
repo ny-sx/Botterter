@@ -90,6 +90,10 @@ trades taker_buy_quote_volume`, 5m metrics `oi oi_usd taker_buy_sell_ratio top_l
 | B8 | **Capital-gains overhang** (Grinblatt–Han; disposition) | log(close / 90d VWAP) (cross) | follow, 7 d | close, quote_volume | 2026-12-11 (`xs_capital_gains_overhang`): t 1.15, Sharpe 0.84 — weak |
 | B9 | **Breakeven supply at the 90d VWAP in old coins** (L10 without the bleed) | first close back above the 90d VWAP after -25 % | short, 3 d | close, quote_volume | 2026-12-11 (`vwap_breakeven_old`): t 0.5 @3d, sign flips by horizon — dead |
 | A4 | **Attention exit after a pump, old coins** | +30 % vs BTC in 14 d, 3d volume <= the 14d peak day | short, 7 d | quote_volume, close | 2026-12-11 (`post_pump_attention_exit`): +230 bps mean but t_day 0.39 — market-wide clusters, dead |
+| R5 | **Retail majority short as squeeze fuel** — small accounts short a coin (account ratio < 1) and get stopped out | `ls_accounts` first < 1.0 in 7 d | long, 3 d | ls_accounts (from 2024-12) | 2026-12-11 (`retail_short_flip`): t_day −1.4, median < 0 — dead |
+| R6 | **Retail averaging down** — small accounts keep adding longs into a coin-specific decline (unsold supply) | −15 % vs BTC in 7 d, `ls_accounts` at a 30-day high | short, 3 d | ls_accounts, close | 2026-12-11 (`retail_dip_buyers`): right sign, excess +87 bps (t 1.2), only 53 events — too rare |
+| R7 | **Retail capitulation** — small long accounts flushed in a coin-specific drop | −10 % vs BTC in 24 h, BTC ≥ −5 %, `ls_accounts` −20 % in 24 h | long, 3 d | ls_accounts, close | 2026-12-11 (`retail_capitulation`): retail flushes are market-wide (liquidation days), excess ≈ 0 — dead |
+| D4 | **Price delay / neglect premium** (Hou–Moskowitz) — neglected coins must pay to be held | lagged-BTC R² share of hourly co-movement, residual on log volume (cross) | long delayed, 7 d | close, quote_volume | 2026-12-11 (`xs_price_delay`): t −0.5 — dead |
 
 HL-only mechanisms (W1, liquidation prices from `positions`, HL funding every hour) cannot be screened on Binance
 history; they are tested forward by the signal ledger. Prefer mechanisms that the screen can test on years of data.
