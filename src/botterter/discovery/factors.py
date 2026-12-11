@@ -90,7 +90,8 @@ FACTORS = {
     "retail_ls_change_3d": ("funding_oi", "minus the 3-day change of the all-accounts long/short ratio",
                             lambda p: -(p["ls_accounts"] / p["ls_accounts"].shift(3 * D) - 1)),
     "top_vs_retail": ("funding_oi", "log(top traders' / all accounts' long/short account ratio): with the top traders",
-                      lambda p: np.log(p["top_ls_accounts"] / p["ls_accounts"])),
+                      lambda p: np.log((p["top_ls_accounts"] / p["ls_accounts"]).where(
+                          (p["top_ls_accounts"] > 0) & (p["ls_accounts"] > 0)))),
     "taker_buy_share": ("other", "1-day taker-buy share of quote volume",
                         lambda p: p["taker_buy_quote_volume"].rolling(D).sum() / p["quote_volume"].rolling(D).sum()),
     "young_listing": ("listing_event", "minus days since the Binance listing", lambda p: -p["age_days"]),
