@@ -24,8 +24,10 @@ Execution venue: Hyperliquid perps. Reference data: Binance USD-M, Bybit linear 
 - `l2(ts, symbol, side, level, px, sz, n, exchange, date)` — HL top-20 coins, top-20 levels, every 5s.
 All `ts` are UTC epoch ms.
 
-- `universe(ts, symbol, day_volume_usd, mark, is_delisted, in_universe)` — hourly point-in-time list of all HL assets (since 2026-12-07).
-- `positions(ts, address, symbol, szi, entry_px, position_value, liquidation_px, leverage, unrealized_pnl, account_value)` — the top-100 HL traders' positions every 15 min (since 2026-12-07).
+- `universe(ts, symbol, day_volume_usd, mark, is_delisted, in_universe)` — hourly point-in-time list of all HL assets (since **2026-12-11**: the collector ran old code until then).
+- `positions(ts, address, symbol, szi, entry_px, position_value, liquidation_px, leverage, unrealized_pnl, account_value)` — the top-100 HL traders (by 24h taker+maker volume) positions every 15 min; only accounts holding positions have rows (since **2026-12-11**).
+- Research sessions see HL-collected data only up to `holdout_days` (45) before now: the first `positions` / `universe` rows become visible to you around **2027-01-25**, and a useful history weeks after that. Do not plan on them earlier.
+- HL trades with the all-zero `hash` are TWAP slices (inferred 2026-12-11); the `twap_flow` scanner tracks running TWAPs.
 - `candles_1h` — 1h bars, ~200 days, all 3 venues. `funding(ts, symbol, rate, interval_h, premium, exchange)` — settled funding history (HL hourly; CEX 4h or 8h per symbol, see `interval_h`).
 - Binance bulk history (`botterter bulk`, 95 coins that also trade on HL; delisted coins missing): `bn_klines(ts, symbol, open, high, low, close, volume, quote_volume, trades, taker_buy_volume, taker_buy_quote_volume)` 1m since 2023-12, `bn_premium(ts, symbol, open, high, low, close)` 1m premium index, `bn_metrics(ts, symbol, oi, oi_usd, top_ls_accounts, top_ls_positions, ls_accounts, taker_buy_sell_ratio)` 5m since 2024-12, `bn_funding(ts, symbol, rate, interval_h)` settled funding since 2023-12 (monthly archives: the current month appears after it ends). Research sessions see rows up to `bulk.confirm_days` (365) before today: the newest year is reserved for confirmations.
 

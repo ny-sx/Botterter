@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 
 from .base import DAY, Candidate, Scanner, ScanContext, robust_z, sign_of
 
@@ -123,13 +124,20 @@ class NewListing(Scanner):
         return 1                                     # follow = long the new listing
 
     def scan(self, ctx: ScanContext) -> list[Candidate]:
+        """Listing time = the first hourly `universe` snapshot (every HL asset, not only the collected ones) that
+        contains the coin. Until 2026-12-11 it was the coin's first collected 1h bar, which also fired for old coins
+        that merely entered the volume-filtered universe or were backfilled (68 false hits after a collector
+        restart). Coins already present in the first snapshot day are never new."""
         c = self.cfg
-        df = ctx.query("candles_1h", 24 * 215, exchange="hyperliquid",
-                       cols="symbol, min(ts) as first_ts, max(ts) as last_ts, sum(volume * close) as usd",
-                       sql_tail="group by symbol")
-        if df.empty:
+        seen = ctx.query("universe", 24 * 215, exchange="hyperliquid",
+                         cols="symbol, min(ts) as first_ts", sql_tail="group by symbol")
+        if seen.empty:
             return []
-        history_start = df["first_ts"].min()
+        history_start = seen["first_ts"].min()
+        usd = ctx.query("candles_1h", 24 * (c["lookback_days"] + 1), exchange="hyperliquid",
+                        cols="symbol, sum(volume * close) as usd", sql_tail="group by symbol")
+        usd = usd.set_index("symbol")["usd"] if not usd.empty else pd.Series(dtype=float)
+        df = seen.assign(usd=seen["symbol"].map(usd).fillna(0.0))
         out = []
         for r in df.itertuples():
             age_days = (ctx.now_ms - r.first_ts) / DAY
