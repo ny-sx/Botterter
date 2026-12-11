@@ -70,6 +70,7 @@ HOURLY_MINUTE = 11                  # the signal worker writes signals at HH:11
 HOURLY_DATA_LAG_MIN = 15            # announcements are refreshed by the 15-minute scan
 LONG_SIGMA_DAYS = 30               # horizons > 1 day: predicted SD from this many daily hedged returns ...
 LONG_SIGMA_MULT = 1.25             # ... times this safety factor (events come at volatile moments)
+METRIC_COLS = ("oi", "oi_usd", "taker_buy_sell_ratio", "top_ls_positions", "ls_accounts", "top_ls_accounts")
 MECHANISM_KEYS = ("counterparty", "why_they_lose", "why_not_arbitraged", "cost_budget_bps", "kill_rule")
 HYP_DB = PROJECT_ROOT / "state" / "hypotheses.sqlite"
 
@@ -207,8 +208,9 @@ def _read(con, files: list[str], cols: str, start_ms: int, end_ms: int) -> pd.Da
 
 def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) -> pd.DataFrame:
     """One coin's 1m bars on a complete minute grid (index = bar open time, UTC), with
-    - oi (base units), oi_usd, taker_buy_sell_ratio, top_ls_positions: 5m metrics, the last one stamped at or
-      before the bar's open
+    - oi (base units), oi_usd, taker_buy_sell_ratio, top_ls_positions, and (since 2026-12-11) ls_accounts (all
+      accounts' long/short account ratio: the retail crowd) and top_ls_accounts (top traders' account ratio):
+      5m metrics from 2024-12 (NaN before), the last one stamped at or before the bar's open
       (so known at its close with >= 1 minute to spare), forward-filled;
     - premium: the premium-index bar of the same minute (closes with the price bar);
     - funding_rate_h: the last settled Binance funding rate per hour (settlement minute's bar onward);
@@ -227,11 +229,11 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
         grid = pd.DataFrame({"ts": np.arange(int(k["ts"].iloc[0]), int(k["ts"].iloc[-1]) + MIN, MIN, dtype=np.int64)})
         f = grid.merge(k, on="ts", how="left")
         m = _read(con, _files(data_dir, "bn_metrics", coin, start_ms - DAY, end_ms),
-                  "ts, oi, oi_usd, taker_buy_sell_ratio, top_ls_positions", start_ms - DAY, end_ms)
+                  f"ts, {', '.join(METRIC_COLS)}", start_ms - DAY, end_ms)
         if not m.empty:
             f = pd.merge_asof(f, m.sort_values("ts"), on="ts", direction="backward", tolerance=2 * 3_600_000)
         else:
-            f[["oi", "oi_usd", "taker_buy_sell_ratio", "top_ls_positions"]] = np.nan
+            f[list(METRIC_COLS)] = np.nan
         p = _read(con, _files(data_dir, "bn_premium", coin, start_ms, end_ms), "ts, close as premium",
                   start_ms, end_ms)
         f = f.merge(p, on="ts", how="left") if not p.empty else f.assign(premium=np.nan)
@@ -361,7 +363,7 @@ def causality_violations(hyp: Hypothesis, bars: pd.DataFrame, n_events: int = 6,
     return out
 
 
-MARKOUT_COLS = ["ts", "coin", "horizon", "gross", "sigma", "funding", "exit_ts"]
+MARKOUT_COLS = ["ts", "coin", "horizon", "gross", "sigma", "funding", "exit_ts", "direction"]
 
 
 def markouts(bars: pd.DataFrame, ev: pd.DataFrame, horizons: list[int], coin: str,
@@ -404,7 +406,7 @@ def markouts(bars: pd.DataFrame, ev: pd.DataFrame, horizons: list[int], coin: st
             sig = np.where(np.isfinite(sd) & (sd > 0), sd, sig)
         out.append(pd.DataFrame({"ts": ts[pos[ok]], "coin": coin, "horizon": h,
                                  "gross": d * hedged * 1e4 + fund, "sigma": sig,
-                                 "funding": fund, "exit_ts": ts[b]}))
+                                 "funding": fund, "exit_ts": ts[b], "direction": d}))
     m = pd.concat(out, ignore_index=True)
     return m[np.isfinite(m["gross"]) & np.isfinite(m["sigma"]) & (m["sigma"] > 0)]
 
@@ -424,6 +426,86 @@ def _daily_sd(lh: np.ndarray, pos: np.ndarray) -> np.ndarray:
         mu = np.nansum(d, axis=1) / np.maximum(n, 1)
         var = np.nansum((d - mu[:, None]) ** 2, axis=1) / np.maximum(n - 1, 1)
     return np.where(n >= 10, np.sqrt(var), np.nan)
+
+
+CONTROL_MIN_HORIZON = 60          # minutes: the control index is hourly
+AGE_EDGES_DAYS = (90, 365)        # control buckets by days since the Binance listing: young / mid / old
+
+
+def _age_bucket(age_ms):
+    a = np.asarray(age_ms, dtype=float)
+    return np.where(np.isnan(a), 2, np.where(a < AGE_EDGES_DAYS[0] * DAY, 0,
+                                             np.where(a < AGE_EDGES_DAYS[1] * DAY, 1, 2))).astype(int)
+
+
+def market_index(data_dir: Path, coins: list[str], lo: int, hi: int, con=None) -> pd.DataFrame:
+    """Same-time, same-age control (since 2026-12-11): per listing-age bucket (< 90 d, 90-365 d, >= 365 d since the
+    Binance listing, at each hour), the cumulative equal-weight mean hourly log return of the screen's coins (BTC
+    excluded) minus BTC's: what an average coin of the same age did, BTC-hedged. Index = hour (ms), columns 0/1/2.
+    Hourly points = the close of each hour's first 1m bar. Computed inside DuckDB so the extended universe (~550
+    coins) stays small in memory. Coins without a listing date count as old."""
+    from ..data.listings import onboard_ms
+
+    names = [c for c in coins if c != "BTC" and "'" not in c]
+    if not names:
+        return pd.DataFrame()
+    ob = onboard_ms(data_dir)
+    own = con is None
+    con = con or duckdb.connect()
+    try:
+        con.register("_ob", pd.DataFrame({"coin": names + ["BTC"],
+                                          "onb": [float(ob.get(c, np.nan)) for c in names] + [np.nan]}))
+        glob = (data_dir / "bn_klines" / "month=*" / "*.parquet").as_posix()
+        df = con.execute(f"""
+            with k as (select regexp_extract(filename, '([^/\\\\]+)\\.parquet$', 1) as coin, ts, ln(close) as lc
+                       from read_parquet('{glob}', filename = true, hive_partitioning = false)
+                       where ts % {HOUR} = 0 and ts between {int(lo)} and {int(hi)} and close > 0),
+            k2 as (select k.*, _ob.onb from k join _ob using (coin)),
+            r as (select coin, ts, onb, lc - lag(lc) over (partition by coin order by ts) as r,
+                         ts - lag(ts) over (partition by coin order by ts) as gap from k2),
+            alt as (select ts, case when onb is null then 2 when ts - onb < {AGE_EDGES_DAYS[0] * DAY} then 0
+                                    when ts - onb < {AGE_EDGES_DAYS[1] * DAY} then 1 else 2 end as bucket,
+                           avg(r) as mr
+                    from r where coin <> 'BTC' and gap = {HOUR} and abs(r) < 1.5 group by 1, 2),
+            btc as (select ts, r as rb from r where coin = 'BTC' and gap = {HOUR})
+            select alt.ts, alt.bucket, alt.mr - btc.rb as x from alt join btc using (ts) order by 1""").df()
+        con.unregister("_ob")
+    finally:
+        if own:
+            con.close()
+    if df.empty:
+        return pd.DataFrame()
+    w = df.pivot_table(index="ts", columns="bucket", values="x", aggfunc="first").sort_index()
+    w = w.reindex(columns=[0, 1, 2])
+    idx = w.fillna(0.0).cumsum().where(w.notna().cummax())     # NaN before a bucket's first coin
+    idx.index = idx.index.astype(np.int64)
+    return idx
+
+
+def add_control(m: pd.DataFrame, idx: pd.DataFrame, onboard: dict[str, float] | None = None) -> pd.DataFrame:
+    """Column `ctl`: the move (bps) of the same-age control index (bucket of the coin's age at entry) over each
+    event's holding period (entry and exit rounded down to the hour), signed by the event's direction so that
+    excess = gross - ctl. NaN below CONTROL_MIN_HORIZON or without index data."""
+    m = m.copy()
+    m["ctl"] = np.nan
+    if m.empty or idx is None or len(idx) == 0 or "direction" not in m:
+        return m
+    onboard = onboard or {}
+    ok = (m["horizon"] >= CONTROL_MIN_HORIZON).to_numpy()
+    ex = m["exit_ts"].to_numpy(dtype=np.int64)
+    en = ex - m["horizon"].to_numpy(dtype=np.int64) * MIN
+    bucket = _age_bucket(en - m["coin"].map(onboard).astype(float).to_numpy())
+    a = np.full(len(m), np.nan)
+    b = np.full(len(m), np.nan)
+    for k in (0, 1, 2):
+        s = idx[k] if k in idx else pd.Series(dtype=float)
+        sel = bucket == k
+        if sel.any() and len(s):
+            a[sel] = s.reindex((en[sel] // HOUR) * HOUR).to_numpy()
+            b[sel] = s.reindex((ex[sel] // HOUR) * HOUR).to_numpy()
+    mv = (b - a) * 1e4 * m["direction"].to_numpy(dtype=float)
+    m.loc[ok, "ctl"] = mv[ok]
+    return m
 
 
 def batch_ms(horizon_min: int) -> int:
@@ -468,6 +550,13 @@ def summarize(m: pd.DataFrame, cost: dict[str, float], tau: float = 0.5,
                    "funding": float(sgn * g["funding"].mean()),
                    "density": float(sgn * g["gross"].mean() / g["cost"].mean()) if g["cost"].mean() > 0
                    else float("nan")}
+            if "ctl" in g and g["ctl"].notna().any():
+                # excess over the same-time market (gross, before costs): is it the coin, or the whole market?
+                x = g.dropna(subset=["ctl"])
+                ex = sgn * (x["gross"] - x["ctl"])
+                row["excess"] = float(ex.mean())
+                row["t_excess"] = estats.naive_t(ex.groupby(x["day"]).mean().to_numpy())
+                row["ctl_cover"] = float(len(x) / len(g))
             if maker_round_trip_bps is not None:
                 row["mean_net_maker"] = float((sgn * g["gross"]).mean() - maker_round_trip_bps)
                 row["t_day_maker"] = estats.naive_t((sgn * daily["gross"] - maker_round_trip_bps).to_numpy())
@@ -723,6 +812,13 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
     if violations:
         led.log_screen(hyp, "refused", lo, hi, 0, {"violations": violations}, "")
         return res
+    if len(m) and (m["horizon"] >= CONTROL_MIN_HORIZON).any():
+        try:
+            from ..data.listings import onboard_ms
+
+            m = add_control(m, market_index(data_dir, universe, max(0, lo - DAY), hi), onboard_ms(data_dir))
+        except Exception as e:      # a reading aid: never block a screen
+            log.warning("same-time control failed: %s", e)
     res.table = summarize(m, cost, tau=0.3 if confirm else 0.5, maker_round_trip_bps=2 * maker_fee_bps(root))
     res.hidden = bool(confirm and research_cutoff_ms() is not None)
     if confirm:
@@ -823,17 +919,26 @@ def write_report(res: ScreenResult, hyp: Hypothesis, led: HypothesisLedger, alph
         mk = "mean_net_maker" in t.columns
         fu = "funding" in t.columns and bool((t["horizon"] > 1440).any())
         dn = "density" in t.columns
+        xc = "excess" in t.columns
         lines += ["| horizon | side | events | batches | coins | net bps mean / median | hit | cost |"
                   + (" funding |" if fu else "") + (" density |" if dn else "") + " t_day | e | "
-                  "years + | coins + |" + (" maker net (t) |" if mk else ""),
+                  "years + | coins + |" + (" excess vs market (t) |" if xc else "") + (" maker net (t) |" if mk else ""),
                   "|---|---|---|---|---|---|---|---|---|---|---|---|" + ("---|" if fu else "") + ("---|" if dn else "")
-                  + ("---|" if mk else "")]
+                  + ("---|" if xc else "") + ("---|" if mk else "")]
         for r in t.itertuples():
+            ex = getattr(r, "excess", float("nan")) if xc else float("nan")
             lines.append(f"| {r.horizon}m | {r.side} | {r.events} | {r.days} | {r.coins} | {r.mean_net:+.1f} / "
                          f"{r.median_net:+.1f} | {r.hit:.0%} | {r.mean_cost:.1f} |"
                          + (f" {r.funding:+.1f} |" if fu else "") + (f" {r.density:+.2f} |" if dn else "")
                          + f" {r.t_day:+.2f} | {r.e:.3g} | {r.years_pos} | {r.coins_pos:.0%} |"
+                         + ((f" {ex:+.1f} ({r.t_excess:+.2f}) |" if np.isfinite(ex) else " – |") if xc else "")
                          + (f" {r.mean_net_maker:+.1f} ({r.t_day_maker:+.2f}) |" if mk else ""))
+        if xc:
+            lines += ["", "excess vs market = gross follow/fade move minus what the average coin of the same universe "
+                          "AND the same listing age (< 90 d / 90-365 d / >= 365 d) did over the same hours (equal "
+                          "weight, BTC-hedged; horizons >= 1 h; before costs; t on the same batches as t_day). A big "
+                          "net with a small excess t is the market or the age group moving (alt bleed of young coins, "
+                          "alt season), not the event."]
         if mk:
             lines += ["", "maker net = gross minus maker fees only: optimistic (assumes the entry and exit orders fill "
                           "at their posted prices). An edge that exists only in this column needs passive execution "

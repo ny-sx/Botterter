@@ -5,8 +5,9 @@ A cross hypothesis is a file in hypotheses/ with KIND = "cross" and `scores(pane
 hypotheses (discovery/screen.py); only the measurement differs:
 
 - panel: wide frames (index = bar open time, UTC; columns = coins) at BAR_MINUTES resolution, built from Binance 1m
-  bulk history: open high low close volume quote_volume trades taker_buy_quote_volume oi_usd premium.
-  oi_usd is the last 5m metric stamped >= 5 minutes before the bar's close; premium is the bar's last premium close.
+  bulk history: open high low close volume quote_volume trades taker_buy_quote_volume oi_usd ls_accounts
+  top_ls_accounts premium. oi_usd / ls_accounts (all accounts' long/short account ratio, i.e. the retail crowd) /
+  top_ls_accounts (top traders') are the last 5m metric stamped >= 5 minutes before the bar's close; premium is the bar's last premium close.
 - decision at the close of bar t; entry = close of the FIRST MINUTE of bar t+1 (one-minute delay); positions held
   for h minutes, then rebalanced (non-overlapping periods, aligned to UTC multiples of h).
 - weights: top QUANTILE of finite scores long, bottom QUANTILE short, 0.5 gross per leg (total gross 1, dollar
@@ -30,7 +31,10 @@ MIN = 60_000
 DAY = 86_400_000
 BAR_CHOICES = (15, 60, 240, 1440)
 PANEL_FIELDS = ("open", "high", "low", "close", "volume", "quote_volume", "trades", "taker_buy_quote_volume",
-                "oi_usd", "premium", "funding_h")
+                "oi_usd", "ls_accounts", "top_ls_accounts", "premium", "funding_h")
+# 5m Binance metrics in the panel (since 2026-12-11 also the retail and top-trader long/short ACCOUNT ratios; the
+# metrics archive starts 2024-12, NaN before)
+METRIC_FIELDS = ("oi_usd", "ls_accounts", "top_ls_accounts")
 
 
 def validate(mod) -> list[int]:
@@ -68,12 +72,15 @@ def _coin_bars(con, files_k: list[str], files_m: list[str], files_p: list[str], 
     k = k.set_index("t")
     if files_m:
         fm = ", ".join(f"'{f}'" for f in files_m)
-        m = con.execute(f"select ((ts + 300000) // {B}) * {B} as t, arg_max(oi_usd, ts) oi_usd from "
-                        f"read_parquet([{fm}]) where ts between {lo - DAY} and {hi} group by 1").df().set_index("t")
+        m = con.execute(f"select ((ts + 300000) // {B}) * {B} as t, "
+                        + ", ".join(f"arg_max({c}, ts) {c}" for c in METRIC_FIELDS)
+                        + f" from read_parquet([{fm}]) where ts between {lo - DAY} and {hi} group by 1").df().set_index("t")
         k = k.join(m, how="left")
-        k["oi_usd"] = k["oi_usd"].ffill(limit=max(1, 120 // bar))
+        for c in METRIC_FIELDS:
+            k[c] = k[c].ffill(limit=max(1, 120 // bar))
     else:
-        k["oi_usd"] = np.nan
+        for c in METRIC_FIELDS:
+            k[c] = np.nan
     if files_p:
         fp = ", ".join(f"'{f}'" for f in files_p)
         p = con.execute(f"select (ts // {B}) * {B} as t, arg_max(close, ts) premium from read_parquet([{fp}]) "

@@ -84,6 +84,13 @@ FACTORS = {
     "funding_change": ("funding_oi", "minus (1-day minus 7-day mean funding)",
                        lambda p: -(p["funding_h"].rolling(D, min_periods=8).mean() - p["funding_h"].rolling(7 * D, min_periods=3 * D).mean())),
     "premium_level": ("funding_oi", "minus 1-day mean premium index", lambda p: -p["premium"].rolling(D, min_periods=8).mean()),
+    # since 2026-12-11 (Binance 5m metrics start 2024-12, so these cover about one explore year)
+    "retail_contrarian": ("funding_oi", "minus the all-accounts long/short account ratio (against the retail crowd)",
+                          lambda p: -p["ls_accounts"]),
+    "retail_ls_change_3d": ("funding_oi", "minus the 3-day change of the all-accounts long/short ratio",
+                            lambda p: -(p["ls_accounts"] / p["ls_accounts"].shift(3 * D) - 1)),
+    "top_vs_retail": ("funding_oi", "log(top traders' / all accounts' long/short account ratio): with the top traders",
+                      lambda p: np.log(p["top_ls_accounts"] / p["ls_accounts"])),
     "taker_buy_share": ("other", "1-day taker-buy share of quote volume",
                         lambda p: p["taker_buy_quote_volume"].rolling(D).sum() / p["quote_volume"].rolling(D).sum()),
     "young_listing": ("listing_event", "minus days since the Binance listing", lambda p: -p["age_days"]),
