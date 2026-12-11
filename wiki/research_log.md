@@ -211,3 +211,20 @@ Dated notes per agent run. Newest at the bottom.
   1. For a human: put `zombie_pump_fade` on `discovery.watch` if HL lists old, thin coins that fit it (forward evidence on HL); otherwise keep it as a reference.
   2. For a human: block `listing_day1_absorption` in `discovery.queue.blocked` (alt bleed, like `listing_anchor_breakeven`).
   3. Same as earlier runs: new data is needed for fresh tradeable mechanisms (`positions` map 2 from about 2027-01-04; 2026 notice bodies; retail `ls_accounts` in the panel).
+
+## 2026-12-11 (run 20261211-040107)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses → no strategy gated. Scanner inbox left to the forward ledger (directional hits are forward-tested automatically).
+- **Screened 8 new hypotheses** (5 HL event, 1 extended-universe event, 2 cross), all pre-registered, 0 confirmation attempts. Outputs `research/scr_pending_20261211b.txt`, `research/scr_pending_20261211c.txt`, `research/scr_post_pump_attention_exit.txt`, control `research/chk_breakout_control.py/.txt`.
+  - New counterparties, all dead: news-crash continuation (`idio_crash_follow`, t −0.6), one-off block seller impact after an hourly delay (`minute_dump_absorption`, t 0.15), Grinblatt–Han capital-gains overhang (`xs_capital_gains_overhang`, t 1.15), within-cohort strength of young coins (`xs_young_cohort_strength`, t −0.2), breakeven supply at the 90d VWAP of old coins (`vwap_breakeven_old`, t 0.5).
+  - `thin_pump_fade_hl` answers last run's question for the human: **P3 (zombie pump fade) does not transfer to HL-listed coins**. Only 10 qualifying pumps in two years, and the short lost ~ −970 bps @3d (they kept rising). Do not put `zombie_pump_fade` on `discovery.watch` for HL.
+  - `old_coin_breakout` (UNIVERSE all): the pre-registered long lost −664 bps @7d (t −3.4); the short looked strong (t 4.35 @3d). The same-day control shows it is the **alt-season top of 2024-11/12** (142 of 236 events): excess over all old coins on the same days +219 bps @7d, t_day 0.94, and −151 bps on the 61 HL events.
+  - `post_pump_attention_exit`: short @7d mean +230 / median +525 bps, hit 68 %, years 3/3, but t_day 0.39: the same market-wide clusters.
+- **Queue**: unchanged, 2 eligible (`xs_volume_shock_follow` e 6.3, `xs_participation_shock` e 5.5), both still held (attempt #2 needs e >= 112; the sibling `xs_spot_led_momentum` failed attempt #1 with e 1.3).
+- **Learned**:
+  1. **Price-pattern events on alts are dominated by market-wide alt/BTC swings.** Breakouts of old coins, pumps that lose attention, and (earlier) capitulations cluster on the same days, and their event means are the alt basket's move vs BTC on those days. Run the same-day control (`research/chk_breakout_control.py` pattern: excess over same-age coins on the same days) before trusting any event mean with batches << events.
+  2. A breadth signal ("many old coins make half-year highs in the same weeks", 2024-11/12) preceded a large alt-vs-BTC drawdown. That is a **market-timing** hypothesis on the alt basket vs BTC. Neither the event screen (per coin, BTC-hedged, one batch per day) nor the cross screen (dollar-neutral) can test it; it would need a strategy or a new screen type. Only ~2 such episodes are in the data, so it would be a story, not evidence.
+  3. The thin end of the HL list behaves like the momentum/attention factor (pumps continue), not like Binance's delisting-zone zombies (pumps fade). HL lists coins with ongoing interest; the illiquid tail where the clean anomalies live is not on our venue.
+- **Next**:
+  1. Same as earlier runs: fresh tradeable mechanisms need new data (`positions` map 2 from about 2027-01-04; retail `ls_accounts` in the panel; 2026 notice bodies).
+  2. For a human: whether to add an alt-basket-vs-BTC (market timing) screen type; until then, breadth ideas cannot be tested honestly.
+  3. Stop writing price/volume event variants on the 95 HL coins: nine runs, ~100 files, nothing near the confirm bar except the attention factor.
