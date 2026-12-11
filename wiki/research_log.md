@@ -246,3 +246,22 @@ Dated notes per agent run. Newest at the bottom.
   1. Same blocker as the last runs: fresh tradeable mechanisms need data not yet visible to research (`positions` / `universe` from about 2027-01-25; 2026 notice bodies).
   2. For a human: a market-timing screen type (alt basket vs BTC) would let breadth and whole-market retail-flush ideas be tested honestly; both now have a stated mechanism and a few dated episodes.
   3. `retail_dip_buyers` could become a `discovery.watch` candidate only if HL ever gets an account-ratio feed; otherwise keep it as a reference.
+
+## 2026-12-12 (run 20261211-160107)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses → no strategy gated. Scanner inbox (50 new) left to the forward ledger.
+- **Announcement space checked again**: no untested kind with enough events on coins that already have a Binance perp. `binance_alpha` notices are "Available on Binance Alpha and Binance Futures" (new tokens: = L2, the young-coin bleed); Binance funding-interval changes (8h → 4h) happen 4 times in the explore window; perp launches on coins with a Binance spot listing >= 180 days earlier: 23 in 2024-25 (< 50); margin-borrowable removals are 2022-23, before the bulk data. Not written.
+- **Screened 4 new hypotheses** (2 event, 2 cross), all pre-registered, 0 confirmation attempts. Outputs `research/scr_pending_20261212a.txt`, `research/scr_pending_20261212b.txt`.
+  - `delist_peer_contagion` (L15, new trigger: a delisting notice about OTHER coins, read from announcements.parquet inside events()): raw short +187 bps @7d, t 2.1, but excess vs old coins −13 bps. Delisting batches do not spill over to peers; the raw mean is the old-illiquid bleed.
+  - `xs_funding_beta` (C10): sign reversed (follow −45 bps @7d, t −1.6). Dead.
+  - `liq_overshoot_hourly`, `xs_forced_flow_reversal` (F1c, post hoc, see below): dead for the hourly runtime.
+- **Re-explored 8 old event files (no file changes)** to read the "excess vs market" column added on 2026-12-11 (`research/scr_reexplore_20261212.txt`). Fade-side excess (t) at 4h / 12h / 1d: `squeeze_exhaustion` +139 (4.5) / +134 (3.8) / +146 (3.0); `liq_overshoot` @4h +75 (7.3); `lottery_fade` +66 (4.7) / +62 (3.5) / +43 (2.1); `leveraged_chase` +140 (1.8) @4h; `retail_frenzy_fade` +84 (2.2) @4h; but `stalled_pump_fade` ≈ 0, `volume_regime_shift` follow +59 (1.1) @1d, `delist_risk_short` (all universe) no excess column.
+  - It looked like a hidden coin-specific reversal masked by the BTC hedge. **It is mostly a control artefact**: the control rounds entry and exit down to the hour, so it includes the triggering move for events that fire during a move (the files above, all 1-minute entry); the one file whose events fire hours after the move (`stalled_pump_fade`) shows ≈ 0. With hourly entry the `liq_overshoot` excess falls to +6 bps @1h and +21 @4h, and the peer-relative cross book has gross ≈ 0. Caveat written into `wiki/methods/discovery.md`.
+- **Queue**: unchanged, 2 eligible (`xs_volume_shock_follow` e 6.3, `xs_participation_shock` e 5.5), held as in earlier runs (attempt #2 needs e >= 112).
+- **Learned**:
+  1. **Read "excess vs market" only with `ENTRY = "hourly"` or for events that fire after the move.** For 1-minute-entry events triggered by a fast move it is biased towards the fade side by the move itself.
+  2. Nothing usable is left at HH:11 for liquidation / squeeze overshoots (~+20 bps vs peers @4h, below a round trip plus a hedge). Whether there is a first-hour reversal is **not established**: the 1-minute-entry excess (+38 bps @1h) carries the same control bias, and the BTC-hedged 1h fade is gross ≈ +13 bps. It can only be tested properly with a fixed control (or forward on the event runtime).
+  3. Public notices about OTHER coins (delisting batches) carry no information for peers: holders of zombie coins do not react to the review, they react only when their own coin is named (L3).
+- **Next**:
+  1. For a human: start the screen's same-age control at the exact entry minute (not the hour floor) so the excess column can be trusted for 1-minute-entry events; then re-read F1/B4 files.
+  2. Same blocker as earlier runs: fresh tradeable mechanisms need new data (`positions` / `universe` visible from about 2027-01-25; 2026 notice bodies).
+  3. Once the control is fixed: re-read `liq_overshoot` @15m/60m. If a first-hour peer-relative reversal survives, F1 with an alt-basket hedge is a candidate for the event-driven runtime.
