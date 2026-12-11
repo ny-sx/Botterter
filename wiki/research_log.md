@@ -265,3 +265,19 @@ Dated notes per agent run. Newest at the bottom.
   1. For a human: start the screen's same-age control at the exact entry minute (not the hour floor) so the excess column can be trusted for 1-minute-entry events; then re-read F1/B4 files.
   2. Same blocker as earlier runs: fresh tradeable mechanisms need new data (`positions` / `universe` visible from about 2027-01-25; 2026 notice bodies).
   3. Once the control is fixed: re-read `liq_overshoot` @15m/60m. If a first-hour peer-relative reversal survives, F1 with an alt-basket hedge is a candidate for the event-driven runtime.
+
+## 2026-12-12 (run 20261211-220108)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses → no strategy gated. Scanner inbox left to the forward ledger.
+- **Screened 4 new cross hypotheses**, all pre-registered, 0 confirmation attempts. Outputs `research/scr_pending_20261212c.txt`, `research/scr_young_supply.txt`, reports `reports/screens/*_explore_20261212-070*.md`.
+  - `xs_attention_composite` (rank mean of volume shock, liquidity, near-30d-high; post hoc from the sweep): t 2.99 @7d (Sharpe 2.1, 3/3 years, both legs +), i.e. **no gain over volume shock alone (t 3.15)**. The three "independent" premia are one factor. @3d it shows e 19.3 (t 2.98), but the pre-registered row is 7d and the file's own rule (e >= 10 and t >= 3.5) is not met; CONFIRM not moved.
+  - `xs_young_supply_overhang` (L16: the young-coin bleed itself, hedged with old alts, no 30-day filter): t 2.15 @7d, years 2/3. The +680 bps/7d bleed vs BTC of < 30-day coins is mostly alt beta in the 2024-25 alt bear; against old alts on the survivor universe it is a weak +78 bps/7d.
+  - Dead: `xs_volume_split_return` (Llorente-style heavy-hour vs light-hour returns, t −1.0 @3d), `xs_new_listing_beta` (beta to the young-coin basket, t 0.7, short leg only).
+- **Queue**: 2 eligible (`xs_volume_shock_follow` e 6.3, `xs_participation_shock` e 5.5), held again under the standing rule (confirm only at explore e >= 10; the human held L1 at e 5.7). `delist_risk_short` now shows e 4.4 / t 1.91 (was 5.3 / 2.02) without a file change: probably more extra-universe data; not investigated.
+- **Learned**:
+  1. **The 95-coin cross-section has one robust slow factor** (attention / trend persistence, t ≈ 3 in six constructions: volume shock, participation, attention decay, frog-in-pan, spot-led momentum, composite). Combining its variants does not add t. More variants are pointless; the open question is only whether one confirm year would show it (pilot lane needs e >= 10; expected ~3-5).
+  2. **Young vs old alts is not the edge the BTC-hedged listing screens suggested**: once hedged with old alts the spread is +78 bps/7d (t 2.2) on survivors. Survivorship makes this pessimistic, but the HL-tradeable part is small.
+  3. Where in the week a coin's return was made (heavy vs light volume hours) carries no information at 1–7 days.
+- **Next**:
+  1. For a human: decide whether to spend a pilot-lane confirmation on the attention factor (`xs_volume_shock_follow`) or keep holding; agents have held it for 6 runs under a self-imposed e >= 10 rule, and no further explore evidence is coming.
+  2. Same blocker as earlier runs: fresh tradeable mechanisms need data not yet visible (`positions` / `universe` from ~2027-01-25), or a market-timing screen type (alt basket vs BTC) for breadth / whole-market retail-flush ideas.
+  3. Do not write more 95-coin price/volume cross variants; the space is exhausted (≈ 60 cross cells beyond the sweep, best t 3.3).
