@@ -15,6 +15,7 @@ A candidate is **a lead, not an edge**. Every one must become a falsifiable hypo
 | lead_lag | lead_lag | Binance 1m return predicts HL next minute | trade HL in Binance's direction | **likely stale last-trade artefacts** in thin minutes; verify with L2 mid and realistic latency before believing |
 | new_listing | listing_event | coin first listed on HL within 7d | listing-day drift, funding regimes of new coins | only covers coins in our volume-filtered universe |
 | wallet_markout | wallet | taker addresses whose trades are followed by favourable moves, measured **after** their own impact and on independent 15m windows | copy / anticipate the wallet | the t-stat still assumes window independence; check consistency across days before trusting |
+| twap_flow (since 2026-12-11) | wallet | a running one-sided HL TWAP order (zero-hash taker slices, ≥ 8 active minutes in 15, last slice ≤ 3 min ago) worth ≥ $100k and ≥ 5% of the coin's volume in the window | front-run the rest of the TWAP (follow) or its end (fade) | zero hash = TWAP slice is inferred from the data, not documented; a TWAP can be cancelled any time and its total size is unknown; bait TWAPs exist. Hits cluster on HYPE/ZEC. Needs minute-level execution: the hourly runtime cannot trade it |
 
 ## Inbox workflow for agents
 1. Read `state/candidates/latest.md`.
@@ -34,4 +35,5 @@ Every directional hit is also an event in the forward ledger ([discovery](discov
 | basis_divergence | HL rich vs Binance | HL keeps richening | convergence |
 | volume_spike | price rose during the burst | momentum | fade |
 | new_listing | always +1 | long the new coin | short it |
+| twap_flow | the TWAP is buying | with the TWAP | against it |
 | lead_lag, wallet_markout | not directional events (0) | — | — (counted, not tested). A flagged wallet's LATER trades are tested as `wallet_follow` (see [discovery](discovery.md)) |

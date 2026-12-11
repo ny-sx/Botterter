@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import HOUR, Candidate, Scanner, ScanContext
+from .base import HOUR, Candidate, Scanner, ScanContext, sign_of
 from ..data.query import range_sql
 
 
@@ -69,4 +69,67 @@ class WalletMarkout(Scanner):
         return out
 
 
-SCANNERS = [WalletMarkout]
+ZERO_HASH = "0x" + "0" * 64
+
+
+class TwapFlow(Scanner):
+    """Hyperliquid TWAP orders execute as one taker slice every ~30 s. Slices are not user-signed transactions, so
+    their fills carry the all-zero hash in the public trade feed (inferred from the data, 2026-12-11: ~10% of fills,
+    one address trading one side for minutes to hours). A TWAP that is still running is predictable flow: the hit
+    says "this coin has one-sided TWAP pressure right now", direction = the TWAP's side. The forward ledger tests
+    follow (front-run the rest of the order) and fade (the pressure ends and the price reverts).
+    Caveats: a TWAP can be cancelled at any time and its total size is not public; someone can start one to bait
+    followers (the source idea's author lost to exactly that). Thin books move most, so the hit records the TWAP's
+    share of the coin's volume."""
+    NAME = "twap_flow"
+    FAMILY = "wallet"
+    DESCRIPTION = "running one-sided TWAP order flow (zero-hash taker slices) that is large vs the coin's volume"
+    DIRECTIONAL = True
+
+    @classmethod
+    def direction_of(cls, metrics: dict) -> int:
+        return sign_of(metrics.get("net_usd"))          # +1 = TWAP buying
+
+    def scan(self, ctx: ScanContext) -> list[Candidate]:
+        c = self.cfg
+        end = ctx.now_ms
+        start = end - int(float(c["window_minutes"]) * 60_000)
+        trades = range_sql(ctx.data_dir, "trades", start, end, "hyperliquid")
+        if trades is None:
+            return []
+        df = ctx.con.execute(f"""
+            with t as (select symbol, ts, px * sz as usd, side,
+                              case when side = 'B' then buyer else seller end as taker,
+                              hash = '{ZERO_HASH}' as twap
+                       from {trades} t0 where ts >= {start} and ts <= {end}),
+            vol as (select symbol, sum(usd) as coin_usd from t group by 1),
+            tw as (select symbol, taker,
+                          sum(case when side = 'B' then usd else -usd end) as signed_usd, sum(usd) as usd,
+                          count(distinct ts // 60000) as active_min, max(ts) as last_ts, count(*) as fills
+                   from t where twap and taker is not null group by 1, 2)
+            select tw.*, vol.coin_usd from tw join vol using (symbol)""").df()
+        if df.empty:
+            return []
+        df = df[(df["active_min"] >= int(c["min_active_minutes"]))
+                & (df["signed_usd"].abs() >= float(c["min_one_sided"]) * df["usd"])
+                & (df["last_ts"] >= end - int(float(c["max_idle_minutes"]) * 60_000))]
+        out = []
+        for sym, g in df.groupby("symbol"):
+            net = float(g["signed_usd"].sum())
+            coin_usd = float(g["coin_usd"].iloc[0])
+            share = abs(net) / coin_usd if coin_usd > 0 else 0.0
+            if abs(net) < float(c["min_usd"]) or share < float(c["min_share"]):
+                continue
+            top = g.loc[g["usd"].idxmax()]
+            side = "buy" if net > 0 else "sell"
+            out.append(self.cand(
+                sym, 100 * share,
+                f"TWAP {side} ${abs(net) / 1e3:,.0f}k over {c['window_minutes']}m = {share:.0%} of {sym} volume "
+                f"({len(g)} address{'es' if len(g) > 1 else ''}, top {str(top['taker'])[:10]}…, "
+                f"{int(top['active_min'])} active min)",
+                net_usd=net, share=share, coin_usd=coin_usd, n_addresses=int(len(g)),
+                top_address=str(top["taker"]), top_active_min=int(top["active_min"])))
+        return out
+
+
+SCANNERS = [WalletMarkout, TwapFlow]

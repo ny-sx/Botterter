@@ -44,6 +44,14 @@ wallet_markout:
   min_notional_usd: 50000
   min_t: 3.0               # t-stat of per-trade markout (bps)
 
+twap_flow:                 # running TWAP orders (zero-hash taker slices on HL), since 2026-12-11
+  window_minutes: 15       # look-back (= scan interval)
+  min_active_minutes: 8    # an address's zero-hash fills on >= this many distinct minutes in the window
+  min_one_sided: 0.9       # |buys - sells| / total of that address's slices
+  max_idle_minutes: 3      # still running: last slice within this many minutes
+  min_usd: 100000          # net TWAP notional per coin in the window
+  min_share: 0.05          # net TWAP notional / all of the coin's trades in the window
+
 lead_lag:
   lookback_hours: 24
   min_lag_corr: 0.30       # corr(Binance ret[t-1], HL ret[t]) on 1m returns

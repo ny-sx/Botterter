@@ -40,4 +40,4 @@ def test_funding_spread_history_uses_rate_in_force():
 
 def test_scanner_names_unique():
     names = [s.NAME for s in ALL_SCANNERS]
-    assert len(names) == len(set(names)) == 9
+    assert len(names) == len(set(names)) == 10
