@@ -55,6 +55,7 @@ backtest:
 # paper runtime (Phase 4, ops service): real-order-book fill simulation for `paper` strategies
 paper:
   capital_usd: 1000          # notional book per strategy (measurement size; see deployability in the gate report)
+  # (events: see the top-level `events` section)
   # Human paper-only exceptions (2026-12-12): a REJECTED strategy listed here runs in paper (never pilot or live:
   # its registry status stays `rejected`) while its file hashes to code_hash. Re-gate the same code when HL history
   # is long enough; edit the file and the pin no longer matches (signals stop).
@@ -80,6 +81,19 @@ paper:
 signals:
   run_minute_offset: 11
   reval_days: 7
+
+# Event runtime, phase 3a (2026-12-12, src/botterter/ops/events.py): scanner events traded minutes after they fire,
+# PAPER ONLY. The signal worker runs the bots' scanners on the botterter-scan grid (minute 7 mod 15) and writes
+# state/signals/_events.json; the ops service simulates a taker entry of notional_usd on the real HL book and a
+# taker exit after horizon_min. `botterter events`. Live (phase 3b) needs a ledger promotion + pilot approval.
+events:
+  scan_minute_offset: 7          # same grid as the botterter-scan task (:07 :22 :37 :52)
+  entry_max_delay_seconds: 120   # the ledger measures entry at +60 s; later events are skipped
+  notional_usd: 15
+  max_concurrent: 3              # open trades per bot
+  bots:                          # human decision 2026-12-12: TWAP tracking first, both sides (paper measures costs)
+    twap_follow_15m: {scanner: twap_flow, horizon_min: 15, side: follow, mode: paper}
+    twap_fade_60m: {scanner: twap_flow, horizon_min: 60, side: fade, mode: paper}
 
 # live runtime (Phase 4b). On/off and network are NOT here: they are LIVE_ENABLED / HL_NETWORK in
 # secrets/botterter.env (human-only). Risk limits are in config/risk_limits.yaml.

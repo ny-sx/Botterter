@@ -561,6 +561,24 @@ def cmd_signals(args) -> None:
         pass
 
 
+def cmd_events(args) -> None:
+    """Event-bot paper results (phase 3a; mirrored by the ops service to state/event_paper_summary.json)."""
+    from .config import PROJECT_ROOT
+
+    p = PROJECT_ROOT / "state" / "event_paper_summary.json"
+    if not p.exists():
+        print("no event paper summary yet (bots in config events.bots; written every 5 min by botterter-ops)")
+        return
+    d = json.loads(p.read_text(encoding="utf-8"))
+    print(f"updated {time.time() - d['updated']:.0f}s ago")
+    for name, x in sorted(d["bots"].items()):
+        f = lambda v, s="+.1f": "-" if v is None else format(v, s)          # noqa: E731
+        print(f"  {name:22} events {x['events']:4}  open {x['open']}  closed {x['closed']:4}  "
+              f"net {f(x['mean_net_bps'])} bps  hit {f(x['hit_rate'], '.0%')}  ${x['pnl_usd']:+.3f}  "
+              f"slip in/out {f(x['entry_slip_bps'])}/{f(x['exit_slip_bps'])} bps  delay {f(x['entry_delay_s'], '.0f')}s"
+              f"  skipped {x['skipped'] or '-'}")
+
+
 def cmd_paper(args) -> None:
     """Show the paper summary (mirrored by the ops service to state/paper_summary.json)."""
     from .config import PROJECT_ROOT
@@ -680,6 +698,7 @@ def main(argv: list[str] | None = None) -> None:
     sg.add_argument("--once", action="store_true", help="compute this hour's signals once and exit")
     sg.set_defaults(fn=cmd_signals)
     sub.add_parser("paper").set_defaults(fn=cmd_paper)
+    sub.add_parser("events", help="event-bot paper results (minute-scale runtime, phase 3a)").set_defaults(fn=cmd_events)
     ag = sub.add_parser("agent")
     ag.add_argument("action", choices=["run", "history", "review"])
     ag.add_argument("--name", help="review: strategy to review")

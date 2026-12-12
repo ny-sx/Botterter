@@ -162,6 +162,9 @@ def run_worker(settings: Settings) -> None:
     """Long-running loop: signals at HH:<run_minute_offset> for the hour that just closed, then re-validation."""
     cfg = settings.get("signals", {}) or {}
     delay_ms = int(float(cfg.get("run_minute_offset", 11)) * 60_000)
+    from .events import start_event_thread
+
+    start_event_thread(settings)          # 15-minute event detection for event bots (phase 3a, 2026-12-12)
     while True:
         now = int(time.time() * 1000)
         hour_open = (now - delay_ms) // HOUR * HOUR - HOUR

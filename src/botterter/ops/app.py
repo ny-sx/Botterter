@@ -488,8 +488,11 @@ async def run_ops(settings: Settings) -> None:
 
     live = LiveRuntime(settings, events, limiter=paper.hl.limiter)   # one HL REST budget for this process
     live_monitor = LiveMonitor(live)
+    from .events import EventPaper
+
+    event_paper = EventPaper(settings, events, paper._book, paper.kill)
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
-             "live_monitor": live_monitor.run}
+             "live_monitor": live_monitor.run, "event_paper": event_paper.run}
     try:
         secrets = load_secrets()
         if not secrets.get("DISCORD_BOT_TOKEN"):
