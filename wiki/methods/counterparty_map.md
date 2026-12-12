@@ -40,6 +40,10 @@ Known biases of this map:
 - Perps that stop trading before the exit drop out of the markout. For delistings this is pessimistic for the short.
 - `listed_days` for extra-universe coins comes from Binance `onboardDate` (data/bulk_extra.json; since 2026-12-09).
 
+## External framing (Qiita botter Advent 2026, round1129)
+- Edge ≈ number of predictable counterparties × prediction accuracy × flow size × lack of competition. "Predictable" = no discretion: stops, liquidations, cancels, TWAPs, (less so) deposits/withdrawals. Point edges (one counterparty's habit) are small and decay as soon as 2–3 others take the same flow; exploiting someone makes you predictable in turn.
+- **Fixed-ratio conversion anchors** (PLT→APT swap, ENJ one-way chain migration, fractional NFTs): the price is anchored to a conversion value and the spread lives on the risk that the route changes or closes. Untestable here (23 swap/migration notices, 7 with a symbol, mostly 2018–20; HL perps never carry the convertible leg). A spread caused by a *closed* route is a trap. Not pursued. See [sources](../sources/qiita_advent_2026.md).
+
 ## Next maps (not started)
 - **Leveraged / liquidation-prone traders on HL**: liquidation prices of the top-100 accounts (`positions`, since 2026-12-07), and HL trades with addresses. Forward-only until about 4 weeks of data exist.
 - **Funding payers**: only with a new angle. Plain carry failed twice; following the payer of deep negative funding (hedger-supply angle, `neg_funding_supply_short`, 2026-12-10) is flat too (gross ~ -18 bps @3d).

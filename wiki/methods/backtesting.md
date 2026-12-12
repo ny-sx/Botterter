@@ -56,6 +56,7 @@ Added after reviewing an external guide ("one-person hedge fund on Claude"). Eve
 - **Rule versions.** Every gate run records `rules` (hash of gate.yaml, reviewer prompt, risk limits) and `code_hash`. Approval is refused for a file that differs from the passing version, and flagged when the passing run used older rules. Change rules for the *next* strategy, not to rescue the current one.
 
 ## Known limitations (keep in mind when interpreting results)
+- **Maker edges are adverse-selected** (external measurements, Qiita botter Advent 2026): lead-lag maker orders filled on 3 of 19 signals with −27.9 bps mean on the fills while unfilled signals moved +8.4 bps the right way; a +5–6 bps cross-venue board gap vanished conditioned on own fills; HL BTC market-making net −2.2 bps after adverse selection (45 min, 70k fills), positive only on thin HIP-3 books. An edge that appears only in a screen's `maker net` column is presumptively this artefact; paper fills (tape-through only) are the test.
 - **Survivorship bias**: reduced, not gone. HL coins below the floor or delisted are collected from 2026-12-07 (`universe`, 1h candles, funding), and the point-in-time filter hides coins until they are liquid. History before that still lacks coins that were delisted earlier, and the Binance long-history check has the same gap.
 - Slippage is top-of-book only. Large size relative to depth is not modelled; this matters little at our $10–25 bot size.
 - HL 1h history is about 200 days, and 1m history only exists since collection started (2026-12-06).

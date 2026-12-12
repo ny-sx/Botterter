@@ -23,6 +23,9 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [fade_pump_top2](failed/fade_pump_top2.md) — rejected — short the top-2 winners vs BTC: OOS −15.2%, DSR 0.38, DD −72%. Wins 63% of trades but squeezes kill it; the reversal edge does not survive concentration.
 - [tsmom_majors](failed/tsmom_majors.md) — rejected — BTC/ETH time-series momentum: OOS −5.7%, SR −0.04, DSR 0.17. IS +43%, but the best lookback keeps changing, so WFO picks the wrong one.
 
+## Sources
+- [Qiita Advent Calendar 2026 botter](sources/qiita_advent_2026.md) — read 2026-12-12 — 21 articles checked against our record; one new screen (`funding_spike_follow`, dropped); maker-fill adverse selection and placebo-date ideas; S2-22 quarterly anomaly pending
+
 ## Logs
 - [Screened hypotheses](hypotheses.md) — one line per hypothesis file: mechanism, best exploration, decision
 - [Research log](research_log.md) — dated notes per agent run, incl. quick checks that never reached the gate

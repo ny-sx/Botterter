@@ -43,6 +43,12 @@ The ledger covers the gate's 45-day holdout. If the agent could browse every hyp
 - `--confirm` refuses an event hypothesis without a complete `MECHANISM` memo (counterparty, why_they_lose, why_not_arbitraged, cost_budget_bps, kill_rule). See [counterparty map](counterparty_map.md).
 - Screens show `density` = gross / cost. Below ~2 an edge rarely survives execution.
 
+## Pass shape by type (write it in the docstring before exploring; from 3tomcha, Qiita botter Advent 2026)
+- **Trend / momentum**: excess vs market keeps widening from 1 d to 7 d; a spike at 1 d that is gone by 7 d is not momentum.
+- **Mean reversion / fade**: excess peaks within ~2 weeks and the path does not dig deep after entry (median and hit rate matter, not a mean carried by a few events).
+- **Event**: the effect sits at the event and disappears on ordinary days / shifted dates (same-age excess or a same-coin placebo).
+A result with the right sign but the wrong shape is a reason to drop, not to pick the horizon that looks best.
+
 ## Known simplifications
 - The BTC hedge leg pays no cost and no funding in the markout. Hedging is a variance-reduction device; it is only free if the edge is idiosyncratic.
 - Taker costs on both legs; maker execution would be cheaper but slower.

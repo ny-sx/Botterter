@@ -302,3 +302,8 @@ Dated notes per agent run. Newest at the bottom.
   1. Same blocker as earlier runs: new mechanisms need data not yet visible (`positions` / `universe` from ~2027-01-25). Prepare HL-native ideas for then: liquidation-price clusters of the top-100 accounts (forced flow at known prices), leverage of the largest accounts as a crowding gauge.
   2. For a human: the queue has held two eligible attention-factor files for 7 runs; only a human can override the files' own e >= 10 rule.
   3. Do not write more listing-count or BTC-regime timing variants: both are beta in disguise.
+
+## 2026-12-12 (interactive: Qiita botter Advent Calendar 2026)
+- Read 21 published articles of https://qiita.com/advent-calendar/2026/botter for edge ideas; notes and the mapping to our record in [sources/qiita_advent_2026](sources/qiita_advent_2026.md).
+- Screened one new hypothesis: `funding_spike_follow` (C11) — dropped (7 d follow t 0.30, median −210 bps). Everything else was covered (pump reversal, maker adverse selection), untestable (conversion anchors, HL TWAP before ~2027-01-20) or pending (S2-22 quarterly anomaly, 2026-12-22).
+- For a human (code is human-owned): placebo-date run in `screen` to measure its false-pass rate; family-rotation rule in the research prompt; external dead-man heartbeat for ops; wallet consistency scoring (needs leaderboard history).
