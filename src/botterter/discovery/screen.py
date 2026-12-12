@@ -874,9 +874,9 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
             raise PermissionError(f"{hyp.name} (version {hyp.version}) was already confirmed once; change the "
                                   "hypothesis (a new version) to test again")
         if s.get("discovery.queue.enforce", False):
-            from .queue import assess
+            from .queue import assess, gated_hypotheses
 
-            item = assess(hyp, led, s)
+            item = assess(hyp, led, s, gated_hypotheses(root))
             if not item.eligible:
                 raise PermissionError(f"{hyp.name} is not eligible for confirmation (no attempt was spent): "
                                       + "; ".join(item.reasons) + ". See `botterter screen --queue`.")

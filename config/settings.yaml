@@ -126,8 +126,20 @@ discovery:
       listing_anchor_breakeven: "alt bleed: same-age excess ~ +18 bps @7d (run 20261209-220107)"
       listing_day1_absorption: "alt bleed: 187 shorts vs 51 longs; same-age excess long side -395 bps, short side t 1.98 @7d (run 20261210-220107)"
       binance_access_follow: "sign reversed after exploring and 2024 negative; re-test only as a new REGIME file"
-    held:                                    # 2026-12-12 human decision: not now (not dropped); do not re-raise it
-      xs_volume_shock_follow: "explore e 6.3 is far below the next bars (pilot 10, strict ~112) and the sister file xs_spot_led_momentum went from explore e 21.7 to confirm e 1.3. A human removes this entry if forward evidence on HL or a much stronger explore (e >= 30) appears; report such evidence, do not ask again otherwise"
+    # Rule passes but explore e below this (the pilot-lane bar) -> status "gate-direct": do not spend a confirmation
+    # (it would almost surely fail and raise every later bar); implement it as a strategy and let the gate judge it
+    # (human decision 2026-12-12, external review round 3). Never eligible for --confirm-next.
+    gate_below_e: 10
+    # held (human decisions): a string reason, or {reason, until: YYYY-MM-DD, gate: true}. gate: true = the human
+    # routes it to the gate as a strategy instead of a confirmation. Past `until` the entry shows "held (expired)"
+    # until a human decides; it never becomes eligible by itself.
+    held:
+      xs_volume_shock_follow:
+        reason: "human decision 2026-12-12: no confirmation (explore e 6.3, next strict bar ~112); implement it as ONE strategy and send it to the gate (gate-direct, unconfirmed)"
+        gate: true
+      xs_participation_shock:
+        reason: "human decision 2026-12-12: a sister definition of xs_volume_shock_follow (its own docstring: confirmed instead of, never in addition to, the volume version). Only the volume version goes to the gate; no confirmation and no strategy for this one"
+        until: "2027-03-31"
   # forward watch (2026-12-09, human decision): UNCONFIRMED hypotheses tracked on HL as `watch:<name>` for evidence
   # only ({name: horizon_minutes}). Never in e-BH, never promoted, never a substitute for a confirmation; outcomes
   # are shown to humans (`botterter ledger`), not to research sessions. HL-tradable events: KRW listings ~20 a year

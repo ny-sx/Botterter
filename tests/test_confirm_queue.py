@@ -148,6 +148,51 @@ def test_held_is_listed_with_numbers_but_never_eligible(root):
     assert led.next_threshold(0.1)[0] == 1
 
 
+def _settings(root, extra: str):
+    (root / "config" / "settings.yaml").write_text(SETTINGS + extra, encoding="utf-8")
+
+
+def test_weak_explore_e_goes_to_the_gate_not_to_a_confirmation(root):
+    """2026-12-12 review round 3: rule passes but explore e < gate_below_e -> gate-direct, never confirmed."""
+    _settings(root, "    gate_below_e: 1.0e+300\n")
+    led = HypothesisLedger(root / "h.sqlite")
+    p = _hyp(root, "weak_e")
+    _run(root, p, led)
+    it = {i.name: i for i in build_queue(root, led)}["weak_e"]
+    assert it.status == "gate-direct" and not it.eligible and "gate it" in it.reasons[0]
+    with pytest.raises(PermissionError, match="not eligible"):
+        _run(root, p, led, confirm=True)
+    assert led.next_threshold(0.1)[0] == 1
+
+
+def test_held_variants_gate_true_and_expiry(root):
+    _settings(root, "      routed: {reason: 'human: gate it', gate: true}\n"
+                    "      old_hold: {reason: 'wait', until: '2020-01-01'}\n"
+                    "      new_hold: {reason: 'wait', until: '2999-01-01'}\n")
+    led = HypothesisLedger(root / "h.sqlite")
+    for n in ("routed", "old_hold", "new_hold"):
+        _run(root, _hyp(root, n), led)
+    items = {i.name: i for i in build_queue(root, led)}
+    assert items["routed"].status == "gate-direct"
+    assert items["old_hold"].status == "held (expired)" and "a human decides" in items["old_hold"].reasons[0]
+    assert items["new_hold"].status == "held" and "until 2999-01-01" in items["new_hold"].reasons[0]
+    assert not any(items[n].eligible for n in ("routed", "old_hold", "new_hold"))
+
+
+def test_a_strategy_that_gates_a_hypothesis_ends_its_confirmation(root):
+    led = HypothesisLedger(root / "h.sqlite")
+    p = _hyp(root, "vol_spike_up")
+    _run(root, p, led)
+    assert {i.name: i for i in build_queue(root, led)}["vol_spike_up"].eligible
+    (root / "strategies").mkdir()
+    (root / "strategies" / "spike_bot.py").write_text(
+        '"""hypothesis: vol_spike_up gate-direct (unconfirmed)"""\n', encoding="utf-8")
+    it = {i.name: i for i in build_queue(root, led)}["vol_spike_up"]
+    assert it.status == "gated" and not it.eligible and "spike_bot" in it.reasons[0]
+    with pytest.raises(PermissionError, match="not eligible"):
+        _run(root, p, led, confirm=True)
+
+
 def test_re_explore_keeps_the_first_window(root):
     """2026-12-12: an unchanged file re-explores on the window of its first exploration."""
     led = HypothesisLedger(root / "h.sqlite")

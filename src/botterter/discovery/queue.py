@@ -12,8 +12,14 @@ prompt already used (config/settings.yaml `discovery.queue`, never looser):
   REGIME  "every year positive" becomes "every year since REGIME['since'] positive" (human decision 2026-12-09)
   blocked names in `discovery.queue.blocked` (leads dropped for a reason the numbers do not show, e.g. a placebo
           that does as well) are never eligible, whatever a new version explores to.
-  held    names in `discovery.queue.held` (2026-12-12): a human decided not to spend a confirmation on them for now
-          (the reason says what would change that). Listed with their numbers, never eligible, not dropped.
+  held    names in `discovery.queue.held` (2026-12-12): a human decided not to spend a confirmation on them for now.
+          A string reason, or {reason, until, gate}. Listed with their numbers, never eligible, not dropped. Past
+          `until`: "held (expired)" until a human decides. gate: true -> "gate-direct" (below).
+  gate-direct  (2026-12-12, review round 3) the rule passes but explore e < `discovery.queue.gate_below_e` (the
+          pilot-lane bar), or a human held it with gate: true. A confirmation would almost surely fail and raise every
+          later bar, so the hypothesis goes to the strategy gate instead (unconfirmed). Never eligible.
+  gated   a strategy file says `hypothesis: <name> gate-direct`: the gate has seen the newest data of this idea, so
+          it can no longer be confirmed cleanly. Never eligible.
 
 Only the latest full-universe exploration of the file's CURRENT version counts. Files without CONFIRM (written
 before pre-registration became mandatory) are listed with their best explored row marked post hoc: to be confirmed
@@ -24,6 +30,7 @@ eligible entry. With `discovery.queue.enforce`, `--confirm` refuses anything tha
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,8 +137,10 @@ def check_row(row: dict, kind: str, family: str, regime: dict | None, q: dict) -
     return bad
 
 
-def assess(hyp: Hypothesis, led: HypothesisLedger, s: Settings | None = None) -> QueueItem:
+def assess(hyp: Hypothesis, led: HypothesisLedger, s: Settings | None = None, gated: dict | None = None,
+           now: datetime | None = None) -> QueueItem:
     s = s or load_settings()
+    gated = gated if gated is not None else {}
     q = _cfg(s)
     mod = hyp.module
     kind = getattr(mod, "KIND", "event")
@@ -165,10 +174,30 @@ def assess(hyp: Hypothesis, led: HypothesisLedger, s: Settings | None = None) ->
     if not pre:
         reasons.insert(0, "CONFIRM not pre-registered (shown: best explored row, post hoc)")
     reasons += mechanism_problems(mod) + regime_problems(mod)
+    if hyp.name in gated:               # a strategy already took it to the gate: no clean confirmation is left
+        item.status = "gated"
+        item.reasons = [f"sent to the gate as strategy {gated[hyp.name]} (unconfirmed): never confirmed"] + reasons
+        return item
     held = (q.get("held") or {}).get(hyp.name)
-    if held:                            # a human decided not to spend a confirmation on it for now (2026-12-12)
-        item.status = "held"
-        item.reasons = [f"held by human: {held}"] + reasons
+    if held:                            # a human decision (2026-12-12)
+        h = held if isinstance(held, dict) else {"reason": str(held)}
+        until = h.get("until")
+        if h.get("gate"):
+            item.status = "gate-direct"
+            item.reasons = [f"human: write one strategy and gate it, no confirmation: {h.get('reason', '')}"] + reasons
+        elif until and pd.Timestamp(str(until), tz="UTC") < pd.Timestamp(now or datetime.now(timezone.utc)):
+            item.status = "held (expired)"
+            item.reasons = [f"hold expired {until}: a human decides (gate, drop or extend): {h.get('reason', '')}"]
+            item.reasons += reasons
+        else:
+            item.status = "held"
+            item.reasons = [f"held by human{f' until {until}' if until else ''}: {h.get('reason', '')}"] + reasons
+        return item
+    gate_e = q.get("gate_below_e")
+    if not reasons and gate_e is not None and item.e < float(gate_e):
+        item.status = "gate-direct"
+        item.reasons = [f"explore e {item.e:.3g} < {float(gate_e):g}: a confirmation would almost surely fail; "
+                        "write one strategy and gate it instead (unconfirmed)"]
         return item
     item.reasons = reasons
     item.eligible = not reasons
@@ -176,21 +205,35 @@ def assess(hyp: Hypothesis, led: HypothesisLedger, s: Settings | None = None) ->
     return item
 
 
+def gated_hypotheses(root: Path = PROJECT_ROOT) -> dict[str, str]:
+    """{hypothesis: strategy} for strategy files that declare `hypothesis: <name> gate-direct` in their source."""
+    out = {}
+    for f in sorted((root / "strategies").glob("*.py")):
+        try:
+            text = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for m in re.finditer(r"hypothesis:\s*([A-Za-z0-9_]+)\s+gate-direct", text):
+            out.setdefault(m.group(1), f.stem)
+    return out
+
+
 def build_queue(root: Path = PROJECT_ROOT, led: HypothesisLedger | None = None,
-                s: Settings | None = None) -> list[QueueItem]:
+                s: Settings | None = None, now: datetime | None = None) -> list[QueueItem]:
     led = led or HypothesisLedger()
     s = s or load_settings(root)
+    gated = gated_hypotheses(root)
     items = []
     for f in sorted((root / "hypotheses").glob("*.py")):
         if f.name.startswith("_"):
             continue
         try:
-            items.append(assess(load_hypothesis(f, root), led, s))
+            items.append(assess(load_hypothesis(f, root), led, s, gated, now))
         except Exception as e:                       # a broken file is listed, never confirmed
             items.append(QueueItem(f.stem, "?", "?", "?", None, None, False, False, status="ineligible",
                                    reasons=[f"cannot load: {type(e).__name__}: {e}"[:200]]))
-    order = {"eligible": 0, "held": 1, "ineligible": 2, "not pre-registered": 3, "not explored": 4, "blocked": 5,
-             "confirmed": 6}
+    order = {"eligible": 0, "gate-direct": 1, "held (expired)": 2, "held": 3, "gated": 4, "ineligible": 5,
+             "not pre-registered": 6, "not explored": 7, "blocked": 8, "confirmed": 9}
     items.sort(key=lambda i: (order.get(i.status, 9), -i.e, -i.t))
     return items
 
@@ -200,7 +243,9 @@ def render(items: list[QueueItem], next_threshold: tuple[int, float] | None = No
     n_ok = sum(i.eligible for i in items)
     lines = [f"# Confirmation queue ({now})", "",
              f"{n_ok} eligible of {len(items)} hypothesis files. Eligible entries are confirmed top first "
-             "(`botterter screen --confirm-next`); nothing else may spend a confirmation."]
+             "(`botterter screen --confirm-next`); nothing else may spend a confirmation.",
+             "`gate-direct` entries are never confirmed: implement one as a strategy (docstring line "
+             "`hypothesis: <name> gate-direct (unconfirmed)`) and gate it. `held (expired)` waits for a human."]
     if next_threshold:
         lines.append(f"Next confirmation is attempt #{next_threshold[0]}: it needs e >= {next_threshold[1]:.3g}.")
     lines += ["", "| # | hypothesis | status | horizon / side | explore e | t_day | mean / median net bps | years | "

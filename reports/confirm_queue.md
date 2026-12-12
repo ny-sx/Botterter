@@ -1,12 +1,13 @@
-# Confirmation queue (2026-12-12 04:14 UTC)
+# Confirmation queue (2026-12-12 08:54 UTC)
 
-2 eligible of 99 hypothesis files. Eligible entries are confirmed top first (`botterter screen --confirm-next`); nothing else may spend a confirmation.
+0 eligible of 99 hypothesis files. Eligible entries are confirmed top first (`botterter screen --confirm-next`); nothing else may spend a confirmation.
+`gate-direct` entries are never confirmed: implement one as a strategy (docstring line `hypothesis: <name> gate-direct (unconfirmed)`) and gate it. `held (expired)` waits for a human.
 Next confirmation is attempt #2: it needs e >= 112.
 
 | # | hypothesis | status | horizon / side | explore e | t_day | mean / median net bps | years | why not |
 |---|---|---|---|---|---|---|---|---|
-| 1 | xs_volume_shock_follow | eligible | 10080m follow | 6.27 | +3.15 | +103 / +32 | 3/3 |  |
-| 2 | xs_participation_shock | eligible | 10080m follow | 5.47 | +3.31 | +105 / +38 | 3/3 |  |
+| 1 | xs_volume_shock_follow | gate-direct | 10080m follow | 6.27 | +3.15 | +103 / +32 | 3/3 | human: write one strategy and gate it, no confirmation: human decision 2026-12-12: no confirmation (explore e 6.3, next strict bar ~112); implement it as ONE strategy and send it to the gate (gate-direct, unconfirmed) |
+| 2 | xs_participation_shock | held | 10080m follow | 5.47 | +3.31 | +105 / +38 | 3/3 | held by human until 2027-03-31: human decision 2026-12-12: a sister definition of xs_volume_shock_follow (its own docstring: confirmed instead of, never in addition to, the volume version). Only the volume version goes t |
 | 3 | zombie_pump_fade | ineligible | 4320m follow | 2.95e+04 | +4.79 | +1089 / +1368 | 2/2 | 94 events < 300 |
 | 4 | binance_listing_exit_fade | ineligible | 10080m follow | 20.2 | +4.22 | +2752 / +2227 | 1/2 | 49 events < 50 |
 | 5 | young_attention_exit | ineligible | 10080m follow | 18 | +2.49 | +328 / +396 | 2/2 | t_day +2.49 < 3.0 |
