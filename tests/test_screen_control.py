@@ -2,7 +2,8 @@
 import numpy as np
 import pandas as pd
 
-from botterter.discovery.screen import DAY, HOUR, MIN, add_control, market_index, summarize
+from botterter.discovery.screen import (DAY, HOUR, MIN, add_control, control_points, market_index, market_points,
+                                        summarize)
 
 T0 = 1_735_689_600_000          # 2025-01-01 00:00 UTC
 
@@ -41,3 +42,25 @@ def test_excess_removes_the_age_group_move():
     # under one hour: no control
     short = add_control(m.assign(horizon=15), idx, {"YOUNG": T0 - 10 * DAY})
     assert short["ctl"].isna().all()
+
+
+def test_minute_entry_uses_partial_hour(tmp_path):
+    """2026-12-12: an entry at HH:37 must not be charged the market move of HH:00-HH:37."""
+    _klines(tmp_path, "BTC", 0.0)
+    d = tmp_path / "bn_klines" / "month=2025-01"
+    ts = T0 + np.arange(200 * 60, dtype=np.int64) * MIN
+    # OLD alt: flat, then a +5 % jump at 10:20 that stays (before the event's 10:37 entry)
+    close = np.where(ts >= T0 + 10 * HOUR + 20 * MIN, 1.05, 1.0)
+    pd.DataFrame({"ts": ts, "close": close}).to_parquet(d / "OLD.parquet", index=False)
+    pd.DataFrame({"coin": ["OLD"], "bn_onboard_ms": [T0 - 800 * DAY],
+                  "hl_first_seen_ms": [np.nan]}).to_parquet(tmp_path / "listings.parquet", index=False)
+    coins = ["BTC", "OLD"]
+    idx = market_index(tmp_path, coins, T0, T0 + 199 * HOUR)
+    en = T0 + 10 * HOUR + 37 * MIN
+    m = pd.DataFrame({"ts": [en - MIN], "coin": ["X"], "horizon": [120], "gross": [0.0], "sigma": [100.0],
+                      "funding": [0.0], "exit_ts": [en + 120 * MIN], "direction": [-1]})
+    floored = add_control(m, idx, {})
+    assert abs(floored["ctl"].iloc[0] + 1e4 * np.log(1.05)) < 1e-6          # old: the pre-entry jump counted
+    part = market_points(tmp_path, coins, control_points(m))
+    exact = add_control(m, idx, {}, part)
+    assert abs(exact["ctl"].iloc[0]) < 1e-6                                  # minute-exact: nothing moved after entry

@@ -5,6 +5,8 @@ the 1m bars at whose close it would act, with a direction. The engine measures w
 
 - explore  (`botterter screen <file>`): the window that ends `bulk.confirm_days` before now. All horizons, both
             sides, per year and per coin. Run as often as you like; every run is logged with the file's hash.
+            Since 2026-12-12 the window end is fixed by the version's first exploration, so an unchanged file
+            re-explores to the same numbers (a new version gets the then-current window).
 - confirm  (`botterter screen <file> --confirm`): ONE (horizon, side) pre-registered in the file's CONFIRM, tested
             once per file version on the newest `confirm_days` (never shown by explore or to research sessions).
             Online FDR control across all confirmations ever made (e-LOND, valid under any dependence):
@@ -482,10 +484,72 @@ def market_index(data_dir: Path, coins: list[str], lo: int, hi: int, con=None) -
     return idx
 
 
-def add_control(m: pd.DataFrame, idx: pd.DataFrame, onboard: dict[str, float] | None = None) -> pd.DataFrame:
+def control_points(m: pd.DataFrame) -> np.ndarray:
+    """Entry and exit bar open times (ms) of every markout row the control applies to."""
+    if m.empty:
+        return np.zeros(0, dtype=np.int64)
+    ok = (m["horizon"] >= CONTROL_MIN_HORIZON).to_numpy()
+    ex = m["exit_ts"].to_numpy(dtype=np.int64)[ok]
+    en = ex - m["horizon"].to_numpy(dtype=np.int64)[ok] * MIN
+    return np.unique(np.concatenate([en, ex]))
+
+
+def market_points(data_dir: Path, coins: list[str], points_ms, con=None) -> pd.DataFrame:
+    """Partial-hour part of the control (2026-12-12): for each minute bar open time t, per age bucket (age at the
+    hour), the equal-weight mean of ln close(t) - ln close(hour of t) over the screen's coins (BTC excluded) minus
+    BTC's. control(t) = market_index at the hour + this, so entries and exits inside an hour are measured at their
+    minute: rounding them down to the hour charged a 1m-entry event with the market move of the minutes BEFORE it
+    entered (a fade that fires during a market-wide spike looked like excess). Index t, columns 0/1/2; points on the
+    hour are omitted (their partial move is 0)."""
+    from ..data.listings import onboard_ms
+
+    pts = np.unique(np.asarray(points_ms, dtype=np.int64))
+    pts = pts[pts % HOUR != 0]
+    names = [c for c in coins if c != "BTC" and "'" not in c]
+    if not names or not len(pts):
+        return pd.DataFrame(columns=[0, 1, 2])
+    ob = onboard_ms(data_dir)
+    own = con is None
+    con = con or duckdb.connect()
+    try:
+        con.register("_ob", pd.DataFrame({"coin": names + ["BTC"],
+                                          "onb": [float(ob.get(c, np.nan)) for c in names] + [np.nan]}))
+        con.register("_pts", pd.DataFrame({"t": pts, "h": (pts // HOUR) * HOUR}))
+        con.register("_need", pd.DataFrame({"ts": np.unique(np.concatenate([pts, (pts // HOUR) * HOUR]))}))
+        glob = (data_dir / "bn_klines" / "month=*" / "*.parquet").as_posix()
+        lo, hi = int(pts.min()) - HOUR, int(pts.max())
+        df = con.execute(f"""
+            with k as (select regexp_extract(filename, '([^/\\\\]+)\\.parquet$', 1) as coin, ts, ln(close) as lc
+                       from read_parquet('{glob}', filename = true, hive_partitioning = false)
+                       where ts between {lo} and {hi} and close > 0 and ts in (select ts from _need)),
+            k2 as (select k.* from k join _ob using (coin)),
+            x as (select p.t, p.h, b.coin, b.lc - a.lc as r
+                  from _pts p join k2 a on a.ts = p.h join k2 b on b.ts = p.t and b.coin = a.coin),
+            alt as (select x.t, case when _ob.onb is null then 2 when x.h - _ob.onb < {AGE_EDGES_DAYS[0] * DAY} then 0
+                                     when x.h - _ob.onb < {AGE_EDGES_DAYS[1] * DAY} then 1 else 2 end as bucket,
+                           avg(x.r) as mr
+                    from x join _ob using (coin) where x.coin <> 'BTC' and abs(x.r) < 1.5 group by 1, 2),
+            btc as (select t, r as rb from x where coin = 'BTC')
+            select alt.t, alt.bucket, alt.mr - btc.rb as x from alt join btc using (t)""").df()
+        for v in ("_ob", "_pts", "_need"):
+            con.unregister(v)
+    finally:
+        if own:
+            con.close()
+    if df.empty:
+        return pd.DataFrame(columns=[0, 1, 2])
+    w = df.pivot_table(index="t", columns="bucket", values="x", aggfunc="first").reindex(columns=[0, 1, 2])
+    w.index = w.index.astype(np.int64)
+    return w
+
+
+def add_control(m: pd.DataFrame, idx: pd.DataFrame, onboard: dict[str, float] | None = None,
+                part: pd.DataFrame | None = None) -> pd.DataFrame:
     """Column `ctl`: the move (bps) of the same-age control index (bucket of the coin's age at entry) over each
-    event's holding period (entry and exit rounded down to the hour), signed by the event's direction so that
-    excess = gross - ctl. NaN below CONTROL_MIN_HORIZON or without index data."""
+    event's holding period, signed by the event's direction so that excess = gross - ctl. With `part`
+    (market_points) entry and exit are measured at their minute; without it they are rounded down to the hour
+    (the 2026-12-11 behaviour). A point inside an hour that `part` lacks gives NaN. NaN below CONTROL_MIN_HORIZON
+    or without index data."""
     m = m.copy()
     m["ctl"] = np.nan
     if m.empty or idx is None or len(idx) == 0 or "direction" not in m:
@@ -495,14 +559,24 @@ def add_control(m: pd.DataFrame, idx: pd.DataFrame, onboard: dict[str, float] | 
     ex = m["exit_ts"].to_numpy(dtype=np.int64)
     en = ex - m["horizon"].to_numpy(dtype=np.int64) * MIN
     bucket = _age_bucket(en - m["coin"].map(onboard).astype(float).to_numpy())
+
+    def level(s: pd.Series, p: pd.Series | None, t: np.ndarray) -> np.ndarray:
+        v = s.reindex((t // HOUR) * HOUR).to_numpy()
+        if p is not None:
+            inside = t % HOUR != 0
+            add = p.reindex(t).to_numpy() if len(p) else np.full(len(t), np.nan)
+            v = np.where(inside, v + add, v)
+        return v
+
     a = np.full(len(m), np.nan)
     b = np.full(len(m), np.nan)
     for k in (0, 1, 2):
         s = idx[k] if k in idx else pd.Series(dtype=float)
+        p = None if part is None else (part[k] if k in part else pd.Series(dtype=float))
         sel = bucket == k
         if sel.any() and len(s):
-            a[sel] = s.reindex((en[sel] // HOUR) * HOUR).to_numpy()
-            b[sel] = s.reindex((ex[sel] // HOUR) * HOUR).to_numpy()
+            a[sel] = level(s, p, en[sel])
+            b[sel] = level(s, p, ex[sel])
     mv = (b - a) * 1e4 * m["direction"].to_numpy(dtype=float)
     m.loc[ok, "ctl"] = mv[ok]
     return m
@@ -601,6 +675,14 @@ class HypothesisLedger:
 
     def has_screens(self, name: str) -> bool:
         return self.db.execute("select 1 from screens where name = ? limit 1", (name,)).fetchone() is not None
+
+    def explore_end(self, name: str, version: str) -> int | None:
+        """End (ms) of the first exploration of this exact version, or None (2026-12-12: the explore window is fixed
+        per version so that re-exploring an unchanged file reproduces its numbers instead of drifting by a day of
+        data each day, which let queue eligibility flip without any change to the hypothesis)."""
+        r = self.db.execute("select window_end from screens where name = ? and version = ? and mode = 'explore' "
+                            "and window_end is not null order by id limit 1", (name, version)).fetchone()
+        return int(r[0]) if r else None
 
     def latest_explore(self, name: str, version: str) -> tuple[float, dict] | None:
         """(ts, result) of the latest full-universe exploration of this exact version, or None."""
@@ -774,7 +856,8 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
         horizons = [int(spec["horizon"])]
         lo, hi = c0, c1
     else:
-        lo, hi = max(e0, bulk_first_ms(data_dir)), e1
+        fixed = led.explore_end(hyp.name, hyp.version)
+        lo, hi = max(e0, bulk_first_ms(data_dir)), (min(fixed, e1) if fixed is not None else e1)
     uni = getattr(mod, "UNIVERSE", "hl")
     if uni not in ("hl", "all"):
         raise ValueError("UNIVERSE must be 'hl' (coins tradable on Hyperliquid, default) or 'all' (every Binance "
@@ -816,7 +899,8 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
         try:
             from ..data.listings import onboard_ms
 
-            m = add_control(m, market_index(data_dir, universe, max(0, lo - DAY), hi), onboard_ms(data_dir))
+            m = add_control(m, market_index(data_dir, universe, max(0, lo - DAY), hi), onboard_ms(data_dir),
+                            market_points(data_dir, universe, control_points(m)))
         except Exception as e:      # a reading aid: never block a screen
             log.warning("same-time control failed: %s", e)
     res.table = summarize(m, cost, tau=0.3 if confirm else 0.5, maker_round_trip_bps=2 * maker_fee_bps(root))

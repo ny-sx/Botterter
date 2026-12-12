@@ -12,6 +12,8 @@ prompt already used (config/settings.yaml `discovery.queue`, never looser):
   REGIME  "every year positive" becomes "every year since REGIME['since'] positive" (human decision 2026-12-09)
   blocked names in `discovery.queue.blocked` (leads dropped for a reason the numbers do not show, e.g. a placebo
           that does as well) are never eligible, whatever a new version explores to.
+  held    names in `discovery.queue.held` (2026-12-12): a human decided not to spend a confirmation on them for now
+          (the reason says what would change that). Listed with their numbers, never eligible, not dropped.
 
 Only the latest full-universe exploration of the file's CURRENT version counts. Files without CONFIRM (written
 before pre-registration became mandatory) are listed with their best explored row marked post hoc: to be confirmed
@@ -163,6 +165,11 @@ def assess(hyp: Hypothesis, led: HypothesisLedger, s: Settings | None = None) ->
     if not pre:
         reasons.insert(0, "CONFIRM not pre-registered (shown: best explored row, post hoc)")
     reasons += mechanism_problems(mod) + regime_problems(mod)
+    held = (q.get("held") or {}).get(hyp.name)
+    if held:                            # a human decided not to spend a confirmation on it for now (2026-12-12)
+        item.status = "held"
+        item.reasons = [f"held by human: {held}"] + reasons
+        return item
     item.reasons = reasons
     item.eligible = not reasons
     item.status = "eligible" if item.eligible else ("not pre-registered" if not pre else "ineligible")
@@ -182,8 +189,8 @@ def build_queue(root: Path = PROJECT_ROOT, led: HypothesisLedger | None = None,
         except Exception as e:                       # a broken file is listed, never confirmed
             items.append(QueueItem(f.stem, "?", "?", "?", None, None, False, False, status="ineligible",
                                    reasons=[f"cannot load: {type(e).__name__}: {e}"[:200]]))
-    order = {"eligible": 0, "ineligible": 1, "not pre-registered": 2, "not explored": 3, "blocked": 4,
-             "confirmed": 5}
+    order = {"eligible": 0, "held": 1, "ineligible": 2, "not pre-registered": 3, "not explored": 4, "blocked": 5,
+             "confirmed": 6}
     items.sort(key=lambda i: (order.get(i.status, 9), -i.e, -i.t))
     return items
 

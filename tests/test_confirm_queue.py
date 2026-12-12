@@ -33,6 +33,8 @@ discovery:
     rare_event: {events: 30, coins: 1}
     blocked:
       dropped_one: "placebo does as well"
+    held:
+      held_one: "human: not now"
 """
 
 
@@ -132,6 +134,30 @@ def test_blocked_and_legacy_files(root):
     assert items["dropped_one"].status == "blocked" and not items["dropped_one"].eligible
     lg = items["legacy"]
     assert lg.status == "not pre-registered" and lg.post_hoc and lg.horizon and not lg.eligible
+
+
+def test_held_is_listed_with_numbers_but_never_eligible(root):
+    led = HypothesisLedger(root / "h.sqlite")
+    p = _hyp(root, "held_one")
+    _run(root, p, led)
+    it = {i.name: i for i in build_queue(root, led)}["held_one"]
+    assert it.status == "held" and not it.eligible and it.row is not None
+    assert it.reasons[0].startswith("held by human")
+    with pytest.raises(PermissionError, match="not eligible"):
+        _run(root, p, led, confirm=True)
+    assert led.next_threshold(0.1)[0] == 1
+
+
+def test_re_explore_keeps_the_first_window(root):
+    """2026-12-12: an unchanged file re-explores on the window of its first exploration."""
+    led = HypothesisLedger(root / "h.sqlite")
+    p = _hyp(root, "stable")
+    a = _run(root, p, led)
+    b = run_screen(p, data_dir=root / "data", ledger=led, now_ms=NOW + 3 * DAY, root=root)
+    assert b.window == a.window and b.n_events == a.n_events
+    p.write_text(p.read_text(encoding="utf-8") + "\n# new version\n", encoding="utf-8")
+    c = run_screen(p, data_dir=root / "data", ledger=led, now_ms=NOW + 3 * DAY, root=root)
+    assert c.window[1] > a.window[1]
 
 
 def test_regime_rule_uses_only_the_years_since_the_change():
