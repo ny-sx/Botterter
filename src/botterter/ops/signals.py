@@ -82,8 +82,23 @@ def write_signal(name: str, hour_open_ms: int, path: str, params: dict, res, err
     return p
 
 
+def paper_only(settings: Settings) -> dict[str, str]:
+    """{name: pinned code hash} of human paper-only exceptions (2026-12-12): `paper.human_paper_only` in
+    config/settings.yaml (human-owned). A rejected strategy listed there runs in PAPER ONLY while its file still
+    hashes to the pinned value. Its registry status stays `rejected`, so no approval, pilot or live path sees it."""
+    cfg = settings.get("paper.human_paper_only", {}) or {}
+    return {str(k): str((v or {}).get("code_hash", "")) for k, v in cfg.items() if (v or {}).get("code_hash")}
+
+
+def paper_rows(settings: Settings) -> list:
+    """Registry rows the paper engine runs: status `paper`, plus rejected rows pinned in `paper_only`."""
+    pinned = paper_only(settings)
+    return [r for r in Registry().list()
+            if r["status"] == "paper" or (r["status"] == "rejected" and r["name"] in pinned)]
+
+
 def run_signals_once(settings: Settings, hour_open_ms: int) -> dict[str, str]:
-    """Aggregate the closed 1h bar, then write one signal file per paper/live strategy."""
+    """Aggregate the closed 1h bar, then write one signal file per paper/live strategy (and paper-only exception)."""
     from ..data.store import write_rows
     from .paper import aggregate_1h_from_1m
 
@@ -92,12 +107,18 @@ def run_signals_once(settings: Settings, hour_open_ms: int) -> dict[str, str]:
         write_rows(settings.data_dir, "candles_1h", "hyperliquid", bars)
     lookback = float((settings.get("paper", {}) or {}).get("lookback_days", 30))
     out = {}
+    pinned = paper_only(settings)
     for r in Registry().list():
-        if r["status"] not in RUN_STATUSES:
+        if r["status"] not in RUN_STATUSES and not (r["status"] == "rejected" and r["name"] in pinned):
             continue
         params = json.loads(r["params_json"] or "{}")
         try:
             res = compute_weights(r["path"], params, hour_open_ms, lookback)
+            if r["status"] == "rejected" and res is not None and res[2] != pinned[r["name"]]:
+                write_signal(r["name"], hour_open_ms, r["path"], params, None,
+                             f"code {res[2]} differs from the human's paper-only pin {pinned[r['name']]}")
+                out[r["name"]] = "error: pin mismatch"
+                continue
             write_signal(r["name"], hour_open_ms, r["path"], params, res,
                          None if res is not None else "no row for this bar (data lag?)")
             out[r["name"]] = "ok" if res is not None else "no row"

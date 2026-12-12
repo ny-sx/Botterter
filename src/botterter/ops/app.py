@@ -207,7 +207,10 @@ class Monitor:
 
     async def check_signal_worker(self) -> None:
         """The signal worker (separate low-privilege service) must refresh state/signals/_worker.json hourly."""
-        if not any(r["status"] in ("paper", "live_small", "live") for r in Registry().list()):
+        from .signals import paper_only
+
+        pinned = paper_only(self.s)
+        if not any(r["status"] in ("paper", "live_small", "live") or r["name"] in pinned for r in Registry().list()):
             return
         from .signals import SIGNAL_DIR
 

@@ -55,6 +55,13 @@ backtest:
 # paper runtime (Phase 4, ops service): real-order-book fill simulation for `paper` strategies
 paper:
   capital_usd: 1000          # notional book per strategy (measurement size; see deployability in the gate report)
+  # Human paper-only exceptions (2026-12-12): a REJECTED strategy listed here runs in paper (never pilot or live:
+  # its registry status stays `rejected`) while its file hashes to code_hash. Re-gate the same code when HL history
+  # is long enough; edit the file and the pin no longer matches (signals stop).
+  human_paper_only:
+    xs_volume_shock_follow:
+      code_hash: 47dc91ba4272b0ce
+      reason: "gate FAIL on 5 months of HL (DSR 0.079, sign-flip p 0.24) but Binance 2.5y 6/6 windows positive incl. the unseen 2026 windows (+9.9%, +6.4%, decaying); collect HL paper evidence at zero risk"
   fee_bps: 4.5
   min_trade_usd: 1.0         # ignore rebalances smaller than this
   lookback_days: 30          # data window passed to strategy.weights()

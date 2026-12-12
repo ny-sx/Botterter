@@ -239,7 +239,9 @@ class PaperRuntime:
 
     # ---- one hourly cycle -----------------------------------------------------
     async def cycle(self, hour_open_ms: int) -> None:
-        strategies = [r for r in Registry().list() if r["status"] == "paper"]
+        from .signals import paper_rows
+
+        strategies = paper_rows(self.s)
         if not strategies:
             return
         ctx = await self.hl.meta_and_ctxs()
@@ -273,6 +275,15 @@ class PaperRuntime:
             await self.emit("alert", f"paper {name}: no usable signal for bar "
                                      f"{pd.Timestamp(hour_open_ms, unit='ms', tz='UTC')}: {e}")
             return
+        if row["status"] != "paper":            # human paper-only exception: the signal must be the pinned code
+            from .signals import paper_only
+
+            pin = paper_only(self.s).get(name)
+            if not pin or sig["code_hash"] != pin:
+                self.ledger.commit()
+                await self.emit("alert", f"paper {name}: signal code {sig['code_hash']} is not the paper-only pin "
+                                         f"{pin}: skipped")
+                return
         target_w, prev_w = sig["weights"], sig["prev_weights"]
         current = self.ledger.positions(name)
         if self.kill.engaged:
