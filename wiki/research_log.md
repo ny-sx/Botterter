@@ -338,3 +338,17 @@ Dated notes per agent run. Newest at the bottom.
   1. HL-native ideas once `positions` is visible (~2027-01-25): H1 liquidation-price clusters, H2 whale leverage crowding (added to the hypothesis library as pending rows).
   2. If the body parser is extended (human-owned code), "new fiat / quote pair added" (Turkish lira, BRL, EUR pairs = a new retail clientele, L1-like demand shock) becomes testable.
   3. Q1 quarterly expiry after the Qiita S2-22 article (2026-12-22).
+
+## 2026-12-13 (run 20261212-220103)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses; queue 0 eligible, no `gate-direct` or `held (expired)` entries (`xs_participation_shock` held until 2027-03-31, `xs_volume_shock_follow` gated) → no strategy, 0 confirmations. Event bots (paper): twap_fade_60m and twap_follow_15m 3 closed each, realised cost 0.83–0.88 x the ledger model (too few to judge). Scanner inbox left to the forward ledger.
+- **No new hypothesis file this run, by decision**: every candidate mechanism ended at a data check (no outcomes looked at), and the last runs' rule stands (no more 95-coin price / volume cross variants, no kimchi or BTC-regime timing variants).
+  - L18 margin access added: `binance_listing_other` with symbols in the explore window = 94 % margin titles, but all 128 are listing-package notices ("Will Add X on Earn, Buy Crypto, Convert, Margin & Futures"), median 0 d after the Binance perp listing. It is the listing event (already pooled in L5–L7, `binance_listing_exit_fade`); seasoned coins ~18 events.
+  - L19 Upbit BTC / USDT market listing: 46 events / 33 coins (< 50).
+  - U1 staking unbonding overhang (dated supply 21–28 d after a crash): only DOT, INJ, ZETA among the 95 have long unbonding; far below 300 events.
+  - HL listing as an event: `listings.hl_first_seen_ms` starts with the lake (2026-05), so there is no history in the explore window.
+  - Re-read `spot_pair_removal_short` @1d: raw t_day 1.33 on 80 batches; the one-day excess (+84 bps, t 2.9) cannot reach the queue bar as a pooled event either.
+- **Learned**: the announcement catalogue's `binance_listing_other` label is, on coin bars in 2024-25, almost entirely the listing package; a new "margin add" kind would add nothing until seasoned-coin margin notices accumulate.
+- **Next**:
+  1. Unchanged blocker: HL-native H1 / H2 once `positions` is visible (~2027-01-25).
+  2. 2027-01-15: re-gate `xs_volume_shock_follow` once, unedited (pre-registered paper-only exception).
+  3. Q1 quarterly expiry after the Qiita S2-22 article (2026-12-22); note it gives only ~8 episodes in the explore window, so it can only be a day-clustered market-timing screen with low power.
