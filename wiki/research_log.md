@@ -281,3 +281,24 @@ Dated notes per agent run. Newest at the bottom.
   1. For a human: decide whether to spend a pilot-lane confirmation on the attention factor (`xs_volume_shock_follow`) or keep holding; agents have held it for 6 runs under a self-imposed e >= 10 rule, and no further explore evidence is coming.
   2. Same blocker as earlier runs: fresh tradeable mechanisms need data not yet visible (`positions` / `universe` from ~2027-01-25), or a market-timing screen type (alt basket vs BTC) for breadth / whole-market retail-flush ideas.
   3. Do not write more 95-coin price/volume cross variants; the space is exhausted (≈ 60 cross cells beyond the sweep, best t 3.3).
+
+## 2026-12-12 (run 20261212-040108)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses → no strategy gated. Scanner inbox (new wallet_markout hits etc.) left to the forward ledger.
+- **Data checks that ended before a file** (no outcomes looked at):
+  - Binance funding-interval shortenings (8h → 4h, read from `bn_funding.interval_h`): 2 in 2024 and 2 in 2025 on the 95 coins. Not testable.
+  - Binance margin delistings ("Will Delist X as Borrowable Assets", isolated-margin pair removals): ~30 notices with symbols in the explore window, most of them the 2023 BUSD wind-down (not a demotion). Not testable as a demotion signal; the 2026 weekly "Notice of Removal of Margin Trading Pairs" batches are in the confirm year and carry no symbols in the title.
+  - Perp-only Binance delistings (spot stays, forced perp OI unwind): ~30 in 2022-25. Below the rare-event bar.
+  - `data/announcement_bodies.json` has only 58 notices (2026). Still no route to L9.
+- **Screened 3 new hypotheses** (all pre-registered, 0 confirmation attempts), chosen to test the market-timing gap named in the last runs with day-clustered event screens (every alt fires on the same day, so `t_day` counts episodes, not coins):
+  - `retail_flush_alt_rebound` (R8: own `ls_accounts` −15 % on a BTC −3 % day → long alt vs BTC): +180 / +79 bps @3d, t 0.73, years 2/2, but one explore year. Weak.
+  - `btc_rally_laggard_rotation` (W2: BTC +15 % / 14 d, lagging old alt → long): t −0.17 @7d. No rotation in 2024-25.
+  - `listing_glut_spread` (L17, self-controlled weekly spread on 30–180 d coins): **sign reversed**, t −3.27 @7d (fade +268 bps, t 2.73, years 2/3). Young coins rally vs BTC in weeks with many new listings: listing waves mark hot markets and young coins have high beta. Not pursued (post hoc, market beta).
+- **Queue**: unchanged, 2 eligible (`xs_volume_shock_follow` e 6.3, `xs_participation_shock` e 5.5), held: the first file pre-registered "confirm only at explore e >= 10", the second was declared an alternative, never an addition. No human decision recorded in config yet.
+- **Learned**:
+  1. **Market timing can be screened honestly as an event hypothesis**: an event that fires on every alt on the same day is BTC-hedged per coin and `t_day` clusters by day, so its effective sample is the number of episodes. The excess-vs-market column is ~0 by construction there; read the pooled net and `t_day`. Two such tests today were flat; the gap noted in earlier runs is not a tooling gap.
+  2. Listing waves are a hot-market thermometer, not a drain: the young cohort rises with them. Any listing-count signal must be read as beta first.
+  3. The announcement catalogue on the 95 coins is used up at the counts the queue needs; the remaining notice kinds (funding-interval changes, margin delistings, perp-only delistings, monitoring tags) each have < 35 events in the explore window.
+- **Next**:
+  1. Same blocker as earlier runs: new mechanisms need data not yet visible (`positions` / `universe` from ~2027-01-25). Prepare HL-native ideas for then: liquidation-price clusters of the top-100 accounts (forced flow at known prices), leverage of the largest accounts as a crowding gauge.
+  2. For a human: the queue has held two eligible attention-factor files for 7 runs; only a human can override the files' own e >= 10 rule.
+  3. Do not write more listing-count or BTC-regime timing variants: both are beta in disguise.
