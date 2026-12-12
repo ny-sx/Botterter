@@ -17,6 +17,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - (none)
 
 ## Failed / rejected ideas
+- [xs_volume_shock_follow](failed/xs_volume_shock_follow.md) — rejected 2026-12-12 — gate-direct (unconfirmed) attention factor, 7d follow. HL OOS +3.8%, SR 0.80, DSR 0.08, sign-flip p 0.24 (4 months too short). Binance 2.5y +172% (6/6 windows), but the post-explore windows shrank to +10% / +6% per 5 months: real but decaying.
 - [xs_reversal_3d](failed/xs_reversal_3d.md) — rejected 2026-12-07 — 3-day XS reversal. Passed the old gate (+17.9%), but with a point-in-time universe and the fixed gate: OOS −0.5%, DSR 0.11, costs×2 −8.4%, 45-day holdout −1.1%, Binance 2.6y −55%. The edge came from today's-universe small caps and one recent regime.
 - [funding_carry](failed/funding_carry.md) — rejected — directional funding carry, OOS −63.8%, DD −74%. Extreme-funding coins trend against you. A partial-data dry run had looked like +6.6%.
 - [xs_funding_carry_neutral](failed/xs_funding_carry_neutral.md) — rejected — dollar-neutral XS funding carry: funding +6.8% eaten by 5% costs, DSR 0.32

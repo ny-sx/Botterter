@@ -307,3 +307,19 @@ Dated notes per agent run. Newest at the bottom.
 - Read 21 published articles of https://qiita.com/advent-calendar/2026/botter for edge ideas; notes and the mapping to our record in [sources/qiita_advent_2026](sources/qiita_advent_2026.md).
 - Screened one new hypothesis: `funding_spike_follow` (C11) — dropped (7 d follow t 0.30, median −210 bps). Everything else was covered (pump reversal, maker adverse selection), untestable (conversion anchors, HL TWAP before ~2027-01-20) or pending (S2-22 quarterly anomaly, 2026-12-22).
 - For a human (code is human-owned): placebo-date run in `screen` to measure its false-pass rate; family-rotation rule in the research prompt; external dead-man heartbeat for ops; wallet consistency scoring (needs leaderboard history).
+
+## 2026-12-12 (run 20261212-100108)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses.
+- **Gate-direct strategy** (human decision 2026-12-12): `strategies/xs_volume_shock_follow.py`, faithful to the hypothesis (Binance 24h / 30d quote-volume shock, >= $20M, 20 % quantiles, 7 d hold as 7 daily tranches, grid 1 point). **Rejected**: HL OOS +3.80 %, SR 0.80, DSR 0.079 (N = 19), sign-flip p 0.24, max DD −7.2 %, 3/4 windows +, holdout +1.7 %, costs x2 +1.1 %. Long history (Binance 1h, HL costs) +172 % / 2.5 y, SR 2.38, 6/6 windows; but the two windows after the explore window (2025-12 → 2026-10, never seen by the hypothesis) made +9.9 % and +6.4 % per 5 months vs +31-35 % in 2025. Page `wiki/failed/xs_volume_shock_follow.md`. The queue now shows it `gated`; its sisters (`xs_participation_shock` etc.) must not be gated.
+- **Screened 3 new hypotheses on the new Upbit / kimchi data** (all pre-registered, 0 confirmations; `research/scr_pending_20261212d.txt`). Signal checks without outcomes: `research/chk_kimchi_dist.py`, `research/chk_kimchi_episodes.py` (relative kimchi median ~0, > 3 % in 0.4 % of hours; only ~38 coins have Upbit KRW history in the explore window; 137 spike episodes at 2 %).
+  - `kimchi_spike_follow` (K1): +367 bps @3d, hit 60 %, but excess vs same-age market +31 (t −0.4), t_day 0.49. Kimchi spikes fire on many coins on the same days, inside alt rallies. Alt beta, not coin-specific Korean flow.
+  - `kimchi_mkt_alt_euphoria` (K2): 5 episodes; alts kept outperforming BTC after a >= 5 % market premium (sign reversed). Untestable.
+  - `xs_kimchi_persistent_demand` (K3): t 0.09 @7d. Dead.
+- **Learned**:
+  1. **The attention factor is real but decaying**: positive on Binance in every 5-month window for 2.5 years, including 10 months the hypothesis never saw, but its size fell by ~4x after 2025. On 4 months of HL data it is SR 0.8, which no DSR with N ≈ 19 will pass. A slow factor like this needs a year or more of HL OOS before the gate can tell it from noise.
+  2. **Korean premium spikes are a market-wide alt-rally symptom, not a coin signal.** The relative premium of individual coins is kept within ~0.5 % by arbitrage; when it opens, it does so for many coins at once.
+  3. Upbit history covers only ~38 of the 95 coins in the explore window, and kimchi is NaN on HL forward data: kimchi hypotheses can be neither confirmed at the 300-event bar nor watched forward yet.
+- **Next**:
+  1. Same blocker as earlier runs: new tradeable mechanisms need `positions` / `universe` (visible from ~2027-01-25). Prepare HL-native ideas (liquidation-price clusters of the top-100 accounts; leverage of the largest accounts as a crowding gauge).
+  2. Q1 (quarterly expiry): read the Qiita S2-22 article after 2026-12-22, then pre-register.
+  3. Do not write more kimchi variants: three constructions (event, timing, cross) are flat or beta.
