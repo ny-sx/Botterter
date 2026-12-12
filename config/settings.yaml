@@ -110,7 +110,9 @@ agent:
 # anytime-valid e-values per (scanner x horizon), e-BH across all of them. HUMAN-OWNED: changing the statistics
 # below changes the meaning of evidence already collected. See wiki/methods/discovery.md.
 discovery:
-  horizons_minutes: [5, 15, 60, 240, 1440]
+  # 4320 / 10080 added 2026-12-12 (review round 3: the 3-7 day holds the hourly runtime can trade). Blocks are
+  # max(2 x horizon, 1 h) long, so with min_batches_promote these need months of hits before they can promote.
+  horizons_minutes: [5, 15, 60, 240, 1440, 4320, 10080]
   entry_delay_seconds: 60
   alpha: 0.10                # false discovery rate of promotions
   # hypothesis confirmations (discovery/screen.py): strict = e-LOND at screen_alpha (default 0.10); pilot lane

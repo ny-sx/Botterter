@@ -547,9 +547,13 @@ class SignalLedger:
     def counts(self) -> dict[str, dict]:
         out: dict[str, dict] = {}
         for r in self.db.execute("""select e.scanner, count(distinct e.id) as events,
-                                           count(distinct case when m.status = 'done' then e.id end) as resolved
+                                           count(distinct case when m.status = 'done' then e.id end) as resolved,
+                                           count(distinct case when e.direction > 0 then e.id end) as longs,
+                                           count(distinct case when e.direction < 0 then e.id end) as shorts,
+                                           count(distinct e.symbol) as coins, max(e.ts) as last_ts
                                     from events e left join markouts m on m.event_id = e.id group by 1"""):
-            out[r["scanner"]] = {"events": r["events"], "with_markouts": r["resolved"]}
+            out[r["scanner"]] = {"events": r["events"], "with_markouts": r["resolved"], "long": r["longs"],
+                                 "short": r["shorts"], "coins": r["coins"], "last_ts": r["last_ts"]}
         return out
 
     # --- 4. output ------------------------------------------------------------------------------------------
@@ -580,9 +584,13 @@ class SignalLedger:
         if faded:
             lines += ["", "## Previously promoted, evidence has since faded", "", ", ".join(faded)]
         lines += ["", "## Events recorded (outcomes of unpromoted hypotheses are not shown on purpose)", "",
-                  "| scanner | events | with markouts |", "|---|---|---|"]
+                  "Counts only (no outcomes): how often each source fires, in which direction, on how many coins.", "",
+                  "| scanner | events | long / short | coins | with markouts | last event |", "|---|---|---|---|---|---|"]
         for sc, c in sorted(counts.items()):
-            lines.append(f"| {sc} | {c['events']} | {c['with_markouts']} |")
+            last = (datetime.fromtimestamp(c["last_ts"] / 1000, tz=timezone.utc).strftime("%m-%d %H:%M")
+                    if c.get("last_ts") else "-")
+            lines.append(f"| {sc} | {c['events']} | {c['long']} / {c['short']} | {c['coins']} | {c['with_markouts']} "
+                         f"| {last} |")
         p = out_dir / "leads.md"
         _atomic_write(p, "\n".join(lines) + "\n")
         return p
