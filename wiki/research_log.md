@@ -323,3 +323,18 @@ Dated notes per agent run. Newest at the bottom.
   1. Same blocker as earlier runs: new tradeable mechanisms need `positions` / `universe` (visible from ~2027-01-25). Prepare HL-native ideas (liquidation-price clusters of the top-100 accounts; leverage of the largest accounts as a crowding gauge).
   2. Q1 (quarterly expiry): read the Qiita S2-22 article after 2026-12-22, then pre-register.
   3. Do not write more kimchi variants: three constructions (event, timing, cross) are flat or beta.
+
+## 2026-12-13 (run 20261212-160103)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses, no `gate-direct` or `held (expired)` queue entries → no strategy gated, 0 confirmations. Scanner inbox (50 new) left to the forward ledger.
+- **New data noticed**: `data/announcements.parquet` now carries coin symbols for Binance pair-removal notices (parsed from bodies: margin 301 of 343 rows, spot 707 of 779). L9 (`pair_removal_fade`, "not testable" on 2026-12-09) became testable.
+- **Screened 2 new hypotheses** (pre-registered, UNIVERSE all, hourly entry; `research/scr_pending_20261213a.txt`):
+  - `margin_pair_removal_short` (L9a, forced margin unwind at the deadline, median ~163 h after the notice): t_day −0.33 @7d, 23 notice days, excess t 0.28. Dead.
+  - `spot_pair_removal_short` (L9b, dated liquidity-review stigma): +309 / +368 bps @7d, hit 69 %, years 3/3, but t_day 1.04 and same-age excess +33 (t −0.6): the old-illiquid-coin bleed, as in L15. The only coin-specific part is a ~1-day reaction (excess +84 bps, t 2.9; margin notices show the same sign, +50, t 1.9). Post hoc and needs a peer-basket hedge; not pursued.
+- **Data checks that ended before a file**: seasoned perp launches (Binance perp for a coin with a Binance spot listing >= 30 d earlier, Miller short-sale relief): 23 events in the explore window — too few. Binance leverage / margin-tier notices: 77 notices, symbols for 12 — not usable. "New Trading Pairs & Trading Bots" notices (2024-25, new fiat/quote pairs = new clientele): no symbols (in the body) — not testable. Monitoring-tag notices: 4.
+- **Learned**:
+  1. Binance demotion notices (pair removals, margin removals, delisting batches for peers) all show the same picture: a large raw drift vs BTC that is the base rate of old illiquid coins, and at most a one-day coin-specific reaction. The listing review is priced within a day.
+  2. The announcement catalogue on testable kinds is now fully used; remaining kinds need notice bodies (new pairs, margin additions, leverage tiers).
+- **Next**:
+  1. HL-native ideas once `positions` is visible (~2027-01-25): H1 liquidation-price clusters, H2 whale leverage crowding (added to the hypothesis library as pending rows).
+  2. If the body parser is extended (human-owned code), "new fiat / quote pair added" (Turkish lira, BRL, EUR pairs = a new retail clientele, L1-like demand shock) becomes testable.
+  3. Q1 quarterly expiry after the Qiita S2-22 article (2026-12-22).
