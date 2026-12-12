@@ -8,6 +8,8 @@ hypotheses (discovery/screen.py); only the measurement differs:
   bulk history: open high low close volume quote_volume trades taker_buy_quote_volume oi_usd ls_accounts
   top_ls_accounts premium. oi_usd / ls_accounts (all accounts' long/short account ratio, i.e. the retail crowd) /
   top_ls_accounts (top traders') are the last 5m metric stamped >= 5 minutes before the bar's close; premium is the bar's last premium close.
+  kimchi / kimchi_mkt (since 2026-12-12, data/upbit.py): the coin's Korean premium relative to BTC's and the
+  market-wide Korean premium, the last hourly value known by the bar's close; NaN for coins not on Upbit KRW.
 - decision at the close of bar t; entry = close of the FIRST MINUTE of bar t+1 (one-minute delay); positions held
   for h minutes, then rebalanced (non-overlapping periods, aligned to UTC multiples of h).
 - weights: top QUANTILE of finite scores long, bottom QUANTILE short, 0.5 gross per leg (total gross 1, dollar
@@ -31,7 +33,7 @@ MIN = 60_000
 DAY = 86_400_000
 BAR_CHOICES = (15, 60, 240, 1440)
 PANEL_FIELDS = ("open", "high", "low", "close", "volume", "quote_volume", "trades", "taker_buy_quote_volume",
-                "oi_usd", "ls_accounts", "top_ls_accounts", "premium", "funding_h")
+                "oi_usd", "ls_accounts", "top_ls_accounts", "premium", "funding_h", "kimchi", "kimchi_mkt")
 # 5m Binance metrics in the panel (since 2026-12-11 also the retail and top-trader long/short ACCOUNT ratios; the
 # metrics archive starts 2024-12, NaN before)
 METRIC_FIELDS = ("oi_usd", "ls_accounts", "top_ls_accounts")
@@ -106,8 +108,24 @@ def _coin_bars(con, files_k: list[str], files_m: list[str], files_p: list[str], 
     return k
 
 
+def _add_kimchi(k: pd.DataFrame, kf: pd.DataFrame, bar: int) -> pd.DataFrame:
+    """kimchi / kimchi_mkt per bar: the last hourly value known by the bar's close (ts_avail <= close), forward-
+    filled for up to 3 hours."""
+    B = bar * MIN
+    if kf is None or kf.empty:
+        return k.assign(kimchi=np.nan, kimchi_mkt=np.nan)
+    kf = kf.assign(t=((kf["ts_avail"].astype(np.int64) - 1) // B) * B).sort_values("ts_avail")
+    g = kf.groupby("t")[["kimchi", "kimchi_mkt"]].last()
+    k = k.join(g, how="left")
+    lim = max(1, 180 // bar)
+    for c in ("kimchi", "kimchi_mkt"):
+        k[c] = k[c].ffill(limit=lim)
+    return k
+
+
 def build_panel(data_dir, coins: list[str], bar: int, lo: int, hi: int, progress=None):
     """(panel dict of wide frames, first-minute close frame, minute-count frame, funding settled per bar)."""
+    from ..data.upbit import kimchi_frame
     from .screen import _files
 
     con = duckdb.connect()
@@ -118,6 +136,11 @@ def build_panel(data_dir, coins: list[str], bar: int, lo: int, hi: int, progress
                            _files(data_dir, "bn_premium", c, lo, hi), bar, lo, hi,
                            _files(data_dir, "bn_funding", c, lo - 2 * DAY, hi))
             if k is not None:
+                try:
+                    kf = kimchi_frame(data_dir, c, lo, hi, con)
+                except Exception:       # optional data: never block a screen
+                    kf = None
+                k = _add_kimchi(k, kf, bar)
                 for f in cols:
                     cols[f][c] = k[f]
             if progress:

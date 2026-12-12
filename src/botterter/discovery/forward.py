@@ -67,7 +67,7 @@ def hl_frames(data_dir: Path, start_ms: int, end_ms: int) -> dict[str, pd.DataFr
         else:
             f[["oi", "oi_usd", "premium", "funding_rate_h"]] = np.nan
         for col in ("taker_buy_quote_volume", "taker_buy_sell_ratio", "top_ls_positions", "ls_accounts",
-                    "top_ls_accounts"):
+                    "top_ls_accounts", "kimchi", "kimchi_mkt"):     # Upbit history is refreshed daily, not live
             f[col] = np.nan
         f["btc_close"] = f["ts"].map(btc).astype(float) if sym != "BTC" else f["close"]
         f.index = pd.to_datetime(f["ts"], unit="ms", utc=True)

@@ -92,6 +92,12 @@ FACTORS = {
     "top_vs_retail": ("funding_oi", "log(top traders' / all accounts' long/short account ratio): with the top traders",
                       lambda p: np.log((p["top_ls_accounts"] / p["ls_accounts"]).where(
                           (p["top_ls_accounts"] > 0) & (p["ls_accounts"] > 0)))),
+    # since 2026-12-12 (Upbit KRW history from 2023-12; coins not on Upbit KRW have no score)
+    "kimchi_contrarian": ("other", "minus the 1-day mean Korean premium relative to BTC (against Korean retail)",
+                          lambda p: -p["kimchi"].rolling(D, min_periods=8).mean()),
+    "kimchi_change_3d": ("other", "minus the 3-day change of the Korean premium relative to BTC",
+                         lambda p: -(p["kimchi"].rolling(8, min_periods=3).mean()
+                                     - p["kimchi"].shift(3 * D).rolling(8, min_periods=3).mean())),
     "taker_buy_share": ("other", "1-day taker-buy share of quote volume",
                         lambda p: p["taker_buy_quote_volume"].rolling(D).sum() / p["quote_volume"].rolling(D).sum()),
     "young_listing": ("listing_event", "minus days since the Binance listing", lambda p: -p["age_days"]),

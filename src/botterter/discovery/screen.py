@@ -219,6 +219,9 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
     - listed_days: days since the coin's Binance USD-M listing (data/listings.parquet; NaN if unknown);
     - ann_kind, ann_source, ann_effective_ms: an exchange announcement naming the coin, on the minute it was
       published (data/announcements.py; None / NaN on other bars);
+    - kimchi, kimchi_mkt (since 2026-12-12): the coin's Korean premium relative to BTC's and the market-wide
+      Korean premium (ln units; data/upbit.py), hourly, the latest value known at the bar's open; NaN for coins
+      Upbit does not list in KRW and before 2023-12;
     - btc_close, btc_funding_rate_h: BTC's close and funding rate per hour in the same minute.
     Rows of a decision at bar t may use only columns at rows <= t."""
     own = con is None
@@ -245,6 +248,7 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
         ob = onboard_ms(data_dir).get(coin)
         f["listed_days"] = (f["ts"] - ob) / DAY if ob else np.nan
         _announcements(data_dir, coin, f)
+        _merge_kimchi(con, data_dir, coin, f, start_ms, end_ms)
         if coin == "BTC":
             f["btc_close"] = f["close"]
             f["btc_funding_rate_h"] = f["funding_rate_h"]
@@ -258,6 +262,29 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
     finally:
         if own:
             con.close()
+
+
+KIMCHI_COLS = ("kimchi", "kimchi_mkt")
+
+
+def _merge_kimchi(con, data_dir: Path, coin: str, f: pd.DataFrame, start_ms: int, end_ms: int) -> None:
+    """kimchi / kimchi_mkt (data/upbit.py, since 2026-12-12): the latest hourly value known at the bar's open
+    (stale after 3 hours without an Upbit trade -> NaN); NaN for coins without a validated Upbit KRW market."""
+    from ..data.upbit import kimchi_frame
+
+    for c in KIMCHI_COLS:
+        f[c] = np.nan
+    try:
+        k = kimchi_frame(data_dir, coin, start_ms, end_ms, con)
+    except Exception as e:          # optional data: never block a screen
+        log.warning("kimchi for %s unavailable: %s", coin, e)
+        return
+    if k.empty or f.empty:
+        return
+    k = k.sort_values("ts_avail")
+    got = pd.merge_asof(f[["ts"]], k, left_on="ts", right_on="ts_avail", direction="backward", tolerance=3 * HOUR)
+    for c in KIMCHI_COLS:
+        f[c] = got[c].to_numpy()
 
 
 def _merge_funding(con, data_dir: Path, coin: str, f: pd.DataFrame, start_ms: int, end_ms: int,

@@ -88,6 +88,9 @@ def cmd_bulk(args) -> None:
             sys.stdout.flush()
 
     t0 = time.time()
+    if args.upbit:      # only Upbit KRW history (kimchi premium)
+        print(f"upbit: {_sync_upbit(s.data_dir, verbose=True)} in {(time.time() - t0) / 60:.1f} min")
+        return
     if args.extra:      # only the extended universe (every Binance USDT perpetual, klines only)
         stats = asyncio.run(sync_extra(s.data_dir, int(args.days or (cfg.get("days", {}) or {}).get("bn_klines", 1095)),
                                        args.concurrency or int(cfg.get("concurrency", 8)), progress))
@@ -115,6 +118,10 @@ def cmd_bulk(args) -> None:
                 print(f"bulk extended universe: {st}")
             except Exception as e:
                 print(f"bulk extended universe: not updated ({type(e).__name__}: {e})")
+        try:                                   # before the factor sweep, which uses the kimchi premium
+            print(f"upbit: {_sync_upbit(s.data_dir)}")
+        except Exception as e:
+            print(f"upbit: not updated ({type(e).__name__}: {e})")
         try:
             from .discovery.factors import run as run_factors
 
@@ -123,6 +130,21 @@ def cmd_bulk(args) -> None:
                   f"-> reports/factors.md")
         except Exception as e:
             print(f"factors: not refreshed ({type(e).__name__}: {e})")
+
+
+def _sync_upbit(data_dir: Path, verbose: bool = False) -> dict:
+    """Upbit KRW 1h history of the HL coins + USD/KRW (data/upbit.py). Incremental after the first run."""
+    import sys
+
+    from .data.bulk import Manifest
+    from .data.upbit import sync as upbit_sync
+
+    def progress(done, total):
+        if verbose:
+            sys.stdout.write(f"\r  upbit {done}/{total} coins")
+            sys.stdout.flush()
+
+    return upbit_sync(data_dir, Manifest().symbols(), progress)
 
 
 def _refresh_announcements(data_dir: Path, full: bool = False) -> int:
@@ -690,6 +712,8 @@ def main(argv: list[str] | None = None) -> None:
     bu.add_argument("--status", action="store_true")
     bu.add_argument("--extra", action="store_true",
                     help="extended universe: 1m klines of every Binance USDT perpetual (incl. delisted) for event studies")
+    bu.add_argument("--upbit", action="store_true",
+                    help="only Upbit KRW 1h history + USD/KRW (kimchi premium; data/upbit.py)")
     bu.set_defaults(fn=cmd_bulk)
     scr = sub.add_parser("screen", help="event study of hypotheses/<name>.py on Binance bulk history")
     scr.add_argument("file", nargs="?")

@@ -23,7 +23,7 @@ CUTOFF_ENV = "BOTTERTER_RESEARCH_CUTOFF_MS"
 # Binance bulk history (data/bulk.py): research sessions see only rows older than this; the newest year is kept
 # for confirming hypotheses (`botterter screen --confirm`), see wiki/methods/discovery.md.
 BULK_CUTOFF_ENV = "BOTTERTER_BULK_CUTOFF_MS"
-BULK_DATASETS = ("bn_klines", "bn_metrics", "bn_premium", "bn_funding")
+BULK_DATASETS = ("bn_klines", "bn_metrics", "bn_premium", "bn_funding", "up_klines")   # up_klines: data/upbit.py
 
 
 def _env_ms(name: str) -> int | None:
