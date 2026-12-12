@@ -439,10 +439,25 @@ class Monitor:
                 f"1日 -{risk['daily_loss_pct']}% でキルスイッチ\n"
                 f"バックテスト: `{r['last_report']}`")
 
+    async def check_paper_only(self) -> None:
+        """Pre-registered re-gate date of a paper-only exception (2026-12-12): tell the human once when it comes."""
+        from .signals import paper_only_cfg
+
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        done = self.state.setdefault("regate_notified", [])
+        for name, c in paper_only_cfg(self.s).items():
+            on = str(c.get("regate_on") or "")
+            if on and today >= on and name not in done:
+                done.append(name)
+                await self.emit("alert", f"📅 paper-only `{name}`: today is its pre-registered re-gate date ({on}). "
+                                         f"The next research run re-runs the SAME file once (`botterter backtest "
+                                         f"strategies/{name}.py`, no edits). PASS -> the normal review / pilot path "
+                                         f"({c.get('capital_note', '')}); FAIL -> remove it from paper.human_paper_only.")
+
     async def run(self) -> None:
         while True:
             for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_agent_skips,
-                       self.check_discovery, self.check_paper):
+                       self.check_discovery, self.check_paper, self.check_paper_only):
                 try:
                     await fn()
                 except Exception:

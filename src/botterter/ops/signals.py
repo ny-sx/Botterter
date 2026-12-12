@@ -90,6 +90,35 @@ def paper_only(settings: Settings) -> dict[str, str]:
     return {str(k): str((v or {}).get("code_hash", "")) for k, v in cfg.items() if (v or {}).get("code_hash")}
 
 
+def paper_only_cfg(settings: Settings) -> dict[str, dict]:
+    """Full entries of the pinned paper-only exceptions: code_hash, reason, regate_on (date of the one pre-registered
+    re-gate of the same code), stop_drawdown (paper drawdown that ends the exception), capital_note."""
+    cfg = settings.get("paper.human_paper_only", {}) or {}
+    return {str(k): dict(v) for k, v in cfg.items() if isinstance(v, dict) and v.get("code_hash")}
+
+
+def paper_only_deployability(name: str) -> str:
+    """Whether the latest signal could be traded live at the current base (full and pilot size), numbers only."""
+    from .live import RiskLimits, deployability
+
+    L = RiskLimits.load()
+    try:
+        d = json.loads((SIGNAL_DIR / f"{name}.json").read_text(encoding="utf-8"))
+        w = pd.Series(d.get("weights") or {}, dtype=float)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return "no signal"
+    if w.empty:
+        return "empty signal"
+    row = Registry().db.execute("select oos_json from runs where name = ? order by ts desc limit 1", (name,)).fetchone()
+    dd = (json.loads(row[0]) or {}).get("max_drawdown") if row and row[0] else None
+    full = L.bot_capital(dd)
+    f_full = deployability(w, full, L.min_order_usd, L.round_up_ratio)[1]
+    f_pilot = deployability(w, full * L.pilot_scale(), L.min_order_usd, L.round_up_ratio)[1]
+    ok = "yes" if f_full >= L.min_deployable else "NO"
+    return (f"at base ${L.capital_usd:,.0f}: bot capital ${full:,.0f}, gross kept full {f_full:.0%} / pilot {f_pilot:.0%} "
+            f"(need {L.min_deployable:.0%}) -> deployable: {ok}")
+
+
 def paper_rows(settings: Settings) -> list:
     """Registry rows the paper engine runs: status `paper`, plus rejected rows pinned in `paper_only`."""
     pinned = paper_only(settings)

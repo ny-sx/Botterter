@@ -60,6 +60,21 @@ class Fill:
         return (self.px / self.mid - 1) * 1e4 * np.sign(self.qty)
 
 
+STOPPED_FILE = "paper_only_stopped.json"
+
+
+def _stopped() -> dict:
+    try:
+        return json.loads((RUNTIME_DIR / STOPPED_FILE).read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def _save_stopped(d: dict) -> None:
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    (RUNTIME_DIR / STOPPED_FILE).write_text(json.dumps(d, indent=1), encoding="utf-8")
+
+
 def simulate_taker_fill(qty: float, bids: list[tuple[float, float]], asks: list[tuple[float, float]]) -> Fill | None:
     """Walk the book for a market order of `qty` (base units, + buy / - sell). If the visible depth is
     insufficient, the remainder fills at the last visible level (conservative enough for tiny size)."""
@@ -275,16 +290,34 @@ class PaperRuntime:
             await self.emit("alert", f"paper {name}: no usable signal for bar "
                                      f"{pd.Timestamp(hour_open_ms, unit='ms', tz='UTC')}: {e}")
             return
+        stop_now = False
         if row["status"] != "paper":            # human paper-only exception: the signal must be the pinned code
-            from .signals import paper_only
+            from .signals import paper_only_cfg
 
-            pin = paper_only(self.s).get(name)
+            pc = paper_only_cfg(self.s).get(name) or {}
+            pin = pc.get("code_hash")
             if not pin or sig["code_hash"] != pin:
                 self.ledger.commit()
                 await self.emit("alert", f"paper {name}: signal code {sig['code_hash']} is not the paper-only pin "
                                          f"{pin}: skipped")
                 return
+            # pre-registered stop (2026-12-12): paper drawdown beyond stop_drawdown ends the exception (flatten once)
+            stopped = _stopped()
+            if name in stopped:
+                self.ledger.commit()
+                return
+            lim = pc.get("stop_drawdown")
+            dd = self.ledger.stats(name).get("max_drawdown", 0.0)
+            if lim is not None and dd <= -abs(float(lim)):
+                stop_now = True
+                stopped[name] = {"ts": time.time(), "max_drawdown": dd}
+                _save_stopped(stopped)
+                await self.emit("alert", f"paper-only {name}: paper drawdown {dd:.1%} beyond the pre-registered stop "
+                                         f"{-abs(float(lim)):.1%}: flattened, exception ended (remove it from "
+                                         f"config paper.human_paper_only)")
         target_w, prev_w = sig["weights"], sig["prev_weights"]
+        if stop_now:
+            target_w, prev_w = pd.Series(dtype=float), None
         current = self.ledger.positions(name)
         if self.kill.engaged:
             target_w = pd.Series(dtype=float)  # kill switch: flatten

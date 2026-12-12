@@ -577,6 +577,11 @@ def cmd_events(args) -> None:
               f"net {f(x['mean_net_bps'])} bps  hit {f(x['hit_rate'], '.0%')}  ${x['pnl_usd']:+.3f}  "
               f"slip in/out {f(x['entry_slip_bps'])}/{f(x['exit_slip_bps'])} bps  delay {f(x['entry_delay_s'], '.0f')}s"
               f"  skipped {x['skipped'] or '-'}")
+        print(f"  {'':22} cost: realized {f(x.get('cost_bps_median'))} vs ledger model "
+              f"{f(x.get('cost_model_bps_median'))} bps (ratio {f(x.get('cost_ratio'), '.2f')}) | ledger "
+              f"{x.get('ledger', '?')} | live-ready: {'yes' if x.get('live_ready') else 'no'}"
+              f"{'' if x.get('live_ready') else ' (' + '; '.join(x.get('live_ready_why') or []) + ')'}")
+    print("  (paper outcomes are not evidence of an edge: the forward ledger decides; paper measures cost)")
 
 
 def cmd_paper(args) -> None:
@@ -592,6 +597,12 @@ def cmd_paper(args) -> None:
     for x in d["strategies"]:
         print(f"  {x['strategy']:26} {x['return']:+7.2%}  DD {x['max_drawdown']:6.1%}  {x['days']:4.1f}d  fills {x['fills']:4}  "
               f"slip {x['avg_slip_bps'] or 0:+.2f} bps  fees ${x['fees']:.2f}  funding ${x['funding_paid']:+.2f}")
+    from .config import load_settings
+    from .ops.signals import paper_only_cfg, paper_only_deployability
+
+    for name, c in paper_only_cfg(load_settings()).items():
+        print(f"  paper-only {name}: re-gate on {c.get('regate_on', '?')}, stop at paper DD "
+              f"-{float(c.get('stop_drawdown') or 0):.1%} | {paper_only_deployability(name)}")
 
 
 def cmd_status(args) -> None:

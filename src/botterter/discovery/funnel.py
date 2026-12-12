@@ -102,6 +102,24 @@ def funnel(root: Path = PROJECT_ROOT, weeks: int = 8, now: float | None = None) 
     if runs_total:
         hyps_per_run.append(new_total / runs_total)
 
+    # forward evidence (2026-12-12 review): counts and days only, never outcomes
+    fwd: dict = {"markouts_by_horizon": dict(_rows(st / "discovery.sqlite",
+                                                   "select horizon, count(*) from markouts where status = 'done' "
+                                                   "group by 1 order by 1"))}
+    try:
+        ps = _json.loads((st / "paper_summary.json").read_text(encoding="utf-8"))
+        fwd["paper"] = [{"strategy": x["strategy"], "days": round(float(x.get("days") or 0), 1),
+                         "rebalances": int(x.get("rebalances") or 0)} for x in ps.get("strategies", [])]
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        fwd["paper"] = []
+    try:
+        es = _json.loads((st / "event_paper_summary.json").read_text(encoding="utf-8"))
+        fwd["event_bots"] = {k: {"closed": v.get("closed", 0), "open": v.get("open", 0),
+                                 "skipped": sum((v.get("skipped") or {}).values())}
+                             for k, v in (es.get("bots") or {}).items()}
+    except (FileNotFoundError, ValueError, TypeError):
+        fwd["event_bots"] = {}
+
     fam: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     fam_of = dict(_rows(st / "hypotheses.sqlite", "select name, family from screens"))
     for _, name, passed in conf:
@@ -114,7 +132,7 @@ def funnel(root: Path = PROJECT_ROOT, weeks: int = 8, now: float | None = None) 
             "hypotheses_total": len(first_explore), "confirm_attempts_total": len(conf),
             "confirmed_total": sum(int(bool(p)) for _, _, p in conf), "pilot_lane_total": pilot_total,
             "pilot_lane_attempts": len(conf) - sum(int(bool(p)) for _, _, p in conf),
-            "hypotheses_per_run": hyps_per_run[0] if hyps_per_run else None}
+            "hypotheses_per_run": hyps_per_run[0] if hyps_per_run else None, "forward": fwd}
 
 
 COLUMNS = [("events_scanner", "scanner hits"), ("events_wallet", "wallet_follow"), ("events_hyp", "hyp events"),
@@ -143,6 +161,17 @@ def render(f: dict) -> str:
     if f["families"]:
         lines += ["- confirmation hit rate by family: " + ", ".join(
             f"{k} {p}/{n}" for k, (n, p) in sorted(f["families"].items()))]
+    fw = f.get("forward") or {}
+    if fw:
+        mk = fw.get("markouts_by_horizon") or {}
+        lines += ["", "## Forward evidence (counts only)", "",
+                  f"- forward ledger markouts resolved: {sum(mk.values())} ("
+                  + ", ".join(f"{h}m {n}" for h, n in sorted(mk.items())) + ")",
+                  "- paper: " + (", ".join(f"{p['strategy']} {p['days']}d / {p['rebalances']} rebalances"
+                                           for p in fw.get("paper") or []) or "none"),
+                  "- event bots (paper): " + (", ".join(f"{k} closed {v['closed']} / open {v['open']} / skipped "
+                                                        f"{v['skipped']}" for k, v in sorted(
+                                                            (fw.get("event_bots") or {}).items())) or "none")]
     return "\n".join(lines) + "\n"
 
 

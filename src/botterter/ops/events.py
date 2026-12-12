@@ -41,7 +41,45 @@ STATE_NAME = "_events_state.json"
 KEEP_MS = DAY
 MAX_HORIZON_MIN = 10_080
 DEFAULTS = {"scan_minute_offset": 7, "entry_max_delay_seconds": 120, "notional_usd": 15.0, "max_concurrent": 3,
-            "poll_seconds": 5}
+            "poll_seconds": 5, "live_requirements": {"min_closed": 30, "max_cost_ratio": 1.5}}
+MAX_METRICS = 20
+
+
+def _numeric_metrics(m: dict | None) -> dict[str, float]:
+    """Finite numbers only (no addresses or text), at most MAX_METRICS keys."""
+    out = {}
+    for k, v in (m or {}).items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+            continue
+        if isinstance(k, str) and len(k) <= 40:
+            out[k] = float(v)
+        if len(out) >= MAX_METRICS:
+            break
+    return out
+
+
+def model_costs(data_dir: Path, symbols: set[str], now_ms: int) -> dict[str, float]:
+    """The forward ledger's round-trip cost model (taker fee + volume-tier slippage, gate.yaml) at now."""
+    import duckdb
+
+    from ..data.query import range_sql
+    from ..discovery.ledger import load_costs, round_trip_cost_bps
+
+    if not symbols:
+        return {}
+    fee, tiers, default = load_costs()
+    src = range_sql(data_dir, "market_ctx", now_ms - 2 * HOUR, now_ms, "hyperliquid")
+    vols: dict[str, float] = {}
+    if src is not None:
+        syms = ", ".join("'" + s.replace("'", "''") + "'" for s in sorted(symbols))
+        con = duckdb.connect()
+        try:
+            for sym, v in con.execute(f"select symbol, arg_max(day_volume_usd, ts) from {src} t "
+                                      f"where symbol in ({syms}) group by 1").fetchall():
+                vols[sym] = v
+        finally:
+            con.close()
+    return {s: float(round_trip_cost_bps(vols.get(s), fee, tiers, default)) for s in symbols}
 
 
 def config(settings: Settings) -> dict:
@@ -76,7 +114,8 @@ def _load(p: Path, default):
         return default
 
 
-def detect_once(settings: Settings, now_ms: int | None = None, out_dir: Path | None = None, scan=None) -> list[dict]:
+def detect_once(settings: Settings, now_ms: int | None = None, out_dir: Path | None = None, scan=None,
+                costs=None) -> list[dict]:
     """Run the scanners the bots use once; append new events to _events.json. Returns the new events."""
     from ..discovery.ledger import discovery_config
     from .signals import _write_json
@@ -108,7 +147,17 @@ def detect_once(settings: Settings, now_ms: int | None = None, out_dir: Path | N
                 continue
             d = int(c.direction) * (1 if b["side"] == "follow" else -1)
             new.append({"id": f"{name}:{c.symbol}:{ts}", "bot": name, "scanner": c.scanner, "symbol": c.symbol,
-                        "direction": d, "horizon_min": b["horizon_min"], "ts": ts, "score": float(c.score)})
+                        "direction": d, "horizon_min": b["horizon_min"], "ts": ts, "score": float(c.score),
+                        "metrics": _numeric_metrics(c.metrics)})
+    if new:                                   # the ledger's cost model for each event (compared with paper fills)
+        try:
+            cm = (costs or (lambda syms: model_costs(settings.data_dir, syms, now)))({e["symbol"] for e in new})
+        except Exception as e:
+            log.warning("event cost model unavailable: %s", e)
+            cm = {}
+        for e in new:
+            if e["symbol"] in cm:
+                e["cost_model_bps"] = cm[e["symbol"]]
     _write_json(out_dir / STATE_NAME, {k: v for k, v in state.items() if now - int(v) < 30 * DAY})
     _write_json(out_dir / EVENTS_NAME, {"updated": now, "events": old + new})
     return new
@@ -155,6 +204,12 @@ def read_events(now_ms: int | None = None, sig_dir: Path | None = None) -> list[
             continue
         if (ev["direction"] in (1, -1) and 1 <= len(ev["symbol"]) <= 20 and 1 <= ev["horizon_min"] <= MAX_HORIZON_MIN
                 and 0 <= now - ev["ts"] < KEEP_MS and len(ev["id"]) <= 120):
+            ev["metrics"] = _numeric_metrics(e.get("metrics") if isinstance(e.get("metrics"), dict) else None)
+            try:
+                cm = float(e.get("cost_model_bps"))
+                ev["cost_model_bps"] = cm if math.isfinite(cm) and 0 <= cm <= 1000 else None
+            except (TypeError, ValueError):
+                ev["cost_model_bps"] = None
             out.append(ev)
     return out
 
@@ -162,8 +217,10 @@ def read_events(now_ms: int | None = None, sig_dir: Path | None = None) -> list[
 SCHEMA = """
 create table if not exists trades (id text primary key, bot text, symbol text, direction integer, horizon_min integer,
     event_ts integer, status text, note text, notional real, qty real, entry_ts integer, entry_px real,
-    entry_mid real, exit_due integer, exit_ts integer, exit_px real, exit_mid real, fees real, pnl_usd real);
+    entry_mid real, exit_due integer, exit_ts integer, exit_px real, exit_mid real, fees real, pnl_usd real,
+    metrics_json text, cost_model_bps real);
 """
+ADDED_COLUMNS = {"metrics_json": "text", "cost_model_bps": "real"}       # 2026-12-12 review: conditions and costs
 
 
 class EventPaper:
@@ -181,6 +238,11 @@ class EventPaper:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        have = {r[1] for r in self.db.execute("pragma table_info(trades)")}
+        for col, typ in ADDED_COLUMNS.items():
+            if col not in have:
+                self.db.execute(f"alter table trades add column {col} {typ}")
+        self.db.commit()
 
     async def emit(self, kind: str, text: str) -> None:
         log.info("[%s] %s", kind, text)
@@ -188,9 +250,10 @@ class EventPaper:
             await self.events.put({"kind": kind, "text": text})
 
     def _skip(self, e: dict, why: str) -> None:
-        self.db.execute("insert or ignore into trades (id, bot, symbol, direction, horizon_min, event_ts, status, note) "
-                        "values (?,?,?,?,?,?, 'skipped', ?)",
-                        (e["id"], e["bot"], e["symbol"], e["direction"], e["horizon_min"], e["ts"], why))
+        self.db.execute("insert or ignore into trades (id, bot, symbol, direction, horizon_min, event_ts, status, note, "
+                        "metrics_json, cost_model_bps) values (?,?,?,?,?,?, 'skipped', ?,?,?)",
+                        (e["id"], e["bot"], e["symbol"], e["direction"], e["horizon_min"], e["ts"], why,
+                         json.dumps(e.get("metrics") or {}), e.get("cost_model_bps")))
 
     async def step(self, now_ms: int | None = None, sig_dir: Path | None = None) -> None:
         from .paper import simulate_taker_fill
@@ -219,10 +282,12 @@ class EventPaper:
                     f = simulate_taker_fill(qty, bids, asks)
                     self.db.execute(
                         "insert into trades (id, bot, symbol, direction, horizon_min, event_ts, status, notional, qty, "
-                        "entry_ts, entry_px, entry_mid, exit_due, fees) values (?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?)",
+                        "entry_ts, entry_px, entry_mid, exit_due, fees, metrics_json, cost_model_bps) "
+                        "values (?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?,?,?)",
                         (e["id"], e["bot"], e["symbol"], e["direction"], e["horizon_min"], e["ts"],
                          abs(qty) * f.px, qty, now, f.px, f.mid, now + e["horizon_min"] * MIN,
-                         abs(qty) * f.px * self.fee_rate))
+                         abs(qty) * f.px * self.fee_rate, json.dumps(e.get("metrics") or {}),
+                         e.get("cost_model_bps")))
             self.db.commit()
         due = self.db.execute("select * from trades where status = 'open' and (exit_due <= ? or ?)",
                               (now, int(self.kill.engaged))).fetchall()
@@ -243,9 +308,16 @@ class EventPaper:
                                      f"(${pnl:+.3f}) | entry slip {_slip(t['qty'], t['entry_px'], t['entry_mid']):+.1f} "
                                      f"/ exit {_slip(-t['qty'], f.px, f.mid):+.1f} bps")
 
-    def summary(self) -> dict:
+    def summary(self, leads: dict | None = None) -> dict:
+        """Per bot: counts, paper outcome (NOT evidence of an edge: the forward ledger decides that), realized
+        round-trip cost vs the ledger's cost model, the ledger status of the bot's scanner x horizon x side, and
+        whether the pre-registered live requirements are met (wiki/methods/event_runtime.md)."""
+        req = config(self.s)["live_requirements"]
+        bots_cfg = config(self.s).get("bots") or {}
+        promoted = {(h.get("key"), h.get("side")) for h in ((leads if leads is not None else _leads()).get("promoted")
+                                                             or [])}
         out = {}
-        for b in {r[0] for r in self.db.execute("select distinct bot from trades")}:
+        for b in {r[0] for r in self.db.execute("select distinct bot from trades")} | set(event_bots(self.s)):
             rows = self.db.execute("select * from trades where bot = ?", (b,)).fetchall()
             closed = [r for r in rows if r["status"] == "closed"]
             net = [1e4 * r["pnl_usd"] / r["notional"] for r in closed]
@@ -260,6 +332,23 @@ class EventPaper:
                       "entry_slip_bps": _mean([_slip(r["qty"], r["entry_px"], r["entry_mid"]) for r in closed]),
                       "exit_slip_bps": _mean([_slip(-r["qty"], r["exit_px"], r["exit_mid"]) for r in closed]),
                       "entry_delay_s": _mean([(r["entry_ts"] - r["event_ts"]) / 1000 for r in rows if r["entry_ts"]])}
+            cost = [round_trip_bps(r) for r in closed]
+            model = [r["cost_model_bps"] for r in closed if r["cost_model_bps"] is not None]
+            med_c, med_m = _median(cost), _median(model)
+            ratio = round(med_c / med_m, 2) if med_c is not None and med_m else None
+            bc = bots_cfg.get(b) or {}
+            key = f"{bc.get('scanner')}@{bc.get('horizon_min')}m"
+            is_promoted = (key, bc.get("side")) in promoted
+            why = []
+            if not is_promoted:
+                why.append(f"{key} {bc.get('side')} not promoted by the forward ledger")
+            if len(closed) < int(req["min_closed"]):
+                why.append(f"{len(closed)} closed < {req['min_closed']}")
+            elif ratio is None or ratio > float(req["max_cost_ratio"]):
+                why.append(f"cost ratio {ratio} > {req['max_cost_ratio']}")
+            out[b].update({"cost_bps_median": med_c, "cost_model_bps_median": med_m, "cost_ratio": ratio,
+                           "ledger": "promoted" if is_promoted else "not promoted", "live_ready": not why,
+                           "live_ready_why": why})
         return out
 
     def write_summary(self) -> None:
@@ -283,6 +372,25 @@ def _slip(qty: float, px: float | None, mid: float | None) -> float:
     if not px or not mid:
         return float("nan")
     return (px / mid - 1) * 1e4 * (1 if qty > 0 else -1)
+
+
+def round_trip_bps(r) -> float:
+    """Realized round-trip cost of a closed paper trade: fees + entry and exit slippage vs mid, in bps of notional."""
+    return 1e4 * r["fees"] / r["notional"] + _slip(r["qty"], r["entry_px"], r["entry_mid"]) \
+        + _slip(-r["qty"], r["exit_px"], r["exit_mid"])
+
+
+def _median(xs: list[float]) -> float | None:
+    xs = sorted(x for x in xs if x is not None and math.isfinite(x))
+    if not xs:
+        return None
+    n = len(xs)
+    return round(xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2, 2)
+
+
+def _leads() -> dict:
+    from ..discovery.ledger import LEADS_DIR
+    return _load(LEADS_DIR / "leads.json", {})
 
 
 def _mean(xs: list[float]) -> float | None:

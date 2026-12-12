@@ -174,3 +174,17 @@ def test_funnel_counts_pilot_lane(tmp_path):
     assert f["pilot_lane_total"] == 1 and f["pilot_lane_attempts"] == 2 and f["confirmed_total"] == 0
     week = next(iter(f["weeks"].values()))
     assert week["pilot_lane"] == 1 and week["agent_runs"] == 1 and week["agent_cost_c"] == 125
+
+
+def test_funnel_shows_forward_evidence_counts(tmp_path):
+    from botterter.discovery.funnel import funnel, render
+
+    st = tmp_path / "state"
+    st.mkdir()
+    (st / "paper_summary.json").write_text(json.dumps({"strategies": [
+        {"strategy": "s1", "days": 3.24, "rebalances": 4, "return": 0.5}]}), encoding="utf-8")
+    (st / "event_paper_summary.json").write_text(json.dumps({"bots": {
+        "b1": {"closed": 7, "open": 1, "skipped": {"late": 2}, "mean_net_bps": 99}}}), encoding="utf-8")
+    text = render(funnel(tmp_path))
+    assert "Forward evidence" in text and "s1 3.2d / 4 rebalances" in text
+    assert "b1 closed 7 / open 1 / skipped 2" in text and "99" not in text.split("Forward evidence")[1]
