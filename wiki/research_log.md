@@ -390,3 +390,12 @@ Dated notes per agent run. Newest at the bottom.
   1. Human decision on L20 (see daily report): route `monitoring_tag_short` (or a new version) to a confirmation / watch, or wait until the rolling explore window holds >= 50 tag events (~2027-03, then explore a NEW version once).
   2. Unchanged: `xs_volume_shock_follow` re-gate on 2027-01-15 (once, unedited); HL-native H1 / H2 once `positions` is visible (~2027-01-25).
   3. L20b tag removed (long): 8 notices in total, re-count in a year.
+
+## 2026-12-14 (run 20261213-220103)
+- **Leads / post-mortems**: no promoted leads (leads.md 22:01 UTC), no retired strategies, no confirmed hypotheses; queue 0 eligible of 108 (`xs_participation_shock` held to 2027-03-31, `xs_volume_shock_follow` gated; `monitoring_tag_short` / `exchange_warning_short` still ineligible only by count 34 / 38 < 50, no human decision in config yet), no `gate-direct` or `held (expired)` → no strategy, 0 confirmations. Event bots (paper): twap_fade_60m / twap_follow_15m 15 closed each, realised cost 9.2 vs ledger model 11.0 bps (0.84), cost only (< 30 closed; their net is not evidence). Collector healthy, no gaps > 2 bars in 24 h. Scanner inbox left to the forward ledger.
+- **No new hypothesis file, by decision** (design / count checks only, no outcomes looked at):
+  - L20c review-batch relief (long untagged old illiquid peers after a tag batch): the peers are nearly the whole old-coin cohort, so the same-age excess control is ~0 by construction (the L15 problem) and the raw long reads the old-coin bleed; 16 notice days. Not testable.
+  - L22 token swaps (21 notices with a symbol) and USD-M-only delistings (39): below the listing_event floor.
+  - Re-read `reports/factors.md` (2026-12-13): 0 candidates; the top cells are `volume_shock` (gated) and `size_liquidity` follow (= long liquid, the opposite of an illiquidity premium; not written, as decided 2026-12-13).
+- **Learned**: nothing new about the market; the binding constraint stays data (event counts for Binance listing-review notices, HL `positions` history).
+- **Next** (unchanged): human decision on L20 `monitoring_tag_short`; 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; HL-native H1 / H2 once `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22).
