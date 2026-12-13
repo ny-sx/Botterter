@@ -352,3 +352,18 @@ Dated notes per agent run. Newest at the bottom.
   1. Unchanged blocker: HL-native H1 / H2 once `positions` is visible (~2027-01-25).
   2. 2027-01-15: re-gate `xs_volume_shock_follow` once, unedited (pre-registered paper-only exception).
   3. Q1 quarterly expiry after the Qiita S2-22 article (2026-12-22); note it gives only ~8 episodes in the explore window, so it can only be a day-clustered market-timing screen with low power.
+
+## 2026-12-13 (run 20261213-040108)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses; queue 0 eligible (`xs_participation_shock` held to 2027-03-31, `xs_volume_shock_follow` gated), no `gate-direct` or `held (expired)` entries → no strategy, 0 confirmations. Event bots (paper): twap_fade_60m 6 closed, twap_follow_15m 7 closed, realised cost 0.86 / 0.83 x the ledger model (cost only; < 30 closed).
+- **Considered and deferred: `ann_krw_listing_fade` as gate-direct.** It is the strongest event result on record (t_day 4.07, years 3/3, same-age excess t 5.5, explore e 5.7 < 10) and would become `gate-direct` if a new version pre-registered its CONFIRM (post hoc, stated). Counted (no outcomes looked at): only **9 Upbit KRW listings fall on HL-traded coins in the whole HL candle window** (2026-05..12; 7 before the research cutoff). A walk-forward on ~9 seven-day shorts has almost no power and windows without an event cannot be positive, so the gate would most likely FAIL on mechanics and the idea would be `gated` forever. Left unchanged (human hold of 2026-12-09 stands; the forward watch `watch:ann_krw_listing_fade` keeps collecting). Revisit when HL has >= ~20 such events (KRW listings of HL coins run ~15–20 a year) — a human decision.
+- **No new hypothesis file, by decision** (data checks only, no outcomes):
+  - C12 funding-interval switch (8 h → 4 h after a cap hit): 4 switches on 4 coins in all of `bn_funding`. Not testable.
+  - L20 Binance monitoring tag: the catalogue has 1 monitoring-tag notice (2026-06), although Binance tags coins every few months since 2023. **Data gap** (collector / classifier is human-owned).
+  - L21 `binance_alpha`: 56 notices, all TGE-day tokens without a perp. Not applicable.
+  - `upbit_other`: BTC/USDT-market coin additions (L19, < 50 events) and ~10 "투자 유의 촉구" (caution-urging) notices. Nothing new.
+  - S3 illiquidity premium: the sweep's `size_liquidity` follow side is *long liquid* (t +2.2, 3/3 years), i.e. the opposite of an illiquidity premium; not written (a "follow liquid" file would be a post hoc sweep cell at t ≈ 2).
+- **Learned**: the testable announcement catalogue and the 95-coin public-data space are used up at the queue's event counts. Every remaining rare-event idea lacks either events (funding switches, monitoring tags, Upbit cautions) or HL tradability (zombie pumps, Binance delistings). The binding constraint is data, not ideas.
+- **Next**:
+  1. HL-native H1 / H2 once `positions` is visible (~2027-01-25), unchanged.
+  2. 2027-01-15: re-gate `xs_volume_shock_follow` once, unedited (pre-registered).
+  3. For a human: backfill Binance monitoring-tag notices (and, if possible, "Vote to Delist" results and token-swap / network-upgrade suspension notices); decide when `ann_krw_listing_fade` should go to the gate.
