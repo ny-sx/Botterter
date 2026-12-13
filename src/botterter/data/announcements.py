@@ -29,7 +29,10 @@ log = logging.getLogger(__name__)
 
 BINANCE_URL = ("https://www.binance.com/bapi/composite/v1/public/cms/article/list/query?type=1&catalogId={cat}"
                "&pageNo={page}&pageSize=20")
-BINANCE_CATALOGS = {48: "listing", 161: "delisting"}
+BINANCE_CATALOGS = {48: "listing", 161: "delisting", 49: "news"}
+# the news catalog (since 2026-12-13; it reaches back to 2022-03) is mostly noise: keep only these notices
+NEWS_KEEP = re.compile(r"monitoring tag|vote to delist|token swap|rebrand|redenominat|network upgrade|hard fork"
+                       r"|migration", re.I)
 BINANCE_DETAIL_URL = "https://www.binance.com/bapi/composite/v1/public/cms/article/detail/query?articleCode={code}"
 BODY_CACHE = "announcement_bodies.json"      # {id: [tickers]} read from notice bodies (pair removals)
 PAIR_RE = re.compile(r"\b([A-Z0-9]{2,15})/(?:USDT|USDC|FDUSD|TUSD|BTC|ETH|BNB|TRY|EUR|BRL|JPY|PLN|UAH|ARS|MXN|COP|ZAR)\b")
@@ -41,6 +44,8 @@ UA = {"User-Agent": "botterter-announcements/1.0", "Accept": "application/json"}
 KINDS = (
     "binance_spot_listing", "binance_futures_launch", "binance_alpha", "binance_launchpool", "binance_listing_other",
     "binance_delist", "binance_futures_delist", "binance_monitoring_tag", "binance_delist_other",
+    "binance_monitoring_tag_removed", "binance_vote_delist", "binance_token_swap", "binance_network_upgrade",
+    "binance_news_other",
     "upbit_krw_listing", "upbit_listing", "upbit_caution", "upbit_caution_lifted", "upbit_delist", "upbit_other",
 )
 STOP = {"USDT", "USDC", "USD", "BUSD", "FDUSD", "TRY", "EUR", "BRL", "KRW", "BTC", "ETH", "BNB", "AND", "ON", "THE",
@@ -79,6 +84,16 @@ def label(source: str, catalog: str, title: str) -> str:
             if "will list" in t or "binance lists" in t:
                 return "binance_spot_listing"
             return "binance_listing_other"
+        if catalog == "news":
+            if "monitoring tag" in t:
+                return "binance_monitoring_tag"     # per coin: added vs removed, see monitoring_tag_tickers()
+            if "vote to delist" in t:
+                return "binance_vote_delist"
+            if "network upgrade" in t or "hard fork" in t:
+                return "binance_network_upgrade"
+            if any(k in t for k in ("token swap", "rebrand", "redenominat", "migration")):
+                return "binance_token_swap"
+            return "binance_news_other"
         if "monitoring tag" in t:
             return "binance_monitoring_tag"
         if "futures" in t and ("delist" in t or "perpetual" in t):
@@ -115,6 +130,25 @@ def tickers(title: str) -> list[str]:
     return res
 
 
+_TAG_END = r"(?=(?:,\s*|\s+)(?:and\s+)?(?:Remove\b|the Seed)|\s+on\s+20\d\d|\s*$)"
+_TAG_ADD = re.compile(r"Extend the Monitoring Tag to (?:Include )?(.+?)" + _TAG_END)
+_TAG_DEL = re.compile(r"Remove the Monitoring Tag (?:for|from) (.+?)" + _TAG_END)
+
+
+def _coin_list(s: str) -> list[str]:
+    """'BANK, INIT, THE & ZIL' -> coins. No STOP list here: THE, ONE and D are real coins in these titles."""
+    return [x for x in re.findall(r"\b([A-Z0-9]{1,15})\b", s) if not x.isdigit()]
+
+
+def monitoring_tag_tickers(title: str) -> tuple[list[str], list[str]]:
+    """(coins the Monitoring Tag is added to, coins it is removed from) in one Binance notice. Seed Tag changes in
+    the same title are ignored. Example: 'Extend the Monitoring Tag to Include COS, WIF, Remove the Monitoring Tag
+    for FLOW, and Remove the Seed Tag for ONDO on 2026-02-..' -> ([COS, WIF], [FLOW])."""
+    add = [c for m in _TAG_ADD.findall(title) for c in _coin_list(m)]
+    rem = [c for m in _TAG_DEL.findall(title) for c in _coin_list(m)]
+    return add, rem
+
+
 def effective_ms(title: str) -> float:
     m = re.search(r"(20\d\d-\d\d-\d\d)", title)
     if not m:
@@ -134,9 +168,12 @@ def canonical(ticker: str, known: set[str]) -> str | None:
 
 
 # ------------------------------------------------------------------------------------------------ fetching
-def fetch_binance(max_pages: int = 130, pause: float = 0.4, stop_before_ms: float | None = None) -> list[dict]:
+def fetch_binance(max_pages: int = 130, pause: float = 0.4, stop_before_ms: float | dict | None = None) -> list[dict]:
+    """stop_before_ms: one cutoff for every catalog, or {catalog: cutoff} (a catalog missing from the dict is read in
+    full: how a newly added catalog backfills its history)."""
     rows = []
     for cat, catalog in BINANCE_CATALOGS.items():
+        stop = stop_before_ms.get(catalog) if isinstance(stop_before_ms, dict) else stop_before_ms
         for page in range(1, max_pages + 1):
             try:
                 arts = (_get(BINANCE_URL.format(cat=cat, page=page)).get("data") or {}).get("catalogs") or []
@@ -147,9 +184,11 @@ def fetch_binance(max_pages: int = 130, pause: float = 0.4, stop_before_ms: floa
             if not arts:
                 break
             for a in arts:
+                if catalog == "news" and not NEWS_KEEP.search(a.get("title") or ""):
+                    continue
                 rows.append({"ts": int(a["releaseDate"]), "source": "binance", "catalog": catalog,
                              "id": f"binance:{a['id']}", "title": a.get("title") or "", "code": a.get("code")})
-            if stop_before_ms and min(int(a["releaseDate"]) for a in arts) < stop_before_ms:
+            if stop and min(int(a["releaseDate"]) for a in arts) < stop:
                 break
             time.sleep(pause)
     return rows
@@ -226,9 +265,13 @@ def build(raw: list[dict], known: set[str], body: dict[str, list[str]] | None = 
     for r in raw:
         kind = label(r["source"], r["catalog"], r["title"])
         eff = effective_ms(r["title"])
-        tk = tickers(r["title"]) or list((body or {}).get(r["id"], []))
-        syms = [(t, canonical(t, known)) for t in tk] or [(None, None)]
-        for t, s in syms:
+        if kind == "binance_monitoring_tag":    # one notice adds some coins and removes others: a kind per coin
+            add, rem = monitoring_tag_tickers(r["title"])
+            per = [(t, "binance_monitoring_tag") for t in add] + [(t, "binance_monitoring_tag_removed") for t in rem]
+        else:
+            per = [(t, kind) for t in (tickers(r["title"]) or list((body or {}).get(r["id"], [])))]
+        syms = [(t, canonical(t, known), k) for t, k in per] or [(None, None, kind)]
+        for t, s, kind in syms:
             rows.append({"ts": r["ts"], "source": r["source"], "catalog": r["catalog"], "kind": kind, "symbol": s,
                          "ticker": t, "effective_ms": eff, "title": r["title"], "id": r["id"],
                          "code": r.get("code") if isinstance(r.get("code"), str) else None})
@@ -244,7 +287,12 @@ def refresh(data_dir: Path, known: set[str], full: bool = False) -> int:
     # older notices from the file
     old = pd.read_parquet(p) if p.exists() else None
     since = float(old["ts"].max()) - 86_400_000 if old is not None and len(old) and not full else None
-    raw = fetch_binance(stop_before_ms=since) + fetch_upbit(stop_before_ms=since)
+    # per Binance catalog: a catalog with no stored rows yet (news, added 2026-12-13) is read in full once
+    per_cat = None
+    if since is not None:
+        newest = old[old["source"] == "binance"].groupby("catalog")["ts"].max()
+        per_cat = {c: float(v) - 86_400_000 for c, v in newest.items()}
+    raw = fetch_binance(stop_before_ms=per_cat) + fetch_upbit(stop_before_ms=since)
     if old is not None:     # re-label old rows too (rules or the coin list may have changed)
         ids = {r["id"] for r in raw}
         cols = [c for c in ("ts", "source", "catalog", "id", "title", "code") if c in old.columns]
