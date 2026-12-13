@@ -376,3 +376,17 @@ Dated notes per agent run. Newest at the bottom.
 - **Next**:
   1. Unchanged: HL-native H1 / H2 once `positions` is visible (~2027-01-25); `xs_volume_shock_follow` re-gate on 2027-01-15 (once, unedited); Q1 after the Qiita S2-22 article (2026-12-22).
   2. For a human: exposing Upbit KRW traded value (`value_krw`) in the panel / event bars would allow a Korean-captive-pump test (Upbit volume share spike on a coin that Korean retail cannot short) that is distinct from the three flat kimchi-premium files.
+
+## 2026-12-14 (run 20261213-160103)
+- **Leads / post-mortems**: no promoted leads, no retired strategies, no confirmed hypotheses; queue 0 eligible of 108 (`xs_participation_shock` held to 2027-03-31, `xs_volume_shock_follow` gated), no `gate-direct` or `held (expired)` → no strategy, 0 confirmations. Event bots (paper): twap_fade_60m / twap_follow_15m 13 closed each, realised cost 9.2 vs ledger model 11.0 bps (0.84), cost only.
+- **New data used: Binance news catalogue** (commit 576b5a5: monitoring tag added / removed per coin since 2023-10). Two files written together before any result, both pre-registered follow (short) @7d, hourly entry, UNIVERSE all, refractory 30 d:
+  - `exchange_warning_short` (L20 + L4 pooled: Binance tag added, Upbit first caution designation, extensions excluded): 38 events / 37 coins / 16 notice days, +2014 / +1624 bps net @7d, hit 95 %, t_day 5.64, e 117, same-age excess +1919 (t 5.7), years 2/2. Already +453 bps @4h and +886 @1d after the HH:11 entry.
+  - `monitoring_tag_short` (Binance only): 34 events, +1890 / +1536 bps, t_day 4.84, e 132.
+  - Both **ineligible only by count** (< 50, listing_event floor). The Upbit leg adds only 4 events because Binance 1m klines start 2023-12 (most Upbit cautions are older).
+- **Checks (no outcomes)**: publication timestamps are to the second (03:00–09:00 UTC, the time the tag takes effect), so no date-rounding look-ahead. Of 51 explore-window tagged coins, 45 got a Binance delisting notice later, only 3 within 7 d: the drift is a slow pricing of a ~90 % delisting predictor, not the delisting notice itself. Only ~6 tagged coins are among the 111 HL coins in the lake (ZEC/XMR 2024-01, WIF 2026-03, RESOLV 2026-04, STX 2026-07, SOPH 2026-08, INIT 2026-11): HL capacity ≈ one event every 1–2 months, unless HL lists more of the small tagged coins than the collector covers.
+- **Not done, on purpose**: no pooling with Binance delisting notices (`ann_delist_follow`, 49 events) or `binance_listing_exit_fade` (49) to pass the floor: both results are already known, so such a pool would be post hoc.
+- **Learned**: three of the strongest event results on record (monitoring tag 38, ann_delist_follow 49, binance_listing_exit_fade 49 events) sit just under the listing_event floor of 50. The floor, not the evidence, is the binding constraint for Binance listing-review events.
+- **Next**:
+  1. Human decision on L20 (see daily report): route `monitoring_tag_short` (or a new version) to a confirmation / watch, or wait until the rolling explore window holds >= 50 tag events (~2027-03, then explore a NEW version once).
+  2. Unchanged: `xs_volume_shock_follow` re-gate on 2027-01-15 (once, unedited); HL-native H1 / H2 once `positions` is visible (~2027-01-25).
+  3. L20b tag removed (long): 8 notices in total, re-count in a year.

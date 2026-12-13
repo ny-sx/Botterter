@@ -33,7 +33,7 @@ Tools: `ann_kind` / `listed_days` on event bars, `UNIVERSE = "all"`, `ENTRY = "h
 | L13 | Day-1 close location of a new perp (top / bottom third) | day-1 buyers vs airdrop / unlock supply | (expected) the close shows whether supply was absorbed | day-1 chaos | long top / short bottom, 7 d | `listing_day1_absorption` | dead 2026-12-11: pooled t 3.7 is the bleed (187 short vs 51 long events); the long side also underperforms |
 | P3 | Pump burst in an old delisting-zone coin (age >= 365 d, < $5M/day, 8x volume, +25 %) | late buyers of a coordinated pump | organisers distribute; no news flow behind the burst | perp-only shorting, second-wave squeezes, thin books | short, 3–7 d | `zombie_pump_fade` | **real but untradeable** 2026-12-11: old-coin excess +1214 bps @3d (t 5.3), but 1 of 69 coins is on HL |
 
-Excluded: `binance_monitoring_tag` (4 notices in total). `binance_delist_other` is mostly margin-pair removals, not forced selling.
+`binance_monitoring_tag` (backfilled 2026-12-13, 28 notices / 148 coins): see L20 in the hypothesis library (2026-12-14: +2014 bps @7d net on 38 events, below the 50-event floor). `binance_delist_other` is mostly margin-pair removals, not forced selling.
 
 Known biases of this map:
 - Extra-universe coins have no funding data, so funding counts as 0. That is optimistic for shorts in coins whose funding is negative.
