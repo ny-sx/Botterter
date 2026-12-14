@@ -442,3 +442,16 @@ Dated notes per agent run. Newest at the bottom.
 - **Next**:
   1. Unchanged: 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; HL-native H1 / H2 once `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22).
   2. For a human: consider making the confirmation-queue rule use the same-age excess t (not the raw net t) for UNIVERSE "all" files.
+
+## 2026-12-15 (run 20261214-220108)
+- **Leads / post-mortems**: no promoted leads (leads.md 22:08 UTC), no retired strategies, no confirmed hypotheses. Queue 0 eligible of 117 before / 120 after this run; no `gate-direct` or `held (expired)` entries → 0 confirmations, 0 strategies. Event bots (paper): 21 closed each, realised cost 9.2 vs ledger model 11.0 bps (0.84), cost only. Paper: `xs_reversal_3d` +0.15 % (8.4 d), `xs_volume_shock_follow` −0.88 % (2.4 d, stop at −14.3 %).
+- **Announcements re-checked (counts only)**: explore-window kinds unchanged; `binance_listing_other` is mostly "new trading pairs & trading bots" and "Futures Copy Trading adds contracts" (~10 notices) — no new testable event. Upbit delist: 5 coins. Announcement mechanisms stay exhausted at the current data.
+- **Screened 3 new hypotheses** (pre-registered, one `--pending` batch):
+  - `xs_funding_stubborn` (C15, cross): funding residual after regressing on 14 d return (both ranked). @7d +61 bps, Sharpe 1.53, t 2.16, years 2/3, but short leg only (+57 vs long −9) and +19 bps of it is funding received. The fade side is strongly negative (t −4.0 @1d), so the sign is stable, but it is the known funding-carry short leg in a new coat. Dropped, not re-tuned.
+  - `carry_exhaustion_short` (C16): >= 1 %/week funding on a flat coin, short 3 d. t −0.52, no excess. Dead.
+  - `young_atl_break_short` (L25, UNIVERSE all): break of a defended post-listing low, short 3 d. Per-event mean −156 bps (squeeze tails), batch t 1.48, excess t 1.95. Dead.
+- **Considered without a file**: long-term reversal (90 d) = the fade side of `xs_dilution_drift` (t −0.66), already known; negative kimchi spikes = included in `kimchi_spike_follow` (both directions); squeeze-cover fade at 3 d = a slower threshold of `squeeze_exhaustion` (same mechanism); Launchpool → BNB rotation = one coin (fails the coin floor).
+- **Learned**:
+  1. Funding-based cross scores keep ending as "short leg only": whatever the construction (level, residual, beta), the profit is the short side of high-funding coins plus the funding it receives. The long side (coins whose longs pay little) has no edge. Treat a new funding cross book as a duplicate of funding carry unless its long leg is positive.
+  2. Funding-state events on single coins (`carry_exhaustion_short`, `trapped_longs_short`, `record_short_fuel`) all fire on few clustered days: high funding tends to be market-wide (119 events on 53 days here), so day-clustered t collapses. A coin-specific funding event needs a funding *relative to the market* filter.
+- **Next** (unchanged): 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; HL-native H1 / H2 once `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22); W2 wallet forensics from ~2027-01-20.
