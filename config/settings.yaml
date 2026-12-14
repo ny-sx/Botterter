@@ -159,6 +159,7 @@ discovery:
       listing_anchor_breakeven: "alt bleed: same-age excess ~ +18 bps @7d (run 20261209-220107)"
       listing_day1_absorption: "alt bleed: 187 shorts vs 51 longs; same-age excess long side -395 bps, short side t 1.98 @7d (run 20261210-220107)"
       binance_access_follow: "sign reversed after exploring and 2024 negative; re-test only as a new REGIME file"
+      book_thinning_short: "alt bleed: same-age excess +56 bps (t 1.45) @7d vs net +134 (human decision 2026-12-15)"
     # Rule passes but explore e below this (the pilot-lane bar) -> status "gate-direct": do not spend a confirmation
     # (it would almost surely fail and raise every later bar); implement it as a strategy and let the gate judge it
     # (human decision 2026-12-12, external review round 3). Never eligible for --confirm-next.
@@ -173,6 +174,12 @@ discovery:
       xs_participation_shock:
         reason: "human decision 2026-12-12: a sister definition of xs_volume_shock_follow (its own docstring: confirmed instead of, never in addition to, the volume version). Only the volume version goes to the gate; no confirmation and no strategy for this one"
         until: "2027-03-31"
+      free_token_listing_short:
+        reason: "human decision 2026-12-15: dormant - the pre-registered order (airdrop notice, then the perp listing) has hardly occurred since 2025-12; gating it on an event-free window would fail it for good. Revisit when Binance resumes this order"
+        until: "2027-06-30"
+      monitoring_tag_short:
+        reason: "human decision 2026-12-15: strongest explore so far (12 notices / 34 coins, same-age excess +1833 bps t 4.49 @7d, e 132) but 34 < 50 events: the rare-event floor stays (not changed after seeing a result). Forward-watched on HL (about 9 tagged HL coins a year); revisit with 50 events or HL evidence"
+        until: "2027-06-30"
   # forward watch (2026-12-09, human decision): UNCONFIRMED hypotheses tracked on HL as `watch:<name>` for evidence
   # only ({name: horizon_minutes}). Never in e-BH, never promoted, never a substitute for a confirmation; outcomes
   # are shown to humans (`botterter ledger`), not to research sessions. HL-tradable events: KRW listings ~20 a year
@@ -180,6 +187,7 @@ discovery:
   watch:
     ann_krw_listing_fade: 10080
     upbit_warning_exit: 1440
+    monitoring_tag_short: 10080      # human decision 2026-12-15
   tau: 0.5
   min_prior_batches: 5       # batches that only calibrate the scale
   scale_floor_bps: 2.0
