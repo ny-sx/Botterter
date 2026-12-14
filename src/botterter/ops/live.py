@@ -1063,9 +1063,19 @@ class LiveRuntime:
             if orders:
                 filled = sum(1 for r in results.values() if r.filled)
                 maker = sum(1 for r in results.values() if r.maker_filled)
-                await self.emit("paper", f"💹 live [{self.client.network}] {filled}/{len(orders)} orders filled "
-                                         f"({maker} as maker) | equity ${after.equity:,.2f} | positions {len(after.positions)} | "
-                                         f"gross ${sum(abs(q) * mids.get(c, 0) for c, q in after.positions.items()):,.0f}")
+                from .report_text import previous_balance, trade_report
+
+                env = "mainnet" if self.client.network == "mainnet" else "testnet"
+                prev = previous_balance(f"{env}:account", after.equity)
+                if prev is None:
+                    prev, note = acct.equity, "今回の売買の前から（手数料・スリッページ）"
+                else:
+                    note = "前回の売買から"
+                gross = sum(abs(q) * mids.get(c, 0) for c, q in after.positions.items())
+                await self.emit("paper", trade_report(
+                    env, f"自動売買：注文 {filled}/{len(orders)}件が約定（うち指値 {maker}件）",
+                    after.equity - prev, note, after.equity,
+                    extra=[f"保有: {len(after.positions)}銘柄、建玉 ${gross:,.0f}（戦略: {', '.join(sizing.per_strategy) or '—'}）"]))
 
     def _book_fills(self, deltas: dict[str, dict[str, float]], results: dict[str, OrderResult], mids: dict) -> None:
         """Book what ACTUALLY happened per coin into the strategies' ledgers.

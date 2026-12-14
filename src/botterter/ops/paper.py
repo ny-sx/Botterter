@@ -346,9 +346,15 @@ class PaperRuntime:
             st = self.ledger.stats(name)
             slips = [f.slip_bps for _, f in fills]
             mk = sum(1 for _, f in fills if f.liquidity == "maker")
-            await self.emit("paper", f"{name}: rebalanced {len(orders)} coins ({mk} maker fills / {len(fills)}), "
-                                     f"avg slip {np.mean(slips):+.2f} bps | equity ${eq:,.2f} "
-                                     f"({st['return']:+.2%} since start), gross ${gross:,.0f}")
+            from .report_text import previous_balance, trade_report
+
+            prev = previous_balance(f"paper:{name}", eq)
+            await self.emit("paper", trade_report(
+                "paper", f"戦略 `{name}`：{len(orders)}銘柄をリバランス",
+                None if prev is None else eq - prev, "前回のリバランスから" if prev is not None else "前回の記録なし",
+                eq, start=st["capital"],
+                extra=[f"約定 {len(fills)}件（うち指値 {mk}件）、平均スリッページ {np.mean(slips):+.2f} bps、"
+                       f"建玉 ${gross:,.0f}"]))
 
     async def _book(self, sym: str) -> tuple[list, list]:
         l2 = await self.hl.info({"type": "l2Book", "coin": sym}, weight=2)

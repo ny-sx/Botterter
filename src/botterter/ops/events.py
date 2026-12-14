@@ -233,6 +233,7 @@ class EventPaper:
         self.kill = kill
         p = settings.get("paper", {}) or {}
         self.fee_rate = float(p.get("fee_bps", 4.5)) / 1e4
+        self.capital = float(p.get("capital_usd", 1000))   # virtual starting balance per bot (reports only)
         path = db_path or (RUNTIME_DIR / "event_paper.sqlite")
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
@@ -303,10 +304,18 @@ class EventPaper:
                             (now, f.px, f.mid, fees, pnl, "kill switch" if self.kill.engaged and now < t["exit_due"]
                              else None, t["id"]))
             self.db.commit()
-            await self.emit("paper", f"event {t['bot']} {t['symbol']} {'long' if t['qty'] > 0 else 'short'} "
-                                     f"{t['horizon_min']}m: {1e4 * pnl / t['notional']:+.1f} bps net "
-                                     f"(${pnl:+.3f}) | entry slip {_slip(t['qty'], t['entry_px'], t['entry_mid']):+.1f} "
-                                     f"/ exit {_slip(-t['qty'], f.px, f.mid):+.1f} bps")
+            from .report_text import trade_report
+
+            total = self.db.execute("select coalesce(sum(pnl_usd), 0) from trades where bot = ? and status = 'closed'",
+                                    (t["bot"],)).fetchone()[0]
+            side = "ロング" if t["qty"] > 0 else "ショート"
+            await self.emit("paper", trade_report(
+                "paper", f"イベントbot `{t['bot']}`：{t['symbol']} を{t['horizon_min']}分{side} → 決済",
+                pnl, f"{1e4 * pnl / t['notional']:+.1f} bps、建玉 ${t['notional']:,.0f}、手数料・スリッページ込み",
+                self.capital + total, start=self.capital,
+                extra=[f"スリッページ: 入り {_slip(t['qty'], t['entry_px'], t['entry_mid']):+.1f} / "
+                       f"出 {_slip(-t['qty'], f.px, f.mid):+.1f} bps"
+                       + ("（キルスイッチで早めに決済）" if self.kill.engaged and now < t["exit_due"] else "")]))
 
     def summary(self, leads: dict | None = None) -> dict:
         """Per bot: counts, paper outcome (NOT evidence of an edge: the forward ledger decides that), realized
