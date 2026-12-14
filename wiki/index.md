@@ -12,6 +12,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [Discovery](methods/discovery.md) — reference — screen hypotheses on 3y Binance history (explore free, confirm once with online FDR), forward ledger on HL (e-values, e-BH), sequential paper, funnel
 - [Hypothesis library](methods/hypothesis_library.md) — reference — mechanisms (who loses) to draw hypotheses from, with test status
 - [Counterparty map](methods/counterparty_map.md) — reference — start from who pays (five questions, MECHANISM memo); map 1 = listing/delisting events (L1–L5)
+- [Wallet forensics](methods/wallet_forensics.md) — procedure — W2: find a winning HL wallet's *trigger* with `research/wallet_forensics.py`, then screen it on Binance; usable from ~2027-01-20
 
 ## Edges (live / paper / candidate)
 - (none)
@@ -26,6 +27,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 
 ## Sources
 - [Qiita Advent Calendar 2026 botter](sources/qiita_advent_2026.md) — read 2026-12-12 — 21 articles checked against our record; one new screen (`funding_spike_follow`, dropped); maker-fill adverse selection and placebo-date ideas; S2-22 quarterly anomaly pending
+- [nomi_po4 2026-12 (X + note)](sources/nomi_po4_2026-12.md) — read 2026-12-15 — "take over watched wallets' edges" → W2 wallet forensics adopted; oracle-lag, backrun and liquidation ideas already covered or out of scope; exploration returns are falling
 
 ## Logs
 - [Screened hypotheses](hypotheses.md) — one line per hypothesis file: mechanism, best exploration, decision
