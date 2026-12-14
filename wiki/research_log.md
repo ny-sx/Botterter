@@ -426,3 +426,19 @@ Dated notes per agent run. Newest at the bottom.
 - **Next**:
   1. A bleed-neutral test of L24 would be a cross book (book-quality trend, long improving / short thinning) — but the panel is >= 15 m bars, where bid-ask bounce is diluted; only worth it if 1m-derived panel fields are added (human / framework change).
   2. Unchanged: 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; HL-native H1 / H2 once `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22).
+
+## 2026-12-15 (run 20261214-160107)
+- **Leads / post-mortems**: no promoted leads (leads.md 16:07 UTC), no retired strategies, no confirmed hypotheses. Queue 0 eligible of 113 before and 117 after this run; no `gate-direct` or `held (expired)` entries (`monitoring_tag_short` / `free_token_listing_short` held to 2027-06-30, `xs_participation_shock` to 2027-03-31, `xs_volume_shock_follow` gated, `book_thinning_short` blocked) → 0 confirmations, 0 strategies. Event bots (paper): 19 closed each (twap_fade_60m −0.4 bps, twap_follow_15m −8.2 bps net), realised cost 9.2 vs ledger model 11.0 bps (0.84), cost only.
+- **Announcements re-checked first (no outcomes)**: Binance margin "delist as borrowable asset" / loanable-asset notices (a forced short-cover flow, the mirror of L9a) are 2022–23 only (1 notice since 2023-12) — not testable. The remaining Upbit / Binance "other" titles are pair additions without coin names. Announcement mechanisms are exhausted at the current data.
+- **Screened 4 new hypotheses** (all pre-registered, thresholds from the mechanism, before any result):
+  - `wash_volume_short` (new P5, UNIVERSE all): 10x volume with no price move in an old small coin, short 7 d. +496 / +632 bps, t_day 2.00, **e 79.8**, 468 events — but same-age excess +305 bps with **t 0.55** (3 d: t −0.13). Bleed plus market-wide alt-volume days. Dropped.
+  - `zombie_dump_follow` (new P4, UNIVERSE all, P3 mirror): zombie-coin crash on 8x volume keeps falling (+387 bps @3d, excess t 2.0; @7d excess t 2.95) — but 26 events in two years. Dropped (untestable).
+  - `hedge_unwind_long` (new C14): OI −25 % without a price move after negative funding, long. Events sit on 19 market-wide deleveraging days; −20 bps @3d. Dead.
+  - `xs_book_thinning` (L24b, the bleed-neutral cross test proposed last run): change of the hourly variance ratio, gross ≈ 0 everywhere. Dead; confirms `book_thinning_short` was bleed.
+- **Learned**:
+  1. On UNIVERSE "all", old-small-coin filters reach large raw e-values on the bleed alone (`wash_volume_short` e 79.8 with excess t 0.55; `book_thinning_short` was eligible last run on the same effect). The queue rule tests the raw net, so such a file can become eligible and be confirmed on the bleed. Read the excess t first; a rule change (excess t for UNIVERSE "all" files) would be a human decision.
+  2. In delisting-zone coins both volume-burst directions are followed by declines (P3 pump fade, P4 dump continuation, P5 flat-volume short): the coin's zone, not the burst, carries the drift, and the burst-specific part is significant only for the rare ±25 % moves (too few to test).
+  3. Large one-day OI drops without a price move are market-wide events (deleveraging days), not coin-specific hedge closures: an OI-only event needs a market-relative OI filter.
+- **Next**:
+  1. Unchanged: 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; HL-native H1 / H2 once `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22).
+  2. For a human: consider making the confirmation-queue rule use the same-age excess t (not the raw net t) for UNIVERSE "all" files.
