@@ -9,7 +9,10 @@ the 1m bars at whose close it would act, with a direction. The engine measures w
             re-explores to the same numbers (a new version gets the then-current window).
 - confirm  (`botterter screen <file> --confirm`): ONE (horizon, side) pre-registered in the file's CONFIRM, tested
             once per file version on the newest `confirm_days` (never shown by explore or to research sessions).
-            Online FDR control across all confirmations ever made (e-LOND, valid under any dependence):
+            Since 2026-12-15 (human decision, `discovery.confirm_mode: fixed`): pass = e >= `discovery.confirm_e`
+            (20), the same for every attempt (tier "fixed"; a false hypothesis passes with probability <= 1/20);
+            the gate, paper and the loss-capped pilot are the later filters. Before (confirm_mode elond):
+            online FDR control across all confirmations ever made (e-LOND, valid under any dependence):
             attempt i passes if e >= 1 / (alpha * gamma_i * (discoveries so far + 1)), gamma_i = elond_gamma(i).
             Each attempt raises the bar for later ones, so confirm only what explored strongly. A research
             session sees only the verdict of its confirmations (the table stays in the ledger for humans).
@@ -728,9 +731,12 @@ class HypothesisLedger:
         return self.db.execute("select 1 from confirmations where name = ? and version = ?",
                                (name, version)).fetchone() is not None
 
-    def next_threshold(self, alpha: float) -> tuple[int, float]:
-        """(attempt number i, e-value needed) for the next confirmation under e-LOND."""
+    def next_threshold(self, alpha: float, fixed_e: float | None = None) -> tuple[int, float]:
+        """(attempt number i, e-value needed) for the next confirmation: the fixed bar when `fixed_e` is given
+        (discovery.confirm_mode fixed, since 2026-12-15), else e-LOND."""
         i = int(self.db.execute("select count(*) from confirmations").fetchone()[0]) + 1
+        if fixed_e:
+            return i, float(fixed_e)
         d = int(self.db.execute("select count(*) from confirmations where passed = 1").fetchone()[0])
         return i, 1.0 / (alpha * elond_gamma(i) * (d + 1))
 
@@ -757,12 +763,17 @@ class HypothesisLedger:
         return out
 
     def record_confirmation(self, hyp: Hypothesis, horizon: int, side: str, e: float, alpha: float, n: int,
-                            mean_net: float, pilot_e: float = float("inf")) -> tuple[bool, float, int, str]:
-        """Strict pass = e-LOND (`passed` = 1, counts as a discovery). Pilot lane = e >= pilot_e (fixed bar)."""
-        i, thr = self.next_threshold(alpha)
+                            mean_net: float, pilot_e: float = float("inf"),
+                            fixed_e: float | None = None) -> tuple[bool, float, int, str]:
+        """fixed_e given: pass = e >= fixed_e, tier "fixed" (no pilot lane). Otherwise strict pass = e-LOND
+        (`passed` = 1, counts as a discovery) and pilot lane = e >= pilot_e."""
+        i, thr = self.next_threshold(alpha, fixed_e)
         ok = bool(np.isfinite(e))
         passed = ok and e >= thr
-        tier = "strict" if passed else ("pilot" if ok and e >= pilot_e else "fail")
+        if fixed_e:
+            tier = "fixed" if passed else "fail"
+        else:
+            tier = "strict" if passed else ("pilot" if ok and e >= pilot_e else "fail")
         self.db.execute("insert into confirmations (seq, ts, name, version, horizon, side, e_value, threshold, passed, "
                         "n_events, mean_net_bps, tier) values (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (i, time.time(), hyp.name, hyp.version, horizon, side, e, thr, int(passed), n, mean_net, tier))
@@ -772,7 +783,7 @@ class HypothesisLedger:
     def confirmed(self, include_pilot: bool = False) -> list[dict]:
         cols = ["seq", "ts", "name", "version", "horizon", "side", "e_value", "threshold", "passed", "n_events",
                 "mean_net_bps", "tier"]
-        where = "tier in ('strict', 'pilot')" if include_pilot else "passed = 1"
+        where = "tier in ('strict', 'pilot', 'fixed')" if include_pilot else "passed = 1"
         return [dict(zip(cols, r)) for r in self.db.execute(f"select {', '.join(cols)} from confirmations "
                                                             f"where {where} order by seq")]
 
@@ -822,6 +833,17 @@ def hl_costs(data_dir: Path, coins: list[str], root: Path = PROJECT_ROOT) -> dic
     finally:
         con.close()
     return {c: round_trip_cost_bps(vol.get(c), fee, tiers, default) for c in coins}
+
+
+def confirm_fixed_e(root: Path = PROJECT_ROOT) -> float | None:
+    """The fixed confirmation bar when discovery.confirm_mode is "fixed" (2026-12-15), else None (e-LOND)."""
+    s = load_settings(root)
+    if str(s.get("discovery.confirm_mode", "elond")).lower() != "fixed":
+        return None
+    return float(s.get("discovery.confirm_e", 20) or 20)
+
+
+VERDICT = {"strict": "PASSED", "pilot": "PASSED (pilot lane only)", "fixed": "PASSED (fixed bar: gate, paper, pilot first)"}
 
 
 def pilot_confirm_e(root: Path = PROJECT_ROOT) -> float:
@@ -938,7 +960,8 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
         e = float(row["e"].iloc[0]) if len(row) else 1.0
         mean_net = float(row["mean_net"].iloc[0]) if len(row) else float("nan")
         pe = pilot_confirm_e(root)
-        passed, thr, seq, tier = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net, pe)
+        passed, thr, seq, tier = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net, pe,
+                                                           confirm_fixed_e(root))
         res.confirm = {"seq": seq, "horizon": horizons[0], "side": side, "e_value": e, "threshold": thr,
                        "passed": passed, "mean_net_bps": mean_net, "tier": tier, "pilot_threshold": pe}
     res.report = write_report(res, hyp, led, alpha, root)
@@ -972,7 +995,8 @@ def _run_cross(hyp: Hypothesis, led: HypothesisLedger, confirm: bool, horizons: 
         e = float(row["e"].iloc[0]) if len(row) else 1.0
         mean_net = float(row["mean_net"].iloc[0]) if len(row) else float("nan")
         pe = pilot_confirm_e(root)
-        passed, thr, seq, tier = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net, pe)
+        passed, thr, seq, tier = led.record_confirmation(hyp, horizons[0], side, e, alpha, res.n_events, mean_net, pe,
+                                                           confirm_fixed_e(root))
         res.confirm = {"seq": seq, "horizon": horizons[0], "side": side, "e_value": e, "threshold": thr,
                        "passed": passed, "mean_net_bps": mean_net, "tier": tier, "pilot_threshold": pe}
     res.report = write_report(res, hyp, led, alpha, root)
@@ -1010,11 +1034,16 @@ def write_report(res: ScreenResult, hyp: Hypothesis, led: HypothesisLedger, alph
                       "complete.", ""]
     if res.confirm:
         c = res.confirm
-        verdict = {"strict": "PASSED", "pilot": "PASSED (pilot lane only)"}.get(c.get("tier"), "FAILED")
+        verdict = VERDICT.get(c.get("tier"), "FAILED")
+        fixed = confirm_fixed_e(root)
+        rule = (f"fixed bar, independent of other attempts" if fixed else
+                f"e-LOND, alpha {alpha:.0%}; pilot lane needs {c.get('pilot_threshold', 10):.3g}")
         lines += [f"## Confirmation #{c['seq']}: {verdict}", "",
                   f"`{res.name}` {c['side']} @ {c['horizon']}m: e = {c['e_value']:.3g} vs required "
-                  f"{c['threshold']:.3g} (e-LOND, alpha {alpha:.0%}); pilot lane needs {c.get('pilot_threshold', 10):.3g}; "
-                  f"mean net {c['mean_net_bps']:+.1f} bps.", ""]
+                  f"{c['threshold']:.3g} ({rule}); mean net {c['mean_net_bps']:+.1f} bps.", ""]
+        if c.get("tier") == "fixed":
+            lines += ["Fixed-bar pass: may become a strategy for the gate, paper and a small loss-capped live pilot; "
+                      "full size only after the paper floors.", ""]
         if c.get("tier") == "pilot":
             lines += ["Pilot lane: may become a strategy for the gate, paper and a small loss-capped live pilot; not "
                       "full size on this evidence alone.", ""]
@@ -1054,7 +1083,7 @@ def write_report(res: ScreenResult, hyp: Hypothesis, led: HypothesisLedger, alph
             lines += ["", "maker net = gross minus maker fees only: optimistic (assumes the entry and exit orders fill "
                           "at their posted prices). An edge that exists only in this column needs passive execution "
                           "and must survive the gate and paper with realistic maker fills."]
-    i, thr = led.next_threshold(alpha)
+    i, thr = led.next_threshold(alpha, confirm_fixed_e(root))
     lines += ["", f"Next confirmation (#{i}) would need e >= {thr:.3g}."]
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return p

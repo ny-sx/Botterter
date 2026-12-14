@@ -38,7 +38,8 @@ from pathlib import Path
 import pandas as pd
 
 from ..config import PROJECT_ROOT, Settings, load_settings
-from .screen import (Hypothesis, HypothesisLedger, load_hypothesis, mechanism_problems, regime_problems)
+from .screen import (Hypothesis, HypothesisLedger, confirm_fixed_e, load_hypothesis, mechanism_problems,
+                     regime_problems)
 
 DEFAULTS = {
     "event": {"t_day": 3.0, "mean_net_bps": 5.0, "coins_pos": 0.55, "events": 300, "coins": 20},
@@ -268,6 +269,7 @@ def write_queue(root: Path = PROJECT_ROOT, led: HypothesisLedger | None = None) 
     items = build_queue(root, led, s)
     out = root / "reports" / "confirm_queue.md"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render(items, led.next_threshold(float(s.get("discovery.screen_alpha", 0.10)))),
+    out.write_text(render(items, led.next_threshold(float(s.get("discovery.screen_alpha", 0.10)),
+                                                    confirm_fixed_e(root))),
                    encoding="utf-8")
     return items, out

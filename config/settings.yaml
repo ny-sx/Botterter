@@ -142,6 +142,13 @@ discovery:
   # hypothesis confirmations (discovery/screen.py): strict = e-LOND at screen_alpha (default 0.10); pilot lane
   # (2026-12-09) = fixed bar below: may go to gate -> paper -> loss-capped pilot, never full size on it alone.
   pilot_confirm_e: 10
+  # 2026-12-15 (human decision, plan A): every confirmation is judged on its own against ONE fixed bar,
+  # independent of other attempts (a false hypothesis passes with probability <= 1/confirm_e, Markov). A pass
+  # (tier "fixed") goes to the gate -> paper -> loss-capped pilot like the former pilot lane; full size still needs
+  # the paper floors. The gate's DSR family trials and the confirmation queue rule stay. confirm_mode: elond = the
+  # former e-LOND online FDR (+ pilot lane), kept for the record of attempt #1.
+  confirm_mode: fixed
+  confirm_e: 20
   # 2026-12-09 (review round 2): a NEW hypothesis file must pre-register CONFIRM (one horizon, one side) and its
   # MECHANISM before the first explore; confirmations go through the fixed queue rule (discovery/queue.py).
   # The rule is the one the research prompt used; do not loosen it (each confirmation raises the next bar).

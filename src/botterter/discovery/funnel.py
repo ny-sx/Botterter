@@ -64,6 +64,15 @@ def funnel(root: Path = PROJECT_ROOT, weeks: int = 8, now: float | None = None) 
                                                           "select ts, name, passed from confirmations order by seq")])
     conf = [(ts, n, p) for ts, n, p, _ in conf4]
     pilot_total = sum(1 for *_, tier in conf4 if tier == "pilot")
+    # fixed-bar attempts (2026-12-15): their recorded threshold is the fixed bar (e-LOND bars were 36, 112, ...)
+    from .screen import confirm_fixed_e
+
+    try:
+        fx = confirm_fixed_e(root)
+    except Exception:           # a root without config (tests)
+        fx = None
+    fixed_attempts = sum(1 for (t,) in _rows(st / "hypotheses.sqlite", "select threshold from confirmations")
+                         if fx and abs(float(t) - fx) < 1e-9)
     days_to_confirm = []
     for ts, name, passed, tier in conf4:
         if ts >= since:
@@ -131,7 +140,8 @@ def funnel(root: Path = PROJECT_ROOT, weeks: int = 8, now: float | None = None) 
                                        if days_to_confirm else None),
             "hypotheses_total": len(first_explore), "confirm_attempts_total": len(conf),
             "confirmed_total": sum(int(bool(p)) for _, _, p in conf), "pilot_lane_total": pilot_total,
-            "pilot_lane_attempts": len(conf) - sum(int(bool(p)) for _, _, p in conf),
+            "pilot_lane_attempts": len(conf) - sum(int(bool(p)) for _, _, p in conf) - fixed_attempts,
+            "fixed_bar": fx, "fixed_attempts": fixed_attempts,
             "hypotheses_per_run": hyps_per_run[0] if hyps_per_run else None, "forward": fwd}
 
 
@@ -153,7 +163,9 @@ def render(f: dict) -> str:
     lines += ["", f"- hypotheses explored (all time): {f['hypotheses_total']}; confirmation attempts: "
                   f"{f['confirm_attempts_total']}; confirmed: {f['confirmed_total']}; pilot lane only: "
                   f"{f.get('pilot_lane_total', 0)} (expected false pilot-lane passes <= "
-                  f"{f.get('pilot_lane_attempts', 0) / 10:.1f}: attempts that missed the strict bar / 10)",
+                  f"{f.get('pilot_lane_attempts', 0) / 10:.1f}: attempts that missed the strict bar / 10)"
+              + (f"; fixed-bar attempts (e >= {f['fixed_bar']:.3g}, since 2026-12-15): {f['fixed_attempts']} "
+                 f"(expected false passes <= {f['fixed_attempts'] / f['fixed_bar']:.2f})" if f.get("fixed_bar") else ""),
               f"- new hypotheses per agent run (last weeks): "
               f"{'n/a' if f.get('hypotheses_per_run') is None else round(f['hypotheses_per_run'], 1)}",
               f"- median days from first exploration to confirmation: "

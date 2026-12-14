@@ -198,17 +198,18 @@ def cmd_screen(args) -> None:
     setup_logging(s.log_dir, "screen")
     if args.status:
         led = HypothesisLedger()
-        i, thr = led.next_threshold(float(s.get("discovery.screen_alpha", 0.10)))
-        from .discovery.screen import pilot_confirm_e
+        from .discovery.screen import confirm_fixed_e, pilot_confirm_e
 
+        fx = confirm_fixed_e()
+        i, thr = led.next_threshold(float(s.get("discovery.screen_alpha", 0.10)), fx)
         print(f"explorations: {led.explore_count()}; next confirmation #{i} needs e >= {thr:.3g} "
-              f"(pilot lane: e >= {pilot_confirm_e():.3g})")
+              + ("(fixed bar, independent of other attempts)" if fx else f"(pilot lane: e >= {pilot_confirm_e():.3g})"))
         for h in led.overview():
             b = h["best"]
             best = (f"best {b['side']} @ {b['horizon']}m: net {b['mean_net']:+.1f} bps, t_day {b['t_day']:+.2f}, "
                     f"years+ {b['years_pos']}" if b else "no events")
             conf = "; ".join(f"#{c['seq']} {c['side']}@{c['horizon']}m e={c['e']:.3g}/{c['threshold']:.3g} "
-                             f"{ {'strict': 'PASSED', 'pilot': 'PASSED(pilot lane)'}.get(c.get('tier'), 'failed') }"
+                             f"{ {'strict': 'PASSED', 'pilot': 'PASSED(pilot lane)', 'fixed': 'PASSED(fixed bar)'}.get(c.get('tier'), 'failed') }"
                              for c in h["confirmations"]) or "-"
             print(f"  {h['name']} [{h['family']}] x{h['explorations']}: {best} | confirm: {conf}")
         return
@@ -297,9 +298,11 @@ def cmd_screen(args) -> None:
             print(tb.round(3).to_string(index=False) if not tb.empty else "no events")
     if res.confirm:
         c = res.confirm
-        verdict = {"strict": "PASSED", "pilot": "PASSED (pilot lane only)"}.get(c.get("tier"), "FAILED")
-        print(f"CONFIRMATION #{c['seq']} {verdict}: e={c['e_value']:.3g} (strict needs {c['threshold']:.3g}, "
-              f"pilot lane {c.get('pilot_threshold', float('nan')):.3g}), net {c['mean_net_bps']:+.1f} bps")
+        from .discovery.screen import VERDICT
+
+        verdict = VERDICT.get(c.get("tier"), "FAILED")
+        print(f"CONFIRMATION #{c['seq']} {verdict}: e={c['e_value']:.3g} (needs {c['threshold']:.3g}), "
+              f"net {c['mean_net_bps']:+.1f} bps")
     print(f"report: {res.report}")
 
 

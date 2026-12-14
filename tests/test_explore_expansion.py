@@ -176,6 +176,20 @@ def test_funnel_counts_pilot_lane(tmp_path):
     assert week["pilot_lane"] == 1 and week["agent_runs"] == 1 and week["agent_cost_c"] == 125
 
 
+def test_fixed_bar_is_independent_of_other_attempts(tmp_path):
+    led = S.HypothesisLedger(tmp_path / "h.sqlite")
+    # plan A (2026-12-15): every attempt needs the same e, whatever happened before; no pilot lane
+    assert led.next_threshold(0.10, 20) == (1, 20.0)
+    assert led.record_confirmation(_hyp("a"), 60, "fade", 15.0, 0.10, 100, 5.0, pilot_e=10, fixed_e=20) \
+        == (False, 20.0, 1, "fail")                                  # 15 < 20: fails (no pilot lane at 10)
+    assert led.record_confirmation(_hyp("b"), 60, "fade", 1.0, 0.10, 100, 5.0, fixed_e=20)[1] == 20.0
+    passed, thr, seq, tier = led.record_confirmation(_hyp("c"), 60, "fade", 25.0, 0.10, 100, 5.0, fixed_e=20)
+    assert (passed, thr, seq, tier) == (True, 20.0, 3, "fixed")
+    assert led.next_threshold(0.10, 20) == (4, 20.0)                  # a pass does not move the bar either
+    assert [c["name"] for c in led.confirmed()] == ["c"] and [c["name"] for c in led.confirmed(True)] == ["c"]
+    assert led.next_threshold(0.10)[1] > 20                           # e-LOND would have risen meanwhile
+
+
 def test_funnel_shows_forward_evidence_counts(tmp_path):
     from botterter.discovery.funnel import funnel, render
 

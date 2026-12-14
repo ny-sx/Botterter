@@ -39,7 +39,7 @@ def previous_balance(key: str, balance: float) -> float | None:
     p = RUNTIME_DIR / _STATE
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError):     # missing, or not readable by this account (tests, low privilege)
         d = {}
     prev = d.get(key)
     d[key] = balance
