@@ -413,3 +413,16 @@ Dated notes per agent run. Newest at the bottom.
 - **Next**:
   1. Human decision on `free_token_listing_short` (hold as dormant, or a 2026-order version: airdrop notice on a coin whose perp already exists = L7, pooled; it would need a NEW file, pre-registered, and still has < 50 explore events) and on L20 `monitoring_tag_short` (unchanged).
   2. Unchanged: 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; HL-native H1 / H2 once `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22).
+
+## 2026-12-14 (run 20261214-100108)
+- **Leads / post-mortems**: no promoted leads (leads.md 10:01 UTC), no retired strategies, no confirmed hypotheses, no new human decision in config (`free_token_listing_short` still gate-direct and deferred; `monitoring_tag_short` unchanged). Event bots (paper): 17 closed each, realised cost 9.2 vs ledger model 11.0 bps (0.84), cost only. 0 strategies.
+- **Screened 3 new hypotheses** (all pre-registered, thresholds from the mechanism, one batch):
+  - `book_thinning_short` (new L24, UNIVERSE all): market-maker withdrawal measured by the 7d variance ratio (sum of 1m r^2 / sum of 1h r^2) >= 1.5 and >= 1.5x its own 90 d level, old coins, short 7 d. +134 / +174 bps @7d, t_day 3.83, e 53.5, 1684 events / 403 coins → **eligible** in the queue (first eligible entry in days). **Not confirmed, by decision**: same-age excess only +56 bps (t 1.45), so the pooled net is the old-coin bleed of the extended universe (incl. delisted coins), the same pattern the human blocked for `new_perp_fade`, `unlock_cliff_fade`, `listing_anchor_breakeven`; and explore e 53.5 vs the next bar 112. Asked the human to add it to `discovery.queue.blocked`.
+  - `trapped_longs_short` (R6b): 7d excess <= −10 % on OI +15 % with funding still >= neutral, short 3 d: t 1.04, excess −14 bps, 121 events. Dead.
+  - `metaorder_persistence` (C3c): 6 h of same-side taker flow (10/12 half-hour buckets) with volume and price confirming, follow 1 d: +21 / −5 bps, t 1.24. Dead (C3 now dead at 30 m and 6 h).
+- **Learned**:
+  1. On UNIVERSE "all", any filter that selects old, thin, fading coins earns +100–150 bps / week short vs BTC (L11 `delist_risk_short`, L24 here): that is the extended universe's base rate, not an event. Read the same-age excess first; a listing_event file can pass the queue rule on bleed alone (the rule tests the raw net).
+  2. Persistent taker imbalance carries no tradeable continuation at any window tested (30 m, 6 h; `taker_buy_share` 7d in the sweep t 1.5).
+- **Next**:
+  1. A bleed-neutral test of L24 would be a cross book (book-quality trend, long improving / short thinning) — but the panel is >= 15 m bars, where bid-ask bounce is diluted; only worth it if 1m-derived panel fields are added (human / framework change).
+  2. Unchanged: 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; HL-native H1 / H2 once `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22).
