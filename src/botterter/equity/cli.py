@@ -1,7 +1,10 @@
 """`botterter eq <action>`: status | update | universe | probe."""
 from __future__ import annotations
 
+import logging
+
 from ..config import load_settings
+from ..logging_setup import setup_logging
 from .settings import load_moomoo_limits, load_moomoo_settings
 
 
@@ -10,7 +13,11 @@ def run(args) -> None:
 
     mcfg = load_moomoo_settings()
     limits = load_moomoo_limits()
-    data_dir = load_settings().data_dir
+    s = load_settings()
+    data_dir = s.data_dir
+    log = logging.getLogger("botterter.equity")
+    if args.action in ("update", "universe"):        # the daily task (scripts/install_eq_task.ps1) logs to logs/eq.log
+        setup_logging(s.log_dir, "eq")
     client = None
     try:
         from .client import MoomooError, MoomooQuote
@@ -18,6 +25,7 @@ def run(args) -> None:
             client = MoomooQuote(mcfg["opend"]["host"], mcfg["opend"]["port"])
         except MoomooError as e:
             if args.action != "status":
+                log.error("%s", e)
                 raise SystemExit(str(e))
             print(f"(OpenD unavailable: {e})")
         if args.action == "status":
@@ -29,9 +37,13 @@ def run(args) -> None:
                 res = update.run_update(client, data_dir, mcfg, symbols=[], refresh_universe=True)
             else:
                 res = update.run_update(client, data_dir, mcfg, symbols=syms, ktypes=kts)
-            print(f"symbols {res['symbols']}, rows {res['rows']}, errors {len(res['errors'])}")
+            log.info("eq %s: symbols %d, rows %s, errors %d", args.action, res["symbols"], res["rows"],
+                     len(res["errors"]))
             for e in res["errors"][:20]:
-                print("  !", e)
+                log.warning("eq %s: %s", args.action, e)
+            n_k = max(1, len(res["rows"]))
+            if res["symbols"] and len(res["errors"]) >= res["symbols"] * n_k:
+                raise SystemExit(2)                     # every request failed (OpenD logged out?): mark the task failed
         elif args.action == "probe":
             if not args.code:
                 raise SystemExit("usage: botterter eq probe <JP.xxxx|US.XXX> [--ktype 60m]")
