@@ -89,6 +89,19 @@ def run_update(client, data_dir: Path, mcfg: dict, now_ms: int | None = None, sy
                 errors.append(f"{code} {k}: {e}")
         if (i + 1) % 25 == 0:
             log.info("klines: %d / %d symbols", i + 1, len(codes))
+    fcfg = mcfg.get("fundamentals") or {}
+    if codes and fcfg.get("enabled", False) and symbols is None:      # off unless config/moomoo.yaml enables it
+        rows["fundamentals"] = 0
+        try:
+            from . import fundamentals
+
+            fr = fundamentals.update(data_dir, codes, fcfg)
+            rows["fundamentals"] = fr["facts_fetched"]
+            errors += fr["errors"][:20]
+            log.info("fundamentals: %d issuers, %d fact files fetched, %d errors", fr["symbols"], fr["facts_fetched"],
+                     len(fr["errors"]))
+        except Exception as e:  # noqa: BLE001 - SEC down: keep the old files
+            errors.append(f"fundamentals: {e}")
     st["last_update"] = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds")
     st["last_rows"] = rows
     st["last_errors"] = errors[:50]
@@ -131,6 +144,12 @@ def status_text(data_dir: Path, mcfg: dict, limits, client=None) -> str:
     by_mk = {mk: sum(v["market"] == mk for v in act) for mk in SESSIONS}
     out.append(f"  selected symbols: {len(act)} ({', '.join(f'{k} {v}' for k, v in by_mk.items())}); "
                f"universe refreshed {st.get('universe_refreshed', 'never')}")
+    try:
+        from . import fundamentals
+
+        out.append("  " + fundamentals.status_line(data_dir))
+    except Exception as e:  # noqa: BLE001
+        out.append(f"  fundamentals: {e}")
     out.append(f"  last update: {st.get('last_update', 'never')}  rows {st.get('last_rows', {})}  "
                f"errors {st.get('last_error_count', 0)}")
     for e in (st.get("last_errors") or [])[:5]:

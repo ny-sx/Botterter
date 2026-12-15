@@ -1,4 +1,4 @@
-"""`botterter eq <action>`: status | update | universe | probe."""
+"""`botterter eq <action>`: status | update | universe | probe | fundamentals | screen | backtest | registry."""
 from __future__ import annotations
 
 import logging
@@ -47,6 +47,16 @@ def run(args) -> None:
             n_k = max(1, len(res["rows"]))
             if res["symbols"] and len(res["errors"]) >= res["symbols"] * n_k:
                 raise SystemExit(2)                     # every request failed (OpenD logged out?): mark the task failed
+        elif args.action == "fundamentals":           # SEC EDGAR only: no OpenD needed
+            from . import fundamentals, universe as uni
+            sel = uni.load_selected(data_dir)
+            codes = ([c.strip() for c in args.symbols.split(",")] if args.symbols
+                     else sorted(c for c, v in sel.items() if v.get("active", True)))
+            res = fundamentals.update(data_dir, codes, mcfg.get("fundamentals") or {})
+            print(f"fundamentals: {res['symbols']} US symbols, {res['facts_fetched']} fact files fetched, "
+                  f"{len(res['errors'])} errors")
+            for e in res["errors"][:10]:
+                print("  ", e)
         elif args.action == "backtest":
             if not args.code:
                 raise SystemExit("usage: botterter eq backtest strategies/eq/<name>.py [--dry-run]")

@@ -31,6 +31,8 @@ EQ_DATASETS = {
     "eq_universe": ("eq_universe/*.parquet", True),
     "eq_calendar": ("eq_calendar.parquet", False),
     "usdjpy": ("usdjpy.parquet", False),
+    "eq_fund": ("eq_fund/pit.parquet", False),          # point-in-time fundamentals (ts = known ms)
+    "eq_filings": ("eq_fund/filings.parquet", False),   # SEC filings (ts = accepted ms; 8-K item 2.02 = earnings)
 }
 
 

@@ -29,8 +29,31 @@ Stage 2 since 2026-12-15: research is open, nothing equity is traded or paper-tr
 ## Data you have / do not have
 Have: daily adjusted OHLC, dollar volume (2015-), 60m bars (2024-), SPY / QQQ / IWM / sector and bond ETFs, USD/JPY,
 the trading calendar, `adj_factor` jumps (= split and ex-dividend dates, usable as events).
-Do not have: earnings dates, fundamentals, index membership, short interest, options. Do not invent proxies that
-need them without saying so in the MECHANISM.
+**Fundamentals and earnings dates** (since 2026-12-15, SEC EDGAR, point in time; `src/botterter/equity/fundamentals.py`):
+- `md.fund(field)` gives a field as known at each close. A value appears from the first close at or after the
+  filing's acceptance time; restatements count only from their own filing. `md.fund_fields()` lists the fields:
+  - flow items, each with the suffixes `""` (TTM), `_prev` (TTM a year earlier), `_q` (latest quarter), `_q_yoy`,
+    `_sue`: revenue, net_income, eps_diluted, gross_profit, op_income, ocf, capex, rnd, dividends, buybacks.
+  - balance items, each with `""` and `_prev` (a year earlier): assets, liabilities, equity, cash, lt_debt, shares.
+- `md.market_cap()` = shares x unadjusted close.
+- `md.earnings()` = 1 on each earnings-release reaction day (8-K item 2.02; a release after the close reacts the next
+  day). `md.days_since_earnings()` counts trading days since the last one.
+- Coverage: ~180 of the 250 names. ETFs and foreign issuers (TSM, ASML, BABA, ARM, SPOT, ...) are NaN. About 125
+  names have TTM revenue in 2015, 170 today (IPOs start later).
+- `_sue` = the latest quarter's change vs the same quarter a year before, divided by the std of the previous 8 such
+  changes. It is a seasonal random walk surprise: no analyst consensus exists in the data.
+- A fiscal Q4 is derived as FY - 9M (approximate for EPS).
+- Recipes: P/E = `md.market_cap() / md.fund("net_income")`, book-to-market = `md.fund("equity") / md.market_cap()`,
+  accruals = `(md.fund("net_income") - md.fund("ocf")) / md.fund("assets")`, asset growth =
+  `md.fund("assets") / md.fund("assets_prev") - 1`, net payout = `(md.fund("dividends") + md.fund("buybacks")) /
+  md.market_cap()`.
+- Views for SQL: `eq_fund(ts, symbol, field, value)` (ts = known ms), `eq_filings(ts, symbol, cik, accn, form,
+  items, report_date)`.
+- **Survivorship is stronger for fundamentals**: today's large, liquid names were mostly profitable growers. A
+  quality / profitability / growth tilt looks better than it was. Prefer long-short books within the universe
+  (alpha vs the universe, not vs SPY), events (earnings reaction days), and say so in the MECHANISM.
+Do not have: analyst estimates, index membership, short interest, options. Do not invent proxies that need them
+without saying so in the MECHANISM.
 **Survivorship**: the universe is today's ~250 most traded names. Momentum, size, "buy the dip in big names" look
 better than they were. ETF-only timing ideas (SPY, TLT, sector ETFs) do not have this bias.
 
@@ -44,3 +67,7 @@ better than they were. ETF-only timing ideas (SPY, TLT, sector ETFs) do not have
 | E5 | dividend-driven flows (capture before ex-date, selling after) | tax and mandate constraints | yes: `adj_factor` jumps date the ex-dates |
 | E6 | slow reaction to large gap + volume days (earnings-like news) | attention limits; drift after information days | yes as events (gap + volume shock), without earnings dates |
 | E7 | Russell reconstitution (late June) and S&P index changes | index funds trade at the close on the effective date | dates only for Russell (rule-based); membership is not in the data |
+| E8 | post-earnings drift (PEAD): investors underreact to earnings news | attention limits, anchoring; drift lasts weeks | yes: `md.earnings()` + `_sue` or the reaction-day return; well known, weaker in large caps since 2010 |
+| E9 | the earnings-announcement premium: stocks earn more in the days around scheduled releases | holders demand a premium for the event risk; dates are predictable from last year's | yes: predict the next date from `days_since_earnings()` (~63 trading days); never use the actual future date |
+| E10 | accruals / earnings quality: high accruals (profit not backed by cash) underperform | investors fixate on reported earnings | yes: accruals recipe above, cross-sectional, monthly |
+| E11 | net payout and buybacks: firms that buy back shares or raise payout outperform; issuers lag | management times its own stock; buybacks are a steady price-insensitive bid | yes: `buybacks`, `dividends`, `shares` vs `shares_prev` |

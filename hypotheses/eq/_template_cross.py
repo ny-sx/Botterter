@@ -40,6 +40,8 @@ def scores(md) -> pd.DataFrame:
     """md: EqMarketData (src/botterter/equity/data.py). Wide frames, index = trading day, columns = symbols:
     md.open md.high md.low md.close (split/dividend adjusted), md.raw_close, md.volume (shares),
     md.dollar_volume (USD), md.returns(), md.dollar_volume_median(n), md.market("US.SPY"), md.fx() (USD/JPY).
+    Fundamentals (SEC, point in time; NaN for ETFs / foreign issuers): md.fund(field) (md.fund_fields()), md.market_cap(),
+    md.earnings() (1 on earnings reaction days), md.days_since_earnings(). Example: -md.market_cap() / md.fund("net_income").
     Row t may use rows <= t only (rolling windows and shift(+n) are fine; shift(-n), centred windows and full-sample
     statistics are look-ahead: the screen recomputes on truncated data and refuses if rows change).
     Return the same shape: higher = expected to do better. NaN = not ranked."""

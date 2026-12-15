@@ -78,3 +78,18 @@ research:
   confirm_e: 20             # the fixed bar (plan A, as for HL): a false hypothesis passes with probability <= 1/20
   min_explore_t: 2.0        # a confirmation needs explore net > 0 with t >= this at the pre-registered horizon/side
   horizons_days: [1, 5, 21]
+
+# Point-in-time fundamentals from SEC EDGAR (2026-12-15, human request). Public data, no key. Filings are refreshed by
+# every `eq update` (daily task), company facts when a new 10-Q / 10-K appears or every facts_refresh_days.
+# SEC asks automated clients for a descriptive User-Agent (it may include a contact address: set your own here).
+fundamentals:
+  enabled: true
+  user_agent: "botterter-research/0.1 (research client)"
+  facts_refresh_days: 30
+  extra_ciks:               # predecessor SEC registrants whose history belongs to the symbol (re-domiciled issuers)
+    US.XOM: [34088]         # ExxonMobil: new registrant 2115436 since 2026; history under 34088
+    US.AVGO: [1649338, 1441634]   # Broadcom Pte. Ltd. (2016-18), Avago Technologies (-2015)
+    US.DIS: [1001039]       # TWDC Enterprises 18 (old Walt Disney Co, -2019)
+    US.LIN: [884905]        # Linde Inc. (formerly Praxair, -2018)
+    US.BLK: [1364742]       # BlackRock Finance, Inc. (old BlackRock, Inc., -2025)
+    US.MRVL: [1058057]      # Marvell Technology Group Ltd (-2021)
