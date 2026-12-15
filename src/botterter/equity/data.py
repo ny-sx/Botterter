@@ -49,7 +49,7 @@ class EqMarketData:
     def __init__(self, panel: dict[str, pd.DataFrame], usdjpy: pd.Series | None = None,
                  pit: pd.DataFrame | None = None, filings: pd.DataFrame | None = None,
                  ext_fills: dict[str, pd.DataFrame] | None = None, execution: str = "close",
-                 ext_daily: dict[str, pd.DataFrame] | None = None):
+                 ext_daily: dict[str, pd.DataFrame] | None = None, exit: str | None = None):
         missing = set(FIELDS) - set(panel)
         if missing:
             raise ValueError(f"panel lacks {sorted(missing)}")
@@ -60,11 +60,12 @@ class EqMarketData:
         self._ext = ext_fills or {}
         self._xd = ext_daily or {}
         self.execution = sessions.check_point(execution)
+        self.exit = sessions.check_exit(self.execution, exit)
         self._fcache: dict[str, pd.DataFrame] = {}
 
     def _copy(self, panel, fx, pit, filings, ext, start=None, end=None) -> "EqMarketData":
         xd = {k: v.loc[start:end] for k, v in self._xd.items()}
-        return EqMarketData(panel, fx, pit, filings, ext, self.execution, xd)
+        return EqMarketData(panel, fx, pit, filings, ext, self.execution, xd, self.exit)
 
     # ------------------------------------------------------------------------------------------------ loading
     @classmethod
@@ -210,8 +211,32 @@ class EqMarketData:
             self._fcache[key] = out
         return self._fcache[key].copy()
 
-    def for_execution(self, point: str) -> "EqMarketData":
-        return EqMarketData(self._p, self._fx, self._pit, self._filings, self._ext, point, self._xd)
+    def for_execution(self, point: str, exit: str | None = None) -> "EqMarketData":
+        """md at execution `point`; with `exit`, every position is closed at the next `exit` point after its entry
+        (session holding: close -> open = overnight only, open -> close = intraday only, ...)."""
+        return EqMarketData(self._p, self._fx, self._pit, self._filings, self._ext, point, self._xd, exit)
+
+    def day_prices(self, point: str) -> pd.DataFrame:
+        """Price of each stock at `point` ON day d (index = d). pre / post: the extended-session fill prices."""
+        if point == "close":
+            return self._p["close"]
+        if point == "open":
+            return self._p["open"]
+        px = self._ext.get(point)
+        if px is None:
+            raise ValueError(f"no {point}-market prices (run botterter eq update: eq_klines ktype=60m_ext)")
+        px = px.reindex(index=self.index, columns=self.symbols).ffill(limit=2).where(self._p["close"].notna())
+        return px.shift(1) if point == "pre" else px           # pre fill of row t is the pre-market of t+1
+
+    def round_trip(self, entry: str | None = None, exit: str | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """(entry price, exit price) of a position decided at row t, opened at `entry` and closed at the next `exit`
+        point after it. For the gate and the screen only; strategies must not use it."""
+        entry = entry or self.execution
+        exit = exit or self.exit
+        sessions.check_exit(entry, exit)
+        off = sessions.ENTRY_DAY[entry]
+        off_x = off + (0 if sessions.ORDER[exit] > sessions.ORDER[entry] else 1)
+        return self.day_prices(entry).shift(-off), self.day_prices(exit).shift(-off_x)
 
     def session_move(self, name: str) -> pd.DataFrame:
         """Extended-session moves known at the close of each day (adjusted; NaN without all-session data, ~2019+):
@@ -242,6 +267,8 @@ class EqMarketData:
     def fill_prices(self) -> pd.DataFrame | None:
         """Fill price of each decision row at md.execution (index = decision day t): None for close (the engine
         trades the next close). For the gate and the screen only; strategies must not use it."""
+        if self.exit is not None:
+            raise ValueError("fill_prices: md has an exit point, use round_trip()")
         if self.execution == "close":
             return None
         if self.execution == "open":
@@ -253,6 +280,10 @@ class EqMarketData:
 
     def fill_start(self):
         """First decision day with a fill price at md.execution (pre / post: the all-session history start)."""
+        if self.exit is not None:
+            e, x = self.round_trip()
+            ok = (e.notna() & x.notna()).any(axis=1)
+            return ok.idxmax() if ok.any() else None
         px = self.fill_prices()
         if px is None:
             return self.index[0] if len(self.index) else None

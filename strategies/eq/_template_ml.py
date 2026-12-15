@@ -14,6 +14,7 @@ from botterter.equity.ml import MLStrategy
 class EqMlTemplate(MLStrategy):
     NAME = "eq_ml_template"
     EXECUTION = "close"          # close | post | pre | open (equity/sessions.py)
+    EXIT = None                  # session holding (e.g. "open" with close = overnight only); then HORIZON = 1
     HORIZON = 5                  # label horizon = rebalance period (trading days)
     FEATURES = None              # None = every feature valid at EXECUTION; or a list from equity/features.py
     N_LONG = 5

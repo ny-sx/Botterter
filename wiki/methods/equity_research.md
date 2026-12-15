@@ -76,18 +76,33 @@ without saying so in the MECHANISM.
 better than they were. ETF-only timing ideas (SPY, TLT, sector ETFs) do not have this bias.
 
 ## Factor sweep and ML strategies (since 2026-12-15)
-- `reports/eq_factors.md` (`botterter eq factors`, weekly): ~75 features (equity/features.py) x targets (every
-  execution point x 1 / 5 / 21 days, plus next-day overnight and intraday returns), conditional pairs (the strongest
+- `reports/eq_factors.md` (`botterter eq factors`, **daily** since 2026-12-15, human decision: do not miss short-lived
+  edges): ~90 features (equity/features.py, incl. short-term reversal / streak / volatility-scaled / volume-backed
+  moves / gap fill) x targets (every execution point x 1 / 5 / 21 days, plus `rt_<a>_<b>` session holding: enter
+  at point a, close at the next point b, e.g. `rt_close_open` = overnight only), conditional pairs (the strongest
   features inside thirds of size, liquidity, volatility, beta, earnings proximity, pre-market activity, trend) and
   ETF timing against market-wide features (breadth, dispersion, the stocks' mean pre-market / after-hours moves,
   volatility, credit, small vs large, leveraged-ETF flow, calendar). Explore data only; `q` = Benjamini-Hochberg over
   every test of the run.
 - Read it as leads. A row becomes evidence only (a) as a pre-registered hypothesis with a MECHANISM confirmed once
   on the hidden year, or (b) inside an ML strategy judged once by the gate.
-- First run (2026-12-15, regular-session features only): long-term momentum (`mom_12_1`, `ret_252`) predicts the
-  next overnight return (t ~ 10, every year) but not the intraday one; the close-location of the day predicts a
-  lower overnight return. Overnight-only holding needs two trades a day (not supported yet); at the open / close
-  points these are weaker.
+- First run (2026-12-15, regular-session features only): long-term momentum (`mom_12_1`, `ret_252`) predicted the
+  "next overnight" return (t ~ 10). That target bought at the close of t, which no execution point can do (close
+  trades at t+1); it was replaced on 2026-12-15 by `rt_close_open` (buy the close of t+1, sell the open of t+2).
+  Re-read the effect there.
+- **Session holding** (since 2026-12-15): a strategy / hypothesis may set `EXIT` (a point other than EXECUTION): the
+  book is closed at the next EXIT point after each entry, both sides paid every day (`md.round_trip()`, gate, screen,
+  runtime). Hypotheses with EXIT need `HORIZONS = [1]`, ML strategies `HORIZON = 1`.
+- **Short-term leads: forward watch** (`equity/forward.py`, daily after the sweep): every 1- and 5-day test of the
+  sweep (both directions, ~4,000) is watched on data AFTER it was registered (nothing there was ever searched) with
+  a Shiryaev-Roberts change detector; the false-alarm budget (`forward.false_alarms_per_year` in
+  config/moomoo.yaml) is spent across tests, more on tests the explore sweep supported. An alarm is posted to the
+  equity channel, listed in `reports/eq_leads.md` and traded on the SIMULATE account as `strategies/eq/lead_*.py`
+  (FAMILY `eq_lead`, auto-generated: do not edit or gate them). A lead reaches money only if its own paper e-value
+  >= runtime `lead_min_e` after `lead_min_days`, `lead_live_enabled` is 1 (human-only) and a human approves; leads
+  that do not qualify in `lead_max_paper_days` retire. Statistical limit: with ~4,000 tests only strong edges (daily
+  Sharpe of the book >= ~0.3) are detected within a few months; weak ones need the hypothesis route.
+  Forward results of tests that never alarmed are not stored or shown.
 - **ML strategies** (human decision 2026-12-15: allowed without a MECHANISM): subclass `MLStrategy`
   (`strategies/eq/_template_ml.py`): LightGBM on cross-sectional feature ranks, label = the forward return rank at
   EXECUTION over HORIZON, refit every 63 days on labels known by then, top / bottom N names. FAMILY `eq_ml`. A

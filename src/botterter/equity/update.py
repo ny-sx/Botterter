@@ -123,18 +123,31 @@ def run_update(client, data_dir: Path, mcfg: dict, now_ms: int | None = None, sy
         except Exception as e:  # noqa: BLE001
             errors.append(f"ext_daily: {e}")
     scfg = mcfg.get("sweep") or {}
+    sweep_rows = None
     if codes and symbols is None and scfg.get("enabled", False):
         rep = PROJECT_ROOT / "reports" / "eq_factors.md"
         age = (time.time() - rep.stat().st_mtime) / 86400 if rep.exists() else 1e9
-        if age >= float(scfg.get("every_days", 7)):
-            try:                     # the factor sweep on explore data (reports/eq_factors.md), weekly
-                from . import sweep
+        if age >= float(scfg.get("every_days", 1)) - 0.1:
+            try:                     # the factor sweep on explore data (reports/eq_factors.md), daily
+                from . import forward, sweep
 
+                prev = sweep.previous_candidates()
                 res = sweep.run(mcfg)
                 sweep.write(res)
+                sweep_rows = res["rows"]
                 rows["factor_tests"] = res["tests"]
+                forward.event("eq_sweep", sweep.summary_text(res, prev))
             except Exception as e:  # noqa: BLE001
                 errors.append(f"factor sweep: {e}")
+    if codes and symbols is None and (mcfg.get("forward") or {}).get("enabled", False):
+        try:                         # forward watch of short-term edges (reports/eq_leads.md)
+            from . import forward
+
+            fr = forward.run(mcfg, sweep_rows)
+            rows["forward_watched"] = fr["watched"]
+            rows["forward_alarms"] = fr["alarms"]
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"forward watch: {e}")
     st["last_update"] = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds")
     st["last_rows"] = rows
     st["last_errors"] = errors[:50]

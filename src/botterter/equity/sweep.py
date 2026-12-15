@@ -110,9 +110,10 @@ def year_share(s: pd.Series, sign: float) -> float:
 
 
 def quintile_book(f: np.ndarray, y: np.ndarray, cost_bps: np.ndarray, h: int, sign: float, idx: pd.DatetimeIndex,
-                  borrow: float, q: float = 0.2) -> dict:
+                  borrow: float, q: float = 0.2, round_trip: bool = False) -> dict:
     """Top-minus-bottom quintile of sign x feature, rebalanced every h rows, 0.5 gross per leg: mean gross / net bps
-    per rebalance, t of net, rebalances."""
+    per rebalance, t of net, rebalances. round_trip: every position is opened and closed within the period (session
+    targets: overnight-only / intraday-only holding pays both sides every day)."""
     nets, gross = [], []
     prev = None
     for i in range(0, len(f), h):
@@ -128,7 +129,7 @@ def quintile_book(f: np.ndarray, y: np.ndarray, cost_bps: np.ndarray, h: int, si
         w[hi] += 0.5 / k
         w[lo] -= 0.5 / k
         g = float(np.nansum(w * np.where(ok, b, 0.0))) * 1e4
-        dw = np.abs(w - (prev if prev is not None else 0.0))
+        dw = 2 * np.abs(w) if round_trip else np.abs(w - (prev if prev is not None else 0.0))
         tc = float(np.nansum(dw * np.where(np.isnan(c), 25.0, c)))
         days = (idx[min(i + h, len(idx) - 1)] - idx[i]).days or h
         brw = 0.5 * borrow * days / 360.0 * 1e4
@@ -136,16 +137,23 @@ def quintile_book(f: np.ndarray, y: np.ndarray, cost_bps: np.ndarray, h: int, si
         nets.append(g - tc - brw)
         prev = w
     if len(nets) < 10:
-        return {"gross_bps": float("nan"), "net_bps": float("nan"), "net_t": float("nan"), "rebalances": len(nets)}
+        return {"gross_bps": float("nan"), "net_bps": float("nan"), "net_t": float("nan"), "net_sd_bps": float("nan"),
+                "rebalances": len(nets)}
     n = np.asarray(nets)
     sd = n.std(ddof=1)
-    return {"gross_bps": float(np.mean(gross)), "net_bps": float(n.mean()),
+    return {"gross_bps": float(np.mean(gross)), "net_bps": float(n.mean()), "net_sd_bps": float(sd),
             "net_t": float(n.mean() / (sd / math.sqrt(len(n)))) if sd > 0 else float("nan"), "rebalances": len(n)}
 
 
 # ------------------------------------------------------------------------------------------------ targets
-def targets(md, points=POINTS, horizons=HORIZONS) -> dict[str, tuple[pd.DataFrame, int, str]]:
-    """name -> (forward return frame at row t, horizon rows, execution point)."""
+def targets(md, points=POINTS, horizons=HORIZONS, session_pairs: bool = True
+            ) -> dict[str, tuple[pd.DataFrame, int, str, str | None]]:
+    """name -> (forward return frame at row t, horizon rows, execution point, exit point or None).
+
+    <point>_<h>d   enter at the point's fill after row t, hold h rows (to the same point)
+    rt_<a>_<b>     session holding: enter at point a, close at the next point b (rt_close_open = overnight only,
+                   rt_open_close = intraday only, rt_post_pre = the night without the after-hours session, ...);
+                   every row pays both sides. All fills are reachable from the information of row t (sessions.py)."""
     out = {}
     for p in points:
         m = md.for_execution(p)
@@ -155,11 +163,23 @@ def targets(md, points=POINTS, horizons=HORIZONS) -> dict[str, tuple[pd.DataFram
             continue
         F = md.close.shift(-1) if fp is None else fp.ffill(limit=2).where(md.close.notna())
         for h in horizons:
-            out[f"{p}_{h}d"] = (F.shift(-h) / F - 1, h, p)
-    nxt_open = md.open.shift(-1)
-    out["next_overnight"] = (nxt_open / md.close - 1, 1, "close")
-    out["next_intraday"] = (md.close.shift(-1) / nxt_open - 1, 1, "open")
+            out[f"{p}_{h}d"] = (F.shift(-h) / F - 1, h, p, None)
+    if session_pairs:
+        for a in points:
+            for b in points:
+                if a == b:
+                    continue
+                try:
+                    e, x = md.round_trip(a, b)
+                except ValueError:
+                    continue
+                out[f"rt_{a}_{b}"] = (x / e - 1, 1, a, b)
     return out
+
+
+def target_cost(costs: dict, point: str, exit: str | None) -> np.ndarray:
+    """Per-side cost of a target: the entry point's, or the mean of entry and exit for session holding."""
+    return costs[point] if exit is None else (costs[point] + costs[exit]) / 2
 
 
 # ------------------------------------------------------------------------------------------------ the sweep
@@ -189,7 +209,7 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
     tg = targets(md)
     costs = {p: per_side_bps(md.for_execution(p), ccfg)[stocks].to_numpy() for p in POINTS}
     costs["close"] = per_side_bps(md, ccfg)[stocks].to_numpy()
-    Y = {k: (np.where(mask, v[0][stocks].to_numpy(), np.nan), v[1], v[2]) for k, v in tg.items()}
+    Y = {k: (np.where(mask, v[0][stocks].to_numpy(), np.nan), v[1], v[2], v[3]) for k, v in tg.items()}
     rows = []
     ic_series: dict = {}
     for fname, frame in feats.items():
@@ -197,7 +217,7 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
         if np.isnan(X).all():
             errors[fname] = "no values on tradable stocks"
             continue
-        for tname, (y, h, point) in Y.items():
+        for tname, (y, h, point, rt) in Y.items():
             if not FT.valid_at(fname, point):
                 continue
             ic = pd.Series(rank_ic(X, y), index=idx)
@@ -205,10 +225,10 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
             if not np.isfinite(t):
                 continue
             sign = 1.0 if mu > 0 else -1.0
-            book = quintile_book(X, y, costs[point], h, sign, idx, borrow)
+            book = quintile_book(X, y, target_cost(costs, point, rt), h, sign, idx, borrow, round_trip=rt is not None)
             ic_series[(fname, tname)] = ic
             rows.append({"kind": "single", "feature": fname, "category": FT.FEATURES[fname][0], "target": tname,
-                         "point": point, "h": h, "ic": mu, "t": t, "n": n, "p": p_two_sided(t),
+                         "point": point, "exit": rt, "h": h, "ic": mu, "t": t, "n": n, "p": p_two_sided(t),
                          "direction": "high" if sign > 0 else "low", "years_same_sign": year_share(ic, sign),
                          "first": str(ic.dropna().index[0].date()) if ic.notna().any() else None, **book})
     log.info("eq factors: %d single tests in %.0f s", len(rows), time.time() - t0)
@@ -231,14 +251,15 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
                 if r["feature"] == c:
                     continue
                 X = np.where(mask, feats[r["feature"]][stocks].to_numpy(), np.nan)
-                y, h, point = Y[r["target"]]
+                y, h, point, rt = Y[r["target"]]
                 for side, sel in (("low", C <= lo_q), ("high", C >= hi_q)):
                     ic = pd.Series(rank_ic(np.where(sel, X, np.nan), y, MIN_NAMES // 3), index=idx)
                     mu, t, n = t_nonoverlap(ic, h)
                     if not np.isfinite(t):
                         continue
                     sign = 1.0 if mu > 0 else -1.0
-                    book = quintile_book(np.where(sel, X, np.nan), y, costs[point], h, sign, idx, borrow, q=0.3)
+                    book = quintile_book(np.where(sel, X, np.nan), y, target_cost(costs, point, rt), h, sign, idx,
+                                         borrow, q=0.3, round_trip=rt is not None)
                     rows.append({"kind": "conditional", "feature": r["feature"], "category": r["category"],
                                  "target": r["target"], "point": point, "h": h, "condition": f"{c} {side} third",
                                  "ic": mu, "t": t, "n": n, "p": p_two_sided(t),
@@ -290,8 +311,8 @@ def _market_features(md, ctx, feats) -> dict[str, pd.Series]:
     k_to_end = month.groupby(month).cumcount(ascending=False)      # the last trading day of a month is known ahead
     out["turn_of_month"] = ((k_to_end <= 0) | (k_from_start <= 2)).astype(float)
     out["month_end_last2"] = (k_to_end <= 1).astype(float)
-    out["monday"] = pd.Series([float(d.dayofweek == 0) for d in idx], index=idx)
-    out["friday"] = pd.Series([float(d.dayofweek == 4) for d in idx], index=idx)
+    out["monday"] = pd.Series([float(d.day_of_week == 0) for d in idx], index=idx)
+    out["friday"] = pd.Series([float(d.day_of_week == 4) for d in idx], index=idx)
     return {k: v for k, v in out.items() if v is not None}
 
 
@@ -307,8 +328,8 @@ def timing_tests(md, ctx, feats, ccfg) -> list[dict]:
             continue
         own = f.nunique() <= 2
         sig = f if own else np.sign(f - f.rolling(252, min_periods=126).median())
-        for tname, (Y, h, point) in tg.items():
-            cost = per_side_bps(md.for_execution(point), ccfg)
+        for tname, (Y, h, point, rt) in tg.items():
+            cost = per_side_bps(md.for_execution(point, rt), ccfg)
             for e in etfs:
                 y = Y[e]
                 d = pd.concat([f, y, sig, cost[e]], axis=1).dropna()
@@ -322,7 +343,8 @@ def timing_tests(md, ctx, feats, ccfg) -> list[dict]:
                 sign = 1.0 if mu > 0 else -1.0
                 s = (d.iloc[:, 2] * sign).iloc[::h]
                 r = d.iloc[:, 1].iloc[::h]
-                tc = (s.diff().abs().fillna(s.abs()) * d.iloc[:, 3].iloc[::h]) / 1e4
+                turn = 2 * s.abs() if rt is not None else s.diff().abs().fillna(s.abs())
+                tc = (turn * d.iloc[:, 3].iloc[::h]) / 1e4
                 net = s * r - tc
                 nmu = float(net.mean()) * 1e4
                 nsd = float(net.std(ddof=1))
@@ -355,6 +377,30 @@ def _fmt(r: dict) -> str:
             f"{r['net_bps']:+.1f} | {r.get('net_t', float('nan')):+.1f} | {r['n']} |")
 
 
+def _key(r: dict) -> str:
+    return "|".join(str(r.get(k) or "") for k in ("kind", "feature", "direction", "condition", "etf", "target"))
+
+
+def previous_candidates(root: Path = PROJECT_ROOT) -> set[str]:
+    try:
+        d = json.loads((root / "reports" / "eq_factors.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return set()
+    return {_key(r) for r in d.get("rows", []) if is_candidate(r)}
+
+
+def summary_text(res: dict, prev: set[str]) -> str:
+    cands = sorted((r for r in res["rows"] if is_candidate(r)), key=lambda r: -r["net_t"])
+    new = [r for r in cands if _key(r) not in prev]
+    lines = [f"🔬 株の総当たり探索 {res['window'][1]} まで: {res['tests']:,} 件の検定、候補 {len(cands)} 件"
+             f"（新規 {len(new)} 件）。詳細 reports/eq_factors.md"]
+    for r in (new or cands)[:5]:
+        cond = r.get("condition") or r.get("etf") or ""
+        lines.append(f"・{r['feature']}（{'高' if r['direction'] == 'high' else '低'}）{cond} → {r['target']}: "
+                     f"net {r['net_bps']:+.1f} bps（t {r['net_t']:.1f}、q {r['q']:.3f}）")
+    return "\n".join(lines)
+
+
 def write(res: dict, root: Path = PROJECT_ROOT) -> Path:
     out = root / "reports"
     out.mkdir(parents=True, exist_ok=True)
@@ -372,8 +418,9 @@ def write(res: dict, root: Path = PROJECT_ROOT) -> Path:
              "test of this run; `years` = share of calendar years with the same sign; gross / net = a top-minus-"
              "bottom quintile book per rebalance (timing: in or out of the ETF by the feature's side of its "
              "1-year median), net of moomoo costs at the target's execution point. Targets `<point>_<h>d` trade "
-             "at that point (equity/sessions.py); `next_overnight` / `next_intraday` are research targets (holding "
-             "only overnight needs two trades a day: not tradable yet).",
+             "at that point (equity/sessions.py); `rt_<a>_<b>` = session holding (enter at a, close at the next b: "
+             "rt_close_open = overnight only, rt_open_close = intraday only), both sides charged every row; a "
+             "strategy trades it with EXECUTION = a, EXIT = b.",
              "", "**This is a list of leads.** With this many tests some rows are noise even at small q. A lead "
              "becomes evidence only through a pre-registered hypothesis confirmed once on the hidden year, or an ML "
              "strategy judged once by the gate.", "",

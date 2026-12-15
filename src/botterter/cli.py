@@ -854,6 +854,7 @@ def main(argv: list[str] | None = None) -> None:
     eq.add_argument("code", nargs="?", help="probe: a moomoo code (US.SPY); screen: hypotheses/eq/<name>.py; "
                                             "backtest: strategies/eq/<name>.py")
     eq.add_argument("--dry-run", action="store_true", help="backtest: development window only, nothing recorded")
+    eq.add_argument("--ext", action="store_true", help="sim-test: extended hours (pre / post market, session ETH)")
     eq.add_argument("--confirm", action="store_true", help="screen: the one confirmation on the newest year")
     eq.add_argument("--status", action="store_true", help="screen: list explored hypotheses and confirmations")
     eq.add_argument("--symbols", help="update: comma-separated codes (default: the selected universe)")

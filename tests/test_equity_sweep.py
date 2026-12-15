@@ -70,10 +70,10 @@ def test_sweep_finds_a_planted_signal_and_controls_noise():
     finally:
         del FT.FEATURES["_planted"]
     rows = res["rows"]
-    best = min((r for r in rows if r["feature"] == "_planted" and r["target"] == "next_intraday"), key=lambda r: r["q"])
+    best = min((r for r in rows if r["feature"] == "_planted" and r["target"] == "rt_open_close"), key=lambda r: r["q"])
     assert best["q"] < 1e-6 and best["direction"] == "high"
     others = [r for r in rows if r["kind"] == "single" and r["feature"] not in ("_planted",)
-              and r["target"] != "next_intraday"]
+              and r["target"] != "rt_open_close"]
     assert sum(r["q"] <= 0.05 for r in others) <= max(2, 0.05 * len(others))
     assert any(r["kind"] == "conditional" for r in rows) and any(r["kind"] == "timing" for r in rows)
     p = SW.write(res, root=__import__("pathlib").Path(__import__("tempfile").mkdtemp()))

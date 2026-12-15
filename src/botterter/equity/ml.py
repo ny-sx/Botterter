@@ -33,7 +33,11 @@ _CACHE_MAX = 400
 
 
 def label_frame(md, horizon: int) -> pd.DataFrame:
-    """Fill-to-fill forward return of each row at md.execution (NaN where unknown)."""
+    """Fill-to-fill forward return of each row at md.execution (NaN where unknown); with md.exit (session holding,
+    HORIZON 1) the entry-to-exit return, known by the close of row s + 2 at the latest."""
+    if getattr(md, "exit", None) is not None:
+        e, x = md.round_trip()
+        return x / e - 1
     fp = md.fill_prices()
     F = md.close.shift(-1) if fp is None else fp.ffill(limit=2).where(md.close.notna())
     return F.shift(-horizon) / F - 1
@@ -49,6 +53,7 @@ class MLStrategy(Strategy):
     FAMILY = "eq_ml"
     TIMEFRAME = "1d"
     EXECUTION = "close"
+    EXIT: str | None = None                  # session holding (then HORIZON = 1): see strategies/eq/_template.py
     FEATURES: list[str] | None = None        # None = every library feature valid at EXECUTION
     HORIZON = 5                              # label horizon and rebalance period (trading days)
     RETRAIN_EVERY = 63                       # trading days between model refits
@@ -129,6 +134,8 @@ class MLStrategy(Strategy):
         return pd.DataFrame(out, index=md.index, columns=md.symbols)
 
     def weights(self, md) -> pd.DataFrame:
+        if self.EXIT is not None and int(self.HORIZON) != 1:
+            raise ValueError(f"{self.NAME}: EXIT (session holding) needs HORIZON = 1")
         s = self.scores(md)
         w = pd.DataFrame(np.nan, index=md.index, columns=md.symbols)
         first = s.notna().any(axis=1)

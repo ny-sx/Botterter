@@ -36,3 +36,10 @@ runtime:                     # see RUNTIME_DEFAULTS in src/botterter/equity/sett
   paper_min_z: -1.0
   paper_max_slippage_bps: 15
   pilot_min_days: 20
+  # short-term lane: forward-watch alarms (equity/forward.py) trade on SIMULATE without the gate; live only when
+  # lead_live_enabled is 1 AND you approve on Discord (then the same pilot -> full ladder)
+  max_paper_leads: 3
+  lead_live_enabled: 0
+  lead_min_days: 20
+  lead_min_e: 20
+  lead_max_paper_days: 60

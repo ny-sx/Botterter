@@ -14,6 +14,10 @@ EXECUTION (src/botterter/equity/sessions.py) says when the book trades after the
   | "open" the open of t+1. The gate and the live runtime use the same point; pre / post pay ~4x the spread and their
   history starts ~2019. For post / pre / open, md.pending_earnings() marks earnings released after the close of t
   and before the trade (known in time).
+EXIT (optional, session holding): close the whole book at the next EXIT point after each entry, so it is held only
+  for part of the day: EXECUTION "close" + EXIT "open" = overnight only, "open" + "close" = intraday only, "post" +
+  "pre" = the night without the after-hours session. Every day pays both sides. Rebalance every row (the book is
+  flat between EXIT and the next entry). The factor sweep's `rt_<a>_<b>` targets are these.
 """
 import pandas as pd
 
@@ -25,6 +29,7 @@ class EqTemplate(Strategy):
     FAMILY = "eq_cross_section"     # eq_cross_section | eq_event | eq_timing | eq_pairs | eq_other
     TIMEFRAME = "1d"
     EXECUTION = "close"             # close | post | pre | open (see above)
+    EXIT = None                     # None, or a point other than EXECUTION (session holding, see above)
     PARAM_GRID = {"lookback": [5]}  # every combination is a trial: keep it tiny
     LOOKBACK_BARS = 60
 

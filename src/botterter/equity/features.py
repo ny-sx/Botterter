@@ -144,6 +144,21 @@ def _ratio(a, b):
     return a / b.where(b.abs() > 0)
 
 
+def _streak(r: pd.DataFrame) -> pd.DataFrame:
+    """Signed length of the current run of up (+) or down (-) days, 0 on a flat or missing day."""
+    sgn = np.sign(r).fillna(0.0)
+    out = np.zeros(sgn.shape)
+    a = sgn.to_numpy()
+    for i in range(len(a)):
+        prev = out[i - 1] if i else np.zeros(a.shape[1])
+        out[i] = np.where(a[i] == 0, 0.0, np.where(np.sign(prev) == a[i], prev + a[i], a[i]))
+    return pd.DataFrame(out, index=r.index, columns=r.columns).where(r.notna())
+
+
+def _vol21(x: "Ctx") -> pd.DataFrame:
+    return x.get("vol21", lambda: x.ret(1).rolling(21, min_periods=15).std())
+
+
 def _sess(x: Ctx, name: str) -> pd.DataFrame:
     return x.get(("sess", name), lambda: x.md.session_move(name))
 
@@ -191,6 +206,35 @@ FEATURES: dict[str, tuple[str, str, Callable[[Ctx], pd.DataFrame], tuple | None]
                  lambda x: _ratio(x.md.dollar_volume.rolling(5).median(), x.md.dollar_volume.rolling(63, min_periods=40).median()), None),
     "amihud_21": ("tech", "21-day mean |return| / dollar volume (illiquidity), x1e9",
                   lambda x: (x.ret(1).abs() / x.md.dollar_volume.where(x.md.dollar_volume > 0)).rolling(21, min_periods=15).mean() * 1e9, None),
+    # ---- short-term (1-5 days): reversal, streaks, shocks, gaps (human request 2026-12-15: short-lived edges)
+    "ret_2": ("tech", "2-day return", lambda x: x.ret(2), None),
+    "ret_3": ("tech", "3-day return", lambda x: x.ret(3), None),
+    "rsi_2": ("tech", "2-day RSI (short-term overbought / oversold)", lambda x: _rsi(x.close, 2), None),
+    "streak": ("tech", "signed run of consecutive up / down days", lambda x: _streak(x.ret(1)), None),
+    "ret_1_z": ("tech", "1-day return / 21-day volatility", lambda x: x.ret(1) / _vol21(x).where(_vol21(x) > 0), None),
+    "ret_3_z": ("tech", "3-day return / (21-day volatility x sqrt 3)",
+                lambda x: x.ret(3) / (_vol21(x) * np.sqrt(3)).where(_vol21(x) > 0), None),
+    "idio_ret_1": ("tech", "1-day log return minus beta x SPY (stock-specific move)",
+                   lambda x: x.lr() - x.beta(63).mul(x.bench(), axis=0), None),
+    "idio_ret_5": ("tech", "5-day sum of stock-specific moves",
+                   lambda x: (x.lr() - x.beta(63).mul(x.bench(), axis=0)).rolling(5, min_periods=4).sum(), None),
+    "vol_move_1": ("tech", "1-day return x log(volume shock) when volume is above normal (moves with volume)",
+                   lambda x: x.ret(1) * np.log(_ratio(x.md.dollar_volume, x.md.dollar_volume.rolling(63, min_periods=40)
+                                                      .median())).clip(lower=0), None),
+    "gap_fill": ("tech", "intraday move / opening gap, gaps above 0.5 % (negative = the gap was filled)",
+                 lambda x: (x.close / x.md.open - 1).div((x.md.open / x.close.shift(1) - 1)
+                                                         .where((x.md.open / x.close.shift(1) - 1).abs() > 0.005))
+                 .clip(-3, 3), None),
+    "range_shock": ("tech", "today's (high - low) / close over its 21-day mean",
+                    lambda x: _ratio((x.md.high - x.md.low) / x.close,
+                                     ((x.md.high - x.md.low) / x.close).rolling(21, min_periods=15).mean()), None),
+    "close_loc_5": ("tech", "close within the 5-day high-low range (0 = at the low, 1 = at the high)",
+                    lambda x: _ratio(x.close - x.md.low.rolling(5, min_periods=4).min(),
+                                     x.md.high.rolling(5, min_periods=4).max() - x.md.low.rolling(5, min_periods=4).min()),
+                    None),
+    "pre_ret_z": ("session", "pre-market move of t / 21-day volatility", lambda x: _sess(x, "pre_ret") / _vol21(x).where(_vol21(x) > 0), None),
+    "post_ret_z": ("session", "after-hours move of t-1 / 21-day volatility",
+                   lambda x: _sess(x, "post_ret") / _vol21(x).where(_vol21(x) > 0), None),
     # ---- extended sessions (~2019+)
     "pre_ret": ("session", "pre-market move of t (last pre trade / previous close - 1)", lambda x: _sess(x, "pre_ret"), None),
     "pre_to_open": ("session", "open / last pre-market trade - 1", lambda x: _sess(x, "pre_to_open"), None),

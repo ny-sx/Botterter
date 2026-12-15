@@ -42,17 +42,19 @@ def _write_json(path: Path, data: dict) -> None:
 
 # ---- worker side ------------------------------------------------------------------------------------------------
 def compute(path: str, params: dict, md, min_dollar_volume: float, root: Path | None = None
-            ) -> tuple[str, dict, str, str]:
-    """(asof day, weights {code: w}, code hash, execution point) for the latest bar of md."""
+            ) -> tuple[str, dict, str, str, str | None]:
+    """(asof day, weights {code: w}, code hash, execution point, exit point or None) for the latest bar of md."""
     from .gate import load_eq_strategy
 
     cls, code_hash = load_eq_strategy(path, root)
     point = sessions.check_point(getattr(cls, "EXECUTION", "close"))
-    md = md.for_execution(point)
+    exit_ = sessions.check_exit(point, getattr(cls, "EXIT", None))
+    md = md.for_execution(point, exit_)
     w = cls(**params).weights(md).reindex(index=md.index, columns=md.symbols).astype(float).fillna(0.0)
     w = w.where(md.tradable(min_dollar_volume), 0.0)
     last = w.iloc[-1]
-    return md.index[-1].strftime("%Y-%m-%d"), {k: float(v) for k, v in last.items() if v != 0}, code_hash, point
+    return (md.index[-1].strftime("%Y-%m-%d"), {k: float(v) for k, v in last.items() if v != 0}, code_hash, point,
+            exit_)
 
 
 def run_once(md=None, reg=None, out_dir: Path | None = None, root: Path | None = None, inputs: str | None = None
@@ -91,9 +93,9 @@ def run_once(md=None, reg=None, out_dir: Path | None = None, root: Path | None =
                     and not old.get("error") and old.get("inputs") == inputs:
                 res[r["name"]] = "unchanged"
                 continue
-            day, w, code_hash, point = compute(r["path"], params, md, min_dv, root)
+            day, w, code_hash, point, exit_ = compute(r["path"], params, md, min_dv, root)
             _write_json(p, {"name": r["name"], "asof": day, "weights": w, "code_hash": code_hash, "params": params,
-                            "execution": point, "inputs": inputs, "path": r["path"], "created": time.time(),
+                            "execution": point, "exit": exit_, "inputs": inputs, "path": r["path"], "created": time.time(),
                             "error": None})
             res[r["name"]] = f"ok {day} ({len(w)} names)"
         except Exception as e:  # noqa: BLE001 - one strategy must not stop the others
@@ -162,5 +164,8 @@ def read(name: str, expected_asof: str, max_gross: float, known: set[str] | None
     point = d.get("execution") or "close"
     if point not in sessions.POINTS:
         raise EqSignalError(f"bad execution point {point!r}")
+    exit_ = d.get("exit")
+    if exit_ is not None and (exit_ not in sessions.POINTS or exit_ == point):
+        raise EqSignalError(f"bad exit point {exit_!r}")
     return {"weights": s, "code_hash": str(d.get("code_hash") or ""), "params": d.get("params") or {},
-            "path": d.get("path"), "execution": point}
+            "path": d.get("path"), "execution": point, "exit": exit_}

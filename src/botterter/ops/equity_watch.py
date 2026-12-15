@@ -7,6 +7,7 @@ nothing equity ever reaches an HL channel. Sources (read-only):
 - data/eq_state.json                                 the daily data update (`botterter eq update`, task botterter-eq)
 - state/eq_hypotheses.sqlite confirmations           equity confirmation verdicts
 - state/eq_registry.sqlite runs                      equity gate results
+- state/eq_discovery.jsonl                           daily factor sweep summaries and short-term lead alarms
 """
 from __future__ import annotations
 
@@ -72,6 +73,7 @@ class EquityWatch:
         self.state.setdefault("gate_run_id", _max_id(st / "eq_registry.sqlite", "runs", "id"))
         self.state.setdefault("data_update", self._data_state().get("last_update"))
         self.state.setdefault("alerted", {})
+        self.state.setdefault("discovery_seen", len(_lines(st / "eq_discovery.jsonl")))
 
     def _save(self) -> None:
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
@@ -140,6 +142,16 @@ class EquityWatch:
                 await self.emit(f"⚠ 株データが {age_h:.0f} 時間更新されていません。OpenD（ログイン状態）と "
                                 f"タスク botterter-eq を確認してください（logs/eq.log）。")
 
+    async def check_discovery(self) -> None:
+        lines = _lines(self.root / "state" / "eq_discovery.jsonl")
+        for ln in lines[int(self.state.get("discovery_seen", 0)):]:
+            try:
+                d = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            await self.emit(str(d.get("text", ""))[:1900])
+        self.state["discovery_seen"] = len(lines)
+
     async def check_records(self) -> None:
         st = self.root / "state"
         for r in _rows_after(st / "eq_hypotheses.sqlite",
@@ -168,7 +180,8 @@ class EquityWatch:
         return str(f) if f.exists() else None
 
     async def tick(self) -> None:
-        for fn in (self.check_agent_runs, self.check_agent_skips, self.check_data, self.check_records):
+        for fn in (self.check_agent_runs, self.check_agent_skips, self.check_data, self.check_records,
+                   self.check_discovery):
             try:
                 await fn()
             except Exception:

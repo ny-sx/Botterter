@@ -91,11 +91,16 @@ def run(args) -> None:
                              remark_prefix=limits.order_remark_prefix)
             q = MoomooQuote(mcfg["opend"]["host"], mcfg["opend"]["port"])
             try:
+                session = "ETH" if getattr(args, "ext", False) else "RTH"
                 for side in ("BUY", "SELL"):
                     s = q.snapshots([code]).iloc[0]
                     quote = {"bid": s["bid_price"], "ask": s["ask_price"], "last": s["last_price"]}
-                    px = limit_price(side, quote, 20)
-                    oid = b.place(code, side, 1, px, f"{limits.order_remark_prefix}:simtest")
+                    if session == "ETH":        # extended hours: the session's last trade (pre or after)
+                        last = next((float(s[k]) for k in ("pre_price", "after_price") if s.get(k) and s[k] > 0), None)
+                        if last:
+                            quote = {"bid": 0, "ask": 0, "last": last}
+                    px = limit_price(side, quote, 50 if session == "ETH" else 20)
+                    oid = b.place(code, side, 1, px, f"{limits.order_remark_prefix}:simtest", session=session)
                     for _ in range(12):
                         st = b.order(oid)
                         if st.done:
@@ -104,7 +109,8 @@ def run(args) -> None:
                     if not st.done:
                         b.cancel(oid)
                         st = b.order(oid)
-                    print(f"SIMULATE {side} {code} x1 @ {px}: {st.status}, dealt {st.dealt_qty} @ {st.dealt_avg_price}")
+                    print(f"SIMULATE {side} {code} x1 @ {px} ({session}): {st.status}, dealt {st.dealt_qty} @ "
+                          f"{st.dealt_avg_price}")
                     if not st.dealt_qty:
                         print("not filled (market closed?): stopping")
                         break
@@ -130,7 +136,7 @@ def run(args) -> None:
                 print("no equity strategy is in paper / live")
             for r in rows:
                 import json as _json
-                day, w, h, point = compute(r["path"], _json.loads(r["params_json"] or "{}"), md, dv)
+                day, w, h, point, exit_ = compute(r["path"], _json.loads(r["params_json"] or "{}"), md, dv)
                 print(f"{r['name']} ({r['status']}, code {h}, execution {point}) asof {day}: {w}")
         elif args.action == "paper":                 # the paper (SIMULATE) ledger
             from ..config import PROJECT_ROOT

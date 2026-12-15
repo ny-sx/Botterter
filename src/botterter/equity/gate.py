@@ -35,7 +35,7 @@ from .costs import build_cost_model, run_equity_backtest
 
 log = logging.getLogger(__name__)
 
-EQ_FAMILIES = ("eq_cross_section", "eq_event", "eq_timing", "eq_pairs", "eq_ml", "eq_other")
+EQ_FAMILIES = ("eq_cross_section", "eq_event", "eq_timing", "eq_pairs", "eq_ml", "eq_lead", "eq_other")
 REGISTRY_FILE = "eq_registry.sqlite"
 
 
@@ -74,13 +74,14 @@ def _validate(cls: type[Strategy]) -> None:
         raise ValueError(f"{cls.NAME}: FAMILY must be one of {EQ_FAMILIES}, got {cls.FAMILY!r}")
     if cls.TIMEFRAME != "1d":
         raise ValueError(f"{cls.NAME}: equity strategies run on TIMEFRAME = '1d'")
-    sessions.check_point(getattr(cls, "EXECUTION", "close"))
+    sessions.check_exit(sessions.check_point(getattr(cls, "EXECUTION", "close")), getattr(cls, "EXIT", None))
 
 
 def for_strategy(strategy_cls: type[Strategy], md):
-    """md at the strategy's EXECUTION point, starting at the first day with fill prices there."""
-    md = md.for_execution(getattr(strategy_cls, "EXECUTION", "close"))
-    if md.execution in ("pre", "post"):
+    """md at the strategy's EXECUTION point (and EXIT, session holding), starting at the first day with fill prices
+    there."""
+    md = md.for_execution(getattr(strategy_cls, "EXECUTION", "close"), getattr(strategy_cls, "EXIT", None))
+    if md.execution in ("pre", "post") or md.exit in ("pre", "post"):
         start = md.fill_start()
         if start is None:
             raise ValueError(f"{strategy_cls.NAME}: no {md.execution}-market prices (eq_klines ktype=60m_ext)")
@@ -90,6 +91,9 @@ def for_strategy(strategy_cls: type[Strategy], md):
 
 def market_returns(md, bench: str) -> pd.Series:
     """The benchmark's return over the same intervals as the strategy's P&L rows."""
+    if getattr(md, "exit", None) is not None:
+        e, x = md.round_trip()
+        return (x[bench] / e[bench] - 1).fillna(0.0)
     fills = md.fill_prices()
     if fills is None:
         return md.market(bench).pct_change(fill_method=None)

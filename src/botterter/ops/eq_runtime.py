@@ -93,7 +93,7 @@ class EqRuntime:
                  reg=None, limits_fn=None, mcfg=None, clock=time.time, state_path: Path | None = None,
                  paper_ledger: Path | None = None, live_ledger: Path | None = None, sig_dir: Path | None = None,
                  approvals_path: Path | None = None, kill=None, eq_kill=None, calendar: Calendar | None = None,
-                 fx_fn=None, secrets_fn=None, sleep=time.sleep):
+                 fx_fn=None, secrets_fn=None, sleep=time.sleep, split_fn=None):
         from . import protected as P
 
         self.s = settings
@@ -102,6 +102,7 @@ class EqRuntime:
         self.sleep = sleep
         self._broker_factory = broker_factory
         self._quotes_fn = quotes_fn
+        self._split_fn = split_fn
         self._reg = reg
         self._limits_fn = limits_fn
         self._mcfg = mcfg
@@ -176,6 +177,14 @@ class EqRuntime:
             p = "close"
         return p if p in sessions.POINTS else "close"
 
+    def exit_of(self, name: str) -> str | None:
+        """The session-holding exit point a strategy's latest signal file declares (None: hold to the next entry)."""
+        try:
+            p = json.loads((self.sig_dir / f"{name}.json").read_text(encoding="utf-8")).get("exit")
+        except (OSError, ValueError):
+            p = None
+        return p if p in sessions.POINTS else None
+
     def windows(self, day: str, limits) -> dict[str, tuple[float, float]]:
         """point -> (start, deadline) epoch seconds of today's order windows (post: whole days only)."""
         cal = self.calendar()
@@ -239,10 +248,13 @@ class EqRuntime:
         appr = eq_approvals(self.approvals_path)
         n_max = int(limits.rt("max_strategies"))
         out = {"SIMULATE": [], "REAL": [], "_blocked": []}
+        leads: list = []
         for r in sorted(rows, key=lambda r: (r["updated"] or 0)):
             if r["name"] in self.state["stopped"]:
                 continue
-            if r["status"] == "paper":
+            if r["status"] == "paper" and r["family"] == "eq_lead":
+                leads.append(r)
+            elif r["status"] == "paper":
                 out["SIMULATE"].append(r)
             elif r["status"] in ("live_small", "live"):
                 if not (limits.trading_enabled and limits.trd_env == "REAL"):
@@ -262,6 +274,9 @@ class EqRuntime:
             if len(out[env]) > n_max:
                 out["_blocked"] += [(r["name"], f"max_strategies {n_max} reached") for r in out[env][n_max:]]
                 out[env] = out[env][:n_max]
+        n_leads = int(limits.rt("max_paper_leads"))
+        out["_blocked"] += [(r["name"], f"max_paper_leads {n_leads} reached") for r in leads[n_leads:]]
+        out["SIMULATE"] += leads[:n_leads]
         return out
 
     def base_usd(self, limits, env: str, row, n: int, fx: float) -> float:
@@ -270,9 +285,10 @@ class EqRuntime:
 
     # ------------------------------------------------------------------------------------------------ execution
     def execute_env(self, env: str, rows: list, day: str, deadline_ts: float, limits, point: str = "close",
-                    all_names: list[str] | None = None) -> list[str]:
+                    all_names: list[str] | None = None, exits: list[str] | None = None) -> list[str]:
         """Blocking (runs in a thread). rows = the strategies trading at `point`; all_names = every running strategy of
-        the environment (others are flattened). Returns message lines."""
+        the environment (others are flattened); exits = session-holding strategies whose EXIT is `point` (closed
+        now). Returns message lines."""
         from ..equity import execution as X
         from ..equity.signals import EqSignalError, read
 
@@ -280,8 +296,9 @@ class EqRuntime:
         led = self.ledger(env)
         held = led.positions()
         names = [r["name"] for r in rows] if all_names is None else list(all_names)
+        exits = [n for n in (exits or []) if n in held]
         killed = self.kill.engaged or self.eq_kill.engaged
-        if not rows and not any(killed or n not in names for n in held):
+        if not rows and not exits and not any(killed or n not in names for n in held):
             return msgs
         broker = self.broker(env, limits)
         try:
@@ -291,6 +308,13 @@ class EqRuntime:
             acct = broker.net_positions()
             app = {c: q for c, q in led.totals().items() if abs(q) > 1e-9}
             mism = self.reconcile(env, acct, app)
+            if mism:
+                fixed = self.repair_splits(env, led, acct, app, mism)
+                msgs += fixed
+                if fixed:
+                    held = led.positions()
+                    app = {c: q for c, q in led.totals().items() if abs(q) > 1e-9}
+                    mism = self.reconcile(env, acct, app)
             if mism:
                 msgs.append(f"⚠ [{env}] 口座と台帳が一致しません。この環境は発注を止めます: {mism}")
                 return msgs
@@ -331,7 +355,7 @@ class EqRuntime:
                 codes |= set(s["weights"].index)
             quotes = self.quotes(sorted(codes), point)
             mids = {c: X.mid_of(q) for c, q in quotes.items() if X.mid_of(q)}
-            todo = [(n, {}) for n in held if killed or n not in names]          # flatten: kill / no longer runs
+            todo = [(n, {}) for n in held if killed or n not in names or n in exits]   # flatten: kill / gone / exit
             todo += [(r["name"], r) for r in rows if r["name"] in sigs and not killed]
             buy_usd = short_usd = 0.0
             for name, r in todo:
@@ -393,6 +417,49 @@ class EqRuntime:
         finally:
             broker.close()
         return msgs
+
+    def split_ratio(self, code: str) -> float | None:
+        """New shares per old share when `code` split (or reverse-split) in the last ~15 trading days, from the jump of
+        the daily bars' backward-adjustment factor; None otherwise."""
+        if self._split_fn is not None:
+            return self._split_fn(code)
+        files = sorted((self.s.data_dir / "eq_klines" / "ktype=1d").glob(f"year=*/{code}.parquet"))[-2:]
+        if not files:
+            return None
+        d = pd.concat([pd.read_parquet(p, columns=["date", "adj_factor"]) for p in files]).dropna()
+        d = d.sort_values("date").tail(16)
+        if len(d) < 2 or not (d["adj_factor"] > 0).all():
+            return None
+        r = float(d["adj_factor"].iloc[-1] / d["adj_factor"].iloc[0])
+        for den in (1, 2, 3, 4):
+            for x in (r, 1 / r):
+                if abs(x - 1) > 0.2 and abs(x * den - round(x * den)) < 0.02 * x * den:
+                    return r
+        return None
+
+    def repair_splits(self, env: str, led, acct: dict, app: dict, mism: dict) -> list[str]:
+        """Scale the ledger's shares of a code that split, when the account shows exactly that ratio. The rest of a
+        fractional result (cash in lieu) goes to the strategy holding the most."""
+        out = []
+        held = led.positions()
+        for code in mism:
+            a, b = float(acct.get(code, 0)), float(app.get(code, 0))
+            if not b or a * b <= 0:
+                continue
+            r = self.split_ratio(code)
+            if r is None or abs(a / b / r - 1) > 0.02 + 1.0 / abs(b):
+                continue
+            owners = {n: p[code] for n, p in held.items() if abs(p.get(code, 0)) > 1e-9}
+            new = {n: float(int(q * r)) for n, q in owners.items()}
+            if env == "REAL":
+                big = max(owners, key=lambda n: abs(owners[n]))
+                new[big] += a - sum(new.values())
+            for n, q in owners.items():
+                if new[n] != q:
+                    led.adjust(n, code, new[n] - q, f"split x{r:g}")
+            out.append(f"[{env}] {code}: 株式分割（x{r:g}）を検出し、台帳の株数を補正しました"
+                       f"（{b:g} → {sum(new.values()):g}）")
+        return out
 
     @staticmethod
     def reconcile(env: str, account: dict[str, float], app: dict[str, float]) -> dict:
@@ -464,6 +531,9 @@ class EqRuntime:
         """Is this paper strategy ready for a live approval request?"""
         led = self.ledger("SIMULATE")
         days = led.days(name)
+        row0 = self.registry().get(name)
+        if row0 is not None and row0["family"] == "eq_lead":
+            return self.lead_verdict(days, limits)
         n = len(days)
         reb = sum(int(d["traded"]) for d in days)
         if n < limits.rt("paper_min_days") or reb < limits.rt("paper_min_rebalances"):
@@ -491,12 +561,54 @@ class EqRuntime:
         return ok, (f"{n} 日、リバランス {reb} 回、paper 日次平均 {rets.mean():+.3%}（バックテスト {mu:+.3%}、z {z:+.2f}）、"
                     f"約定スリッページ中央値 {med:+.1f} bps")
 
+    @staticmethod
+    def paper_e(rets: list[float]) -> float:
+        """E-value that the daily returns have a positive mean: a mixture of bets sized by the SD of the returns
+        before each day (predictable), so no day's own return sets its bet."""
+        lams = (0.1, 0.25, 0.5)
+        wealth = np.ones(len(lams))
+        for i, r in enumerate(rets):
+            if i < 5:
+                continue
+            sd = float(np.std(rets[:i], ddof=1))
+            if not sd > 0:
+                continue
+            x = float(np.clip(r / sd, -1.9, 1.9))
+            wealth *= np.maximum(1 + np.array(lams) * x, 0.0)
+        return float(wealth.mean())
+
+    def lead_verdict(self, days: list, limits) -> tuple[bool, str]:
+        n = len(days)
+        rets = [float(d["ret"]) for d in days if d["ret"] is not None]
+        e = self.paper_e(rets)
+        if n < limits.rt("lead_min_days"):
+            return False, f"{n}/{limits.rt('lead_min_days'):.0f} 日（e {e:.1f}）"
+        if e < limits.rt("lead_min_e"):
+            return False, f"paper の e 値 {e:.1f} < {limits.rt('lead_min_e'):.0f}（{n} 日）"
+        return True, f"paper {n} 日で e 値 {e:.1f}（平均 {np.mean(rets) * 1e4:+.1f} bps/日）"
+
     def approval_requests(self, rows_sim: list, rows_real: list, limits) -> list[dict]:
         out = []
         for r in rows_sim:
             if r["name"] in self.state["asked"]:
                 continue
             ok, why = self.paper_verdict(r["name"], limits)
+            if r["family"] == "eq_lead":
+                n = len(self.ledger("SIMULATE").days(r["name"]))
+                if ok and not limits.rt("lead_live_enabled"):
+                    self.state["asked"][r["name"]] = self.clock()
+                    out.append({"kind": "daily", "text": f"🔎 短期リード **{r['name']}** は paper の基準を満たしました"
+                                                         f"（{why}）。lead_live_enabled が 0 なので本番の提案はしません。"})
+                    continue
+                if not ok and n >= limits.rt("lead_max_paper_days"):
+                    try:
+                        self.registry().transition(r["name"], "retired", "monitor", f"lead did not qualify: {why}")
+                    except (KeyError, ValueError, PermissionError):
+                        log.exception("retire lead %s", r["name"])
+                    self.state["asked"][r["name"]] = self.clock()
+                    out.append({"kind": "daily", "text": f"🔎 短期リード {r['name']} は {n} 日で基準に届かず終了しました"
+                                                         f"（{why}）。ポジションは次の執行で閉じます。"})
+                    continue
             if ok:
                 self.state["asked"][r["name"]] = self.clock()
                 cap = limits.capital_jpy * limits.rt("pilot_fraction") / max(1, len(rows_real) + 1)
@@ -531,6 +643,7 @@ class EqRuntime:
             if done.get(point) == day:
                 continue
             here = {env: [r for r in run[env] if self.point_of(r["name"]) == point] for env in ("SIMULATE", "REAL")}
+            outs = {env: [r["name"] for r in run[env] if self.exit_of(r["name"]) == point] for env in ("SIMULATE", "REAL")}
             if start <= now < deadline - 120:
                 done[point] = day
                 self.save()
@@ -540,7 +653,7 @@ class EqRuntime:
                 for env in ("SIMULATE", "REAL"):
                     try:
                         msgs = await asyncio.to_thread(self.execute_env, env, here[env], day, deadline, limits, point,
-                                                       [r["name"] for r in run[env]])
+                                                       [r["name"] for r in run[env]], outs[env])
                     except Exception as e:  # noqa: BLE001
                         log.exception("equity execution %s %s failed", env, point)
                         msgs = [f"⚠ [{env}] 執行に失敗しました: {type(e).__name__}: {e}"]
@@ -548,7 +661,7 @@ class EqRuntime:
                         await self.emit(f"📈 株の執行 {day}（{POINT_LABEL[point]}）\n" + "\n".join(msgs))
             elif deadline - 120 <= now < deadline + 1800:
                 done[point] = day
-                if here["SIMULATE"] or here["REAL"]:
+                if here["SIMULATE"] or here["REAL"] or outs["SIMULATE"] or outs["REAL"]:
                     await self.alert_once(f"missed:{point}:{day}", f"⚠ 株の執行時刻（{day} {POINT_LABEL[point]}）を"
                                                                    f"逃しました（ops 停止中?）。この回は発注しません。", 86400)
         if now >= close + 20 * 60 and self.state["snapshotted"].get("day") != day:

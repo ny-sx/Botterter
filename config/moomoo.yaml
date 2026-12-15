@@ -89,9 +89,16 @@ research:
 # Factor sweep (`botterter eq factors`, equity/sweep.py; human request 2026-12-15): every feature of
 # equity/features.py x every execution point / horizon, conditional pairs and ETF timing, on explore data only,
 # with Benjamini-Hochberg over all tests. Run by the daily update when reports/eq_factors.md is older than every_days.
+forward:                    # forward watch of short-term edges (equity/forward.py, reports/eq_leads.md)
+  enabled: true
+  horizons: [1, 5]
+  false_alarms_per_year: 12 # expected alarms per year across all tests if none had an edge (a lead then needs
+                            # paper e >= runtime lead_min_e on new data before anyone is asked about money)
+  auto_paper: true          # an alarm starts a lead on the SIMULATE account (equity/leads.py)
+  max_active_leads: 3
 sweep:
   enabled: true
-  every_days: 7
+  every_days: 1             # daily (human decision 2026-12-15: do not miss short-lived edges)
 
 # Point-in-time fundamentals from SEC EDGAR (2026-12-15, human request). Public data, no key. Filings are refreshed by
 # every `eq update` (daily task), company facts when a new 10-Q / 10-K appears or every facts_refresh_days.

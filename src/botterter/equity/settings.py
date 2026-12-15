@@ -51,6 +51,12 @@ RUNTIME_DEFAULTS: dict[str, float] = {
     "paper_min_z": -1.0,               # paper daily mean vs backtest, z (not significantly worse)
     "paper_max_slippage_bps": 15.0,    # median fill vs arrival mid
     "pilot_min_days": 20,              # trading days at pilot size before full size is asked
+    # short-term lane (equity/leads.py, forward-watch alarms traded without the gate; 2026-12-15)
+    "max_paper_leads": 3,              # leads on SIMULATE at once (apart from max_strategies)
+    "lead_live_enabled": 0,            # 1 = a lead that qualifies on paper may be proposed for live (human approval)
+    "lead_min_days": 20,               # paper trading days before a lead can qualify
+    "lead_min_e": 20.0,                # paper e-value (bets on its own daily returns) a lead needs
+    "lead_max_paper_days": 60,         # a lead that has not qualified by then retires
 }
 JP_ACC_TYPES = ("JP_GENERAL", "JP_TOKUTEI")
 

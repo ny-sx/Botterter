@@ -110,19 +110,48 @@ def validate(mod, rcfg: dict) -> list[int]:
             raise ValueError("BOOK must be 'long_short' or 'long_only'")
     elif not callable(getattr(mod, "events", None)):
         raise ValueError("event hypotheses need events(md)")
-    sessions.check_point(getattr(mod, "EXECUTION", "close"))
+    ex = sessions.check_exit(sessions.check_point(getattr(mod, "EXECUTION", "close")), getattr(mod, "EXIT", None))
+    if ex is not None and hz != [1]:
+        raise ValueError("EXIT (session holding) needs HORIZONS = [1]: the book is closed at EXIT every day")
     return hz
 
 
 def at_point(mod, md):
     """md at the hypothesis' EXECUTION point (pre / post: from the first day with fill prices)."""
-    md = md.for_execution(getattr(mod, "EXECUTION", "close"))
-    if md.execution in ("pre", "post"):
+    md = md.for_execution(getattr(mod, "EXECUTION", "close"), getattr(mod, "EXIT", None))
+    if md.execution in ("pre", "post") or md.exit in ("pre", "post"):
         start = md.fill_start()
         if start is None:
             raise ValueError(f"{mod.NAME}: no {md.execution}-market prices yet (eq_klines ktype=60m_ext)")
         md = md.window(start, None)
     return md
+
+
+class _Fwd:
+    """Forward returns of decision row i: held h rows at md.execution, or (md.exit) one session trip."""
+
+    def __init__(self, md):
+        self.idx = md.index
+        self.rt = getattr(md, "exit", None) is not None
+        if self.rt:
+            self.E, self.X = md.round_trip()
+            self.off = sessions.ENTRY_DAY[md.execution]
+            self.off_x = self.off + (0 if sessions.ORDER[md.exit] > sessions.ORDER[md.execution] else 1)
+        else:
+            self.P, self.off = _prices(md)
+
+    def end(self, i: int, h: int) -> int:
+        """Row of the exit day."""
+        return i + (self.off_x if self.rt else self.off + h)
+
+    def ret(self, i: int, h: int) -> pd.Series:
+        if self.rt:
+            return self.X.iloc[i] / self.E.iloc[i] - 1.0
+        return self.P.iloc[i + self.off + h] / self.P.iloc[i + self.off] - 1.0
+
+    def days(self, i: int, h: int) -> float:
+        d = _days(self.idx, i + self.off, self.end(i, h))
+        return max(d, 1.0) if self.rt else d
 
 
 def _prices(md) -> tuple[pd.DataFrame, int]:
@@ -151,19 +180,20 @@ def measure_cross(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
     S = mod.scores(md).reindex(index=md.index, columns=md.symbols).astype(float).where(trad)
     q = float(getattr(mod, "QUANTILE", 0.2))
     book = getattr(mod, "BOOK", "long_short")
-    close, off = _prices(md)
+    fw = _Fwd(md)
+    off = fw.off
     idx = md.index
     n_idx = len(idx)
     lo = 0 if start is None else int(idx.searchsorted(pd.Timestamp(start), side="right"))
     hi = n_idx - 1 if end is None else int(idx.searchsorted(pd.Timestamp(end), side="right")) - 1
     rows, prev = [], {"follow": pd.Series(dtype=float), "fade": pd.Series(dtype=float)}
     i = lo
-    while i <= hi and i + off + h < n_idx:
+    while i <= hi and fw.end(i, h) < n_idx:
         s = S.iloc[i].dropna()
         if len(s) < MIN_NAMES:
             i += 1
             continue
-        r = (close.iloc[i + off + h] / close.iloc[i + off] - 1.0).reindex(s.index)
+        r = fw.ret(i, h).reindex(s.index)
         s = s[r.notna()]
         r = r[s.index]
         if len(s) < MIN_NAMES:
@@ -174,7 +204,7 @@ def measure_cross(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
         top, bot = order.index[-k:], order.index[:k]
         c = ps.iloc[i + off].reindex(s.index).fillna(8.0 + 13.2)
         sig = vol.iloc[i].reindex(s.index).fillna(vol.iloc[i].median())
-        days = _days(idx, i + off, i + off + h)
+        days = fw.days(i, h)
         out = {"t": idx[i], "names": len(s)}
         for side in ("follow", "fade"):
             if book == "long_short":
@@ -189,7 +219,7 @@ def measure_cross(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
                 w[leg] += 1.0 / k
                 traded = pd.Series(1.0 / k, index=leg)
                 brw = 0.0
-            dw = traded.sub(prev[side], fill_value=0.0).abs()
+            dw = 2 * traded.abs() if fw.rt else traded.sub(prev[side], fill_value=0.0).abs()
             out[f"{side}_gross"] = float((w * r).sum() * 1e4)
             out[f"{side}_cost"] = float((dw * c.reindex(dw.index).fillna(21.2)).sum() + brw)
             out[f"{side}_se"] = float(math.sqrt(float(((w ** 2) * (sig ** 2)).sum() * h)) * 1e4)
@@ -203,26 +233,29 @@ def measure_event(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
     ps, trad, vol, borrow = _setup(md, mcfg)
     E = mod.events(md).reindex(index=md.index, columns=md.symbols).fillna(0.0).astype(float)
     E = np.sign(E).where(trad, 0.0)
-    close, off = _prices(md)
+    fw = _Fwd(md)
+    off = fw.off
     idx = md.index
     n_idx = len(idx)
     lo = 0 if start is None else int(idx.searchsorted(pd.Timestamp(start), side="right"))
     hi = n_idx - 1 if end is None else int(idx.searchsorted(pd.Timestamp(end), side="right")) - 1
     free_at = {}
     ev = []
-    for i in range(lo, min(hi, n_idx - 1 - off - h) + 1):
+    for i in range(lo, hi + 1):
+        if fw.end(i, h) >= n_idx:
+            break
         row = E.iloc[i]
         hits = row[row != 0]
         if hits.empty:
             continue
-        r_all = (close.iloc[i + off + h] / close.iloc[i + off] - 1.0).where(trad.iloc[i])
+        r_all = fw.ret(i, h).where(trad.iloc[i])
         r_u = float(r_all.mean())
-        days = _days(idx, i + off, i + off + h)
+        days = fw.days(i, h)
         bps = borrow * days / 360.0 * 1e4
         for sym, side in hits.items():
             if free_at.get(sym, -1) > i or not np.isfinite(r_all.get(sym, np.nan)):
                 continue
-            free_at[sym] = i + off + h
+            free_at[sym] = fw.end(i, h)
             ex = float(r_all[sym] - r_u) * 1e4
             c2 = 2.0 * float(ps.iloc[i + off].get(sym, 21.2))
             sg = float(vol.iloc[i].get(sym, np.nan))

@@ -39,6 +39,20 @@ SPEC = {
 EXT_KTYPE = "60m_ext"
 
 
+ORDER = {"pre": 0, "open": 1, "close": 2, "post": 3}      # within a US trading day
+ENTRY_DAY = {"pre": 1, "open": 1, "close": 1, "post": 0}   # trading days from decision row t to the entry
+
+
+def check_exit(entry: str, exit: str | None) -> str | None:
+    """A session-holding exit point: None (hold to the next entry) or another point."""
+    if exit is None:
+        return None
+    check_point(exit)
+    if exit == entry:
+        raise ValueError(f"EXIT {exit!r} equals EXECUTION: leave EXIT None to hold from one {entry} to the next")
+    return exit
+
+
 def check_point(point: str) -> str:
     if point not in POINTS:
         raise ValueError(f"EXECUTION must be one of {POINTS}, not {point!r}")
