@@ -472,3 +472,14 @@ Dated notes per agent run. Newest at the bottom.
   1. Human: a scanner for the P6 minute signature (Binance ref < $20M/day, age >= 90 d, 5-min +8 % vs BTC on 30x volume) and a paper event bot short 4320 min, so that the cost of entering thin HL books right after a pump is measured. The forward ledger already tracks the confirmed hypothesis on HL.
   2. Once months of HL 1m history are visible to research (from ~2027-01), a NEW strategy that reproduces the minute event exactly (not a re-tune of `pump_signature_short`).
   3. Unchanged: 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; HL-native H1 / H2 once `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22).
+
+## 2026-12-15 (interactive, human-commissioned edge report)
+- Read `tmp/Botterter エッジ調査レポート.html` (survey of profitable botters; profits self-reported except HL wallets) and checked its 10 ideas against our record: [sources/edge_report_2026-12-15.md](sources/edge_report_2026-12-15.md).
+- **Not adopted** (already dead here): extreme funding × OI (~20 Binance files), naive MM, constant carry, wallet copying; subsidies / points (ToS risk).
+- **Done**:
+  - HL rule-constants ledger in `markets/hyperliquid.md`. The funding cap is 0.5 %/h. Liquidations above $100k go out in 20 % steps with a 30 s cooldown.
+  - HL mark–oracle check (`research/chk_hl_mark_oracle.py`): dead. Half-life 3.8 min, and the perp leads the oracle.
+  - Do-not-re-propose index at the top of `hypotheses.md`.
+  - Forced-flow checklist in `counterparty_map.md`.
+  - Library: H1b, W3 and W4 pre-registered for `positions`, plus C3b amendments.
+- **Proposed to the human** (src, human-owned): a limit-order simulation with pessimistic queue position and markouts in event paper; a record-only new-listing / HIP-3 scanner; a liquidation-surface scanner once `positions` has history.

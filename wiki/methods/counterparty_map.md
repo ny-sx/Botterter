@@ -49,5 +49,17 @@ Known biases of this map:
 - **Funding payers**: only with a new angle. Plain carry failed twice; following the payer of deep negative funding (hedger-supply angle, `neg_funding_supply_short`, 2026-12-10) is flat too (gross ~ -18 bps @3d).
 - **Maker / microstructure**: needs the event-driven runtime (not built) and HL L2 history.
 
+## Forced-flow checklist (added 2026-12-15, edge report: 磯野 / Qiita "forced trades")
+Answer these before the five MECHANISM answers whenever the counterparty is a forced flow (liquidations, stops, TWAPs, index or deadline flows).
+1. **One line: who is forced, and when.** For example: "top-100 accounts with ≥ $5M liquidation notional within 1 % of mark".
+   - If you cannot write down who is forced and when, the signal is market colour. It may condition another signal; it is not a hypothesis.
+   - Evidence: crowd L/S ratios work loosely at long horizons and not at trading horizons (Hoheto 2022, Qiita). Ours agree: `top_trader_divergence` t −2.7, `whale_concentration_follow`, `retail_*` are all dead.
+2. **Schedule and footprint.** Name the data where the forced flow is dated in advance (deadline, liquidation price, TWAP cadence) and where it shows after the fact (OI drop, zero-hash trades).
+3. **First price you can actually get.** Measure from the first fill our runtime could make (HH:11, or the 15-min event grid) with costs. Do not measure from the event minute.
+4. **Crash-day P&L first.** Before choosing size, read the idea's P&L on the largest crash days (`research/chk_crash_days.py`). A forced-flow trade that is right on average can lose months in minutes (まっすん: −$480k in 10 min on 2025-10-11).
+5. **You become predictable too.** Point edges decay when 2–3 others take the same flow, and the author's TWAP bot was hunted. Put "our fills get front-run / adverse markout" in the kill_rule.
+
+HL mechanics behind such flows are in the [constants ledger](../markets/hyperliquid.md). For example, liquidations above $100k go to the book in 20 % steps with a 30 s cooldown, and TWAP slices fire every 30 s.
+
 ## How to add a row
 Write the five answers first (one line each), then one hypothesis file per row with `MECHANISM`, explore it, and record the result in `hypotheses.md` and in the status column here. Do not add a row whose counterparty you cannot name or date.
