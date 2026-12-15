@@ -1,0 +1,147 @@
+"""Equity signals (stage 3/4): the signal worker executes equity strategy code, the ops service reads numbers only.
+
+Same split as HL (ops/signals.py): `botterter signals` (low-privilege service) runs every equity strategy whose
+status in state/eq_registry.sqlite is paper / live_small / live once per new daily bar and writes
+state/signals/eq/<name>.json = {name, asof (the decision day, YYYY-MM-DD), weights, code_hash, params, path}. The
+ops service validates the file (finite numbers, gross cap, known codes, asof = the previous US trading day of the
+execution day, approved code hash for live) and never imports strategy code.
+
+Weights are those of the strategy's row for the latest daily bar (decision at that close), zeroed where the gate's
+tradability rule (trailing median dollar volume >= gate.min_day_dollar_volume) fails: the same rule the gate used.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import time
+from pathlib import Path
+
+import pandas as pd
+
+from ..config import PROJECT_ROOT
+
+log = logging.getLogger(__name__)
+EQ_SIGNAL_DIR = PROJECT_ROOT / "state" / "signals" / "eq"
+RUN_STATUSES = ("paper", "live_small", "live")
+MAX_ABS_WEIGHT = 1.0
+
+
+class EqSignalError(ValueError):
+    pass
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, default=float), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+# ---- worker side ------------------------------------------------------------------------------------------------
+def compute(path: str, params: dict, md, min_dollar_volume: float, root: Path | None = None) -> tuple[str, dict, str]:
+    """(asof day, weights {code: w}, code hash) for the latest bar of md."""
+    from .gate import load_eq_strategy
+
+    cls, code_hash = load_eq_strategy(path, root)
+    w = cls(**params).weights(md).reindex(index=md.index, columns=md.symbols).astype(float).fillna(0.0)
+    w = w.where(md.tradable(min_dollar_volume), 0.0)
+    last = w.iloc[-1]
+    return md.index[-1].strftime("%Y-%m-%d"), {k: float(v) for k, v in last.items() if v != 0}, code_hash
+
+
+def run_once(md=None, reg=None, out_dir: Path | None = None, root: Path | None = None) -> dict[str, str]:
+    """Write one signal per running equity strategy, only when the latest bar or the code changed."""
+    from .gate import registry
+    from .settings import load_moomoo_settings
+
+    reg = reg if reg is not None else registry()
+    rows = [r for r in reg.list() if r["status"] in RUN_STATUSES]
+    if not rows:
+        return {}
+    if md is None:
+        from .data import EqMarketData
+
+        md = EqMarketData.load(respect_cutoff=False)
+    gcfg = (load_moomoo_settings(root) if root else load_moomoo_settings()).get("gate") or {}
+    min_dv = float(gcfg.get("min_day_dollar_volume", 2e7))
+    out_dir = out_dir or EQ_SIGNAL_DIR
+    asof = md.index[-1].strftime("%Y-%m-%d")
+    res = {}
+    for r in rows:
+        p = out_dir / f"{r['name']}.json"
+        params = json.loads(r["params_json"] or "{}")
+        try:
+            old = json.loads(p.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            old = {}
+        try:
+            from ..strategy import file_hash
+            from .gate import strategy_path
+
+            h = file_hash(strategy_path(r["path"], root).read_bytes())
+            if old.get("asof") == asof and old.get("code_hash") == h and old.get("params") == params \
+                    and not old.get("error"):
+                res[r["name"]] = "unchanged"
+                continue
+            day, w, code_hash = compute(r["path"], params, md, min_dv, root)
+            _write_json(p, {"name": r["name"], "asof": day, "weights": w, "code_hash": code_hash, "params": params,
+                            "path": r["path"], "created": time.time(), "error": None})
+            res[r["name"]] = f"ok {day} ({len(w)} names)"
+        except Exception as e:  # noqa: BLE001 - one strategy must not stop the others
+            log.exception("equity signal %s failed", r["name"])
+            _write_json(p, {"name": r["name"], "asof": asof, "error": f"{type(e).__name__}: {e}"[:300],
+                            "params": params, "path": r["path"], "created": time.time()})
+            res[r["name"]] = f"error: {e}"
+    return res
+
+
+def run_if_due(settings, state: dict) -> dict | None:
+    """Called by the signal worker every hour: recompute when the equity data update finished since the last run."""
+    from .update import load_state
+
+    st = load_state(settings.data_dir)
+    last = st.get("last_update")
+    if not last or state.get("eq_data_update") == last:
+        return None
+    out = run_once()
+    state["eq_data_update"] = last
+    return out
+
+
+# ---- consumer side (ops) ------------------------------------------------------------------------------------------
+def read(name: str, expected_asof: str, max_gross: float, known: set[str] | None = None,
+         sig_dir: Path | None = None) -> dict:
+    """Validated signal. Raises EqSignalError when missing, stale, malformed or out of limits."""
+    p = (sig_dir or EQ_SIGNAL_DIR) / f"{name}.json"
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        raise EqSignalError("no signal file (is the botterter-signals service running?)") from e
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise EqSignalError(f"unreadable signal file: {e}") from e
+    if d.get("name") != name:
+        raise EqSignalError("signal file names another strategy")
+    if d.get("error"):
+        raise EqSignalError(str(d["error"])[:300])
+    if d.get("asof") != expected_asof:
+        raise EqSignalError(f"signal is for {d.get('asof')}, need {expected_asof} (equity data update late?)")
+    w = d.get("weights") or {}
+    if not isinstance(w, dict):
+        raise EqSignalError("weights must be an object")
+    out = {}
+    for k, v in w.items():
+        if not isinstance(k, str) or not k.startswith("US.") or len(k) > 16:
+            raise EqSignalError(f"bad code {k!r}")
+        if known is not None and k not in known:
+            raise EqSignalError(f"unknown code {k}")
+        v = float(v)
+        if not math.isfinite(v) or abs(v) > MAX_ABS_WEIGHT:
+            raise EqSignalError(f"{k}: weight {v} out of range")
+        out[k] = v
+    s = pd.Series(out, dtype=float)
+    if s.abs().sum() > max_gross + 1e-9:
+        raise EqSignalError(f"gross {s.abs().sum():.3f} exceeds max {max_gross}")
+    return {"weights": s, "code_hash": str(d.get("code_hash") or ""), "params": d.get("params") or {},
+            "path": d.get("path")}

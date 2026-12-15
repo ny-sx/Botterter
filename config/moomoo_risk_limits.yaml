@@ -1,25 +1,37 @@
 # HUMAN-OWNED. LLM agents must never edit this file (see CLAUDE.md; protected by agents/agent_settings.json and
 # src/botterter/agent/integrity.py). The moomoo (US equities) domain's money limits, separate from the HL domain.
 #
-# The moomoo account also holds the human's own discretionary money and positions. The app may use ONLY the
-# allotment below, and only through positions it opened itself:
-#   - app equity  = capital_jpy + the realised and unrealised P&L of the app's own positions (its ledger), never the
-#                   account balance. US positions are valued in JPY at the current USD/JPY rate.
-#   - every app order carries the remark prefix below; the app never modifies, closes or nets against a position or
-#     order it did not open, even in the same symbol.
-#   - an order is refused if the app's gross exposure after it would exceed app equity, or if the account's own
-#     buying power is short (the human's money is never borrowed).
-# Raise the allotment by editing capital_jpy (e.g. 100000 -> 300000). It takes effect at the next run.
-#
-# Stage 1 (2026-12-15) is data only: no code in src/botterter/equity/ can place orders (tests enforce it). These limits
-# are recorded now so that the amount is fixed before any trading code exists.
+# Where the app trades (2026-12-15): the moomoo MARGIN account (its own account id, separate from the human's cash
+# account; found automatically: the one REAL margin account with US rights). The human deposits the allotment there
+# and entrusts that account to the app. Paper runs on moomoo's SIMULATE account. The app:
+#   - sizes from its own ledger: app equity = capital_jpy + the P&L of the app's own fills (USD at the current USD/JPY),
+#     never from the account balance; every order carries the remark prefix below.
+#   - refuses to trade when the account holds positions its ledger does not know (reconciliation), when the account's
+#     buying power / short power is short, or when either kill switch (global /kill or /eq_kill) is engaged.
+# Raise the allotment by editing capital_jpy (e.g. 100000 -> 300000). It takes effect at the next execution.
 capital_jpy: 100000          # 10万円: the most the app may ever have at work in the moomoo account
-trading_enabled: false       # master switch for the (future) moomoo order path; stays false until a human flips it
-trd_env: SIMULATE            # SIMULATE (moomoo paper account) or REAL; REAL also needs trading_enabled and approval
+trading_enabled: false       # master switch for REAL orders. While false, approved strategies do not trade for real
+                             # (paper on SIMULATE continues). A human flips it after the first approval.
+trd_env: SIMULATE            # environment of approved (live) strategies: REAL for real money (needs trading_enabled)
 order_remark_prefix: "botterter"
-allow_short: true            # human decision 2026-12-15: the human opens a moomoo margin (信用) account, deposits the
-                             # allotment and entrusts it to the app. Short weights pass the gate's "shorting" check.
-                             # Limits that still hold for shorts: gross (long + |short|) <= app equity (no leverage
-                             # beyond 1x), borrow charged (1.5 %/yr in the gate), only the app's own positions. Note: a
-                             # moomoo margin account belongs to the same 証券総合口座 as the human's holdings, so the
-                             # (future) order path must check the account's margin ratio as well as the app's ledger.
+allow_short: true            # human decision 2026-12-15: shorts allowed in the app's margin account; gross stays <= 1
+jp_acc_type: JP_TOKUTEI      # tax account type of app orders (JP_GENERAL | JP_TOKUTEI); shorts use <type>_SHORT
+
+runtime:                     # see RUNTIME_DEFAULTS in src/botterter/equity/settings.py for every key
+  max_strategies: 3
+  max_gross: 1.0
+  max_weight_per_name: 0.35
+  max_daily_turnover: 2.0
+  min_position_usd: 20
+  min_target_survival: 0.5
+  pilot_fraction: 0.5
+  exec_minutes_before_close: 15
+  order_deadline_minutes_before_close: 3
+  limit_offset_bps: 20
+  strategy_max_drawdown: 0.20
+  daily_loss_pct: 0.05
+  paper_min_days: 20
+  paper_min_rebalances: 4
+  paper_min_z: -1.0
+  paper_max_slippage_bps: 15
+  pilot_min_days: 20

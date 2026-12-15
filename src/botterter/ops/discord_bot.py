@@ -156,6 +156,24 @@ class ReviewView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
+class EqView(discord.ui.View):
+    """Equity approval / stop buttons (ops/eq_discord.py decides what they do). Persistent like the HL views."""
+
+    def __init__(self, bot: OpsBot, strategy: str, kind: str):
+        from .eq_discord import BUTTONS
+
+        super().__init__(timeout=None)
+        self.bot = bot
+        for label, action, style in BUTTONS[kind]:
+            b = discord.ui.Button(label=f"{label} ({strategy})"[:80], style=getattr(discord.ButtonStyle, style),
+                                  custom_id=f"{action}:{strategy}")
+            b.callback = self._cb
+            self.add_item(b)
+
+    async def _cb(self, interaction: discord.Interaction) -> None:
+        await self.bot.handle_button(interaction)
+
+
 HL_ROUTES = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
              "review": "approvals", "pilot": "approvals", "fast": "approvals"}
 
@@ -185,6 +203,7 @@ class OpsBot(discord.Client):
             self.ch_ids["equity"] = int(secrets["DISCORD_CHANNEL_EQUITY"])
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
+        self.eq = None            # set by run_ops (EqRuntime, moomoo)
         self.fast = None          # set by run_ops (FastLane)
         self.state_file = PROJECT_ROOT / "state" / "discord_state.json"
         self._register_commands()
@@ -229,6 +248,33 @@ class OpsBot(discord.Client):
                 text = f"❌ live_test 失敗: {type(e).__name__}: {e}"
             await interaction.followup.send(text[:MAX_MSG])
 
+        @self.tree.command(name="eq_status", description="株（moomoo）の稼働状況", guild=g)
+        async def eq_status(interaction: discord.Interaction):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
+            text = self.eq.status_text() if self.eq is not None else "株 runtime が未接続です"
+            await interaction.response.send_message(text[:MAX_MSG], ephemeral=True)
+
+        @self.tree.command(name="eq_kill", description="株のキルスイッチ: アプリの株ポジションを次の執行で全決済", guild=g)
+        @app_commands.describe(reason="理由")
+        async def eq_kill(interaction: discord.Interaction, reason: str = "manual"):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
+            from .protected import EQ_KILL_FILE
+
+            KillSwitch(EQ_KILL_FILE).engage(reason, f"discord:{interaction.user.id}")
+            await interaction.response.send_message(f"🛑 株のキルスイッチ ON（{reason}）。新規の発注を止め、"
+                                                    f"次の執行でアプリの株ポジションを決済します。")
+
+        @self.tree.command(name="eq_resume", description="株のキルスイッチ解除", guild=g)
+        async def eq_resume(interaction: discord.Interaction):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
+            from .protected import EQ_KILL_FILE
+
+            KillSwitch(EQ_KILL_FILE).release(f"discord:{interaction.user.id}")
+            await interaction.response.send_message("✅ 株のキルスイッチ解除")
+
         @self.tree.command(name="registry", description="戦略レジストリ", guild=g)
         async def registry(interaction: discord.Interaction):
             if not self.is_admin(interaction):
@@ -252,6 +298,15 @@ class OpsBot(discord.Client):
         for name in event_bots(load_settings(), "fast"):
             self.add_view(FastLaneView(self, name))
             self.add_view(FastStopView(self, name))
+        try:                                        # equity buttons survive restarts too
+            from ..equity.gate import registry as eq_registry
+
+            kinds = {"paper": "eq_approval", "live_small": "eq_full", "live": "eq_live"}
+            for r in eq_registry().list():
+                if r["status"] in kinds:
+                    self.add_view(EqView(self, r["name"], kinds[r["status"]]))
+        except Exception:
+            log.exception("equity views not attached")
         self.loop.create_task(self._event_pump())
 
     async def on_ready(self) -> None:
@@ -280,6 +335,13 @@ class OpsBot(discord.Client):
                 continue
             kind = ev["kind"] if channel != "equity" else "info"   # no HL buttons on equity messages
             try:
+                from .eq_discord import BUTTONS as EQ_BUTTONS
+
+                if channel == "equity":
+                    view = (EqView(self, ev["strategy"], ev["kind"]) if ev["kind"] in EQ_BUTTONS and ev.get("strategy")
+                            else None)
+                    await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None, view=view)
+                    continue
                 view = (ApprovalView(self, ev["strategy"]) if kind == "approval"
                         else PilotView(self, ev["strategy"]) if kind == "pilot"
                         else FastLaneView(self, ev["strategy"]) if kind == "fast"
@@ -295,6 +357,10 @@ class OpsBot(discord.Client):
             return await interaction.response.send_message("権限がありません", ephemeral=True)
         if action in ("fastgo", "fastno", "faststop"):
             return await self._fast_button(interaction, action, strategy)
+        from .eq_discord import EQ_ACTIONS
+
+        if action in EQ_ACTIONS:
+            return await self._eq_button(interaction, action, strategy)
         reg = Registry()
         row = reg.get(strategy)
         if action in ("keep", "retire"):
@@ -366,6 +432,19 @@ class OpsBot(discord.Client):
             f"🧪 <@{uid}> が **{strategy}** のパイロットを開始しました。次の毎時の実行から、小さいサイズで本番に出します"
             f"（損失予算 ${L.pilot_budget_usd():,.2f}）。止めるときは下のボタンを押してください。",
             view=PilotStopView(self, strategy))
+
+    async def _eq_button(self, interaction: discord.Interaction, action: str, name: str) -> None:
+        from ..equity.gate import registry as eq_registry
+        from ..equity.settings import load_moomoo_limits
+        from .eq_discord import handle
+
+        try:
+            text, follow = handle(action, name, interaction.user.id, eq_registry(), load_moomoo_limits())
+        except Exception as e:
+            log.exception("equity button %s failed", action)
+            return await interaction.response.send_message(f"失敗しました: {type(e).__name__}: {e}", ephemeral=True)
+        view = EqView(self, name, follow) if follow else None
+        await interaction.response.send_message(text[:MAX_MSG], view=view)
 
     async def _fast_button(self, interaction: discord.Interaction, action: str, name: str) -> None:
         from .events import event_bots, scanner_fingerprint

@@ -18,6 +18,7 @@ Your job is to **find edges in US stocks without fooling yourself**: write mecha
 - Read `wiki/methods/equity_research.md` first: costs (~30 bps round trip), alpha vs SPY, survivorship of the 250-name universe, which data exist, and the who-pays map (E1-E11).
 - Fundamentals and earnings dates exist (SEC EDGAR, point in time): `md.fund(field)`, `md.market_cap()`, `md.earnings()`, `md.days_since_earnings()`. Use them through `md` only, never by reading `data/eq_fund/` files directly (that would bypass the cutoff). Coverage is ~180 of 250 names (no ETFs or foreign issuers).
 - Short selling is allowed (`allow_short: true` since 2026-12-15: a margin account dedicated to the app). Long-short books and short sides are tradable; shorts pay borrow (1.5 %/yr in the model, more for hard-to-borrow names). Prefer liquid, large names for short legs.
+- A strategy that passes the equity gate starts paper trading on moomoo's SIMULATE account automatically and can later trade real money after a human approval. Write it as if it will run: liquid names, positions large enough for whole shares at the ~USD 600 allotment. Never touch the equity ledgers, signal files, approvals or config/moomoo_risk_limits.yaml, and never run `eq sim-test` or anything that places orders.
 - Keep shell output small (`| Select-Object -First N`); the machine has limited memory.
 
 ## Procedure

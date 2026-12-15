@@ -242,16 +242,6 @@ def test_allotment_is_variable(tmp_path):
     assert load_moomoo_limits(tmp_path).capital_jpy == 300000
 
 
-def test_stage1_has_no_order_path():
-    """Stage 1 is quotes only: nothing in the equity package may reach moomoo's trading API."""
-    banned = re.compile(r"TradeContext|place_order|modify_order|unlock_trade|OpenSecTrade|cancel_all_order")
-    for p in (ROOT / "src" / "botterter" / "equity").glob("*.py"):
-        code = "\n".join(line for line in p.read_text(encoding="utf-8").splitlines()
-                         if not line.lstrip().startswith("#"))
-        code = re.sub(r'"""[\s\S]*?"""', "", code)
-        assert not banned.search(code), p.name
-
-
 def test_moomoo_configs_are_protected_from_agents():
     from botterter.agent.integrity import protected_files
 

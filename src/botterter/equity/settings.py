@@ -1,7 +1,7 @@
 """Loading config/moomoo.yaml (domain settings) and config/moomoo_risk_limits.yaml (money limits, human-only)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,30 @@ def load_moomoo_settings(root: Path | None = None) -> dict[str, Any]:
     return raw
 
 
+# Runtime limits (stage 3/4, 2026-12-15). Keys of `runtime:` in config/moomoo_risk_limits.yaml; missing keys take these
+# defaults, unknown keys are an error (a typo must not silently fall back to a default).
+RUNTIME_DEFAULTS: dict[str, float] = {
+    "max_strategies": 3,               # strategies trading at once per environment; the allotment is split equally
+    "max_gross": 1.0,                  # sum |position| / strategy equity (no leverage beyond 1x)
+    "max_weight_per_name": 0.35,       # |position| / strategy equity per stock
+    "max_daily_turnover": 2.0,         # traded notional per day / strategy equity
+    "min_position_usd": 20.0,          # smaller targets are dropped (whole shares only)
+    "min_target_survival": 0.5,        # skip the day if less than this share of the target gross survives rounding
+    "pilot_fraction": 0.5,             # live_small trades this fraction of its full-size capital
+    "exec_minutes_before_close": 15,   # orders go out this many minutes before the close
+    "order_deadline_minutes_before_close": 3,   # unfilled remainders are cancelled then
+    "limit_offset_bps": 20.0,          # marketable limit: ask + offset (buy) / bid - offset (sell)
+    "strategy_max_drawdown": 0.20,     # strategy equity below its peak by this much -> stop it (live: flatten, retire)
+    "daily_loss_pct": 0.05,            # REAL: the app's total loss in one day beyond this share of the allotment -> kill
+    "paper_min_days": 20,              # trading days of paper before a live approval is asked
+    "paper_min_rebalances": 4,         # days with at least one fill
+    "paper_min_z": -1.0,               # paper daily mean vs backtest, z (not significantly worse)
+    "paper_max_slippage_bps": 15.0,    # median fill vs arrival mid
+    "pilot_min_days": 20,              # trading days at pilot size before full size is asked
+}
+JP_ACC_TYPES = ("JP_GENERAL", "JP_TOKUTEI")
+
+
 @dataclass(frozen=True)
 class MoomooLimits:
     capital_jpy: float          # the most the app may have at work in the moomoo account (its allotment)
@@ -37,6 +61,11 @@ class MoomooLimits:
     trd_env: str
     order_remark_prefix: str
     allow_short: bool = False
+    jp_acc_type: str = "JP_TOKUTEI"      # tax account of app orders in the margin account (shorts use <type>_SHORT)
+    runtime: dict = field(default_factory=lambda: dict(RUNTIME_DEFAULTS))
+
+    def rt(self, key: str) -> float:
+        return float(self.runtime[key])
 
 
 def load_moomoo_limits(root: Path | None = None) -> MoomooLimits:
@@ -58,5 +87,25 @@ def load_moomoo_limits(root: Path | None = None) -> MoomooLimits:
     short = raw.get("allow_short", False)
     if not isinstance(short, bool):
         raise ValueError("allow_short must be true or false")
+    jat = str(raw.get("jp_acc_type", "JP_TOKUTEI")).upper()
+    if jat not in JP_ACC_TYPES:
+        raise ValueError(f"jp_acc_type must be one of {JP_ACC_TYPES}, got {jat!r}")
+    rt_raw = raw.get("runtime") or {}
+    if not isinstance(rt_raw, dict):
+        raise ValueError("runtime must be a mapping")
+    unknown = set(rt_raw) - set(RUNTIME_DEFAULTS)
+    if unknown:
+        raise ValueError(f"unknown runtime keys {sorted(unknown)}")
+    rt = dict(RUNTIME_DEFAULTS)
+    for k, v in rt_raw.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v < (-10 if k == "paper_min_z" else 0):
+            raise ValueError(f"runtime.{k} must be a number, got {v!r}")
+        rt[k] = float(v)
+    if not (0 < rt["max_gross"] <= 1.0) or not (0 < rt["max_weight_per_name"] <= rt["max_gross"]):
+        raise ValueError("runtime: need 0 < max_weight_per_name <= max_gross <= 1 (no leverage)")
+    if not (0 < rt["pilot_fraction"] <= 1) or rt["max_strategies"] < 1:
+        raise ValueError("runtime: pilot_fraction in (0, 1], max_strategies >= 1")
+    if rt["order_deadline_minutes_before_close"] >= rt["exec_minutes_before_close"]:
+        raise ValueError("runtime: the order deadline must come after the order time")
     return MoomooLimits(capital_jpy=float(cap), trading_enabled=enabled, trd_env=env, order_remark_prefix=prefix,
-                        allow_short=short)
+                        allow_short=short, jp_acc_type=jat, runtime=rt)

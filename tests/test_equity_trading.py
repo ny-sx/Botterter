@@ -1,0 +1,449 @@
+"""Equity trading path (stage 3/4): planning, limits, execution, ledger, signals, runtime, approvals. No OpenD:
+a fake broker stands in for moomoo."""
+import asyncio
+import json
+import re
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+
+from botterter.equity import execution as X
+from botterter.equity.broker import BrokerError, MoomooBroker, OrderState
+from botterter.equity.ledger import EqLedger
+from botterter.equity.settings import RUNTIME_DEFAULTS, MoomooLimits, load_moomoo_limits
+from botterter.equity.signals import EqSignalError, read
+from botterter.ops import eq_discord
+from botterter.ops import protected as P
+from botterter.ops.eq_runtime import Calendar, EqRuntime
+from botterter.pipeline.registry import Registry
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def limits(**kw):
+    rt = dict(RUNTIME_DEFAULTS)
+    rt.update(kw.pop("rt", {}))
+    base = dict(capital_jpy=150_000, trading_enabled=False, trd_env="SIMULATE", order_remark_prefix="botterter",
+                allow_short=True, jp_acc_type="JP_TOKUTEI", runtime=rt)
+    base.update(kw)
+    return MoomooLimits(**base)
+
+
+RT = limits().rt
+
+
+class FakeBroker:
+    def __init__(self, env="SIMULATE", fill=1.0, positions=None, power=1e9, spower=1e9, lots=None):
+        self.env, self.fill, self.pos = env, fill, dict(positions or {})
+        self.power, self.spower, self.lots = power, spower, lots
+        self.orders: dict[str, OrderState] = {}
+        self.placed = []
+        self.closed = False
+
+    def place(self, code, side, qty, price, remark, position_id=None):
+        oid = str(len(self.orders) + 1)
+        dealt = int(qty * self.fill)
+        st = "FILLED_ALL" if dealt == qty else "FILLED_PART"
+        self.orders[oid] = OrderState(oid, code, side, qty, price, st, dealt, price, remark)
+        self.placed.append((code, side, qty, price, remark, position_id))
+        sgn = 1 if side in ("BUY", "BUY_BACK") else -1
+        self.pos[code] = self.pos.get(code, 0) + sgn * dealt
+        return oid
+
+    def order(self, oid):
+        return self.orders[oid]
+
+    def cancel(self, oid):
+        o = self.orders[oid]
+        o.status = "CANCELLED_PART" if o.dealt_qty else "CANCELLED_ALL"
+
+    def net_positions(self):
+        return {k: v for k, v in self.pos.items() if v}
+
+    def positions(self):
+        if self.lots is not None:
+            return self.lots
+        return pd.DataFrame({"code": list(self.pos), "qty": list(self.pos.values()), "position_id": None,
+                             "jp_acc_type": None})
+
+    def account_info(self):
+        return {"power": self.power, "max_power_short": self.spower, "risk_status": "LEVEL1"}
+
+    def close(self):
+        self.closed = True
+
+
+# ---- limits ------------------------------------------------------------------------------------------------------
+def test_runtime_limits_load_and_validate(tmp_path):
+    lim = load_moomoo_limits(ROOT)
+    assert lim.rt("max_gross") <= 1.0 and lim.trading_enabled is False
+    (tmp_path / "config").mkdir()
+    f = tmp_path / "config" / "moomoo_risk_limits.yaml"
+    f.write_text("capital_jpy: 100000\nruntime:\n  max_gros: 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown runtime keys"):
+        load_moomoo_limits(tmp_path)
+    f.write_text("capital_jpy: 100000\nruntime:\n  max_gross: 2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="no leverage"):
+        load_moomoo_limits(tmp_path)
+    f.write_text("capital_jpy: 100000\njp_acc_type: NISA\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="jp_acc_type"):
+        load_moomoo_limits(tmp_path)
+
+
+# ---- planning ----------------------------------------------------------------------------------------------------
+def test_plan_crosses_zero_in_two_orders():
+    assert X.plan({"A": 5, "B": -3, "C": 2}, {"A": -2, "B": 4, "D": 1}) == [
+        ("A", "SELL", 5), ("A", "SELL_SHORT", 2), ("B", "BUY_BACK", 3), ("B", "BUY", 4), ("C", "SELL", 2),
+        ("D", "BUY", 1)]
+    assert X.plan({"A": -3}, {"A": -5}) == [("A", "SELL_SHORT", 2)]
+    assert X.plan({"A": -5}, {"A": -3}) == [("A", "BUY_BACK", 2)]
+
+
+def test_target_shares_rounding_and_survival():
+    w = pd.Series({"A": 0.5, "B": -0.3, "C": 0.01})
+    t = X.target_shares(w, 1000, {"A": 100, "B": 30, "C": 5}, RT)
+    assert t == {"A": 5, "B": -10}                 # C: 2 shares = 10 USD < min_position_usd
+    with pytest.raises(X.SkipDay, match="whole shares"):
+        X.target_shares(pd.Series({"A": 0.5, "B": 0.5}), 600, {"A": 400, "B": 700}, RT)
+    with pytest.raises(X.SkipDay, match="no price"):
+        X.target_shares(pd.Series({"A": 0.5}), 600, {}, RT)
+
+
+def test_check_limits():
+    px = {"A": 100.0, "B": 50.0}
+    assert X.check({"A": 3, "B": -4}, [("A", "BUY", 3), ("B", "SELL_SHORT", 4)], px, 1000, RT, True) == []
+    bad = X.check({"A": 9}, [("A", "BUY", 9)], px, 1000, RT, True)
+    assert any("A:" in b for b in bad)             # 900 > 0.35 x 1000 + one share
+    assert any("short" in b for b in X.check({"B": -2}, [("B", "SELL_SHORT", 2)], px, 1000, RT, False))
+    assert X.check({}, [], px, 0, RT, True)
+
+
+def test_legs_prices_and_lot_split():
+    q = {"A": {"bid": 99.9, "ask": 100.1, "last": 100}}
+    legs = X.legs_for([("A", "BUY", 3)], q, 20)
+    assert legs[0].limit == 100.31 and legs[0].mid == 100.0
+    lots = pd.DataFrame({"code": ["A", "A", "A"], "qty": [2.0, 3.0, -1.0], "position_id": ["p1", "p2", "s1"],
+                         "jp_acc_type": None})
+    legs = X.legs_for([("A", "SELL", 4)], q, 20, lots)
+    assert [(lg.qty, lg.position_id) for lg in legs] == [(2, "p1"), (2, "p2")]
+    assert legs[0].limit == 99.7
+    with pytest.raises(X.SkipDay, match="lots"):
+        X.legs_for([("A", "BUY_BACK", 2)], q, 20, lots)
+
+
+# ---- execution + ledger --------------------------------------------------------------------------------------------
+def test_execute_records_fills_and_cancels_remainders(tmp_path):
+    led = EqLedger(tmp_path / "l.sqlite")
+    b = FakeBroker(fill=0.5)
+    legs = [X.Leg("A", "BUY", 4, 101.0, 100.0), X.Leg("B", "SELL_SHORT", 2, 49.0, 50.0)]
+    t = [1000.0]
+    rep = X.execute(b, led, "s1", legs, "2026-01-05", 1000.0, "botterter:s1", {"commission_bps": 13.2},
+                    sleep=lambda s: t.__setitem__(0, t[0] + s), now=lambda: t[0])
+    assert led.positions("s1") == {"A": 2.0, "B": -1.0}
+    assert rep.filled_any and all(o.status.startswith("CANCELLED") for o in b.orders.values())
+    assert led.cash_flow("s1") == pytest.approx(-2 * 101 + 49 - (0.01 * 0 + 202 * 0.00132) - 49 * 0.00132)
+    assert led.pnl("s1", {"A": 103.0, "B": 48.0}) == pytest.approx(led.cash_flow("s1") + 206 - 48)
+    with pytest.raises(ValueError):
+        led.pnl("s1", {"A": 103.0})
+
+
+def test_ledger_day_return_uses_pnl_over_base(tmp_path):
+    led = EqLedger(tmp_path / "l.sqlite")
+    led.record_day("s", "2026-01-05", 1010, 10, 500, 1000, True)
+    led.record_day("s", "2026-01-06", 520, 20, 500, 500, False)     # base halved: not a -48 % day
+    assert led.days("s")[1]["ret"] == pytest.approx(10 / 500)
+
+
+def test_broker_refuses_real_without_permission():
+    with pytest.raises(BrokerError, match="not enabled"):
+        MoomooBroker("REAL", allow_real=False)
+
+
+def test_only_broker_module_can_reach_the_trading_api():
+    banned = re.compile(r"TradeContext|place_order|modify_order|unlock_trade|cancel_all_order")
+    for p in (ROOT / "src" / "botterter").rglob("*.py"):
+        if p.name == "broker.py" and p.parent.name == "equity":
+            continue
+        code = re.sub(r'"""[\s\S]*?"""', "", p.read_text(encoding="utf-8"))
+        code = "\n".join(line for line in code.splitlines() if not line.lstrip().startswith("#"))
+        assert not banned.search(code), p
+
+
+# ---- signals -----------------------------------------------------------------------------------------------------
+def _sig(d: Path, name: str, asof: str, weights: dict, code_hash="h1", params=None, error=None):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{name}.json").write_text(json.dumps({"name": name, "asof": asof, "weights": weights,
+                                                "code_hash": code_hash, "params": params or {}, "error": error}),
+                                    encoding="utf-8")
+
+
+def test_signal_validation(tmp_path):
+    _sig(tmp_path, "s", "2026-01-05", {"US.A": 0.5, "US.B": -0.4})
+    s = read("s", "2026-01-05", 1.0, None, tmp_path)
+    assert s["weights"].to_dict() == {"US.A": 0.5, "US.B": -0.4}
+    for bad, msg in [(("2026-01-02", {"US.A": 0.5}), "need"), (("2026-01-05", {"US.A": 0.7, "US.B": 0.7}), "gross"),
+                     (("2026-01-05", {"A": 0.1}), "bad code"), (("2026-01-05", {"US.A": float("nan")}), "range")]:
+        _sig(tmp_path, "s", *bad)
+        with pytest.raises(EqSignalError, match=msg):
+            read("s", "2026-01-05", 1.0, None, tmp_path)
+    _sig(tmp_path, "s", "2026-01-05", {}, error="boom")
+    with pytest.raises(EqSignalError, match="boom"):
+        read("s", "2026-01-05", 1.0, None, tmp_path)
+
+
+# ---- runtime -----------------------------------------------------------------------------------------------------
+def _cal():
+    return Calendar(pd.DataFrame({"market": "US", "date": ["2026-01-02", "2026-01-05", "2026-01-06"],
+                                  "kind": ["WHOLE", "WHOLE", "MORNING"], "ts": 0}))
+
+
+def _ts(day, hh, mm=0):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    return datetime.fromisoformat(day).replace(hour=hh, minute=mm, tzinfo=ZoneInfo("America/New_York")).timestamp()
+
+
+def _strategy_file(root: Path, name: str) -> str:
+    d = root / "strategies" / "eq"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{name}.py").write_text("# strategy\n", encoding="utf-8")
+    return f"strategies/eq/{name}.py"
+
+
+def _reg(tmp_path, rows):
+    reg = Registry(tmp_path / "reg.sqlite")
+    for name, status, path in rows:
+        reg.db.execute("insert into strategies (name, family, path, status, params_json, created, updated, last_report)"
+                       " values (?,?,?,?,?,?,?,?)", (name, "eq_other", path, status, "{}", 0, time.time(), ""))
+    reg.db.commit()
+    return reg
+
+
+QUOTES = {"US.A": {"bid": 99.9, "ask": 100.1, "last": 100.0}, "US.B": {"bid": 49.9, "ask": 50.1, "last": 50.0}}
+
+
+def _rt(tmp_path, reg, lim, brokers, clock, **kw):
+    q: asyncio.Queue = asyncio.Queue()
+    rt = EqRuntime(SimpleNamespace(data_dir=tmp_path), q, broker_factory=lambda env: brokers[env],
+                   quotes_fn=lambda codes: {c: QUOTES[c] for c in codes}, reg=reg, limits_fn=lambda: lim,
+                   mcfg={"costs": {"commission_bps": 13.2}, "opend": {}}, clock=clock,
+                   state_path=tmp_path / "rt.json", paper_ledger=tmp_path / "paper.sqlite",
+                   live_ledger=tmp_path / "live.sqlite", sig_dir=tmp_path / "sig",
+                   approvals_path=tmp_path / "appr.jsonl", kill=P.KillSwitch(tmp_path / "k.json"),
+                   eq_kill=P.KillSwitch(tmp_path / "ek.json"), calendar=_cal(), fx_fn=lambda: 150.0,
+                   secrets_fn=dict, sleep=lambda s: None, **kw)
+    return rt, q
+
+
+def _drain(q):
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+def test_paper_day_executes_on_simulate_and_snapshots(tmp_path):
+    reg = _reg(tmp_path, [("s1", "paper", "strategies/eq/s1.py")])
+    _sig(tmp_path / "sig", "s1", "2026-01-02", {"US.A": 0.3, "US.B": -0.2})
+    sim = FakeBroker()
+    now = [_ts("2026-01-05", 15, 46)]
+    rt, q = _rt(tmp_path, reg, limits(), {"SIMULATE": sim}, lambda: now[0])
+    asyncio.run(rt.tick())
+    # capital 150000 JPY / 150 = 1000 USD, one strategy: A 0.3 -> 3 shares, B -0.2 -> -4 shares
+    assert [(c, s, n) for c, s, n, *_ in sim.placed] == [("US.A", "BUY", 3), ("US.B", "SELL_SHORT", 4)]
+    assert all(r.startswith("botterter:s1") for *_, r, _ in sim.placed)
+    assert rt.ledger("SIMULATE").positions("s1") == {"US.A": 3.0, "US.B": -4.0}
+    evs = _drain(q)
+    assert evs and all(e["domain"] == "moomoo" for e in evs)
+    asyncio.run(rt.tick())                          # executed once per day
+    assert len(sim.placed) == 2
+    now[0] = _ts("2026-01-05", 16, 25)
+    asyncio.run(rt.tick())
+    d = rt.ledger("SIMULATE").days("s1")
+    assert len(d) == 1 and d[0]["traded"] == 1 and d[0]["base_usd"] == pytest.approx(1000)
+
+
+def test_half_day_and_missed_window(tmp_path):
+    reg = _reg(tmp_path, [("s1", "paper", "strategies/eq/s1.py")])
+    _sig(tmp_path / "sig", "s1", "2026-01-05", {"US.A": 0.3})
+    sim = FakeBroker()
+    now = [_ts("2026-01-06", 15, 46)]               # half day: closed at 13:00, window was 12:45
+    rt, q = _rt(tmp_path, reg, limits(), {"SIMULATE": sim}, lambda: now[0])
+    asyncio.run(rt.tick())
+    assert sim.placed == []
+    now[0] = _ts("2026-01-06", 12, 46)
+    rt.state["executed"] = {}
+    asyncio.run(rt.tick())
+    assert sim.placed and sim.placed[0][:3] == ("US.A", "BUY", 3)
+
+
+def test_stale_signal_keeps_positions(tmp_path):
+    reg = _reg(tmp_path, [("s1", "paper", "strategies/eq/s1.py")])
+    _sig(tmp_path / "sig", "s1", "2025-12-31", {"US.A": 0.3})
+    sim = FakeBroker()
+    rt, q = _rt(tmp_path, reg, limits(), {"SIMULATE": sim}, lambda: _ts("2026-01-05", 15, 46))
+    asyncio.run(rt.tick())
+    assert sim.placed == []
+    assert any("シグナルなし" in e["text"] for e in _drain(q))
+
+
+def test_live_needs_approval_trading_enabled_and_matching_code(tmp_path):
+    reg = _reg(tmp_path, [("s2", "live_small", "strategies/eq/s2.py")])
+    _sig(tmp_path / "sig", "s2", "2026-01-02", {"US.A": 0.5}, code_hash="h1")
+    real = FakeBroker("REAL")
+    t = _ts("2026-01-05", 15, 46)
+    rt, q = _rt(tmp_path, reg, limits(), {"REAL": real}, lambda: t)
+    asyncio.run(rt.tick())                          # trading_enabled false
+    assert real.placed == []
+    assert any("trading_enabled" in e["text"] for e in _drain(q))
+    lim = limits(trading_enabled=True, trd_env="REAL")
+    P.record_approval("eq:s2", "eq_pilot", 1, "OTHER", {}, tmp_path / "appr.jsonl")
+    rt, q = _rt(tmp_path, reg, lim, {"REAL": real}, lambda: t)
+    rt.state["executed"] = {}
+    asyncio.run(rt.tick())                          # approved code differs from the running code
+    assert real.placed == []
+    assert any("code changed" in e["text"] for e in _drain(q))
+    P.record_approval("eq:s2", "eq_pilot", 1, "h1", {}, tmp_path / "appr.jsonl")
+    rt.state["executed"] = {}
+    asyncio.run(rt.tick())
+    # pilot: 1000 USD x 0.5 = 500 USD, w 0.5 -> 250 USD -> 2 shares of 100
+    assert [(c, s, n) for c, s, n, *_ in real.placed] == [("US.A", "BUY", 2)]
+    assert rt.ledger("REAL").positions("s2") == {"US.A": 2.0}
+    assert rt.ledger("SIMULATE").positions() == {}
+
+
+def test_real_reconciliation_mismatch_halts(tmp_path):
+    reg = _reg(tmp_path, [("s2", "live", "strategies/eq/s2.py")])
+    _sig(tmp_path / "sig", "s2", "2026-01-02", {"US.A": 0.3})
+    P.record_approval("eq:s2", "eq_full", 1, "h1", {}, tmp_path / "appr.jsonl")
+    real = FakeBroker("REAL", positions={"US.Z": 10})          # something the app did not buy
+    rt, q = _rt(tmp_path, reg, limits(trading_enabled=True, trd_env="REAL"), {"REAL": real},
+                lambda: _ts("2026-01-05", 15, 46))
+    asyncio.run(rt.tick())
+    assert real.placed == []
+    assert any("一致しません" in e["text"] for e in _drain(q))
+    assert EqRuntime.reconcile("SIMULATE", {"US.A": 5, "US.Z": 3}, {"US.A": 3}) == {}
+    assert EqRuntime.reconcile("SIMULATE", {"US.A": -5}, {"US.A": 3})
+
+
+def test_kill_switch_flattens_and_retired_strategies_are_closed(tmp_path):
+    reg = _reg(tmp_path, [("s1", "paper", "strategies/eq/s1.py")])
+    _sig(tmp_path / "sig", "s1", "2026-01-02", {"US.A": 0.3})
+    sim = FakeBroker()
+    rt, q = _rt(tmp_path, reg, limits(), {"SIMULATE": sim}, lambda: _ts("2026-01-05", 15, 46))
+    asyncio.run(rt.tick())
+    assert rt.ledger("SIMULATE").positions("s1") == {"US.A": 3.0}
+    rt.eq_kill.engage("test", "me")
+    rt.state["executed"] = {}
+    asyncio.run(rt.tick())
+    assert rt.ledger("SIMULATE").positions("s1") == {}
+    assert sim.placed[-1][:3] == ("US.A", "SELL", 3)
+    rt.eq_kill.release("me")
+    rt.state["executed"] = {}
+    asyncio.run(rt.tick())                          # re-enters
+    reg.transition("s1", "retired", "monitor", "test")
+    rt.state["executed"] = {}
+    asyncio.run(rt.tick())                          # no longer runs -> flattened
+    assert rt.ledger("SIMULATE").positions("s1") == {}
+
+
+def test_power_shortfall_only_closes(tmp_path):
+    reg = _reg(tmp_path, [("s2", "live", "strategies/eq/s2.py")])
+    _sig(tmp_path / "sig", "s2", "2026-01-02", {"US.A": 0.3})
+    P.record_approval("eq:s2", "eq_full", 1, "h1", {}, tmp_path / "appr.jsonl")
+    real = FakeBroker("REAL", power=10)
+    rt, q = _rt(tmp_path, reg, limits(trading_enabled=True, trd_env="REAL"), {"REAL": real},
+                lambda: _ts("2026-01-05", 15, 46))
+    asyncio.run(rt.tick())
+    assert real.placed == []
+    assert any("余力不足" in e["text"] for e in _drain(q))
+
+
+def test_drawdown_stop_retires_live_and_daily_loss_kills(tmp_path):
+    reg = _reg(tmp_path, [("s2", "live", "strategies/eq/s2.py")])
+    P.record_approval("eq:s2", "eq_full", 1, "h1", {}, tmp_path / "appr.jsonl")
+    lim = limits(trading_enabled=True, trd_env="REAL")
+    rt, q = _rt(tmp_path, reg, lim, {"REAL": FakeBroker("REAL")}, lambda: _ts("2026-01-05", 16, 30))
+    led = rt.ledger("REAL")
+    led.db.execute("insert into fills (ts, strategy, code, qty, px, fee, order_id, exec_day) values "
+                   "(0, 's2', 'US.A', 5, 160, 0, 'x', '2026-01-02')")
+    led.db.commit()
+    led.record_day("s2", "2026-01-02", 1000, 0, 800, 1000, True)
+    rt.state["peaks"]["REAL:s2"] = 0.0
+    asyncio.run(rt.tick())                          # A at 100: pnl -300 = 30 % of base, 300 USD > 5 % daily loss
+    assert "s2" in rt.state["stopped"] and reg.get("s2")["status"] == "retired"
+    assert rt.eq_kill.engaged
+    texts = "\n".join(e["text"] for e in _drain(q))
+    assert "停止" in texts and "キルスイッチ" in texts
+
+
+def test_paper_approval_request_once(tmp_path):
+    reg = _reg(tmp_path, [("s1", "paper", "strategies/eq/s1.py")])
+    reg.db.execute("insert into runs (name, ts, passed, n_trials, params_json, oos_json, dsr_json, checks_json, report)"
+                   " values ('s1', 0, 1, 1, '{}', ?, '{}', '{}', '')",
+                   (json.dumps({"ann_return": 0.10, "ann_vol": 0.15}),))
+    reg.db.commit()
+    lim = limits(rt={"paper_min_days": 3, "paper_min_rebalances": 1})
+    rt, q = _rt(tmp_path, reg, lim, {"SIMULATE": FakeBroker()}, lambda: 0)
+    led = rt.ledger("SIMULATE")
+    for i, day in enumerate(["2026-01-02", "2026-01-05", "2026-01-06", "2026-01-07"]):
+        led.record_day("s1", day, 1000 + i, float(i), 500, 1000, i == 1)
+    run = rt.running(lim)
+    reqs = rt.approval_requests(run["SIMULATE"], run["REAL"], lim)
+    assert len(reqs) == 1 and reqs[0]["kind"] == "eq_approval" and reqs[0]["strategy"] == "s1"
+    assert rt.approval_requests(run["SIMULATE"], run["REAL"], lim) == []
+
+
+# ---- Discord buttons -------------------------------------------------------------------------------------------------
+def test_eq_buttons_ladder(tmp_path):
+    path = _strategy_file(tmp_path, "s1")
+    reg = _reg(tmp_path, [("s1", "paper", path)])
+    ap = tmp_path / "appr.jsonl"
+    lim = limits()
+    text, follow = eq_discord.handle("eqfull", "s1", 7, reg, lim, ap, tmp_path)
+    assert "少額本番のときだけ" in text and follow is None
+    text, follow = eq_discord.handle("eqpilot", "s1", 7, reg, lim, ap, tmp_path)
+    assert reg.get("s1")["status"] == "live_small" and follow == "eq_live" and "trading_enabled" in text
+    a = P.eq_approvals(ap)["s1"]
+    assert a["decision"] == "eq_pilot" and a["code_hash"] == eq_discord.current_hash(path, tmp_path)
+    eq_discord.handle("eqfull", "s1", 7, reg, lim, ap, tmp_path)
+    assert reg.get("s1")["status"] == "live" and P.eq_approvals(ap)["s1"]["decision"] == "eq_full"
+    eq_discord.handle("eqstop", "s1", 7, reg, lim, ap, tmp_path)
+    assert reg.get("s1")["status"] == "retired" and "s1" not in P.eq_approvals(ap)
+
+
+def test_equity_approval_events_route_to_equity_channel_with_buttons():
+    from botterter.ops.discord_bot import route
+
+    ids = {"alerts": 1, "approvals": 2, "daily": 3, "trade": 4, "equity": 5}
+    assert route({"kind": "eq_approval", "text": "x", "domain": "moomoo", "strategy": "s"}, ids) == "equity"
+    assert set(eq_discord.BUTTONS) == {"eq_approval", "eq_full", "eq_live"}
+
+
+def test_signal_worker_writes_latest_row_masked_by_tradability(tmp_path, monkeypatch):
+    from botterter.equity import signals as S
+    from botterter.equity.data import FIELDS, EqMarketData
+
+    d = tmp_path / "strategies" / "eq"
+    d.mkdir(parents=True)
+    (d / "w1.py").write_text(
+        "import pandas as pd\nfrom botterter.strategy import Strategy\n\n\nclass W1(Strategy):\n"
+        "    NAME = 'w1'\n    FAMILY = 'eq_other'\n    TIMEFRAME = '1d'\n    PARAM_GRID = {}\n\n"
+        "    def weights(self, md):\n        w = pd.DataFrame(0.0, index=md.index, columns=md.symbols)\n"
+        "        w['US.A'] = 0.4\n        w['US.B'] = -0.3\n        return w\n", encoding="utf-8")
+    idx = pd.date_range("2026-01-01", periods=30, freq="B", tz="UTC")
+    panel = {c: pd.DataFrame(100.0, index=idx, columns=["US.A", "US.B"]) for c in FIELDS}
+    panel["dollar_volume"] = pd.DataFrame({"US.A": 1e9, "US.B": 1e3}, index=idx)     # B is not tradable
+    md = EqMarketData(panel)
+    reg = _reg(tmp_path, [("w1", "paper", "strategies/eq/w1.py")])
+    monkeypatch.setattr("botterter.equity.settings.load_moomoo_settings",
+                        lambda root=None: {"gate": {"min_day_dollar_volume": 2e7}})
+    out = S.run_once(md, reg, tmp_path / "sig", tmp_path)
+    assert out["w1"].startswith("ok")
+    s = read("w1", idx[-1].strftime("%Y-%m-%d"), 1.0, None, tmp_path / "sig")
+    assert s["weights"].to_dict() == {"US.A": 0.4}
+    assert S.run_once(md, reg, tmp_path / "sig", tmp_path)["w1"] == "unchanged"

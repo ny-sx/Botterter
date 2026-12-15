@@ -52,7 +52,7 @@ class Registry:
     def __init__(self, path: Path | None = None):
         self.path = path or default_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path)
+        self.db = sqlite3.connect(self.path, check_same_thread=False)   # equity runtime: one worker thread at a time
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
 

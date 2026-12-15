@@ -510,12 +510,14 @@ async def run_ops(settings: Settings) -> None:
     from .fastlane import FastLane
 
     fast = FastLane(settings, events, live)              # registers itself as live.fast (positions not the strategies')
+    from .eq_runtime import EqRuntime
     from .equity_watch import EquityWatch
 
     equity_watch = EquityWatch(settings, events)          # moomoo: posts to the equity channel only
+    eq_runtime = EqRuntime(settings, events)              # moomoo paper (SIMULATE) and approved live (REAL)
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
              "live_monitor": live_monitor.run, "event_paper": event_paper.run, "fast_lane": fast.run,
-             "equity_watch": equity_watch.run}
+             "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run}
     try:
         secrets = load_secrets()
         if not secrets.get("DISCORD_BOT_TOKEN"):
@@ -527,6 +529,7 @@ async def run_ops(settings: Settings) -> None:
             bot = OpsBot(secrets, events)
             bot.live = live
             bot.fast = fast
+            bot.eq = eq_runtime
             try:
                 await bot.start(secrets["DISCORD_BOT_TOKEN"])
             finally:

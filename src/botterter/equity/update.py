@@ -120,7 +120,7 @@ def coverage(data_dir: Path) -> pd.DataFrame:
 
 
 def status_text(data_dir: Path, mcfg: dict, limits, client=None) -> str:
-    out = ["moomoo domain (stage 1: data only, no order code)",
+    out = ["moomoo domain (research + paper on SIMULATE + approved live on REAL; see wiki/markets/moomoo.md)",
            f"  allotment: {limits.capital_jpy:,.0f} JPY   trading_enabled={limits.trading_enabled}   "
            f"trd_env={limits.trd_env}",
            f"  OpenD: {mcfg['opend']['host']}:{mcfg['opend']['port']}   markets: {', '.join(mcfg['markets'])}"]

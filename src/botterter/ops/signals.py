@@ -194,6 +194,7 @@ def run_worker(settings: Settings) -> None:
     from .events import start_event_thread
 
     start_event_thread(settings)          # 15-minute event detection for event bots (phase 3a, 2026-12-12)
+    eq_state: dict = {}
     while True:
         now = int(time.time() * 1000)
         hour_open = (now - delay_ms) // HOUR * HOUR - HOUR
@@ -208,6 +209,14 @@ def run_worker(settings: Settings) -> None:
                 log.info("revalidated %s: passed=%s", r["name"], r["passed"])
         except Exception:
             log.exception("revalidation failed")
+        try:                       # moomoo equities: once per new daily bar (state/signals/eq/, 2026-12-15)
+            from ..equity.signals import run_if_due
+
+            r = run_if_due(settings, eq_state)
+            if r:
+                log.info("equity signals: %s", r)
+        except Exception:
+            log.exception("equity signals failed")
         next_run = hour_open + 2 * HOUR + delay_ms
         time.sleep(max(30.0, (next_run - int(time.time() * 1000)) / 1000))
 

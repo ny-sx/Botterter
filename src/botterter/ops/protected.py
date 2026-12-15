@@ -50,20 +50,21 @@ APPROVALS_FILE = RUNTIME_DIR / "approvals.jsonl"
 
 
 def record_approval(strategy: str, decision: str, user_id: int, code_hash: str | None = None,
-                    params: dict | None = None) -> None:
+                    params: dict | None = None, path: Path | None = None) -> None:
     """Human decisions made on Discord. The registry (state/, writable by the agent's user) is NOT trusted
     on its own for live trading: the live runtime also requires a matching approval here.
 
     An approval pins the exact strategy code (sha256 of the file) and parameters the human saw. If the file or the
     params change later (the research agent can edit strategies/ and the registry), the approval no longer
     matches and the live runtime stops trading that strategy until it is re-approved."""
-    APPROVALS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    path = path or APPROVALS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     rec = {"ts": time.time(), "strategy": strategy, "decision": decision, "user": user_id}
     if code_hash is not None:
         rec["code_hash"] = code_hash
     if params is not None:
         rec["params"] = params
-    with APPROVALS_FILE.open("a", encoding="utf-8") as f:
+    with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
 
 
@@ -159,3 +160,27 @@ class KillSwitch:
 
     def release(self, actor: str) -> None:
         _write_json(self.path, {"engaged": False, "released_by": actor, "ts": time.time()})
+
+
+# ---- moomoo / US equities (stage 3/4, 2026-12-15) ------------------------------------------------------------------
+EQ_KILL_FILE = RUNTIME_DIR / "eq_kill.json"             # /eq_kill: the equity runtime flattens the app's positions
+EQ_RUNTIME_FILE = RUNTIME_DIR / "eq_runtime.json"       # stopped strategies, peaks, asked approvals (agent cannot edit)
+EQ_LIVE_LEDGER = RUNTIME_DIR / "eq_live.sqlite"         # REAL fills (the SIMULATE ledger is state/eq_paper.sqlite)
+EQ_PREFIX = "eq:"
+EQ_RUN_DECISIONS = ("eq_pilot", "eq_full")
+
+
+def eq_approvals(path: Path | None = None) -> dict[str, dict]:
+    """equity strategy -> its latest record under 'eq:<name>', only when that decision is eq_pilot (live_small) or
+    eq_full (live). A later eq_stop / eq_decline supersedes it. The record pins code_hash and params."""
+    try:
+        lines = (path or APPROVALS_FILE).read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, PermissionError):
+        return {}
+    latest: dict[str, dict] = {}
+    for line in lines:
+        if line.strip():
+            d = json.loads(line)
+            if str(d.get("strategy", "")).startswith(EQ_PREFIX):
+                latest[d["strategy"][len(EQ_PREFIX):]] = d
+    return {k: v for k, v in latest.items() if v.get("decision") in EQ_RUN_DECISIONS}

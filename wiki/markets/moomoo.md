@@ -1,8 +1,34 @@
 # moomoo証券: US equities (second domain)
 
-Status: **stage 2, research open** (2026-12-15): data, `botterter eq screen` (hypotheses/eq/) and `botterter eq
-backtest` (strategies/eq/) exist; there is no equity runtime (no paper, no live) yet. How to research:
-[methods/equity_research.md](../methods/equity_research.md).
+Status (2026-12-15): **research open, runtime built** (paper on SIMULATE, live on the margin account after a human
+approval). How to research: [methods/equity_research.md](../methods/equity_research.md).
+
+## Ladder and runtime (stages 3/4, built 2026-12-15)
+`eq backtest` PASS -> **paper** (moomoo SIMULATE account, play money) -> after `paper_min_days` (20 trading days),
+`paper_min_rebalances` (4), paper vs backtest z >= `paper_min_z` (-1) and median fill slippage vs arrival mid <=
+`paper_max_slippage_bps` (15): a button in the equity channel -> **live_small** (REAL margin account,
+`pilot_fraction` 0.5 of full size) -> after `pilot_min_days` (20): a button -> **live** (full size) -> retired.
+- Accounts (`botterter eq broker-check`, read-only): REAL = the one MARGIN account with US rights (separate account
+  id from the human's cash account; the human deposits the allotment there), SIMULATE = moomoo's paper account.
+- Sizing: allotment `capital_jpy` / USD/JPY / number of running strategies of that environment (max
+  `max_strategies`), plus the strategy's own P&L from the app's ledger (paper: state/eq_paper.sqlite; REAL:
+  secrets/runtime/eq_live.sqlite). Whole shares; targets under `min_position_usd` are dropped; if rounding keeps
+  less than `min_target_survival` of the book the strategy skips the day (allotment too small for the book).
+- Timing: signals from the close of day t (signal worker, `state/signals/eq/`, after the 07:30 data update) are traded
+  on day t+1 from `exec_minutes_before_close` (15) to `order_deadline_minutes_before_close` (3) with marketable limit
+  orders (ask + 20 bps / bid - 20 bps), the rest cancelled. Half days (13:00 close) from the calendar.
+- Checks before orders: global /kill or /eq_kill (flatten everything), account = ledger (REAL exactly; SIMULATE at
+  least), signal for the right day, approval code hash and params (live), gross <= `max_gross` (1.0, no leverage),
+  per name <= `max_weight_per_name`, turnover <= `max_daily_turnover`, buying power / short power (else closes only).
+- After the close: daily marks, drawdown stop (`strategy_max_drawdown` of base capital from the P&L peak: live is
+  retired and flattened), REAL daily loss > `daily_loss_pct` of the allotment -> /eq_kill, approval requests, a
+  daily summary. All messages go to the equity channel. Discord: /eq_status, /eq_kill, /eq_resume.
+- `botterter eq sim-test [US.SPY]` buys and sells one share on SIMULATE (a human runs it during US hours to check the
+  order path); `eq paper` shows the paper ledger; `eq signals` prints what running strategies want now.
+- Not verified before the first REAL order (SIMULATE ignores them): `jp_acc_type` (JP_TOKUTEI / _SHORT), closing
+  margin lots by `position_id`, the minimum margin deposit. The first pilot order is the test: watch it on Discord.
+- Not modelled in the ledger: dividends (paid / received on shorts), borrow fees, margin interest on longs bought on
+  margin. They show in the account, not in the app's P&L.
 
 ## Why a second domain
 The human wants every edge the system can find. Equities are a separate domain: own data, own money limit, own gate

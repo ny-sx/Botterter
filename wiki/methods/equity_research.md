@@ -1,6 +1,7 @@
 # Equity research (moomoo domain, US stocks)
 
-Stage 2 since 2026-12-15: research is open, nothing equity is traded or paper-traded yet. Read
+Stage 2 since 2026-12-15: research is open. A strategy that passes the equity gate goes to paper on moomoo's SIMULATE
+account automatically and later, after a human approval, to the real margin account (see markets/moomoo.md). Read
 [markets/moomoo.md](../markets/moomoo.md) for data and costs.
 
 ## Procedure (same discipline as HL, separate records)

@@ -9,6 +9,7 @@ from .settings import load_moomoo_limits, load_moomoo_settings
 
 
 NEEDS_OPEND = ("status", "update", "universe", "probe")    # research actions read the lake only
+# broker-check opens its own trade connection (read-only queries)
 
 
 def run(args) -> None:
@@ -57,6 +58,86 @@ def run(args) -> None:
                   f"{len(res['errors'])} errors")
             for e in res["errors"][:10]:
                 print("  ", e)
+        elif args.action == "broker-check":          # read-only: accounts, balances, max quantities; no orders
+            from .broker import MoomooBroker
+            code = args.code or "US.SPY"
+            for env in ("SIMULATE", "REAL"):
+                try:
+                    b = MoomooBroker(env, mcfg["opend"]["host"], mcfg["opend"]["port"], jp_acc_type=limits.jp_acc_type,
+                                     read_only=True, remark_prefix=limits.order_remark_prefix)
+                except Exception as e:  # noqa: BLE001
+                    print(f"{env}: {e}")
+                    continue
+                try:
+                    info = b.account_info()
+                    print(f"{env} account ...{str(b.acc_id)[-4:]}: power {info['power']}, short power "
+                          f"{info['max_power_short']}, assets {info['total_assets']}, cash {info['cash']}, "
+                          f"risk {info['risk_status']}")
+                    print(f"  positions: {b.net_positions() or 'none'}")
+                    from .client import MoomooQuote
+                    q = MoomooQuote(mcfg["opend"]["host"], mcfg["opend"]["port"])
+                    px = float(q.snapshots([code])["last_price"].iloc[0])
+                    q.close()
+                    print(f"  {code} @ {px}: {b.max_qty(code, px)}")
+                finally:
+                    b.close()
+        elif args.action == "sim-test":              # SIMULATE (play money) only: buy 1 share, then sell it
+            import time as _t
+            from .broker import MoomooBroker
+            from .client import MoomooQuote
+            from .execution import limit_price
+            code = args.code or "US.SPY"
+            b = MoomooBroker("SIMULATE", mcfg["opend"]["host"], mcfg["opend"]["port"],
+                             remark_prefix=limits.order_remark_prefix)
+            q = MoomooQuote(mcfg["opend"]["host"], mcfg["opend"]["port"])
+            try:
+                for side in ("BUY", "SELL"):
+                    s = q.snapshots([code]).iloc[0]
+                    quote = {"bid": s["bid_price"], "ask": s["ask_price"], "last": s["last_price"]}
+                    px = limit_price(side, quote, 20)
+                    oid = b.place(code, side, 1, px, f"{limits.order_remark_prefix}:simtest")
+                    for _ in range(12):
+                        st = b.order(oid)
+                        if st.done:
+                            break
+                        _t.sleep(5)
+                    if not st.done:
+                        b.cancel(oid)
+                        st = b.order(oid)
+                    print(f"SIMULATE {side} {code} x1 @ {px}: {st.status}, dealt {st.dealt_qty} @ {st.dealt_avg_price}")
+                    if not st.dealt_qty:
+                        print("not filled (market closed?): stopping")
+                        break
+                print(f"SIMULATE positions now: {b.net_positions() or 'none'}")
+            finally:
+                q.close()
+                b.close()
+        elif args.action == "signals":               # what the running equity strategies want now (prints only)
+            from .data import EqMarketData
+            from .gate import registry
+            from .signals import RUN_STATUSES, compute
+            md = EqMarketData.load(respect_cutoff=False)
+            dv = float((mcfg.get("gate") or {}).get("min_day_dollar_volume", 2e7))
+            rows = [r for r in registry().list() if r["status"] in RUN_STATUSES]
+            if not rows:
+                print("no equity strategy is in paper / live")
+            for r in rows:
+                import json as _json
+                day, w, h = compute(r["path"], _json.loads(r["params_json"] or "{}"), md, dv)
+                print(f"{r['name']} ({r['status']}, code {h}) asof {day}: {w}")
+        elif args.action == "paper":                 # the paper (SIMULATE) ledger
+            from ..config import PROJECT_ROOT
+            from .ledger import EqLedger
+            p = PROJECT_ROOT / "state" / "eq_paper.sqlite"
+            if not p.exists():
+                print("no equity paper ledger yet")
+            else:
+                led = EqLedger(p)
+                for n in led.strategies():
+                    d = led.days(n)
+                    print(f"{n}: {len(d)} days, positions {led.positions(n)}"
+                          + (f", last {d[-1]['day']} equity {d[-1]['equity_usd']:.2f} USD pnl {d[-1]['pnl_usd']:+.2f}"
+                             if d else ""))
         elif args.action == "backtest":
             if not args.code:
                 raise SystemExit("usage: botterter eq backtest strategies/eq/<name>.py [--dry-run]")
