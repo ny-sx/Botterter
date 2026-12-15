@@ -14,9 +14,13 @@ approval). How to research: [methods/equity_research.md](../methods/equity_resea
   `max_strategies`), plus the strategy's own P&L from the app's ledger (paper: state/eq_paper.sqlite; REAL:
   secrets/runtime/eq_live.sqlite). Whole shares; targets under `min_position_usd` are dropped; if rounding keeps
   less than `min_target_survival` of the book the strategy skips the day (allotment too small for the book).
-- Timing: signals from the close of day t (signal worker, `state/signals/eq/`, after the 07:30 data update) are traded
-  on day t+1 from `exec_minutes_before_close` (15) to `order_deadline_minutes_before_close` (3) with marketable limit
-  orders (ask + 20 bps / bid - 20 bps), the rest cancelled. Half days (13:00 close) from the calendar.
+- Timing: each strategy's `EXECUTION` point (close / post / pre / open, src/botterter/equity/sessions.py and
+  methods/equity_research.md). close: day t+1 from `exec_minutes_before_close` (15) to
+  `order_deadline_minutes_before_close` (3) before the close; post: t 19:00-19:50 ET; pre: t+1 08:00-08:50 ET; open:
+  t+1 09:31-09:45 ET. Marketable limit orders (ask + 20 bps / bid - 20 bps; pre / post `ext_limit_offset_bps` 50 from
+  the session's last trade, moomoo session ETH), the rest cancelled. Half days (13:00 close) from the calendar: no post
+  session. Signals: the signal worker (checks every minute) after the daily bars and filings of the 07:30 JST update;
+  pre / open strategies again after the 20:40 JST filings refresh (task `botterter-eq-fund`).
 - Checks before orders: global /kill or /eq_kill (flatten everything), account = ledger (REAL exactly; SIMULATE at
   least), signal for the right day, approval code hash and params (live), gross <= `max_gross` (1.0, no leverage),
   per name <= `max_weight_per_name`, turnover <= `max_daily_turnover`, buying power / short power (else closes only).
@@ -25,6 +29,8 @@ approval). How to research: [methods/equity_research.md](../methods/equity_resea
   daily summary. All messages go to the equity channel. Discord: /eq_status, /eq_kill, /eq_resume.
 - `botterter eq sim-test [US.SPY]` buys and sells one share on SIMULATE (a human runs it during US hours to check the
   order path); `eq paper` shows the paper ledger; `eq signals` prints what running strategies want now.
+- Extended-hours orders (pre / post) on SIMULATE and REAL are not verified yet; short sales outside regular hours may be
+  refused by moomoo (the error is reported and the leg skipped).
 - Not verified before the first REAL order (SIMULATE ignores them): `jp_acc_type` (JP_TOKUTEI / _SHORT), closing
   margin lots by `position_id`, the minimum margin deposit. The first pilot order is the test: watch it on Discord.
 - Not modelled in the ledger: dividends (paid / received on shorts), borrow fees, margin interest on longs bought on

@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 
 from ..config import PROJECT_ROOT
+from . import sessions
 
 log = logging.getLogger(__name__)
 EQ_SIGNAL_DIR = PROJECT_ROOT / "state" / "signals" / "eq"
@@ -40,19 +41,24 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 # ---- worker side ------------------------------------------------------------------------------------------------
-def compute(path: str, params: dict, md, min_dollar_volume: float, root: Path | None = None) -> tuple[str, dict, str]:
-    """(asof day, weights {code: w}, code hash) for the latest bar of md."""
+def compute(path: str, params: dict, md, min_dollar_volume: float, root: Path | None = None
+            ) -> tuple[str, dict, str, str]:
+    """(asof day, weights {code: w}, code hash, execution point) for the latest bar of md."""
     from .gate import load_eq_strategy
 
     cls, code_hash = load_eq_strategy(path, root)
+    point = sessions.check_point(getattr(cls, "EXECUTION", "close"))
+    md = md.for_execution(point)
     w = cls(**params).weights(md).reindex(index=md.index, columns=md.symbols).astype(float).fillna(0.0)
     w = w.where(md.tradable(min_dollar_volume), 0.0)
     last = w.iloc[-1]
-    return md.index[-1].strftime("%Y-%m-%d"), {k: float(v) for k, v in last.items() if v != 0}, code_hash
+    return md.index[-1].strftime("%Y-%m-%d"), {k: float(v) for k, v in last.items() if v != 0}, code_hash, point
 
 
-def run_once(md=None, reg=None, out_dir: Path | None = None, root: Path | None = None) -> dict[str, str]:
-    """Write one signal per running equity strategy, only when the latest bar or the code changed."""
+def run_once(md=None, reg=None, out_dir: Path | None = None, root: Path | None = None, inputs: str | None = None
+             ) -> dict[str, str]:
+    """Write one signal per running equity strategy, only when the latest bar, the inputs (new filings) or the code
+    changed."""
     from .gate import registry
     from .settings import load_moomoo_settings
 
@@ -82,12 +88,13 @@ def run_once(md=None, reg=None, out_dir: Path | None = None, root: Path | None =
 
             h = file_hash(strategy_path(r["path"], root).read_bytes())
             if old.get("asof") == asof and old.get("code_hash") == h and old.get("params") == params \
-                    and not old.get("error"):
+                    and not old.get("error") and old.get("inputs") == inputs:
                 res[r["name"]] = "unchanged"
                 continue
-            day, w, code_hash = compute(r["path"], params, md, min_dv, root)
+            day, w, code_hash, point = compute(r["path"], params, md, min_dv, root)
             _write_json(p, {"name": r["name"], "asof": day, "weights": w, "code_hash": code_hash, "params": params,
-                            "path": r["path"], "created": time.time(), "error": None})
+                            "execution": point, "inputs": inputs, "path": r["path"], "created": time.time(),
+                            "error": None})
             res[r["name"]] = f"ok {day} ({len(w)} names)"
         except Exception as e:  # noqa: BLE001 - one strategy must not stop the others
             log.exception("equity signal %s failed", r["name"])
@@ -101,12 +108,21 @@ def run_if_due(settings, state: dict) -> dict | None:
     """Called by the signal worker every hour: recompute when the equity data update finished since the last run."""
     from .update import load_state
 
+    from . import fundamentals
+
     st = load_state(settings.data_dir)
-    last = st.get("last_update")
-    if not last or state.get("eq_data_update") == last:
+    daily = st.get("daily_update") or st.get("last_update")
+    if not daily:
         return None
-    out = run_once()
-    state["eq_data_update"] = last
+    try:
+        fund = fundamentals._load_state(settings.data_dir).get("last_update")
+    except Exception:  # noqa: BLE001
+        fund = None
+    stamp = f"{daily}|{fund}"           # new daily bars, or new filings (the pre-market refresh before pre / open)
+    if state.get("eq_data_update") == stamp:
+        return None
+    out = run_once(inputs=stamp)
+    state["eq_data_update"] = stamp
     return out
 
 
@@ -143,5 +159,8 @@ def read(name: str, expected_asof: str, max_gross: float, known: set[str] | None
     s = pd.Series(out, dtype=float)
     if s.abs().sum() > max_gross + 1e-9:
         raise EqSignalError(f"gross {s.abs().sum():.3f} exceeds max {max_gross}")
+    point = d.get("execution") or "close"
+    if point not in sessions.POINTS:
+        raise EqSignalError(f"bad execution point {point!r}")
     return {"weights": s, "code_hash": str(d.get("code_hash") or ""), "params": d.get("params") or {},
-            "path": d.get("path")}
+            "path": d.get("path"), "execution": point}

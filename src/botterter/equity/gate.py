@@ -30,6 +30,7 @@ from ..backtest.gate import (GateReport, check_causality_all, min_backtest_years
 from ..backtest.metrics import deflated_sharpe, fmt_metrics, sharpe_per_bar, summarize
 from ..config import PROJECT_ROOT
 from ..strategy import Strategy, file_hash
+from . import sessions
 from .costs import build_cost_model, run_equity_backtest
 
 log = logging.getLogger(__name__)
@@ -73,6 +74,26 @@ def _validate(cls: type[Strategy]) -> None:
         raise ValueError(f"{cls.NAME}: FAMILY must be one of {EQ_FAMILIES}, got {cls.FAMILY!r}")
     if cls.TIMEFRAME != "1d":
         raise ValueError(f"{cls.NAME}: equity strategies run on TIMEFRAME = '1d'")
+    sessions.check_point(getattr(cls, "EXECUTION", "close"))
+
+
+def for_strategy(strategy_cls: type[Strategy], md):
+    """md at the strategy's EXECUTION point, starting at the first day with fill prices there."""
+    md = md.for_execution(getattr(strategy_cls, "EXECUTION", "close"))
+    if md.execution in ("pre", "post"):
+        start = md.fill_start()
+        if start is None:
+            raise ValueError(f"{strategy_cls.NAME}: no {md.execution}-market prices (eq_klines ktype=60m_ext)")
+        md = md.window(start, None)
+    return md
+
+
+def market_returns(md, bench: str) -> pd.Series:
+    """The benchmark's return over the same intervals as the strategy's P&L rows."""
+    fills = md.fill_prices()
+    if fills is None:
+        return md.market(bench).pct_change(fill_method=None)
+    return fills[bench].ffill(limit=2).pct_change(fill_method=None)
 
 
 def _weights(strat: Strategy, md, tradable: pd.DataFrame) -> pd.DataFrame:
@@ -114,18 +135,19 @@ def dev_check(strategy_cls: type[Strategy], md, mcfg: dict) -> dict:
     """--dry-run: the first chunk only (training data of every window) plus the causality check. Nothing out of
     sample is shown or logged."""
     _validate(strategy_cls)
+    md = for_strategy(strategy_cls, md)
     gcfg, ccfg = mcfg.get("gate") or {}, mcfg.get("costs") or {}
     k = int(gcfg.get("wfo_folds", 6))
     end = md.index[int(len(md.index) / (k + 2)) - 1]
     dev = md.truncated(end)
     cost = build_cost_model(dev, ccfg, gcfg)
     trad = dev.tradable(float(gcfg.get("min_day_dollar_volume", 2e7)))
-    out = {"dev_window": (str(dev.index[0].date()), str(end.date())), "runs": []}
+    out = {"dev_window": (str(dev.index[0].date()), str(end.date())), "execution": md.execution, "runs": []}
     ws = []
     for params in strategy_cls.grid():
         w = _weights(strategy_cls(**params), dev, trad)
         r = run_equity_backtest(w, dev, cost, float(ccfg.get("borrow_annual", 0.015)))
-        a, beta = _alpha(r.pnl, dev.market(gcfg.get("benchmark", "US.SPY")).pct_change(fill_method=None))
+        a, beta = _alpha(r.pnl, market_returns(dev, gcfg.get("benchmark", "US.SPY")))
         out["runs"].append({"params": params, "raw": summarize(r.pnl, r.trades, dev.bars_per_year()),
                             "alpha": summarize(a, None, dev.bars_per_year()), "beta": beta,
                             "shorts": bool((w < 0).any().any())})
@@ -137,6 +159,7 @@ def dev_check(strategy_cls: type[Strategy], md, mcfg: dict) -> dict:
 def evaluate_equity(strategy_cls: type[Strategy], md, mcfg: dict, limits, reg=None, code_hash: str | None = None,
                     mode: str = "direct") -> GateReport:
     _validate(strategy_cls)
+    md = for_strategy(strategy_cls, md)
     gcfg, ccfg = mcfg.get("gate") or {}, mcfg.get("costs") or {}
     k = int(gcfg.get("wfo_folds", 6))
     borrow = float(ccfg.get("borrow_annual", 0.015))
@@ -156,7 +179,7 @@ def evaluate_equity(strategy_cls: type[Strategy], md, mcfg: dict, limits, reg=No
     for params in grid:
         w = _weights(strategy_cls(**params), md, trad)
         runs.append((params, w, run_equity_backtest(w, md, cost, borrow)))
-    mret = md.market(bench).pct_change(fill_method=None)
+    mret = market_returns(md, bench)
     oos_pnl, folds, trades_oos = walk_forward_alpha([r[2].pnl for r in runs], [r[2].trades for r in runs], grid,
                                                     mret, md.index, k)
     alpha, beta = _alpha(oos_pnl, mret)
@@ -195,7 +218,7 @@ def evaluate_equity(strategy_cls: type[Strategy], md, mcfg: dict, limits, reg=No
     oos.update({"beta": beta, "alpha_total": float(alpha.sum()), "alpha_sharpe": a_oos["sharpe"],
                 "alpha_max_drawdown": a_oos["max_drawdown"], "holdout_alpha": h_alpha, "holdout_return": h_ret,
                 "data_confidence": conf, "minbtl_years": None if math.isinf(need) else need,
-                "evidence_years": years, "code_hash": code_hash, "domain": "moomoo"})
+                "evidence_years": years, "code_hash": code_hash, "domain": "moomoo", "execution": md.execution})
 
     min_frac = float(gcfg.get("min_positive_fold_frac", 0.67))
     checks = {
@@ -246,7 +269,7 @@ def write_report(rep: GateReport, path: str, out_dir: Path | None = None) -> Pat
     p = out_dir / f"{rep.strategy}_{stamp}.md"
     lines = [f"# {rep.strategy} (moomoo / US equities) — {'PASS' if rep.passed else 'FAIL'}", "",
              f"- file: `{path}`  code hash {rep.oos.get('code_hash')}",
-             f"- family {rep.family}, period {rep.period[0]} .. {rep.period[1]}, {rep.n_symbols} symbols, "
+             f"- execution {rep.oos.get('execution', 'close')}, family {rep.family}, period {rep.period[0]} .. {rep.period[1]}, {rep.n_symbols} symbols, "
              f"grid {rep.n_trials}, final params {json.dumps(rep.final_params)}",
              f"- costs: {json.dumps(rep.cost)}",
              "- survivorship: the universe is today's most traded names; results on the past are optimistic.", "",

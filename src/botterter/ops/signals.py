@@ -209,16 +209,25 @@ def run_worker(settings: Settings) -> None:
                 log.info("revalidated %s: passed=%s", r["name"], r["passed"])
         except Exception:
             log.exception("revalidation failed")
-        try:                       # moomoo equities: once per new daily bar (state/signals/eq/, 2026-12-15)
-            from ..equity.signals import run_if_due
-
-            r = run_if_due(settings, eq_state)
-            if r:
-                log.info("equity signals: %s", r)
-        except Exception:
-            log.exception("equity signals failed")
         next_run = hour_open + 2 * HOUR + delay_ms
-        time.sleep(max(30.0, (next_run - int(time.time() * 1000)) / 1000))
+        while True:                # moomoo equities: checked every minute (post-market trades the same evening)
+            _equity_signals(settings, eq_state)
+            left = (next_run - int(time.time() * 1000)) / 1000
+            if left <= 0:
+                break
+            time.sleep(min(60.0, max(1.0, left)))
+
+
+def _equity_signals(settings, eq_state: dict) -> None:
+    """Once per new daily bar or new filings (state/signals/eq/, 2026-12-15)."""
+    try:
+        from ..equity.signals import run_if_due
+
+        r = run_if_due(settings, eq_state)
+        if r:
+            log.info("equity signals: %s", r)
+    except Exception:
+        log.exception("equity signals failed")
 
 
 # ---- consumer side (ops service: numbers only, never code) --------------------------------------------------------

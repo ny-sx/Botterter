@@ -123,8 +123,8 @@ def run(args) -> None:
                 print("no equity strategy is in paper / live")
             for r in rows:
                 import json as _json
-                day, w, h = compute(r["path"], _json.loads(r["params_json"] or "{}"), md, dv)
-                print(f"{r['name']} ({r['status']}, code {h}) asof {day}: {w}")
+                day, w, h, point = compute(r["path"], _json.loads(r["params_json"] or "{}"), md, dv)
+                print(f"{r['name']} ({r['status']}, code {h}, execution {point}) asof {day}: {w}")
         elif args.action == "paper":                 # the paper (SIMULATE) ledger
             from ..config import PROJECT_ROOT
             from .ledger import EqLedger

@@ -41,9 +41,11 @@ class FakeBroker:
         self.power, self.spower, self.lots = power, spower, lots
         self.orders: dict[str, OrderState] = {}
         self.placed = []
+        self.sessions = []
         self.closed = False
 
-    def place(self, code, side, qty, price, remark, position_id=None):
+    def place(self, code, side, qty, price, remark, position_id=None, session="RTH"):
+        self.sessions.append(session)
         oid = str(len(self.orders) + 1)
         dealt = int(qty * self.fill)
         st = "FILLED_ALL" if dealt == qty else "FILLED_PART"
@@ -279,6 +281,7 @@ def test_half_day_and_missed_window(tmp_path):
     rt.state["executed"] = {}
     asyncio.run(rt.tick())
     assert sim.placed and sim.placed[0][:3] == ("US.A", "BUY", 3)
+    assert sim.sessions == ["RTH"]
 
 
 def test_stale_signal_keeps_positions(tmp_path):
@@ -447,3 +450,190 @@ def test_signal_worker_writes_latest_row_masked_by_tradability(tmp_path, monkeyp
     s = read("w1", idx[-1].strftime("%Y-%m-%d"), 1.0, None, tmp_path / "sig")
     assert s["weights"].to_dict() == {"US.A": 0.4}
     assert S.run_once(md, reg, tmp_path / "sig", tmp_path)["w1"] == "unchanged"
+
+
+# ---- execution points (extended hours, 2026-12-15) ------------------------------------------------------------------
+from botterter.equity import sessions as SS  # noqa: E402
+from botterter.equity.costs import build_cost_model, run_equity_backtest  # noqa: E402
+from botterter.equity.data import FIELDS, EqMarketData  # noqa: E402
+
+
+def _ny_ms(s):
+    return int(pd.Timestamp(s, tz="America/New_York").tz_convert("UTC").value // 1_000_000)
+
+
+def test_session_times():
+    idx = pd.DatetimeIndex(["2026-01-02", "2026-01-05"], tz="UTC")       # Fri, Mon
+    assert list(SS.cut_ms(idx, "post")) == [_ny_ms("2026-01-02 17:00"), _ny_ms("2026-01-05 17:00")]
+    assert SS.cut_ms(idx, "pre")[0] == _ny_ms("2026-01-05 06:30")       # next trading day
+    assert SS.fill_targets(idx, "post")[0] == _ny_ms("2026-01-02 20:00")
+    assert SS.fill_targets(idx, "pre")[0] == _ny_ms("2026-01-05 09:00")
+    assert SS.fill_targets(idx, "pre")[1] == _ny_ms("2026-01-06 09:00")  # last row: next business day
+    s, e = SS.live_window("2026-07-06", "pre", 0)
+    assert s == _ny_ms("2026-07-06 08:00") / 1000 and e == _ny_ms("2026-07-06 08:50") / 1000
+    with pytest.raises(ValueError):
+        SS.check_point("overnight")
+
+
+def _md(n=40, execution="close", ext=None, filings=None):
+    idx = pd.date_range("2026-01-05", periods=n, freq="B", tz="UTC")
+    px = pd.DataFrame({"US.A": np.linspace(100, 139, n), "US.SPY": np.linspace(400, 439, n)}, index=idx)
+    panel = {c: px.copy() for c in FIELDS}
+    panel["open"] = px + 0.5
+    panel["dollar_volume"] = px * 0 + 5e9
+    return EqMarketData(panel, None, None, filings, ext, execution)
+
+
+import numpy as np  # noqa: E402
+
+
+def test_fill_prices_and_backtest_at_open():
+    md = _md().for_execution("open")
+    f = md.fill_prices()
+    assert f["US.A"].iloc[0] == md.open["US.A"].iloc[1]                # decided at close t, filled at open t+1
+    w = pd.DataFrame(0.0, index=md.index, columns=md.symbols)
+    w["US.A"] = 1.0
+    cost = build_cost_model(md, {"commission_bps": 0, "spread_tiers_bps": [[0, 0]]}, {})
+    assert cost.delay_bars == 0
+    r = run_equity_backtest(w, md, cost, 0.0)
+    want = (f["US.A"].iloc[-2] / f["US.A"].iloc[0]) - 1                # open(t+1) .. open of the last fill
+    assert (1 + r.pnl).prod() - 1 == pytest.approx(want, rel=1e-9)
+    c_close = build_cost_model(_md(), {"spread_tiers_bps": [[0, 2]], "session_spread_mult": {"pre": 4}}, {})
+    c_pre = build_cost_model(_md().for_execution("pre"), {"spread_tiers_bps": [[0, 2]],
+                                                          "session_spread_mult": {"pre": 4}}, {})
+    assert c_close.slippage_bps == 2 and c_pre.slippage_bps == 8
+
+
+def test_ext_fills_hold_the_book_on_rows_without_a_session():
+    md0 = _md(10)
+    post = md0.close * 1.0
+    post.iloc[4] = np.nan                                             # e.g. a half day: no 19-20 h bar
+    md = EqMarketData(md0._p, None, None, None, {"post": post}, "post")
+    w = pd.DataFrame(0.0, index=md.index, columns=md.symbols)
+    w.iloc[3:, 0] = 1.0
+    w.iloc[4, 0] = 0.0                                                # would exit on the sessionless row
+    cost = build_cost_model(md, {"commission_bps": 10, "spread_tiers_bps": [[0, 0]]}, {})
+    r = run_equity_backtest(w, md, cost, 0.0)
+    assert (r.turnover > 0).sum() == 1                                # entered once, never left
+    with pytest.raises(ValueError, match="no pre-market"):
+        md.for_execution("pre").fill_prices()
+
+
+def test_pending_earnings_only_before_the_cut_and_causal():
+    idx = pd.date_range("2026-01-05", periods=10, freq="B", tz="UTC")
+    fl = pd.DataFrame({"symbol": ["US.A"] * 3, "form": ["8-K"] * 3, "items": ["2.02"] * 3,
+                       "ts": [_ny_ms("2026-01-06 16:05"),                 # after the close of row 1: pending at 1
+                              _ny_ms("2026-01-08 06:00"),                 # pre-market of row 3: pending at 2 (pre)
+                              _ny_ms("2026-01-12 07:00")]})               # after 06:30: not pending for row 4
+    md = _md(10, filings=fl)
+    assert md.pending_earnings().to_numpy().sum() == 0                  # close: nothing pending
+    post = md.for_execution("post").pending_earnings()["US.A"]
+    assert list(post[post > 0].index.date.astype(str)) == ["2026-01-06"]
+    pre = md.for_execution("pre").pending_earnings()["US.A"]
+    assert list(pre[pre > 0].index.date.astype(str)) == ["2026-01-06", "2026-01-07"]
+    cut = md.for_execution("pre").truncated(idx[2])                     # filings up to 06:30 of the next day
+    assert cut.pending_earnings()["US.A"].iloc[-1] == 1.0
+    assert cut._filings["ts"].max() <= _ny_ms("2026-01-08 06:30")
+
+
+def test_load_ext_fills_from_bars(tmp_path):
+    from botterter.equity import klines
+
+    days = ["2026-01-05", "2026-01-06"]
+    raw = pd.DataFrame({"time_key": ["2026-01-05 20:00:00", "2026-01-06 09:00:00", "2026-01-06 20:00:00",
+                                     "2026-01-07 09:00:00"], "open": 1.0, "high": 1.0, "low": 1.0,
+                        "close": [50.0, 51.0, 52.0, 53.0], "volume": 1.0, "turnover": 1.0})
+    df = klines.normalize(raw, "US.A", "60m_ext", "end", day_factor={})
+    klines.write(tmp_path, "60m_ext", df)
+    idx = pd.DatetimeIndex(days, tz="UTC")
+    close = pd.DataFrame({"US.A": [200.0, 208.0]}, index=idx)
+    raw_close = close / 2                                               # adjustment factor 2
+    f = SS.load_ext_fills(tmp_path, idx, ["US.A"], raw_close, close, None, {"2026-01-06"})
+    assert f["post"]["US.A"].iloc[0] == 100.0                          # 50 x 2
+    assert np.isnan(f["post"]["US.A"].iloc[1])                         # half day: no post session
+    assert f["pre"]["US.A"].tolist() == [102.0, 106.0]                 # next day's 08-09 h bar
+    g = SS.load_ext_fills(tmp_path, idx, ["US.A"], raw_close, close, _ny_ms("2026-01-06 10:00"))
+    assert np.isnan(g["pre"]["US.A"].iloc[1])                          # after the data cut
+
+
+def test_screen_entry_at_execution_point():
+    from botterter.equity.screen import _prices
+
+    md = _md()
+    px, off = _prices(md)
+    assert off == 1 and px is md.close
+    px, off = _prices(md.for_execution("open"))
+    assert off == 0 and px["US.A"].iloc[0] == md.open["US.A"].iloc[1]
+
+
+def test_runtime_trades_post_and_pre_points_in_extended_hours(tmp_path):
+    reg = _reg(tmp_path, [("p1", "paper", "strategies/eq/p1.py"), ("q1", "paper", "strategies/eq/q1.py")])
+    sig = tmp_path / "sig"
+    _sig(sig, "p1", "2026-01-05", {"US.A": 0.3})
+    (sig / "p1.json").write_text(json.dumps({**json.loads((sig / "p1.json").read_text()), "execution": "post"}))
+    _sig(sig, "q1", "2026-01-02", {"US.B": -0.2})
+    (sig / "q1.json").write_text(json.dumps({**json.loads((sig / "q1.json").read_text()), "execution": "pre"}))
+    sim = FakeBroker()
+    now = [_ts("2026-01-05", 8, 5)]
+    rt, q = _rt(tmp_path, reg, limits(), {"SIMULATE": sim}, lambda: now[0])
+    asyncio.run(rt.tick())                          # pre window: q1 (signal of the previous trading day)
+    assert [(c, s, n) for c, s, n, *_ in sim.placed] == [("US.B", "SELL_SHORT", 2)]
+    assert sim.sessions == ["ETH"]
+    assert sim.placed[0][3] == pytest.approx(49.65)                    # bid 49.9 - 50 bps (ext offset)
+    now[0] = _ts("2026-01-05", 15, 46)
+    asyncio.run(rt.tick())                          # close window: nobody trades at the close
+    assert len(sim.placed) == 1
+    now[0] = _ts("2026-01-05", 19, 5)
+    asyncio.run(rt.tick())                          # post window: p1 on today's own signal
+    assert sim.placed[-1][:3] == ("US.A", "BUY", 1) and sim.sessions[-1] == "ETH"
+    assert rt.ledger("SIMULATE").positions() == {"p1": {"US.A": 1.0}, "q1": {"US.B": -2.0}}
+    assert "時間外" in "\n".join(e["text"] for e in _drain(q))
+    assert "post" not in rt.windows("2026-01-06", limits())            # half day: no post session
+
+
+def test_signal_file_carries_execution_and_ops_rejects_unknown(tmp_path):
+    _sig(tmp_path, "s", "2026-01-05", {"US.A": 0.5})
+    assert read("s", "2026-01-05", 1.0, None, tmp_path)["execution"] == "close"
+    d = json.loads((tmp_path / "s.json").read_text())
+    (tmp_path / "s.json").write_text(json.dumps({**d, "execution": "overnight"}))
+    with pytest.raises(EqSignalError, match="execution"):
+        read("s", "2026-01-05", 1.0, None, tmp_path)
+
+
+def test_gate_dev_check_runs_at_the_execution_point(tmp_path):
+    from botterter.equity.gate import dev_check, for_strategy, market_returns
+    from botterter.strategy import Strategy
+
+    n = 400
+    idx = pd.date_range("2018-01-01", periods=n, freq="B", tz="UTC")
+    rng = np.random.default_rng(0)
+    px = pd.DataFrame(100 * np.exp(np.cumsum(rng.normal(0, 0.01, (n, 3)), axis=0)), index=idx,
+                      columns=["US.A", "US.B", "US.SPY"])
+    panel = {c: px.copy() for c in FIELDS}
+    panel["dollar_volume"] = px * 0 + 5e9
+    pre = px * 1.001
+    pre.iloc[:100] = np.nan                                           # all-session history starts later
+    md = EqMarketData(panel, None, None, None, {"pre": pre})
+
+    class Pre(Strategy):
+        NAME = "pre_test"
+        FAMILY = "eq_other"
+        TIMEFRAME = "1d"
+        EXECUTION = "pre"
+
+        def weights(self, md):
+            r = md.close.pct_change(fill_method=None)
+            return (-np.sign(r)).fillna(0.0) * 0.3
+
+    m = for_strategy(Pre, md)
+    assert m.execution == "pre" and m.index[0] == idx[100]
+    assert market_returns(m, "US.SPY").iloc[1] == pytest.approx(pre["US.SPY"].iloc[101] / pre["US.SPY"].iloc[100] - 1)
+    out = dev_check(Pre, md, {"costs": {}, "gate": {"min_day_dollar_volume": 1e6}})
+    assert out["execution"] == "pre" and out["dev_window"][0] == str(idx[100].date())
+    assert out["causality"][0], out["causality"]
+
+    class Bad(Pre):
+        EXECUTION = "overnight"
+
+    with pytest.raises(ValueError, match="EXECUTION"):
+        dev_check(Bad, md, {})

@@ -25,7 +25,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .markets import KTYPES, SESSIONS, at_local_time, local_to_utc_ms, market_of
+from .markets import KTYPES, SESSIONS, at_local_time, is_extended, local_to_utc_ms, market_of
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ def normalize(raw: pd.DataFrame, code: str, ktype: str, label: str = "end",
             prev_close = np.r_[np.iinfo(np.int64).min, key[:-1]]
             open_ = np.where(same_day_prev, np.maximum(key - length, prev_close), key - length)
             tod = pd.to_datetime(df["time_key"]).dt.time
-            early = int((tod <= s.open).sum())
+            early = 0 if is_extended(ktype) else int((tod <= s.open).sum())
             if early:
                 log.warning("%s %s: %d bar(s) keyed at or before the %s open; check intraday_time_key", code, ktype,
                             early, s.open)
@@ -88,7 +88,10 @@ def normalize(raw: pd.DataFrame, code: str, ktype: str, label: str = "end",
         with np.errstate(divide="ignore", invalid="ignore"):
             out["adj_factor"] = np.where(out["close"] > 0, hfq / out["close"].to_numpy(), np.nan)
     elif day_factor:
-        out["adj_factor"] = out["date"].map(day_factor).astype("float64")
+        f = out["date"].map(day_factor).astype("float64")
+        if is_extended(ktype):          # overnight bars on non-trading dates (Sunday evening): the last known factor
+            f = f.ffill()
+        out["adj_factor"] = f
     else:
         out["adj_factor"] = np.nan
     out["time_key"] = df["time_key"].to_numpy()

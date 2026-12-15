@@ -43,6 +43,7 @@ RUNTIME_DEFAULTS: dict[str, float] = {
     "exec_minutes_before_close": 15,   # orders go out this many minutes before the close
     "order_deadline_minutes_before_close": 3,   # unfilled remainders are cancelled then
     "limit_offset_bps": 20.0,          # marketable limit: ask + offset (buy) / bid - offset (sell)
+    "ext_limit_offset_bps": 50.0,      # the same in pre / post market (thinner book)
     "strategy_max_drawdown": 0.20,     # strategy equity below its peak by this much -> stop it (live: flatten, retire)
     "daily_loss_pct": 0.05,            # REAL: the app's total loss in one day beyond this share of the allotment -> kill
     "paper_min_days": 20,              # trading days of paper before a live approval is asked

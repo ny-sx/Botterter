@@ -28,6 +28,7 @@ runtime:                     # see RUNTIME_DEFAULTS in src/botterter/equity/sett
   exec_minutes_before_close: 15
   order_deadline_minutes_before_close: 3
   limit_offset_bps: 20
+  ext_limit_offset_bps: 50          # pre / post market (EXECUTION pre / post): thinner book, wider limit
   strategy_max_drawdown: 0.20
   daily_loss_pct: 0.05
   paper_min_days: 20

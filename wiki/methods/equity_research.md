@@ -53,6 +53,23 @@ the trading calendar, `adj_factor` jumps (= split and ex-dividend dates, usable 
 - **Survivorship is stronger for fundamentals**: today's large, liquid names were mostly profitable growers. A
   quality / profitability / growth tilt looks better than it was. Prefer long-short books within the universe
   (alpha vs the universe, not vs SPY), events (earnings reaction days), and say so in the MECHANISM.
+**Extended hours** (since 2026-12-15, human decision: every session is in scope): `eq_klines` ktype `60m_ext` =
+hourly bars of every session (overnight 20:00-04:00, pre 04:00-09:30, regular, post 16:00-20:00 ET; unadjusted, ts =
+bar open, ts_close = bar end) since ~2019 (overnight since ~2023), for SQL research on gaps and after-hours moves.
+A strategy or hypothesis says when it trades with `EXECUTION` (src/botterter/equity/sessions.py):
+| EXECUTION | information cut | fill (screen / gate) | live orders (ET) |
+|---|---|---|---|
+| `close` (default) | close of t | close of t+1 | t+1, 15:45-15:57 |
+| `post` | 17:00 t | last trade 19-20 h of t | t, 19:00-19:50 (not on half days) |
+| `pre` | 06:30 t+1 | last trade 08-09 h of t+1 | t+1, 08:00-08:50 |
+| `open` | 06:30 t+1 | open of t+1 | t+1, 09:31-09:45 |
+- Positions are held from fill to fill at the same point. pre / post pay the spread tier x 4, open x 2
+  (`costs.session_spread_mult`, an assumption until paper fills measure it); live limits are wider there.
+- `md.pending_earnings()` (post / pre / open): 1 on row t when an earnings release was accepted after the close of t
+  and before the information cut: an after-hours or pre-market reaction is tradable the same night / morning.
+  The live system refreshes SEC filings at 07:30 JST and again at 20:40 JST (before the US pre-market).
+- pre / post start ~2019: the gate's walk-forward covers ~7 years instead of ~12, so their data confidence is lower.
+  An overnight session point is not offered yet (history since ~2023 only).
 Do not have: analyst estimates, index membership, short interest, options. Do not invent proxies that need them
 without saying so in the MECHANISM.
 **Survivorship**: the universe is today's ~250 most traded names. Momentum, size, "buy the dip in big names" look
@@ -71,4 +88,6 @@ better than they were. ETF-only timing ideas (SPY, TLT, sector ETFs) do not have
 | E8 | post-earnings drift (PEAD): investors underreact to earnings news | attention limits, anchoring; drift lasts weeks | yes: `md.earnings()` + `_sue` or the reaction-day return; well known, weaker in large caps since 2010 |
 | E9 | the earnings-announcement premium: stocks earn more in the days around scheduled releases | holders demand a premium for the event risk; dates are predictable from last year's | yes: predict the next date from `days_since_earnings()` (~63 trading days); never use the actual future date |
 | E10 | accruals / earnings quality: high accruals (profit not backed by cash) underperform | investors fixate on reported earnings | yes: accruals recipe above, cross-sectional, monthly |
+| E12 | after-hours earnings reactions: most releases come after the close or before the open; the first prints are thin and driven by headlines | retail and algos react to the headline number; liquidity providers widen; the regular session reprices with full information | yes: `EXECUTION = "post"` / `"pre"` + `md.pending_earnings()`; costs x4: needs a large move |
+| E13 | overnight vs intraday returns: stocks earn their premium overnight, intraday returns are weak or reversed | intraday liquidity demand by retail and day traders; overnight risk premium | partly: close -> open needs two points a day (not supported yet); test the daily pattern with `open` vs `close` execution |
 | E11 | net payout and buybacks: firms that buy back shares or raise payout outperform; issuers lag | management times its own stock; buybacks are a steady price-insensitive bid | yes: `buybacks`, `dividends`, `shares` vs `shares_prev` |

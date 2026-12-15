@@ -99,14 +99,18 @@ class MoomooQuote:
 
     def history(self, code: str, ktype: str, start: str, end: str, adjusted: bool = False) -> pd.DataFrame:
         """All bars of `code` between local dates start..end (inclusive), paged. adjusted=True = backward-adjusted
-        (HFQ: past prices fixed, later prices scaled), else unadjusted. Regular session only."""
+        (HFQ: past prices fixed, later prices scaled), else unadjusted. Regular session only, except *_ext bar types:
+        every session (moomoo session ALL: overnight, pre, regular, post)."""
+        from .markets import is_extended
+
         kt = getattr(self._m.KLType, KTYPES[ktype][0])
         au = self._m.AuType.HFQ if adjusted else self._m.AuType.NONE
+        ext = {"extended_time": True, "session": self._m.Session.ALL} if is_extended(ktype) else {"extended_time": False}
         pages, key = [], None
         while True:
             self._wait()
             ret, data, key = self._ctx.request_history_kline(code, start=start, end=end, ktype=kt, autype=au,
-                                                             max_count=1000, page_req_key=key, extended_time=False)
+                                                             max_count=1000, page_req_key=key, **ext)
             pages.append(self._ok(ret, data, f"request_history_kline {code} {ktype}"))
             if key is None:
                 break

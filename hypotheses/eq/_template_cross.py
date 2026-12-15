@@ -24,6 +24,9 @@ import pandas as pd
 NAME = "_template_cross"
 KIND = "cross"
 HORIZONS = [1, 5, 21]       # trading days (subset of config research.horizons_days)
+EXECUTION = "close"         # when it trades after the close of t: close (t+1 close) | post (19-20 h ET of t) |
+                            # pre (08-09 h ET of t+1) | open (t+1 open); entry and exit at that point.
+                            # post / pre / open may use md.pending_earnings(); pre / post: data since ~2019
 QUANTILE = 0.2
 BOOK = "long_only"          # "long_only" | "long_short"
 CONFIRM = None              # REQUIRED before the first explore: e.g. {"horizon_days": 5, "side": "follow"}

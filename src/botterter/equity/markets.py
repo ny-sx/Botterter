@@ -32,7 +32,26 @@ SESSIONS = {
 
 # botterter bar names -> (moomoo KLType attribute, bar length in minutes; 0 = one session)
 KTYPES = {"1d": ("K_DAY", 0), "60m": ("K_60M", 60), "30m": ("K_30M", 30), "15m": ("K_15M", 15),
-          "5m": ("K_5M", 5), "1m": ("K_1M", 1)}
+          "5m": ("K_5M", 5), "1m": ("K_1M", 1),
+          # all sessions (2026-12-15): overnight 20:00-04:00, pre 04:00-09:30, regular, post 16:00-20:00 ET.
+          # moomoo history: pre / post since ~2019, overnight since ~2023.
+          "60m_ext": ("K_60M", 60)}
+
+
+def is_extended(ktype: str) -> bool:
+    return ktype.endswith("_ext")
+
+
+def us_session(local_close_hhmm: int) -> str:
+    """Session of a US bar from its END time (HHMM, New York): overnight | pre | regular | post."""
+    t = local_close_hhmm
+    if 400 < t <= 930:
+        return "pre"
+    if 930 < t <= 1600:
+        return "regular"
+    if 1600 < t <= 2000:
+        return "post"
+    return "overnight"
 
 
 def market_of(code: str) -> str:

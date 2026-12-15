@@ -16,8 +16,11 @@ research.horizons_days), CONFIRM = {"horizon_days": h, "side": "follow" | "fade"
 - KIND "event": events(md) -> DataFrame of +1 (expect up) / -1 (expect down) / 0. Each event is measured as the
   symbol's return minus the equal-weighted universe's over the same days; follow trades the sign, fade the opposite.
   A symbol's next event counts only after the previous one's horizon ended.
-Timing (both): decision at the close of day t, entry at the close of t+1, exit at the close of t+1+h. Costs per
-config/moomoo.yaml (commission + point-in-time spread tier per side, borrow on short legs for the calendar days held).
+Timing (both): decision at the close of day t, entry at the close of t+1, exit at the close of t+1+h. With
+EXECUTION = "post" | "pre" | "open" (equity/sessions.py): entry at that point's fill after the close of t, exit at
+the same point h days later; pre / post start with the all-session history (~2019). Costs per config/moomoo.yaml
+(commission + point-in-time spread tier x the session multiplier per side, borrow on short legs for the calendar
+days held).
 Batches: one per rebalance (cross) or per block of h decision days (event); evidence = estats.evidence_path with
 the batch SE predicted from each name's trailing 60-day volatility.
 """
@@ -37,7 +40,8 @@ import pandas as pd
 from ..config import PROJECT_ROOT
 from ..discovery import estats
 from ..strategy import file_hash
-from .costs import tier_bps
+from . import sessions
+from .costs import per_side_bps
 
 DB_FILE = "eq_hypotheses.sqlite"
 SCHEMA = """
@@ -106,14 +110,33 @@ def validate(mod, rcfg: dict) -> list[int]:
             raise ValueError("BOOK must be 'long_short' or 'long_only'")
     elif not callable(getattr(mod, "events", None)):
         raise ValueError("event hypotheses need events(md)")
+    sessions.check_point(getattr(mod, "EXECUTION", "close"))
     return hz
+
+
+def at_point(mod, md):
+    """md at the hypothesis' EXECUTION point (pre / post: from the first day with fill prices)."""
+    md = md.for_execution(getattr(mod, "EXECUTION", "close"))
+    if md.execution in ("pre", "post"):
+        start = md.fill_start()
+        if start is None:
+            raise ValueError(f"{mod.NAME}: no {md.execution}-market prices yet (eq_klines ktype=60m_ext)")
+        md = md.window(start, None)
+    return md
+
+
+def _prices(md) -> tuple[pd.DataFrame, int]:
+    """(price frame, offset): entry of decision row i at P.iloc[i + off], exit h rows later."""
+    fills = md.fill_prices() if hasattr(md, "fill_prices") else None
+    if fills is None:
+        return md.close, 1
+    return fills.ffill(limit=2).where(md.close.notna()), 0
 
 
 # ------------------------------------------------------------------------------------------------ measurement
 def _setup(md, mcfg: dict):
     ccfg, gcfg = mcfg.get("costs") or {}, mcfg.get("gate") or {}
-    ps = tier_bps(md.dollar_volume_median(20), ccfg.get("spread_tiers_bps") or [[0, 8]])
-    ps = ps + float(ccfg.get("commission_bps", 13.2)) + float(ccfg.get("fx_bps", 0.0))
+    ps = per_side_bps(md, ccfg)
     trad = md.tradable(float(gcfg.get("min_day_dollar_volume", 2e7)))
     vol = md.returns().rolling(VOL_DAYS, min_periods=20).std()
     return ps, trad, vol, float(ccfg.get("borrow_annual", 0.015))
@@ -128,18 +151,19 @@ def measure_cross(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
     S = mod.scores(md).reindex(index=md.index, columns=md.symbols).astype(float).where(trad)
     q = float(getattr(mod, "QUANTILE", 0.2))
     book = getattr(mod, "BOOK", "long_short")
-    close, idx = md.close, md.index
+    close, off = _prices(md)
+    idx = md.index
     n_idx = len(idx)
     lo = 0 if start is None else int(idx.searchsorted(pd.Timestamp(start), side="right"))
     hi = n_idx - 1 if end is None else int(idx.searchsorted(pd.Timestamp(end), side="right")) - 1
     rows, prev = [], {"follow": pd.Series(dtype=float), "fade": pd.Series(dtype=float)}
     i = lo
-    while i <= hi and i + 1 + h < n_idx:
+    while i <= hi and i + off + h < n_idx:
         s = S.iloc[i].dropna()
         if len(s) < MIN_NAMES:
             i += 1
             continue
-        r = (close.iloc[i + 1 + h] / close.iloc[i + 1] - 1.0).reindex(s.index)
+        r = (close.iloc[i + off + h] / close.iloc[i + off] - 1.0).reindex(s.index)
         s = s[r.notna()]
         r = r[s.index]
         if len(s) < MIN_NAMES:
@@ -148,9 +172,9 @@ def measure_cross(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
         k = max(1, int(math.floor(q * len(s))))
         order = s.sort_values(kind="mergesort")
         top, bot = order.index[-k:], order.index[:k]
-        c = ps.iloc[i + 1].reindex(s.index).fillna(8.0 + 13.2)
+        c = ps.iloc[i + off].reindex(s.index).fillna(8.0 + 13.2)
         sig = vol.iloc[i].reindex(s.index).fillna(vol.iloc[i].median())
-        days = _days(idx, i + 1, i + 1 + h)
+        days = _days(idx, i + off, i + off + h)
         out = {"t": idx[i], "names": len(s)}
         for side in ("follow", "fade"):
             if book == "long_short":
@@ -179,27 +203,28 @@ def measure_event(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
     ps, trad, vol, borrow = _setup(md, mcfg)
     E = mod.events(md).reindex(index=md.index, columns=md.symbols).fillna(0.0).astype(float)
     E = np.sign(E).where(trad, 0.0)
-    close, idx = md.close, md.index
+    close, off = _prices(md)
+    idx = md.index
     n_idx = len(idx)
     lo = 0 if start is None else int(idx.searchsorted(pd.Timestamp(start), side="right"))
     hi = n_idx - 1 if end is None else int(idx.searchsorted(pd.Timestamp(end), side="right")) - 1
     free_at = {}
     ev = []
-    for i in range(lo, min(hi, n_idx - 2 - h) + 1):
+    for i in range(lo, min(hi, n_idx - 1 - off - h) + 1):
         row = E.iloc[i]
         hits = row[row != 0]
         if hits.empty:
             continue
-        r_all = (close.iloc[i + 1 + h] / close.iloc[i + 1] - 1.0).where(trad.iloc[i])
+        r_all = (close.iloc[i + off + h] / close.iloc[i + off] - 1.0).where(trad.iloc[i])
         r_u = float(r_all.mean())
-        days = _days(idx, i + 1, i + 1 + h)
+        days = _days(idx, i + off, i + off + h)
         bps = borrow * days / 360.0 * 1e4
         for sym, side in hits.items():
             if free_at.get(sym, -1) > i or not np.isfinite(r_all.get(sym, np.nan)):
                 continue
-            free_at[sym] = i + 1 + h
+            free_at[sym] = i + off + h
             ex = float(r_all[sym] - r_u) * 1e4
-            c2 = 2.0 * float(ps.iloc[i + 1].get(sym, 21.2))
+            c2 = 2.0 * float(ps.iloc[i + off].get(sym, 21.2))
             sg = float(vol.iloc[i].get(sym, np.nan))
             ev.append({"i": i, "t": idx[i], "symbol": sym, "side": side, "follow": side * ex,
                        "follow_cost": c2 + (bps if side < 0 else 0.0), "fade_cost": c2 + (bps if side > 0 else 0.0),
@@ -284,10 +309,12 @@ def explore(path, mcfg: dict, md=None, now_ms: int | None = None, root: Path | N
     end_ms = int(pd.Timestamp(end, tz="UTC").value // 1_000_000) + 86_400_000 - 1
     full = md if md is not None else EqMarketData.load(respect_cutoff=False)
     md_x = full.truncated(pd.Timestamp(end, tz="UTC")) if md is not None else EqMarketData.load(end_ms=end_ms)
+    md_x = at_point(mod, md_x)
     ok, msg = check_causality(mod, md_x)
     if not ok:
         raise ValueError(f"{mod.NAME}: {msg}. Fix the hypothesis: row t may use only data up to the close of day t.")
-    res = {"kind": mod.KIND, "explore_end": end, "confirm": mod.CONFIRM, "horizons": {}, "causality": msg}
+    res = {"kind": mod.KIND, "explore_end": end, "confirm": mod.CONFIRM, "horizons": {}, "causality": msg,
+           "execution": md_x.execution}
     for h in hz:
         b = _measure(mod, md_x, h, mcfg)
         res["horizons"][str(h)] = {s: side_stats(b, s) for s in ("follow", "fade")}
@@ -342,6 +369,7 @@ def confirm(path, mcfg: dict, md=None, now_ms: int | None = None, root: Path | N
         raise ValueError(f"{mod.NAME}: not eligible: explore at {h} d {side} has net {st.get('net_bps', 0):+.1f} bps, "
                          f"t {st.get('t', 0):.2f} (needs net > 0 and t >= {min_t})")
     full = md if md is not None else EqMarketData.load(respect_cutoff=False)
+    full = at_point(mod, full)
     b = _measure(mod, full, h, mcfg, start=pd.Timestamp(ex["explore_end"], tz="UTC"))
     v = side_stats(b, side)
     bar = float(rcfg.get("confirm_e", 20))

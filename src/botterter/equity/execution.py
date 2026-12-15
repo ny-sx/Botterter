@@ -153,13 +153,13 @@ def fee_usd(notional: float, ccfg: dict) -> float:
 
 
 def execute(broker, ledger, strategy: str, legs: list[Leg], exec_day: str, deadline_ts: float, remark: str,
-            ccfg: dict, poll_s: float = 20.0, sleep=time.sleep, now=time.time) -> ExecReport:
+            ccfg: dict, poll_s: float = 20.0, sleep=time.sleep, now=time.time, session: str = "RTH") -> ExecReport:
     """Place every leg, poll until all are done or the deadline, cancel the rest, record the fills. Blocking."""
     rep = ExecReport(strategy)
     placed: dict[str, Leg] = {}
     for leg in legs:
         try:
-            oid = broker.place(leg.code, leg.side, leg.qty, leg.limit, remark, leg.position_id)
+            oid = broker.place(leg.code, leg.side, leg.qty, leg.limit, remark, leg.position_id, session=session)
         except BrokerError as e:
             rep.errors.append(f"{leg.code} {leg.side} x{leg.qty}: {e}")
             continue

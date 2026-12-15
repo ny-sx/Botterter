@@ -24,16 +24,29 @@ def tier_bps(dv: pd.DataFrame, tiers: list[list[float]]) -> pd.DataFrame:
     return out
 
 
+def session_mult(ccfg: dict, point: str) -> float:
+    return float((ccfg.get("session_spread_mult") or {}).get(point, 1.0))
+
+
+def per_side_bps(md, ccfg: dict) -> pd.DataFrame:
+    """Commission + FX + spread tier x the session multiplier of md.execution, per side, by day and symbol."""
+    tiers = ccfg.get("spread_tiers_bps") or [[0, 8]]
+    sp = tier_bps(md.dollar_volume_median(20), tiers) * session_mult(ccfg, getattr(md, "execution", "close"))
+    return sp + float(ccfg.get("commission_bps", 13.2)) + float(ccfg.get("fx_bps", 0.0))
+
+
 def build_cost_model(md, ccfg: dict, gcfg: dict) -> CostModel:
     tiers = ccfg.get("spread_tiers_bps") or [[0, 8]]
-    frame = tier_bps(md.dollar_volume_median(20), tiers)
+    point = getattr(md, "execution", "close")
+    m = session_mult(ccfg, point)
+    frame = tier_bps(md.dollar_volume_median(20), tiers) * m
     last = frame.ffill().iloc[-1] if len(frame) else pd.Series(dtype=float)
     return CostModel(
         fee_bps=float(ccfg.get("commission_bps", 13.2)) + float(ccfg.get("fx_bps", 0.0)),
-        slippage_bps=float(max(b for _, b in tiers)),
+        slippage_bps=float(max(b for _, b in tiers)) * m,
         slippage_by_symbol={k: float(v) for k, v in last.dropna().items()},
         slippage_frame=frame,
-        delay_bars=int(gcfg.get("delay_bars", 1)),
+        delay_bars=int(gcfg.get("delay_bars", 1)) if point == "close" else 0,   # others: fill prices are shifted
         include_funding=False,
         max_gross=float(gcfg.get("max_gross", 1.0)),
     )
@@ -49,7 +62,14 @@ def borrow_per_bar(pos: pd.DataFrame, borrow_annual: float) -> pd.Series:
 
 
 def run_equity_backtest(weights: pd.DataFrame, md, cost: CostModel, borrow_annual: float) -> BacktestResult:
-    res = run_backtest(weights, md.close, cost, None)
+    """close: decided at the close of t, traded at the close of t+1 (delay 1). Other execution points: traded at the
+    fill price of row t (after the close of t; md.fill_prices()), held to the same point of the next rows."""
+    fills = md.fill_prices() if hasattr(md, "fill_prices") else None
+    if fills is not None:
+        closed = fills.isna().all(axis=1)            # no session (half-day post, no history): keep the book
+        weights = weights.reindex(index=fills.index).fillna(0.0).mask(closed, np.nan).ffill().fillna(0.0)
+        fills = fills.ffill(limit=2).where(md.close.notna())     # an hour without trades: the last fill price
+    res = run_backtest(weights, md.close if fills is None else fills, cost, None)
     borrow = borrow_per_bar(res.positions, borrow_annual)
     if not np.any(borrow.to_numpy()):
         return res

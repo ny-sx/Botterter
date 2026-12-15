@@ -32,10 +32,12 @@ import numpy as np
 import pandas as pd
 
 from ..config import PROJECT_ROOT, Settings
+from ..equity import sessions
 
 log = logging.getLogger(__name__)
 NY = ZoneInfo("America/New_York")
 DOMAIN = "moomoo"
+POINT_LABEL = {"close": "引け前", "post": "時間外・引け後", "pre": "時間外・寄り前", "open": "寄り付き"}
 
 
 def _load_json(p: Path) -> dict:
@@ -166,7 +168,27 @@ class EqRuntime:
             b.unlock(sec.get("MOOMOO_TRADE_PASSWORD") or None, sec.get("MOOMOO_TRADE_PASSWORD_MD5") or None)
         return b
 
-    def quotes(self, codes: list[str]) -> dict[str, dict]:
+    def point_of(self, name: str) -> str:
+        """The execution point a strategy's latest signal file declares (close when unknown)."""
+        try:
+            p = json.loads((self.sig_dir / f"{name}.json").read_text(encoding="utf-8")).get("execution") or "close"
+        except (OSError, ValueError):
+            p = "close"
+        return p if p in sessions.POINTS else "close"
+
+    def windows(self, day: str, limits) -> dict[str, tuple[float, float]]:
+        """point -> (start, deadline) epoch seconds of today's order windows (post: whole days only)."""
+        cal = self.calendar()
+        close = cal.close_ts(day)
+        out = {"close": (close - 60 * limits.rt("exec_minutes_before_close"),
+                         close - 60 * limits.rt("order_deadline_minutes_before_close"))}
+        for p in ("pre", "open", "post"):
+            if p == "post" and cal.kind.get(day) != "WHOLE":
+                continue
+            out[p] = sessions.live_window(day, p, close)
+        return out
+
+    def quotes(self, codes: list[str], point: str = "close") -> dict[str, dict]:
         if not codes:
             return {}
         if self._quotes_fn:
@@ -179,8 +201,23 @@ class EqRuntime:
             s = q.snapshots(sorted(codes))
         finally:
             q.close()
-        return {r["code"]: {"bid": r.get("bid_price"), "ask": r.get("ask_price"), "last": r.get("last_price"),
-                            "suspended": bool(r.get("suspension"))} for _, r in s.iterrows()}
+        out = {}
+        for _, r in s.iterrows():
+            q = {"bid": r.get("bid_price"), "ask": r.get("ask_price"), "last": r.get("last_price"),
+                 "suspended": bool(r.get("suspension"))}
+            sess = {"pre": "pre_price", "post": "after_price"}.get(point)
+            if sess:                       # extended hours: the session's last trade; the book only if it agrees
+                last = r.get(sess)
+                if last and last > 0:
+                    q["last"] = float(last)
+                    try:
+                        mid = (float(q["bid"]) + float(q["ask"])) / 2
+                    except (TypeError, ValueError):
+                        mid = 0.0
+                    if not (mid > 0 and abs(mid / q["last"] - 1) < 0.02):
+                        q["bid"] = q["ask"] = 0.0
+            out[r["code"]] = q
+        return out
 
     def save(self) -> None:
         _write_json(self.state_path, self.state)
@@ -232,23 +269,25 @@ class EqRuntime:
         return full * (limits.rt("pilot_fraction") if row["status"] == "live_small" else 1.0)
 
     # ------------------------------------------------------------------------------------------------ execution
-    def execute_env(self, env: str, rows: list, day: str, deadline_ts: float, limits) -> list[str]:
-        """Blocking (runs in a thread). Returns message lines."""
+    def execute_env(self, env: str, rows: list, day: str, deadline_ts: float, limits, point: str = "close",
+                    all_names: list[str] | None = None) -> list[str]:
+        """Blocking (runs in a thread). rows = the strategies trading at `point`; all_names = every running strategy of
+        the environment (others are flattened). Returns message lines."""
         from ..equity import execution as X
         from ..equity.signals import EqSignalError, read
 
         msgs: list[str] = []
         led = self.ledger(env)
         held = led.positions()
-        names = [r["name"] for r in rows]
-        if not rows and not held:
+        names = [r["name"] for r in rows] if all_names is None else list(all_names)
+        killed = self.kill.engaged or self.eq_kill.engaged
+        if not rows and not any(killed or n not in names for n in held):
             return msgs
         broker = self.broker(env, limits)
         try:
             for line in X.recover(broker, led, self.mcfg().get("costs") or {}):
                 msgs.append(f"[{env}] {line}")
             held = led.positions()
-            killed = self.kill.engaged or self.eq_kill.engaged
             acct = broker.net_positions()
             app = {c: q for c, q in led.totals().items() if abs(q) > 1e-9}
             mism = self.reconcile(env, acct, app)
@@ -257,7 +296,7 @@ class EqRuntime:
                 return msgs
             info = broker.account_info()
             fx = self._fx_fn()
-            prev = self.calendar().prev(day)
+            asof = day if point == "post" else self.calendar().prev(day)       # post trades the same evening
             known = set()
             try:
                 from ..equity import universe as U
@@ -271,9 +310,12 @@ class EqRuntime:
                 if killed:
                     break
                 try:
-                    sig = read(r["name"], prev, limits.rt("max_gross"), known or None, self.sig_dir)
+                    sig = read(r["name"], asof, limits.rt("max_gross"), known or None, self.sig_dir)
                 except EqSignalError as e:
                     msgs.append(f"⚠ [{env}] {r['name']}: シグナルなし（ポジション維持）: {e}")
+                    continue
+                if sig["execution"] != point:
+                    msgs.append(f"⚠ [{env}] {r['name']}: 執行タイミングが変わりました（{sig['execution']}）。今回は見送り")
                     continue
                 if env == "REAL":
                     from .protected import approval_matches, eq_approvals
@@ -287,7 +329,7 @@ class EqRuntime:
             codes = set(c for p in held.values() for c in p)
             for s in sigs.values():
                 codes |= set(s["weights"].index)
-            quotes = self.quotes(sorted(codes))
+            quotes = self.quotes(sorted(codes), point)
             mids = {c: X.mid_of(q) for c, q in quotes.items() if X.mid_of(q)}
             todo = [(n, {}) for n in held if killed or n not in names]          # flatten: kill / no longer runs
             todo += [(r["name"], r) for r in rows if r["name"] in sigs and not killed]
@@ -299,7 +341,7 @@ class EqRuntime:
                         target = {}
                         eq_usd = None
                     else:
-                        base = self.base_usd(limits, env, r, len(rows), fx)
+                        base = self.base_usd(limits, env, r, len(names), fx)   # all running, any point
                         eq_usd = base + led.pnl(name, mids)
                         target = X.target_shares(sigs[name]["weights"], eq_usd, mids, limits.rt)
                     orders = X.plan(cur, target)
@@ -326,16 +368,19 @@ class EqRuntime:
                 plans = [(n, [o for o in od if o[1] in ("SELL", "BUY_BACK")]) for n, od in plans]
             lots = broker.positions() if env == "REAL" else None
             ccfg = self.mcfg().get("costs") or {}
+            ext = sessions.SPEC[point]["moomoo_session"] == "ETH"
+            offset = limits.rt("ext_limit_offset_bps") if ext else limits.rt("limit_offset_bps")
             for name, orders in plans:
                 if not orders:
                     continue
                 try:
-                    legs = X.legs_for(orders, quotes, limits.rt("limit_offset_bps"), lots)
+                    legs = X.legs_for(orders, quotes, offset, lots)
                 except X.SkipDay as e:
                     msgs.append(f"⚠ [{env}] {name}: 本日は見送り: {e}")
                     continue
                 rep = X.execute(broker, led, name, legs, day, deadline_ts,
-                                f"{limits.order_remark_prefix}:{name}", ccfg, sleep=self.sleep, now=self.clock)
+                                f"{limits.order_remark_prefix}:{name}", ccfg, sleep=self.sleep, now=self.clock,
+                                session=sessions.SPEC[point]["moomoo_session"])
                 filled = sum(1 for x in rep.legs if x[3])
                 msgs.append(f"[{env}] {name}: 注文 {len(legs)} 件、約定 {filled} 件"
                             + (f"、エラー {'; '.join(rep.errors)}" if rep.errors else ""))
@@ -383,7 +428,7 @@ class EqRuntime:
                 msgs.append(f"⚠ [{env}] {name}: 評価できません: {e}")
                 continue
             r = by.get(name)
-            base = self.base_usd(limits, env, r, len(rows), fx) if r is not None else 0.0
+            base = self.base_usd(limits, env, r, len(names), fx)   # all running, any point if r is not None else 0.0
             eq_usd = base + pnl
             gross = sum(abs(q) * marks[c] for c, q in held.get(name, {}).items())
             traded = led.db.execute("select count(*) from fills where strategy = ? and exec_day = ?",
@@ -439,8 +484,10 @@ class EqRuntime:
         slip = [1e4 * (f["px"] / f["arrival_mid"] - 1) * (1 if f["qty"] > 0 else -1)
                 for f in fills if f["arrival_mid"] and f["px"]]
         med = float(np.median(slip)) if slip else float("nan")
+        mult = float(((self.mcfg().get("costs") or {}).get("session_spread_mult") or {}).get(self.point_of(name), 1.0))
+        max_slip = limits.rt("paper_max_slippage_bps") * mult          # pre / post: the wider spread the gate charged
         ok = (math.isfinite(z) and z >= limits.rt("paper_min_z")
-              and (not slip or med <= limits.rt("paper_max_slippage_bps")) and row is not None)
+              and (not slip or med <= max_slip) and row is not None)
         return ok, (f"{n} 日、リバランス {reb} 回、paper 日次平均 {rets.mean():+.3%}（バックテスト {mu:+.3%}、z {z:+.2f}）、"
                     f"約定スリッページ中央値 {med:+.1f} bps")
 
@@ -478,26 +525,32 @@ class EqRuntime:
             return
         limits = self.limits()
         close = cal.close_ts(day)
-        start = close - 60 * limits.rt("exec_minutes_before_close")
-        deadline = close - 60 * limits.rt("order_deadline_minutes_before_close")
         run = self.running(limits)
-        if start <= now < deadline - 120 and self.state["executed"].get("day") != day:
-            self.state["executed"]["day"] = day
-            self.save()
-            for name, why in run["_blocked"]:
-                await self.alert_once(f"blocked:{name}:{why}", f"⏸ 株の戦略 {name} は本番で動いていません: {why}", 86400)
-            for env in ("SIMULATE", "REAL"):
-                try:
-                    msgs = await asyncio.to_thread(self.execute_env, env, run[env], day, deadline, limits)
-                except Exception as e:  # noqa: BLE001
-                    log.exception("equity execution %s failed", env)
-                    msgs = [f"⚠ [{env}] 執行に失敗しました: {type(e).__name__}: {e}"]
-                if msgs:
-                    await self.emit(f"📈 株の執行 {day}\n" + "\n".join(msgs))
-        elif now >= deadline - 120 and now < close and self.state["executed"].get("day") != day:
-            self.state["executed"]["day"] = day
-            await self.alert_once(f"missed:{day}", f"⚠ 株の執行時刻（{day} 引け前）を逃しました（ops 停止中?）。"
-                                                   f"本日は発注しません。", 86400)
+        done = self.state["executed"]
+        for point, (start, deadline) in self.windows(day, limits).items():
+            if done.get(point) == day:
+                continue
+            here = {env: [r for r in run[env] if self.point_of(r["name"]) == point] for env in ("SIMULATE", "REAL")}
+            if start <= now < deadline - 120:
+                done[point] = day
+                self.save()
+                for name, why in run["_blocked"]:
+                    await self.alert_once(f"blocked:{name}:{why}", f"⏸ 株の戦略 {name} は本番で動いていません: {why}",
+                                          86400)
+                for env in ("SIMULATE", "REAL"):
+                    try:
+                        msgs = await asyncio.to_thread(self.execute_env, env, here[env], day, deadline, limits, point,
+                                                       [r["name"] for r in run[env]])
+                    except Exception as e:  # noqa: BLE001
+                        log.exception("equity execution %s %s failed", env, point)
+                        msgs = [f"⚠ [{env}] 執行に失敗しました: {type(e).__name__}: {e}"]
+                    if msgs:
+                        await self.emit(f"📈 株の執行 {day}（{POINT_LABEL[point]}）\n" + "\n".join(msgs))
+            elif deadline - 120 <= now < deadline + 1800:
+                done[point] = day
+                if here["SIMULATE"] or here["REAL"]:
+                    await self.alert_once(f"missed:{point}:{day}", f"⚠ 株の執行時刻（{day} {POINT_LABEL[point]}）を"
+                                                                   f"逃しました（ops 停止中?）。この回は発注しません。", 86400)
         if now >= close + 20 * 60 and self.state["snapshotted"].get("day") != day:
             self.state["snapshotted"]["day"] = day
             lines = []

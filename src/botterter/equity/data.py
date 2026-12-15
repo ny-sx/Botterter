@@ -11,6 +11,11 @@ quarter, yoy, SUE, balance sheet), market_cap(), earnings() (1 on each earnings-
 days_since_earnings(). A value appears from the first close at or after the filing's acceptance time. ETFs and
 foreign issuers have none (NaN).
 
+Execution point (equity/sessions.py): md.execution is the strategy's EXECUTION (close / post / pre / open), set by
+for_execution(). For post / pre / open, pending_earnings() marks earnings releases accepted after the close of t and
+before the point's information cut (known before the trade). Fill prices are the gate's and the screen's business:
+strategies never see them.
+
 Research cutoff: load() hides rows newer than BOTTERTER_BULK_CUTOFF_MS / BOTTERTER_RESEARCH_CUTOFF_MS (set for
 research sessions; the newest year is kept for confirmations and the gate holdout), unless respect_cutoff=False.
 
@@ -27,7 +32,7 @@ import pandas as pd
 
 from ..data.query import bulk_cutoff_ms, research_cutoff_ms
 from . import fundamentals as fundm
-from . import klines, refdata
+from . import klines, refdata, sessions
 
 FIELDS = ("open", "high", "low", "close", "raw_close", "volume", "dollar_volume")
 BARS_PER_YEAR = 252.0
@@ -42,7 +47,8 @@ class EqMarketData:
     timeframe = "1d"
 
     def __init__(self, panel: dict[str, pd.DataFrame], usdjpy: pd.Series | None = None,
-                 pit: pd.DataFrame | None = None, filings: pd.DataFrame | None = None):
+                 pit: pd.DataFrame | None = None, filings: pd.DataFrame | None = None,
+                 ext_fills: dict[str, pd.DataFrame] | None = None, execution: str = "close"):
         missing = set(FIELDS) - set(panel)
         if missing:
             raise ValueError(f"panel lacks {sorted(missing)}")
@@ -50,7 +56,12 @@ class EqMarketData:
         self._fx = usdjpy
         self._pit = pit
         self._filings = filings
+        self._ext = ext_fills or {}
+        self.execution = sessions.check_point(execution)
         self._fcache: dict[str, pd.DataFrame] = {}
+
+    def _copy(self, panel, fx, pit, filings, ext) -> "EqMarketData":
+        return EqMarketData(panel, fx, pit, filings, ext, self.execution)
 
     # ------------------------------------------------------------------------------------------------ loading
     @classmethod
@@ -91,7 +102,14 @@ class EqMarketData:
             x = pd.read_parquet(p)
             fx = pd.Series(x["rate"].to_numpy(), index=pd.to_datetime(x["ts"], unit="ms", utc=True)).sort_index()
         pit, fl = fundm.load(data_dir, int(min(ends)) if ends else None)
-        return cls(panel, fx, pit, fl)
+        half = set()
+        cal = data_dir / refdata.CALENDAR_FILE
+        if cal.exists():
+            c = pd.read_parquet(cal)
+            half = set(c.loc[(c["market"] == market) & (c["kind"] != "WHOLE"), "date"].astype(str))
+        ext = sessions.load_ext_fills(data_dir, idx, cols, panel["raw_close"], panel["close"],
+                                      int(min(ends)) if ends else None, half)
+        return cls(panel, fx, pit, fl, ext)
 
     # ------------------------------------------------------------------------------------------------ access
     @property
@@ -163,18 +181,85 @@ class EqMarketData:
         last = n.where(e > 0).ffill()
         return n - last
 
+    def pending_earnings(self) -> pd.DataFrame:
+        """1.0 on row t when an earnings release was accepted after the close of t and before the information cut of
+        md.execution (post: 17:00 ET t; pre / open: 06:30 ET t+1): known before the trade. All 0 for close."""
+        key = f"_pend:{self.execution}"
+        if key not in self._fcache:
+            out = pd.DataFrame(0.0, index=self.index, columns=self.symbols)
+            f = self._filings
+            if self.execution != "close" and f is not None and not f.empty and len(self.index):
+                cm = fundm.close_ms(self.index)
+                cut = sessions.cut_ms(self.index, self.execution)
+                e = f[f["form"].str.startswith("8-K") & f["items"].str.contains("2.02", regex=False)]
+                for sym, g in e.groupby("symbol"):
+                    if sym not in out.columns:
+                        continue
+                    ts = np.sort(g["ts"].to_numpy())
+                    pos = np.searchsorted(cm, ts, side="left") - 1          # last close before the release
+                    ok = (pos >= 0) & (pos < len(cm))
+                    pos, ts = pos[ok], ts[ok]
+                    pos = pos[ts <= cut[pos]]
+                    col = out[sym].to_numpy().copy()
+                    col[np.unique(pos)] = 1.0
+                    out[sym] = col
+            self._fcache[key] = out
+        return self._fcache[key].copy()
+
+    def for_execution(self, point: str) -> "EqMarketData":
+        md = EqMarketData(self._p, self._fx, self._pit, self._filings, self._ext, point)
+        return md
+
+    def fill_prices(self) -> pd.DataFrame | None:
+        """Fill price of each decision row at md.execution (index = decision day t): None for close (the engine
+        trades the next close). For the gate and the screen only; strategies must not use it."""
+        if self.execution == "close":
+            return None
+        if self.execution == "open":
+            return self._p["open"].shift(-1)
+        px = self._ext.get(self.execution)
+        if px is None:
+            raise ValueError(f"no {self.execution}-market prices (run botterter eq update: eq_klines ktype=60m_ext)")
+        return px.reindex(index=self.index, columns=self.symbols)
+
+    def fill_start(self):
+        """First decision day with a fill price at md.execution (pre / post: the all-session history start)."""
+        px = self.fill_prices()
+        if px is None:
+            return self.index[0] if len(self.index) else None
+        ok = px.notna().any(axis=1)
+        return ok.idxmax() if ok.any() else None
+
     def _fund_kw(self, end=None) -> dict:
         if end is None:
             return {"pit": self._pit, "filings": self._filings}
         cut = int(fundm.close_ms(pd.DatetimeIndex([pd.Timestamp(end)]))[0])
+        fcut = cut
+        if self.execution != "close":            # filings known before the trade of the last row
+            nxt = self.index[self.index > pd.Timestamp(end)]
+            day = pd.DatetimeIndex([pd.Timestamp(end)])
+            fcut = int(sessions.cut_ms(day.append(nxt[:1]), self.execution)[0])
         return {"pit": None if self._pit is None else self._pit[self._pit["ts"] <= cut],
-                "filings": None if self._filings is None else self._filings[self._filings["ts"] <= cut]}
+                "filings": None if self._filings is None else self._filings[self._filings["ts"] <= fcut]}
+
+    def _ext_cut(self, start=None, end=None) -> dict:
+        out = {}
+        for k, v in self._ext.items():
+            x = v.loc[start:end].copy()
+            if end is not None and len(x):
+                x.iloc[-1] = np.nan                  # the last row's fill lies after the cut
+            out[k] = x
+        return out
 
     def truncated(self, ts) -> "EqMarketData":
         ts = pd.Timestamp(ts)
         fx = None if self._fx is None else self._fx[self._fx.index <= ts]
-        return EqMarketData({k: v.loc[:ts] for k, v in self._p.items()}, fx, **self._fund_kw(ts))
+        kw = self._fund_kw(ts)
+        return self._copy({k: v.loc[:ts] for k, v in self._p.items()}, fx, kw["pit"], kw["filings"],
+                          self._ext_cut(None, ts))
 
     def window(self, start=None, end=None) -> "EqMarketData":
-        return EqMarketData({k: v.loc[start:end] for k, v in self._p.items()},
-                            None if self._fx is None else self._fx.loc[:end], **self._fund_kw(end))
+        kw = self._fund_kw(end)
+        return self._copy({k: v.loc[start:end] for k, v in self._p.items()},
+                          None if self._fx is None else self._fx.loc[:end], kw["pit"], kw["filings"],
+                          self._ext_cut(start, end))

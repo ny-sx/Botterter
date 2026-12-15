@@ -34,6 +34,8 @@ universe:
 klines:
   "1d": {start: "2015-01-01"}
   "60m": {start: "2024-01-01"}
+  "60m_ext": {start: "2019-01-01"}   # every session (overnight / pre / regular / post), 2026-12-15; history starts ~2019
+                                     # (overnight ~2023)
 # How moomoo labels intraday bars: "end" = time_key is the bar's close (moomoo/Futu convention). Check it once with
 # `botterter eq probe US.SPY --ktype 60m` after OpenD is up; flip to "start" if the first bar of a session is keyed
 # at the open.
@@ -50,6 +52,11 @@ costs:
     - [200000000, 2]
     - [50000000, 4]
     - [0, 8]
+  session_spread_mult:      # spread tier x this by EXECUTION point (equity/sessions.py). Assumptions (2026-12-15): the
+    close: 1                # pre / post book is thinner and wider; recalibrate from paper fills (median slippage vs
+    open: 2                 # the arrival mid by point) once there are some.
+    pre: 4
+    post: 4
   borrow_annual: 0.015      # short borrow (~900 of ~1100 margin names; others vary daily), per calendar day / 360;
                             # none for positions opened and closed the same day
 

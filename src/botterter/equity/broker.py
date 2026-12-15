@@ -176,7 +176,8 @@ class MoomooBroker:
 
     # ---------------------------------------------------------------------------------------------- writes
     def place(self, code: str, side: str, qty: int, price: float, remark: str,
-              position_id: str | None = None) -> str:
+              position_id: str | None = None, session: str = "RTH") -> str:
+        """Limit order, good for the day. session "ETH": pre / post market (extended hours, limit orders only)."""
         if self.read_only:
             raise BrokerError("read-only broker")
         if side not in SIDES:
@@ -187,7 +188,12 @@ class MoomooBroker:
             raise BrokerError("app orders must carry the remark prefix")
         if qty != int(qty) or qty <= 0 or not (price > 0 and math.isfinite(price)):
             raise BrokerError(f"bad order {code} {side} qty={qty} price={price}")
+        if session not in ("RTH", "ETH"):
+            raise BrokerError(f"bad session {session}")
         kw = {}
+        if session == "ETH":
+            kw["fill_outside_rth"] = True
+            kw["session"] = self.m.Session.ETH
         if self.env == "REAL":
             kw["jp_acc_type"] = self.jp_acc_type + ("_SHORT" if side in ("SELL_SHORT", "BUY_BACK") else "")
             if position_id not in (None, "", "N/A"):
@@ -197,7 +203,7 @@ class MoomooBroker:
                                            trd_env=self.env, acc_id=self.acc_id, remark=remark[:64],
                                            time_in_force=self.m.TimeInForce.DAY, **kw), "place_order")
         oid = str(d["order_id"].iloc[0])
-        log.info("[%s] order %s %s %s x%d @ %.2f (%s)", self.env, oid, side, code, qty, price, remark)
+        log.info("[%s] order %s %s %s x%d @ %.2f %s (%s)", self.env, oid, side, code, qty, price, session, remark)
         return oid
 
     def cancel(self, order_id: str) -> None:

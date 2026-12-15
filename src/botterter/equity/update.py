@@ -80,15 +80,21 @@ def run_update(client, data_dir: Path, mcfg: dict, now_ms: int | None = None, sy
     if ktypes:
         order = [k for k in order if k in ktypes]
     rows = {k: 0 for k in order}
-    for i, code in enumerate(codes):
-        for k in order:
+
+    def fetch(k: str) -> None:
+        for i, code in enumerate(codes):
             try:
                 rows[k] += klines.update_symbol(client, data_dir, code, k, starts[k], today + timedelta(days=1),
                                                 now_ms, label=mcfg.get("intraday_time_key", "end"))
             except Exception as e:  # noqa: BLE001 - one symbol must not stop the rest
                 errors.append(f"{code} {k}: {e}")
-        if (i + 1) % 25 == 0:
-            log.info("klines: %d / %d symbols", i + 1, len(codes))
+            if (i + 1) % 50 == 0:
+                log.info("klines %s: %d / %d symbols", k, i + 1, len(codes))
+
+    # daily bars and filings first: the signal worker starts on daily_update (the post-market execution point
+    # trades the same evening, equity/sessions.py); intraday bars follow
+    if "1d" in order:
+        fetch("1d")
     fcfg = mcfg.get("fundamentals") or {}
     if codes and fcfg.get("enabled", False) and symbols is None:      # off unless config/moomoo.yaml enables it
         rows["fundamentals"] = 0
@@ -102,6 +108,12 @@ def run_update(client, data_dir: Path, mcfg: dict, now_ms: int | None = None, sy
                      len(fr["errors"]))
         except Exception as e:  # noqa: BLE001 - SEC down: keep the old files
             errors.append(f"fundamentals: {e}")
+    if "1d" in order and codes and symbols is None:
+        st["daily_update"] = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds")
+        save_state(data_dir, st)
+    for k in order:
+        if k != "1d":
+            fetch(k)
     st["last_update"] = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds")
     st["last_rows"] = rows
     st["last_errors"] = errors[:50]
