@@ -143,9 +143,16 @@ def evaluate(md, state: dict, mcfg: dict, today: str) -> list[dict]:
     mask = md.tradable(float(gcfg.get("min_day_dollar_volume", 2e7)))[stocks].to_numpy()
     idx = md.index
     tg = targets(md, horizons=tuple(sorted({t["h"] for t in tests.values()})))
+    Y = {k: np.where(mask, v[0][stocks].to_numpy(dtype=np.float32), np.nan).astype(np.float32) for k, v in tg.items()}
+    del tg
     feats_needed = sorted({k.split("|")[0] for k in tests})
     feats = FT.build(md, [f for f in feats_needed if f in FT.FEATURES])
-    costs = {p: per_side_bps(md.for_execution(p), ccfg)[stocks].to_numpy() for p in ("close", "open", "pre", "post")}
+    Xs = {}
+    for f in list(feats):                # float32 arrays of the tradable stocks only (memory)
+        Xs[f] = np.where(mask, feats.pop(f)[stocks].to_numpy(dtype=np.float32), np.nan).astype(np.float32)
+    del feats
+    costs = {p: per_side_bps(md.for_execution(p), ccfg)[stocks].to_numpy(dtype=np.float32)
+             for p in ("close", "open", "pre", "post")}
     from .sweep import target_cost
     total_w = sum(float(t["w"]) for t in tests.values())
     budget = float(fcfg.get("false_alarms_per_year", 2.0))
@@ -153,10 +160,9 @@ def evaluate(md, state: dict, mcfg: dict, today: str) -> list[dict]:
     stats = state.setdefault("stats", {})
     for tid, t in tests.items():
         fname, tname, d = tid.split("|")
-        if fname not in feats or tname not in tg:
+        if fname not in Xs or tname not in Y:
             continue
-        y = np.where(mask, tg[tname][0][stocks].to_numpy(), np.nan)
-        X = np.where(mask, feats[fname][stocks].to_numpy(), np.nan)
+        y, X = Y[tname], Xs[fname]
         start = int(idx.searchsorted(pd.Timestamp(t["start"], tz="UTC")))
         known = [i for i in range(start, len(idx), int(t["h"])) if np.isfinite(y[i]).sum() >= 30]
         if not known:

@@ -206,14 +206,21 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
     errors: dict = {}
     ctx = FT.Ctx(md)
     feats = FT.build(md, which, ctx, errors)
-    tg = targets(md)
-    costs = {p: per_side_bps(md.for_execution(p), ccfg)[stocks].to_numpy() for p in POINTS}
-    costs["close"] = per_side_bps(md, ccfg)[stocks].to_numpy()
-    Y = {k: (np.where(mask, v[0][stocks].to_numpy(), np.nan), v[1], v[2], v[3]) for k, v in tg.items()}
+    mf = _market_features(md, ctx, feats) if timing else {}
+    # memory (2026-12-15: the full sweep ran out of memory on a busy 16 GB machine): keep only float32 arrays of
+    # the tradable stocks, free the frames and the feature cache
+    nfeat = len(feats)
+    Xs = {}
+    for fname in list(feats):
+        Xs[fname] = np.where(mask, feats.pop(fname)[stocks].to_numpy(dtype=np.float32), np.nan).astype(np.float32)
+    del feats
+    ctx._c.clear()
+    costs = {p: per_side_bps(md.for_execution(p), ccfg)[stocks].to_numpy(dtype=np.float32) for p in POINTS}
+    Y = {}
+    for k, v in targets(md).items():
+        Y[k] = (np.where(mask, v[0][stocks].to_numpy(dtype=np.float32), np.nan).astype(np.float32), v[1], v[2], v[3])
     rows = []
-    ic_series: dict = {}
-    for fname, frame in feats.items():
-        X = np.where(mask, frame[stocks].to_numpy(), np.nan)
+    for fname, X in Xs.items():
         if np.isnan(X).all():
             errors[fname] = "no values on tradable stocks"
             continue
@@ -226,7 +233,6 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
                 continue
             sign = 1.0 if mu > 0 else -1.0
             book = quintile_book(X, y, target_cost(costs, point, rt), h, sign, idx, borrow, round_trip=rt is not None)
-            ic_series[(fname, tname)] = ic
             rows.append({"kind": "single", "feature": fname, "category": FT.FEATURES[fname][0], "target": tname,
                          "point": point, "exit": rt, "h": h, "ic": mu, "t": t, "n": n, "p": p_two_sided(t),
                          "direction": "high" if sign > 0 else "low", "years_same_sign": year_share(ic, sign),
@@ -240,9 +246,9 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
                 best[r["feature"]] = r
         top = sorted(best.values(), key=lambda r: -abs(r["t"]))[:TOP_K_CONDITIONAL]
         for c in CONDITIONERS:
-            if c not in feats:
+            if c not in Xs:
                 continue
-            C = np.where(mask, feats[c][stocks].to_numpy(), np.nan)
+            C = Xs[c]
             lo_q = np.nanquantile(C, 1 / 3, axis=1, keepdims=True) if not np.isnan(C).all() else None
             hi_q = np.nanquantile(C, 2 / 3, axis=1, keepdims=True) if lo_q is not None else None
             if lo_q is None:
@@ -250,7 +256,7 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
             for r in top:
                 if r["feature"] == c:
                     continue
-                X = np.where(mask, feats[r["feature"]][stocks].to_numpy(), np.nan)
+                X = Xs[r["feature"]]
                 y, h, point, rt = Y[r["target"]]
                 for side, sel in (("low", C <= lo_q), ("high", C >= hi_q)):
                     ic = pd.Series(rank_ic(np.where(sel, X, np.nan), y, MIN_NAMES // 3), index=idx)
@@ -268,13 +274,13 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
         log.info("eq factors: + conditional, %d tests", len(rows))
 
     if timing:
-        rows += timing_tests(md, ctx, feats, ccfg)
+        rows += timing_tests(md, mf, ccfg)
     q = bh([r["p"] for r in rows])
     for r, qq in zip(rows, q):
         r["q"] = float(qq)
     return {"explore_end": datetime.fromtimestamp(end_ms / 1000, tz=timezone.utc).date().isoformat(),
             "window": [str(idx[0].date()), str(idx[-1].date())], "tests": len(rows), "stocks": len(stocks),
-            "features": len(feats), "errors": errors, "seconds": round(time.time() - t0, 1), "rows": rows,
+            "features": nfeat, "errors": errors, "seconds": round(time.time() - t0, 1), "rows": rows,
             "version": version()}
 
 
@@ -316,12 +322,12 @@ def _market_features(md, ctx, feats) -> dict[str, pd.Series]:
     return {k: v for k, v in out.items() if v is not None}
 
 
-def timing_tests(md, ctx, feats, ccfg) -> list[dict]:
+def timing_tests(md, mf: dict, ccfg) -> list[dict]:
     """ETF next returns vs market-wide features (time series): correlation t on non-overlapping dates and a
     sign-of-feature timing book net of costs (feature above / below its trailing 252-day median)."""
-    mf = _market_features(md, ctx, feats)
-    tg = targets(md)
     etfs = [e for e in TIMING_ETFS if e in md.symbols]
+    tg = {k: (v[0][etfs], v[1], v[2], v[3]) for k, v in targets(md).items()}
+    tcost = {k: per_side_bps(md.for_execution(v[2], v[3]), ccfg)[etfs] for k, v in tg.items()}
     rows = []
     for fname, f in mf.items():
         if f.notna().sum() < 250:
@@ -329,7 +335,7 @@ def timing_tests(md, ctx, feats, ccfg) -> list[dict]:
         own = f.nunique() <= 2
         sig = f if own else np.sign(f - f.rolling(252, min_periods=126).median())
         for tname, (Y, h, point, rt) in tg.items():
-            cost = per_side_bps(md.for_execution(point, rt), ccfg)
+            cost = tcost[tname]
             for e in etfs:
                 y = Y[e]
                 d = pd.concat([f, y, sig, cost[e]], axis=1).dropna()
