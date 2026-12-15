@@ -8,6 +8,9 @@ from ..logging_setup import setup_logging
 from .settings import load_moomoo_limits, load_moomoo_settings
 
 
+NEEDS_OPEND = ("status", "update", "universe", "probe")    # research actions read the lake only
+
+
 def run(args) -> None:
     from . import update
 
@@ -22,7 +25,7 @@ def run(args) -> None:
     try:
         from .client import MoomooError, MoomooQuote
         try:
-            client = MoomooQuote(mcfg["opend"]["host"], mcfg["opend"]["port"])
+            client = MoomooQuote(mcfg["opend"]["host"], mcfg["opend"]["port"]) if args.action in NEEDS_OPEND else None
         except MoomooError as e:
             if args.action != "status":
                 log.error("%s", e)
@@ -44,6 +47,23 @@ def run(args) -> None:
             n_k = max(1, len(res["rows"]))
             if res["symbols"] and len(res["errors"]) >= res["symbols"] * n_k:
                 raise SystemExit(2)                     # every request failed (OpenD logged out?): mark the task failed
+        elif args.action == "backtest":
+            if not args.code:
+                raise SystemExit("usage: botterter eq backtest strategies/eq/<name>.py [--dry-run]")
+            from .gate import run_backtest_cli
+            print(run_backtest_cli(args.code, args.dry_run, mcfg, limits))
+        elif args.action == "screen":
+            from . import screen
+            if args.status or not args.code:
+                print(screen.status_text())
+            elif args.confirm:
+                print(screen.confirm(args.code, mcfg)[0])
+            else:
+                print(screen.explore(args.code, mcfg)[0])
+        elif args.action == "registry":
+            from .gate import registry
+            for r in registry().list():
+                print(f"{r['name']:<32} {r['family']:<18} {r['status']:<10} {r['last_report'] or ''}")
         elif args.action == "probe":
             if not args.code:
                 raise SystemExit("usage: botterter eq probe <JP.xxxx|US.XXX> [--ktype 60m]")

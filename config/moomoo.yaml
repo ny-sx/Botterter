@@ -38,3 +38,43 @@ klines:
 # `botterter eq probe US.SPY --ktype 60m` after OpenD is up; flip to "start" if the first bar of a session is keyed
 # at the open.
 intraday_time_key: end
+
+# ---------------------------------------------------------------------------------------------------------- stage 2
+# Costs of the moomoo証券 US stock account (2026-12-15, from moomoo's published schedule; re-check when it changes).
+costs:
+  commission_bps: 13.2      # basic course: 0.132% of traded value incl. tax, per side (min USD 0.01)
+  fx_bps: 0                 # JPY<->USD conversion is free since 2025-08 (moomoo may charge again); paid only when
+                            # the allotment is converted, not per trade
+  spread_tiers_bps:         # half spread + impact per side for a ~USD 100 order, by the symbol's trailing 20-day
+    - [1000000000, 1]       # median dollar volume (point in time). Large caps quote 1 cent on USD 100+ prices.
+    - [200000000, 2]
+    - [50000000, 4]
+    - [0, 8]
+  borrow_annual: 0.015      # short borrow (~900 of ~1100 margin names; others vary daily), per calendar day / 360;
+                            # none for positions opened and closed the same day
+
+# Equity gate (botterter eq backtest). Same principles as config/gate.yaml, own trial counts (state/eq_registry.sqlite).
+gate:
+  timeframe: 1d
+  delay_bars: 1             # decide at the close of day t, trade at the close of day t+1
+  wfo_folds: 6              # ~12 years of daily bars: 7 chunks of ~1.7 years, chunk 0 training only
+  benchmark: US.SPY         # checks are on ALPHA = strategy - beta x SPY (a long-only book earns beta for free)
+  min_day_dollar_volume: 20000000   # trailing 20-day median: below it a symbol's weight is set to 0
+  max_gross: 1.0            # cash account: no leverage
+  min_trades_oos: 30
+  min_oos_sharpe: 0.0       # on alpha
+  min_dsr: 0.5              # on alpha; N = grid + earlier equity trials in the family + earlier versions
+  max_oos_drawdown: 0.25    # on the strategy's own returns
+  cost_stress_mult: 2.0     # alpha with commission, spread and borrow x2 must stay > 0
+  min_positive_fold_frac: 0.67   # 4 of 6 windows with positive alpha
+  holdout_days: 365         # = the confirmation year, hidden from research sessions: alpha there must be > 0
+  sign_flip_n: 1000
+  sign_flip_max_p: 0.05
+  min_required_t: 1.645
+
+# Equity hypotheses (botterter eq screen): explore on data older than confirm_days, confirm once on the newest year.
+research:
+  confirm_days: 365
+  confirm_e: 20             # the fixed bar (plan A, as for HL): a false hypothesis passes with probability <= 1/20
+  min_explore_t: 2.0        # a confirmation needs explore net > 0 with t >= this at the pre-registered horizon/side
+  horizons_days: [1, 5, 21]
