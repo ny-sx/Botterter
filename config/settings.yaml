@@ -10,6 +10,9 @@ universe:
   max_coins: 0
   # reference symbol accepted only if mark price is within this ratio of HL mark
   max_price_mismatch: 0.05
+  # HL assets listed after the collector started are collected for this many days whatever their volume
+  # (2026-12-15, new-listing monitor: reports/new_listings.md)
+  new_listing_days: 7
 
 exchanges:
   reference: [binanceusdm, bybit]
@@ -213,6 +216,8 @@ discovery:
     volume_spike: 2
     lead_lag: 24
     new_listing: 100000      # once per coin
+    liq_cluster: 4
+    liq_cluster_cleared: 4
     wallet_markout: 24
   # wallet_follow (discovery/wallets.py): copy each flagged wallet's first trade per coin and hour, for this long
   wallet_follow_days: 3

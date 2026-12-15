@@ -18,6 +18,14 @@ Bots (config/settings.yaml `events.bots`, human-owned): {name: {scanner, horizon
 mode `paper` is the only mode in phase 3a. Live trading (phase 3b) will need: the bot's (scanner, horizon, side)
 promoted by the forward ledger, a human pilot approval on Discord, LIVE_ENABLED, the loss budget and the kill switch;
 none of that exists yet, so a bot with any other mode is ignored.
+
+Shadow limit order (2026-12-15, edge report idea 7: "conditional limit orders judged by markout"): next to every taker
+entry, ops records a hypothetical post-only order at our side's best price, behind the WHOLE displayed queue at that
+price. After `limit_wait_seconds` (+ the tape flush lag) it reads the real HL tape and counts the order filled only
+when a print went THROUGH our price (the level was exhausted) or prints AT our price exceeded the queue ahead plus our
+size (pessimistic queue position: nobody ahead of us cancels). It also records the 60 s / 5 min markouts after the
+limit fill and after the taker entry. Measurement only: the taker trade, its P&L and the live requirements are
+unchanged; a limit entry variant would be a new pre-registered bot.
 """
 from __future__ import annotations
 
@@ -41,7 +49,9 @@ STATE_NAME = "_events_state.json"
 KEEP_MS = DAY
 MAX_HORIZON_MIN = 10_080
 DEFAULTS = {"scan_minute_offset": 7, "entry_max_delay_seconds": 120, "notional_usd": 15.0, "max_concurrent": 3,
-            "poll_seconds": 5, "live_requirements": {"min_closed": 30, "max_cost_ratio": 1.5}}
+            "poll_seconds": 5, "live_requirements": {"min_closed": 30, "max_cost_ratio": 1.5},
+            "limit_wait_seconds": 120, "tape_lag_seconds": 90, "maker_fee_bps": 1.5}
+MARKOUTS_S = (60, 300)
 MAX_METRICS = 20
 
 
@@ -220,13 +230,72 @@ create table if not exists trades (id text primary key, bot text, symbol text, d
     entry_mid real, exit_due integer, exit_ts integer, exit_px real, exit_mid real, fees real, pnl_usd real,
     metrics_json text, cost_model_bps real);
 """
-ADDED_COLUMNS = {"metrics_json": "text", "cost_model_bps": "real"}       # 2026-12-12 review: conditions and costs
+ADDED_COLUMNS = {"metrics_json": "text", "cost_model_bps": "real",      # 2026-12-12 review: conditions and costs
+                 # 2026-12-15 shadow limit order: post price, queue ahead (base units), outcome, markouts (bps)
+                 "lim_px": "real", "lim_queue": "real", "lim_status": "text", "lim_fill_ts": "integer",
+                 "lim_mo60": "real", "lim_mo300": "real", "tk_mo60": "real", "tk_mo300": "real"}
+
+
+def tape_ts(data_dir: Path, coins: list[str], start_ms: int, end_ms: int) -> dict:
+    """HL trades (ts, px, sz) per coin in [start, end] from the collector's lake, sorted by time."""
+    from ..data.query import range_sql
+
+    src = range_sql(data_dir, "trades", start_ms, end_ms, "hyperliquid")
+    if src is None or not coins:
+        return {}
+    import duckdb
+
+    quoted = ", ".join("'" + c.replace("'", "''") + "'" for c in coins)
+    con = duckdb.connect()
+    try:
+        df = con.execute(f"select symbol, ts, px, sz from {src} t where symbol in ({quoted}) "
+                         f"and ts between {int(start_ms)} and {int(end_ms)} order by ts").df()
+    finally:
+        con.close()
+    return {s: g.reset_index(drop=True) for s, g in df.groupby("symbol")}
+
+
+def _px_at(trades, t_ms: int) -> float | None:
+    """Last traded price at or before t_ms (None if no trade yet)."""
+    before = trades[trades["ts"] <= t_ms]
+    return float(before["px"].iloc[-1]) if len(before) else None
+
+
+def markout_bps(direction: int, ref_px: float, trades, t0_ms: int, seconds: int, end_ms: int) -> float | None:
+    """direction × (last price at t0 + seconds, capped at the tape's end) / ref_px − 1, in bps."""
+    px = _px_at(trades, min(t0_ms + seconds * 1000, end_ms))
+    return None if px is None or not ref_px else direction * (px / ref_px - 1) * 1e4
+
+
+def limit_outcome(direction: int, lim_px: float, queue: float, qty: float, trades, post_ms: int,
+                  wait_ms: int) -> int | None:
+    """Fill time of a resting order (direction +1 = buy at lim_px) behind `queue` base units, or None.
+    Filled when a print goes strictly through lim_px, or when prints at lim_px exceed queue + qty."""
+    if trades is None or len(trades) == 0 or not lim_px:
+        return None
+    w = trades[(trades["ts"] >= post_ms) & (trades["ts"] <= post_ms + wait_ms)]
+    if w.empty:
+        return None
+    tol = abs(lim_px) * 1e-9
+    through = w[(w["px"] < lim_px - tol) if direction > 0 else (w["px"] > lim_px + tol)]
+    at = w[(w["px"] - lim_px).abs() <= tol]
+    times = []
+    if len(through):
+        times.append(int(through["ts"].iloc[0]))
+    if len(at):
+        cum = at["sz"].cumsum()
+        hit = at[cum >= queue + abs(qty)]
+        if len(hit):
+            times.append(int(hit["ts"].iloc[0]))
+    return min(times) if times else None
 
 
 class EventPaper:
-    def __init__(self, settings: Settings, events: asyncio.Queue | None, book, kill, db_path: Path | None = None):
+    def __init__(self, settings: Settings, events: asyncio.Queue | None, book, kill, db_path: Path | None = None,
+                 tape=None):
         from .protected import RUNTIME_DIR
 
+        self.tape = tape                      # (coins, start_ms, end_ms) -> {coin: DataFrame ts, px, sz}; None = lake
         self.s = settings
         self.events = events
         self.book = book                      # async (symbol) -> (bids, asks)
@@ -281,14 +350,15 @@ class EventPaper:
                     mid = (bids[0][0] + asks[0][0]) / 2
                     qty = e["direction"] * float(cfg["notional_usd"]) / mid
                     f = simulate_taker_fill(qty, bids, asks)
+                    lim_px, lim_queue = bids[0] if e["direction"] > 0 else asks[0]   # shadow post-only order
                     self.db.execute(
                         "insert into trades (id, bot, symbol, direction, horizon_min, event_ts, status, notional, qty, "
-                        "entry_ts, entry_px, entry_mid, exit_due, fees, metrics_json, cost_model_bps) "
-                        "values (?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?,?,?)",
+                        "entry_ts, entry_px, entry_mid, exit_due, fees, metrics_json, cost_model_bps, lim_px, "
+                        "lim_queue) values (?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?,?,?,?,?)",
                         (e["id"], e["bot"], e["symbol"], e["direction"], e["horizon_min"], e["ts"],
                          abs(qty) * f.px, qty, now, f.px, f.mid, now + e["horizon_min"] * MIN,
                          abs(qty) * f.px * self.fee_rate, json.dumps(e.get("metrics") or {}),
-                         e.get("cost_model_bps")))
+                         e.get("cost_model_bps"), lim_px, lim_queue))
             self.db.commit()
         due = self.db.execute("select * from trades where status = 'open' and (exit_due <= ? or ?)",
                               (now, int(self.kill.engaged))).fetchall()
@@ -316,6 +386,81 @@ class EventPaper:
                 extra=[f"スリッページ: 入り {_slip(t['qty'], t['entry_px'], t['entry_mid']):+.1f} / "
                        f"出 {_slip(-t['qty'], f.px, f.mid):+.1f} bps"
                        + ("（キルスイッチで早めに決済）" if self.kill.engaged and now < t["exit_due"] else "")]))
+
+    async def eval_limits(self, now_ms: int | None = None) -> int:
+        """Decide the shadow limit orders whose wait + 5 min markout window has been flushed to the lake.
+        Returns the number decided. Never raises (measurement must not stop paper trading)."""
+        now = int(now_ms or time.time() * 1000)
+        cfg = config(self.s)
+        wait_ms = int(float(cfg["limit_wait_seconds"]) * 1000)
+        span_ms = wait_ms + max(MARKOUTS_S) * 1000
+        lag_ms = int(float(cfg["tape_lag_seconds"]) * 1000)
+        rows = self.db.execute("select * from trades where lim_px is not null and lim_status is null "
+                               "and entry_ts + ? <= ?", (span_ms + lag_ms, now)).fetchall()
+        if not rows:
+            return 0
+        read = self.tape
+        if read is None:
+            data_dir = getattr(self.s, "data_dir", None)
+            if data_dir is None:
+                return 0
+            read = lambda coins, a, b: tape_ts(data_dir, coins, a, b)   # noqa: E731
+        try:
+            tp = await asyncio.to_thread(read, sorted({r["symbol"] for r in rows}),
+                                         min(r["entry_ts"] for r in rows), max(r["entry_ts"] for r in rows) + span_ms)
+        except Exception as e:
+            log.warning("shadow limit: tape unavailable: %s", e)
+            return 0
+        n = 0
+        for r in rows:
+            tr = tp.get(r["symbol"])
+            end = r["entry_ts"] + span_ms
+            if tr is None or len(tr) == 0 or tr["ts"].max() < r["entry_ts"]:
+                if now - end > HOUR:          # the tape never arrived (collector gap)
+                    self.db.execute("update trades set lim_status = 'no tape' where id = ?", (r["id"],))
+                    n += 1
+                continue
+            tr = tr[(tr["ts"] >= r["entry_ts"] - MIN) & (tr["ts"] <= end)]
+            d = int(r["direction"])
+            fill = limit_outcome(d, r["lim_px"], r["lim_queue"] or 0.0, abs(r["qty"]), tr, r["entry_ts"], wait_ms)
+            mo = {f"tk_mo{s}": markout_bps(d, r["entry_px"], tr, r["entry_ts"], s, end) for s in MARKOUTS_S}
+            mo.update({f"lim_mo{s}": (markout_bps(d, r["lim_px"], tr, fill, s, end) if fill else None)
+                       for s in MARKOUTS_S})
+            self.db.execute("update trades set lim_status = ?, lim_fill_ts = ?, lim_mo60 = ?, lim_mo300 = ?, "
+                            "tk_mo60 = ?, tk_mo300 = ? where id = ?",
+                            ("filled" if fill else "unfilled", fill, mo["lim_mo60"], mo["lim_mo300"], mo["tk_mo60"],
+                             mo["tk_mo300"], r["id"]))
+            n += 1
+        self.db.commit()
+        return n
+
+    def limit_summary(self, rows) -> dict:
+        """Shadow limit orders of one bot: fill rate, markouts after the fill vs after the taker entry, and the
+        limit-entry variant's net (maker fee in, the taker trade's own exit) on the filled trades, next to the taker
+        net of the same filled trades and of the unfilled ones (the selection a limit entry would make)."""
+        cfg = config(self.s)
+        ev = [r for r in rows if r["lim_status"] in ("filled", "unfilled")]
+        if not ev:
+            return {"evaluated": 0}
+        filled = [r for r in ev if r["lim_status"] == "filled"]
+        maker, taker = float(cfg["maker_fee_bps"]), self.fee_rate * 1e4
+
+        def tk_net(r):
+            return 1e4 * r["pnl_usd"] / r["notional"]
+
+        closed_f = [r for r in filled if r["status"] == "closed"]
+        closed_u = [r for r in ev if r["lim_status"] == "unfilled" and r["status"] == "closed"]
+        lim_net = [r["direction"] * (r["exit_px"] / r["lim_px"] - 1) * 1e4 - maker - taker for r in closed_f]
+        return {"evaluated": len(ev), "fill_rate": round(len(filled) / len(ev), 3),
+                "lim_mo60_bps": _mean([r["lim_mo60"] for r in filled]),
+                "lim_mo300_bps": _mean([r["lim_mo300"] for r in filled]),
+                "taker_mo60_bps": _mean([r["tk_mo60"] for r in ev]),
+                "taker_mo300_bps": _mean([r["tk_mo300"] for r in ev]),
+                "limit_net_bps_filled": _mean(lim_net),
+                "taker_net_bps_filled": _mean([tk_net(r) for r in closed_f]),
+                "taker_net_bps_unfilled": _mean([tk_net(r) for r in closed_u]),
+                "limit_net_bps_per_event": (round(sum(lim_net) / (len(closed_f) + len(closed_u)), 2)
+                                            if closed_f or closed_u else None)}
 
     def summary(self, leads: dict | None = None) -> dict:
         """Per bot: counts, paper outcome (NOT evidence of an edge: the forward ledger decides that), realized
@@ -357,7 +502,7 @@ class EventPaper:
                 why.append(f"cost ratio {ratio} > {req['max_cost_ratio']}")
             out[b].update({"cost_bps_median": med_c, "cost_model_bps_median": med_m, "cost_ratio": ratio,
                            "ledger": "promoted" if is_promoted else "not promoted", "live_ready": not why,
-                           "live_ready_why": why})
+                           "live_ready_why": why, "shadow_limit": self.limit_summary(rows)})
         return out
 
     def write_summary(self) -> None:
@@ -371,6 +516,7 @@ class EventPaper:
         while True:
             if event_bots(self.s):
                 await self.step()
+                await self.eval_limits()
                 if time.time() - last_summary > 300:
                     self.write_summary()
                     last_summary = time.time()

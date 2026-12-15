@@ -123,3 +123,47 @@ def test_late_events_are_skipped(tmp_path):
     ep = E.EventPaper(SETTINGS, None, book, _Kill(), db_path=tmp_path / "ep.sqlite")
     asyncio.run(ep.step(NOW + 300_000, tmp_path))
     assert ep.summary()["f15"]["skipped"] == {"late": 1}
+
+
+# ---- shadow limit order (2026-12-15) --------------------------------------------------------------------------
+def _tape(rows):
+    import pandas as pd
+    return pd.DataFrame(rows, columns=["ts", "px", "sz"])
+
+
+def test_limit_fills_only_through_or_after_the_queue():
+    t0 = NOW
+    # buy limit at 100 behind 5 units: prints AT 100 of 3 + 2 = 5 do not reach queue + our 0.1
+    at_only = _tape([[t0 + 1_000, 100.0, 3.0], [t0 + 2_000, 100.0, 2.0], [t0 + 3_000, 100.5, 9.0]])
+    assert E.limit_outcome(1, 100.0, 5.0, 0.1, at_only, t0, 120_000) is None
+    more = _tape([[t0 + 1_000, 100.0, 3.0], [t0 + 2_000, 100.0, 2.2]])
+    assert E.limit_outcome(1, 100.0, 5.0, 0.1, more, t0, 120_000) == t0 + 2_000
+    through = _tape([[t0 + 4_000, 99.9, 0.01]])                              # level exhausted: filled
+    assert E.limit_outcome(1, 100.0, 5.0, 0.1, through, t0, 120_000) == t0 + 4_000
+    late = _tape([[t0 + 130_000, 99.0, 1.0]])                                # after the wait: not filled
+    assert E.limit_outcome(1, 100.0, 5.0, 0.1, late, t0, 120_000) is None
+    sell = _tape([[t0 + 4_000, 100.1, 0.01]])                                # sell limit at 100: through = above
+    assert E.limit_outcome(-1, 100.0, 5.0, 0.1, sell, t0, 120_000) == t0 + 4_000
+
+
+def test_shadow_limit_is_evaluated_after_the_flush_and_summarised(tmp_path):
+    E.detect_once(SETTINGS, NOW, tmp_path, lambda names: [_cand("HYPE", 1, NOW)])
+
+    async def book(sym):
+        return [(99.99, 50.0)], [(100.01, 50.0)]
+
+    entry = NOW + 30_000
+    # a seller sweeps through our bid 20 s after entry, then the price falls (adverse selection)
+    tape = _tape([[entry + 20_000, 99.95, 100.0], [entry + 80_000, 99.80, 1.0], [entry + 330_000, 99.50, 1.0]])
+    ep = E.EventPaper(SETTINGS, None, book, _Kill(), db_path=tmp_path / "ep.sqlite",
+                      tape=lambda coins, a, b: {"HYPE": tape})
+    asyncio.run(ep.step(entry, tmp_path))
+    assert asyncio.run(ep.eval_limits(entry + 60_000)) == 0                 # window not flushed yet
+    asyncio.run(ep.step(entry + 15 * 60_000, tmp_path))                     # taker trade closes
+    assert asyncio.run(ep.eval_limits(entry + 15 * 60_000)) == 2            # f15 and x60 both took the event
+    r = ep.db.execute("select * from trades where bot = 'f15'").fetchone()
+    assert r["lim_status"] == "filled" and r["lim_fill_ts"] == entry + 20_000
+    assert abs(r["lim_mo60"] - (99.80 / 99.99 - 1) * 1e4) < 1e-6           # last print by fill + 60 s
+    sl = ep.summary()["f15"]["shadow_limit"]
+    assert sl["evaluated"] == 1 and sl["fill_rate"] == 1.0 and sl["lim_mo300_bps"] < 0
+    assert sl["limit_net_bps_filled"] is not None

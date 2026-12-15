@@ -56,3 +56,15 @@ lead_lag:
   lookback_hours: 24
   min_lag_corr: 0.30       # corr(Binance ret[t-1], HL ret[t]) on 1m returns
   min_lag_ratio: 0.5       # lagged corr / contemporaneous corr
+
+liq_cluster:               # H1b (2026-12-15): top-100 accounts' liquidation notional near the mark (positions, 15 min)
+  band: 0.01               # liquidation prices within 1 % of the mark
+  min_usd: 250000          # notional in the band
+  min_density: 0.25        # notional / median hourly traded notional (24 h); L2 does not span 1 %, so not depth
+
+liq_cluster_cleared:       # H1b (b): a cluster that stood lookback_rounds ago was reached and has mostly gone
+  band: 0.01
+  min_usd: 250000
+  min_density: 0.25
+  lookback_rounds: 4       # 4 x 15 min = 1 h
+  min_drop: 0.5            # share of the cluster's notional gone since

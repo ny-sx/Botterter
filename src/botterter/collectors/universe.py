@@ -25,6 +25,10 @@ class Universe:
     # collected so the history is not limited to today's survivors
     inactive: list[str] = field(default_factory=list)
     version: int = 0
+    # first refresh time of each HL asset seen by THIS process (0 = already listed at the first refresh). New listings
+    # are collected from their first hour, below the volume floor too, for `new_listing_days` (2026-12-15: the edge
+    # report's "new market monitor"; reports/new_listings.md reads what the collector records for them).
+    first_seen: dict[str, int] = field(default_factory=dict)
 
     def update(self, coins: list[str], l2_coins: list[str], inactive: list[str] | None = None) -> bool:
         if inactive is not None:
@@ -59,17 +63,27 @@ async def refresh_universe(
     l2_top_n: int,
     max_mismatch: float,
     sink=None,
+    new_listing_days: float = 0,
 ) -> bool:
     assets = await hl.meta_and_ctxs()
+    ts = now_ms()
+    first = universe.first_seen
+    seed = not first
+    for a in assets:
+        first.setdefault(a["symbol"], 0 if seed else ts)
     live = [a for a in assets if not a.get("isDelisted") and float(a.get("dayNtlVlm") or 0) >= min_volume]
     live.sort(key=lambda a: float(a.get("dayNtlVlm") or 0), reverse=True)
     if max_coins:
         live = live[:max_coins]
+    if new_listing_days > 0:                  # new listings: collected below the volume floor while they are young
+        have = {a["symbol"] for a in live}
+        live += [a for a in assets if not a.get("isDelisted") and a["symbol"] not in have
+                 and first[a["symbol"]] > 0 and ts - first[a["symbol"]] <= new_listing_days * 86_400_000]
     coins = [a["symbol"] for a in live]
     inactive = sorted(a["symbol"] for a in assets if a["symbol"] not in set(coins))
     hl_marks = {a["symbol"]: float(a["markPx"]) for a in live if a.get("markPx")}
     if sink is not None:
-        sink.add("universe", hl.name, snapshot_rows(assets, coins, now_ms()))
+        sink.add("universe", hl.name, snapshot_rows(assets, coins, ts))
 
     for ref in refs:
         markets = await ref.load()

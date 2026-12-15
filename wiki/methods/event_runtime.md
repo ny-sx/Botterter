@@ -22,6 +22,14 @@ a 15-minute window, 15-minute scan grid); the remaining size and duration of a T
 exist. Any condition-based rule found in this data is a NEW hypothesis: it has to be pre-registered and earn its own
 ledger promotion; it cannot be applied to the trades it was found in.
 
+## Shadow limit order (since 2026-12-15, measurement only)
+Next to every taker entry, ops records a hypothetical post-only order at our best price (bid for a long, ask for a short).
+- **Queue position is pessimistic.** The order sits behind the whole displayed size at that price, and nobody ahead of it cancels.
+- **Fill rule.** It counts as filled only if, within `events.limit_wait_seconds` (120 s), a print goes *through* our price, or prints *at* our price exceed the queue plus our size.
+- **What is recorded.** The 60 s and 5 min markouts after the limit fill and after the taker entry. Markouts use the last trade price, and the window ends 420 s after entry.
+- **How to read it.** `botterter events` shows the fill rate, the markouts, and the net a limit entry would have made on the trades it filled. Beside it are the taker net on the filled trades and on the unfilled ones; the gap is the selection a limit entry makes.
+- **What it is not.** These numbers change neither the bot's trades nor the live requirements above. A limit-entry bot would be a new pre-registered bot. Expect adverse selection: Qiita measured maker fills on HL losing 2–15 bps within a minute.
+
 ## Paper-only exceptions (strategies)
 `paper.human_paper_only` entries carry their own pre-registered decision: `regate_on` (one re-gate of the same code on
 that date; ops alerts on Discord), `stop_drawdown` (paper drawdown that ends the exception: flatten + alert).

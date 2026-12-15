@@ -64,6 +64,7 @@ class CollectorApp:
             l2_top_n=int(self.s.get("collect.hl_stream.l2_top_n", 20)),
             max_mismatch=float(u["max_price_mismatch"]),
             sink=self.sink,
+            new_listing_days=float(u.get("new_listing_days", 0) or 0),
         )
         self.status.ok("universe", coins=len(self.universe.coins), version=self.universe.version,
                        ref_mapped={r.name: len(r.symbol_map) for r in self.refs})

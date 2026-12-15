@@ -13,9 +13,11 @@ A candidate is **a lead, not an edge**. Every one must become a falsifiable hypo
 | basis_divergence | lead_lag | HL price dislocated vs Binance beyond its usual basis | convergence trade | check HL book depth: dislocation may be untradeable |
 | volume_spike | listing_event | notional burst vs 3d baseline | momentum / news continuation vs fade | |
 | lead_lag | lead_lag | Binance 1m return predicts HL next minute | trade HL in Binance's direction | **likely stale last-trade artefacts** in thin minutes; verify with L2 mid and realistic latency before believing |
-| new_listing | listing_event | coin first listed on HL within 7d | listing-day drift, funding regimes of new coins | only covers coins in our volume-filtered universe |
+| new_listing | listing_event | coin first listed on HL within 7d | listing-day drift, funding regimes of new coins | since 2026-12-15 the collector keeps a new listing for `universe.new_listing_days` (7) whatever its volume; its first days' conditions are in `reports/new_listings.md` (`botterter newlistings`, daily) |
 | wallet_markout | wallet | taker addresses whose trades are followed by favourable moves, measured **after** their own impact and on independent 15m windows | copy / anticipate the wallet | the t-stat still assumes window independence; check consistency across days before trusting |
 | twap_flow (since 2026-12-11) | wallet | a running one-sided HL TWAP order (zero-hash taker slices, ≥ 8 active minutes in 15, last slice ≤ 3 min ago) worth ≥ $100k and ≥ 5% of the coin's volume in the window | front-run the rest of the TWAP (follow) or its end (fade) | zero hash = TWAP slice is inferred from the data, not documented; a TWAP can be cancelled any time and its total size is unknown; bait TWAPs exist. Hits cluster on HYPE/ZEC. Needs minute-level execution: the hourly runtime cannot trade it |
+| liq_cluster (since 2026-12-15) | wallet | top-100 accounts' liquidation notional within 1 % of the mark ≥ $250k and ≥ 0.25× the coin's median hourly traded notional (H1b) | follow into the cluster (cascade) or fade it | top-100 accounts only (most liquidation-prone money is smaller); 15-min positions; the denominator is volume, not depth, because our L2 spans ~0.05 % of price. Rare: about 2 coins in 3 days at these thresholds |
+| liq_cluster_cleared (since 2026-12-15) | wallet | a cluster that stood an hour earlier was reached by the price and ≥ 50 % of its notional is gone (H1b b) | fade = reversal after the forced flow is done | compares only accounts polled in both rounds (an account that left the top-100 list is unknown, not cleared); "gone" includes voluntary closes and added margin |
 
 ## Inbox workflow for agents
 1. Read `state/candidates/latest.md`.
@@ -36,4 +38,6 @@ Every directional hit is also an event in the forward ledger ([discovery](discov
 | volume_spike | price rose during the burst | momentum | fade |
 | new_listing | always +1 | long the new coin | short it |
 | twap_flow | the TWAP is buying | with the TWAP | against it |
+| liq_cluster | shorts' liquidations above the mark | toward the cluster (cascade) | away from it |
+| liq_cluster_cleared | the clearing move went up (shorts squeezed) | continuation | reversal (H1b b) |
 | lead_lag, wallet_markout | not directional events (0) | — | — (counted, not tested). A flagged wallet's LATER trades are tested as `wallet_follow` (see [discovery](discovery.md)) |

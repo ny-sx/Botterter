@@ -130,6 +130,13 @@ def cmd_bulk(args) -> None:
                   f"-> reports/factors.md")
         except Exception as e:
             print(f"factors: not refreshed ({type(e).__name__}: {e})")
+        try:
+            from .discovery.new_listings import run as run_new_listings
+
+            nl = run_new_listings()
+            print(f"new listings: {nl['symbol'].nunique() if len(nl) else 0} -> reports/new_listings.md")
+        except Exception as e:
+            print(f"new listings: not refreshed ({type(e).__name__}: {e})")
 
 
 def _sync_upbit(data_dir: Path, verbose: bool = False) -> dict:
@@ -564,6 +571,14 @@ def cmd_signals(args) -> None:
         pass
 
 
+def cmd_newlistings(args) -> None:
+    """New HL listings' first days (conditions only) -> reports/new_listings.md."""
+    from .discovery.new_listings import REPORT, run
+
+    df = run()
+    print(f"{df['symbol'].nunique() if len(df) else 0} listings, {len(df)} listing-days -> {REPORT}")
+
+
 def cmd_events(args) -> None:
     """Event-bot paper results (phase 3a; mirrored by the ops service to state/event_paper_summary.json)."""
     from .config import PROJECT_ROOT
@@ -584,6 +599,14 @@ def cmd_events(args) -> None:
               f"{f(x.get('cost_model_bps_median'))} bps (ratio {f(x.get('cost_ratio'), '.2f')}) | ledger "
               f"{x.get('ledger', '?')} | live-ready: {'yes' if x.get('live_ready') else 'no'}"
               f"{'' if x.get('live_ready') else ' (' + '; '.join(x.get('live_ready_why') or []) + ')'}")
+        sl = x.get("shadow_limit") or {}
+        if sl.get("evaluated"):
+            print(f"  {'':22} shadow limit ({sl['evaluated']} decided): fill {f(sl.get('fill_rate'), '.0%')}  "
+                  f"markout 60s/5m limit {f(sl.get('lim_mo60_bps'))}/{f(sl.get('lim_mo300_bps'))} vs taker "
+                  f"{f(sl.get('taker_mo60_bps'))}/{f(sl.get('taker_mo300_bps'))} bps | net on fills: limit "
+                  f"{f(sl.get('limit_net_bps_filled'))} vs taker {f(sl.get('taker_net_bps_filled'))}, taker on "
+                  f"unfilled {f(sl.get('taker_net_bps_unfilled'))}, limit per event "
+                  f"{f(sl.get('limit_net_bps_per_event'))}")
     print("  (paper outcomes are not evidence of an edge: the forward ledger decides; paper measures cost)")
 
 
@@ -713,6 +736,8 @@ def main(argv: list[str] | None = None) -> None:
     sg.set_defaults(fn=cmd_signals)
     sub.add_parser("paper").set_defaults(fn=cmd_paper)
     sub.add_parser("events", help="event-bot paper results (minute-scale runtime, phase 3a)").set_defaults(fn=cmd_events)
+    sub.add_parser("newlistings", help="first days of new HL listings: spread, mark-oracle, funding "
+                   "(reports/new_listings.md)").set_defaults(fn=cmd_newlistings)
     ag = sub.add_parser("agent")
     ag.add_argument("action", choices=["run", "history", "review"])
     ag.add_argument("--name", help="review: strategy to review")

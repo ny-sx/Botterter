@@ -4,13 +4,14 @@ from __future__ import annotations
 import logging
 import time
 
-from . import funding_oi, market, wallet
+from . import funding_oi, liquidation, market, wallet
 from .base import Candidate, ScanContext, Scanner, load_scanner_config
 from .store import CandidateStore
 
 log = logging.getLogger(__name__)
 
-ALL_SCANNERS: list[type[Scanner]] = [*funding_oi.SCANNERS, *market.SCANNERS, *wallet.SCANNERS]
+ALL_SCANNERS: list[type[Scanner]] = [*funding_oi.SCANNERS, *market.SCANNERS, *wallet.SCANNERS,
+                                     *liquidation.SCANNERS]
 
 
 def run_scanners(only: list[str] | None = None, ctx: ScanContext | None = None,
