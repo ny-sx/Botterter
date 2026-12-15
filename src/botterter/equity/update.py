@@ -1,0 +1,160 @@
+"""`botterter eq update | status | probe`: the moomoo domain's data jobs (stage 1, quotes only)."""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+
+from . import klines, refdata, universe
+from .markets import SESSIONS, market_of
+
+log = logging.getLogger(__name__)
+
+STATE_FILE = "eq_state.json"
+CALENDAR_REFRESH_DAYS = 7
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def load_state(data_dir: Path) -> dict:
+    p = data_dir / STATE_FILE
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+
+def save_state(data_dir: Path, st: dict) -> None:
+    p = data_dir / STATE_FILE
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(st, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+
+
+def _age_days(iso: str | None, today: date) -> float:
+    return float("inf") if not iso else (today - date.fromisoformat(iso[:10])).days
+
+
+def run_update(client, data_dir: Path, mcfg: dict, now_ms: int | None = None, symbols: list[str] | None = None,
+               ktypes: list[str] | None = None, refresh_universe: bool = False) -> dict:
+    now_ms = now_ms or _now_ms()
+    today = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).date()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    st = load_state(data_dir)
+    errors: list[str] = []
+    kcfg = mcfg.get("klines") or {}
+    starts = {k: str(v.get("start", "2015-01-01")) for k, v in kcfg.items()}
+    markets = list(mcfg.get("markets", ["JP", "US"]))
+
+    if _age_days(st.get("calendar_refreshed"), today) >= CALENDAR_REFRESH_DAYS:
+        try:
+            first = min(starts.values()) if starts else "2015-01-01"
+            n = refdata.refresh_calendar(client, data_dir, markets, first, (today + timedelta(days=365)).isoformat())
+            st["calendar_refreshed"] = today.isoformat()
+            log.info("calendar: %d trading days", n)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"calendar: {e}")
+    if st.get("fx_refreshed") != today.isoformat():
+        try:
+            n = refdata.refresh_usdjpy(data_dir)
+            st["fx_refreshed"] = today.isoformat()
+            log.info("usdjpy: %d days", n)
+        except Exception as e:  # noqa: BLE001 - FRED down: keep the old file
+            errors.append(f"usdjpy: {e}")
+    sel = universe.load_selected(data_dir)
+    if refresh_universe or not sel or _age_days(st.get("universe_refreshed"), today) >= int(
+            (mcfg.get("universe") or {}).get("refresh_days", 7)):
+        try:
+            frame, sel = universe.refresh(client, data_dir, mcfg, now_ms, today.isoformat())
+            st["universe_refreshed"] = today.isoformat()
+            log.info("universe: %d listed, %d selected", len(frame), sum(v.get("active", True) for v in sel.values()))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"universe: {e}")
+
+    codes = symbols if symbols is not None else sorted(c for c, v in sel.items() if v.get("active", True))
+    order = [k for k in ("1d",) if k in starts] + [k for k in starts if k != "1d"]   # daily first (adj factors)
+    if ktypes:
+        order = [k for k in order if k in ktypes]
+    rows = {k: 0 for k in order}
+    for i, code in enumerate(codes):
+        for k in order:
+            try:
+                rows[k] += klines.update_symbol(client, data_dir, code, k, starts[k], today + timedelta(days=1),
+                                                now_ms, label=mcfg.get("intraday_time_key", "end"))
+            except Exception as e:  # noqa: BLE001 - one symbol must not stop the rest
+                errors.append(f"{code} {k}: {e}")
+        if (i + 1) % 25 == 0:
+            log.info("klines: %d / %d symbols", i + 1, len(codes))
+    st["last_update"] = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds")
+    st["last_rows"] = rows
+    st["last_errors"] = errors[:50]
+    st["last_error_count"] = len(errors)
+    save_state(data_dir, st)
+    return {"symbols": len(codes), "rows": rows, "errors": errors}
+
+
+def coverage(data_dir: Path) -> pd.DataFrame:
+    g = (data_dir / klines.DATASET).as_posix() + "/ktype=*/year=*/*.parquet"
+    if not list((data_dir / klines.DATASET).glob("ktype=*/year=*/*.parquet")):
+        return pd.DataFrame()
+    return duckdb.sql(
+        f"select ktype, market, count(distinct symbol) as symbols, min(date) as first, max(date) as last, "
+        f"count(*) as rows from read_parquet('{g}', hive_partitioning=true) group by 1, 2 order by 1, 2").df()
+
+
+def status_text(data_dir: Path, mcfg: dict, limits, client=None) -> str:
+    out = ["moomoo domain (stage 1: data only, no order code)",
+           f"  allotment: {limits.capital_jpy:,.0f} JPY   trading_enabled={limits.trading_enabled}   "
+           f"trd_env={limits.trd_env}",
+           f"  OpenD: {mcfg['opend']['host']}:{mcfg['opend']['port']}   markets: {', '.join(mcfg['markets'])}"]
+    if client is not None:
+        try:
+            gs = client.global_state()
+            keys = ("qot_logined", "trd_logined", "market_us", "market_jp", "server_ver")
+            out.append("  OpenD state: " + ", ".join(f"{k}={gs[k]}" for k in keys if k in gs))
+        except Exception as e:  # noqa: BLE001
+            out.append(f"  OpenD state: error {e}")
+        try:
+            used, remain = client.quota()
+            out.append(f"  history quota (distinct symbols, 30 d): used {used}, remaining {remain}")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"  history quota: error {e}")
+    else:
+        out.append("  OpenD: not connected")
+    st = load_state(data_dir)
+    sel = universe.load_selected(data_dir)
+    act = [v for v in sel.values() if v.get("active", True)]
+    by_mk = {mk: sum(v["market"] == mk for v in act) for mk in SESSIONS}
+    out.append(f"  selected symbols: {len(act)} ({', '.join(f'{k} {v}' for k, v in by_mk.items())}); "
+               f"universe refreshed {st.get('universe_refreshed', 'never')}")
+    out.append(f"  last update: {st.get('last_update', 'never')}  rows {st.get('last_rows', {})}  "
+               f"errors {st.get('last_error_count', 0)}")
+    for e in (st.get("last_errors") or [])[:5]:
+        out.append(f"    ! {e}")
+    cov = coverage(data_dir)
+    if not cov.empty:
+        out.append("  eq_klines coverage:")
+        out += ["    " + line for line in cov.to_string(index=False).splitlines()]
+    return "\n".join(out)
+
+
+def probe_text(client, code: str, ktype: str, label: str, days: int = 7) -> str:
+    """Raw time keys next to the stored timestamps, to check the intraday label convention once."""
+    mk = market_of(code)
+    s = SESSIONS[mk]
+    end = datetime.now(timezone.utc).date() + timedelta(days=1)
+    raw = client.history(code, ktype, (end - timedelta(days=days)).isoformat(), end.isoformat())
+    if raw is None or raw.empty:
+        return f"{code} {ktype}: no bars"
+    df = klines.normalize(raw, code, ktype, label, keep_key=True)
+    loc = lambda ms: pd.to_datetime(ms, unit="ms", utc=True).dt.tz_convert(s.tz).dt.strftime("%m-%d %H:%M")  # noqa: E731
+    show = pd.DataFrame({"time_key": df["time_key"], "open(local)": loc(df["ts"]), "close(local)": loc(df["ts_close"]),
+                         "close": df["close"], "volume": df["volume"]})
+    last_day = show[df["date"] == df["date"].max()]
+    return (f"{code} {ktype}, intraday_time_key={label}, session {s.open}-{s.close} {s.tz}\n"
+            f"last session ({len(last_day)} bars):\n{last_day.to_string(index=False)}\n"
+            "With the right label, the first bar opens at the session open and the last closes at the close.")

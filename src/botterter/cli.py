@@ -688,6 +688,12 @@ def _safe_stdio() -> None:
             pass
 
 
+def cmd_eq(args) -> None:
+    from .equity.cli import run
+
+    run(args)
+
+
 def main(argv: list[str] | None = None) -> None:
     _safe_stdio()
     p = argparse.ArgumentParser(prog="botterter")
@@ -791,6 +797,13 @@ def main(argv: list[str] | None = None) -> None:
     q = sub.add_parser("sql")
     q.add_argument("query")
     q.set_defaults(fn=cmd_sql)
+    eq = sub.add_parser("eq", help="moomoo domain (JP + US equities via OpenD), stage 1: data only")
+    eq.add_argument("action", choices=["status", "update", "universe", "probe"])
+    eq.add_argument("code", nargs="?", help="probe: a moomoo code, e.g. US.SPY or JP.7203")
+    eq.add_argument("--symbols", help="update: comma-separated codes (default: the selected universe)")
+    eq.add_argument("--ktype", help="update: comma-separated bar types (default: all in config/moomoo.yaml); "
+                                    "probe: one bar type (default 60m)")
+    eq.set_defaults(fn=cmd_eq)
     args = p.parse_args(argv)
     args.fn(args)
 
