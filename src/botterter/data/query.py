@@ -24,6 +24,14 @@ CUTOFF_ENV = "BOTTERTER_RESEARCH_CUTOFF_MS"
 # for confirming hypotheses (`botterter screen --confirm`), see wiki/methods/discovery.md.
 BULK_CUTOFF_ENV = "BOTTERTER_BULK_CUTOFF_MS"
 BULK_DATASETS = ("bn_klines", "bn_metrics", "bn_premium", "bn_funding", "up_klines")   # up_klines: data/upbit.py
+# moomoo equity domain (src/botterter/equity, stage 1): view -> (glob under data_dir, hive partitioning). Shown with
+# the same cutoff as the bulk datasets (research sessions see up to `bulk.confirm_days` before now).
+EQ_DATASETS = {
+    "eq_klines": ("eq_klines/ktype=*/year=*/*.parquet", True),
+    "eq_universe": ("eq_universe/*.parquet", True),
+    "eq_calendar": ("eq_calendar.parquet", False),
+    "usdjpy": ("usdjpy.parquet", False),
+}
 
 
 def _env_ms(name: str) -> int | None:
@@ -144,4 +152,9 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
         if (data_dir / ds).exists() and any((data_dir / ds).glob("month=*/*.parquet")):
             con.execute(f"create view {ds} as select * from read_parquet('{bulk_glob(data_dir, ds)}', "
                         f"hive_partitioning=false){bwhere}")
+    for ds, (pattern, hive) in EQ_DATASETS.items():
+        if any(data_dir.glob(pattern)):
+            src = (data_dir / pattern).as_posix()
+            con.execute(f"create view {ds} as select * from read_parquet('{src}', hive_partitioning={str(hive).lower()}, "
+                        f"union_by_name=true){bwhere}")
     return con

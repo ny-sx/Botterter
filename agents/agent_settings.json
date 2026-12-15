@@ -8,6 +8,8 @@
       "Edit(**/config/risk_limits.yaml)", "Write(**/config/risk_limits.yaml)",
       "Edit(**/config/gate.yaml)", "Write(**/config/gate.yaml)",
       "Edit(**/config/settings.yaml)", "Write(**/config/settings.yaml)",
+      "Edit(**/config/moomoo.yaml)", "Write(**/config/moomoo.yaml)",
+      "Edit(**/config/moomoo_risk_limits.yaml)", "Write(**/config/moomoo_risk_limits.yaml)",
       "Edit(**/CLAUDE.md)", "Write(**/CLAUDE.md)",
       "Edit(**/pyproject.toml)", "Write(**/pyproject.toml)",
       "Edit(**/state/*.sqlite)", "Write(**/state/*.sqlite)",

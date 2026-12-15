@@ -1,0 +1,19 @@
+# HUMAN-OWNED. LLM agents must never edit this file (see CLAUDE.md; protected by agents/agent_settings.json and
+# src/botterter/agent/integrity.py). The moomoo (JP + US equities) domain's money limits, separate from the HL domain.
+#
+# The moomoo account also holds the human's own discretionary money and positions. The app may use ONLY the
+# allotment below, and only through positions it opened itself:
+#   - app equity  = capital_jpy + the realised and unrealised P&L of the app's own positions (its ledger), never the
+#                   account balance. US positions are valued in JPY at the current USD/JPY rate.
+#   - every app order carries the remark prefix below; the app never modifies, closes or nets against a position or
+#     order it did not open, even in the same symbol.
+#   - an order is refused if the app's gross exposure after it would exceed app equity, or if the account's own
+#     buying power is short (the human's money is never borrowed).
+# Raise the allotment by editing capital_jpy (e.g. 100000 -> 300000). It takes effect at the next run.
+#
+# Stage 1 (2026-12-15) is data only: no code in src/botterter/equity/ can place orders (tests enforce it). These limits
+# are recorded now so that the amount is fixed before any trading code exists.
+capital_jpy: 100000          # 10万円: the most the app may ever have at work in the moomoo account
+trading_enabled: false       # master switch for the (future) moomoo order path; stays false until a human flips it
+trd_env: SIMULATE            # SIMULATE (moomoo paper account) or REAL; REAL also needs trading_enabled and approval
+order_remark_prefix: "botterter"

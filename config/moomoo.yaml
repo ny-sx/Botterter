@@ -1,0 +1,40 @@
+# HUMAN-OWNED (agents may propose changes; protected like config/settings.yaml).
+# moomoo証券 domain: Japanese and US equities through the moomoo OpenAPI. Stage 1 = data only.
+# Needs OpenD (moomoo's gateway) running and logged in on this machine; the botterter process only talks to OpenD.
+opend:
+  host: 127.0.0.1
+  port: 11111
+markets: [JP, US]
+
+# Universe: which symbols get K-line history. moomoo limits history to a quota of distinct symbols per rolling 30 days
+# (it depends on the account; `botterter eq status` shows it). Selected symbols stay selected (re-requesting one costs
+# no new quota), new ones are added by traded value until the per-market maximum or the quota (minus the reserve).
+# Survivorship caveat: today's most traded names are a biased sample of the past; eq_universe keeps a point-in-time
+# snapshot at every refresh so that later research can use the universe as it was.
+universe:
+  refresh_days: 7
+  max_symbols: {JP: 120, US: 120}
+  quota_reserve: 10
+  include_etf: true
+  min_turnover: {JP: 500000000, US: 20000000}    # last session's traded value: JPY 5億 / USD 20M
+  exchanges: {US: [US_NYSE, US_NASDAQ, US_AMEX]}   # no OTC (US_PINK)
+  core:              # always kept (JP-US linkage: index, sector and FX-sensitive proxies)
+    - US.SPY
+    - US.QQQ
+    - US.IWM
+    - US.SMH
+    - US.EWJ
+    - US.TLT
+    - US.GLD
+    - JP.1321        # NEXT FUNDS 日経225連動型
+    - JP.1306        # NEXT FUNDS TOPIX連動型
+
+# K-line history per bar type (moomoo KLType). Stored unadjusted with the backward-adjustment factor (see
+# src/botterter/equity/klines.py). Bars are regular session only.
+klines:
+  "1d": {start: "2015-01-01"}
+  "60m": {start: "2024-01-01"}
+# How moomoo labels intraday bars: "end" = time_key is the bar's close (moomoo/Futu convention). Check it once with
+# `botterter eq probe US.SPY --ktype 60m` after OpenD is up; flip to "start" if the first bar of a session is keyed
+# at the open.
+intraday_time_key: end

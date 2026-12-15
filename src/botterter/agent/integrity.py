@@ -25,6 +25,8 @@ PROTECTED_GLOBS = [
     "config/risk_limits.yaml",
     "config/gate.yaml",
     "config/settings.yaml",
+    "config/moomoo.yaml",              # moomoo equity domain settings (2026-12-15)
+    "config/moomoo_risk_limits.yaml",  # moomoo allotment: the human's money shares that account
     "CLAUDE.md",
     "pyproject.toml",
     ".gitignore",
