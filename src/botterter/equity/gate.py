@@ -35,7 +35,7 @@ from .costs import build_cost_model, run_equity_backtest
 
 log = logging.getLogger(__name__)
 
-EQ_FAMILIES = ("eq_cross_section", "eq_event", "eq_timing", "eq_pairs", "eq_other")
+EQ_FAMILIES = ("eq_cross_section", "eq_event", "eq_timing", "eq_pairs", "eq_ml", "eq_other")
 REGISTRY_FILE = "eq_registry.sqlite"
 
 

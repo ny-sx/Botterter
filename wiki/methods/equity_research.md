@@ -75,6 +75,26 @@ without saying so in the MECHANISM.
 **Survivorship**: the universe is today's ~250 most traded names. Momentum, size, "buy the dip in big names" look
 better than they were. ETF-only timing ideas (SPY, TLT, sector ETFs) do not have this bias.
 
+## Factor sweep and ML strategies (since 2026-12-15)
+- `reports/eq_factors.md` (`botterter eq factors`, weekly): ~75 features (equity/features.py) x targets (every
+  execution point x 1 / 5 / 21 days, plus next-day overnight and intraday returns), conditional pairs (the strongest
+  features inside thirds of size, liquidity, volatility, beta, earnings proximity, pre-market activity, trend) and
+  ETF timing against market-wide features (breadth, dispersion, the stocks' mean pre-market / after-hours moves,
+  volatility, credit, small vs large, leveraged-ETF flow, calendar). Explore data only; `q` = Benjamini-Hochberg over
+  every test of the run.
+- Read it as leads. A row becomes evidence only (a) as a pre-registered hypothesis with a MECHANISM confirmed once
+  on the hidden year, or (b) inside an ML strategy judged once by the gate.
+- First run (2026-12-15, regular-session features only): long-term momentum (`mom_12_1`, `ret_252`) predicts the
+  next overnight return (t ~ 10, every year) but not the intraday one; the close-location of the day predicts a
+  lower overnight return. Overnight-only holding needs two trades a day (not supported yet); at the open / close
+  points these are weaker.
+- **ML strategies** (human decision 2026-12-15: allowed without a MECHANISM): subclass `MLStrategy`
+  (`strategies/eq/_template_ml.py`): LightGBM on cross-sectional feature ranks, label = the forward return rank at
+  EXECUTION over HORIZON, refit every 63 days on labels known by then, top / bottom N names. FAMILY `eq_ml`. A
+  first walk-forward on explore data (close, 5 days, all features) had an out-of-sample rank IC of 0.045 (t 4.0,
+  8 of 9 years positive) before costs: promising, not evidence. One file per idea (execution point, horizon,
+  feature families); never re-tune after a gate run. A recorded gate run takes ~20-30 minutes.
+
 ## Who pays in US stocks (start here, counterparty first)
 | # | counterparty / flow | why they pay | testable here? |
 |---|---|---|---|

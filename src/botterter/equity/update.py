@@ -10,6 +10,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+from ..config import PROJECT_ROOT
 from . import klines, refdata, universe
 from .markets import SESSIONS, market_of
 
@@ -114,6 +115,26 @@ def run_update(client, data_dir: Path, mcfg: dict, now_ms: int | None = None, sy
     for k in order:
         if k != "1d":
             fetch(k)
+    if "60m_ext" in order and codes:
+        try:
+            from .sessions import build_ext_daily
+
+            rows["ext_daily"] = build_ext_daily(data_dir)       # daily pre / post / overnight summary (features)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"ext_daily: {e}")
+    scfg = mcfg.get("sweep") or {}
+    if codes and symbols is None and scfg.get("enabled", False):
+        rep = PROJECT_ROOT / "reports" / "eq_factors.md"
+        age = (time.time() - rep.stat().st_mtime) / 86400 if rep.exists() else 1e9
+        if age >= float(scfg.get("every_days", 7)):
+            try:                     # the factor sweep on explore data (reports/eq_factors.md), weekly
+                from . import sweep
+
+                res = sweep.run(mcfg)
+                sweep.write(res)
+                rows["factor_tests"] = res["tests"]
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"factor sweep: {e}")
     st["last_update"] = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds")
     st["last_rows"] = rows
     st["last_errors"] = errors[:50]

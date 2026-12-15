@@ -48,7 +48,8 @@ class EqMarketData:
 
     def __init__(self, panel: dict[str, pd.DataFrame], usdjpy: pd.Series | None = None,
                  pit: pd.DataFrame | None = None, filings: pd.DataFrame | None = None,
-                 ext_fills: dict[str, pd.DataFrame] | None = None, execution: str = "close"):
+                 ext_fills: dict[str, pd.DataFrame] | None = None, execution: str = "close",
+                 ext_daily: dict[str, pd.DataFrame] | None = None):
         missing = set(FIELDS) - set(panel)
         if missing:
             raise ValueError(f"panel lacks {sorted(missing)}")
@@ -57,11 +58,13 @@ class EqMarketData:
         self._pit = pit
         self._filings = filings
         self._ext = ext_fills or {}
+        self._xd = ext_daily or {}
         self.execution = sessions.check_point(execution)
         self._fcache: dict[str, pd.DataFrame] = {}
 
-    def _copy(self, panel, fx, pit, filings, ext) -> "EqMarketData":
-        return EqMarketData(panel, fx, pit, filings, ext, self.execution)
+    def _copy(self, panel, fx, pit, filings, ext, start=None, end=None) -> "EqMarketData":
+        xd = {k: v.loc[start:end] for k, v in self._xd.items()}
+        return EqMarketData(panel, fx, pit, filings, ext, self.execution, xd)
 
     # ------------------------------------------------------------------------------------------------ loading
     @classmethod
@@ -109,7 +112,8 @@ class EqMarketData:
             half = set(c.loc[(c["market"] == market) & (c["kind"] != "WHOLE"), "date"].astype(str))
         ext = sessions.load_ext_fills(data_dir, idx, cols, panel["raw_close"], panel["close"],
                                       int(min(ends)) if ends else None, half)
-        return cls(panel, fx, pit, fl, ext)
+        xd = sessions.load_ext_daily(data_dir, idx, cols, int(min(ends)) if ends else None)
+        return cls(panel, fx, pit, fl, ext, "close", xd)
 
     # ------------------------------------------------------------------------------------------------ access
     @property
@@ -207,8 +211,33 @@ class EqMarketData:
         return self._fcache[key].copy()
 
     def for_execution(self, point: str) -> "EqMarketData":
-        md = EqMarketData(self._p, self._fx, self._pit, self._filings, self._ext, point)
-        return md
+        return EqMarketData(self._p, self._fx, self._pit, self._filings, self._ext, point, self._xd)
+
+    def session_move(self, name: str) -> pd.DataFrame:
+        """Extended-session moves known at the close of each day (adjusted; NaN without all-session data, ~2019+):
+        overnight_ret  last overnight trade (00:00-04:00 ET) of t / close of t-1 - 1
+        pre_ret        last pre-market trade (04:00-09:30) of t / close of t-1 - 1
+        pre_to_open    open of t / last pre-market trade of t - 1
+        post_ret       last after-hours trade (16:00-20:00) of t-1 / close of t-1 - 1 (yesterday evening)
+        pre_vol_share  pre-market shares of t / regular-session shares of t
+        post_vol_share after-hours shares of t-1 / regular shares of t-1"""
+        if not self._xd:
+            raise ValueError("no extended-session summary (botterter eq update: eq_klines ktype=60m_ext)")
+        f = (self._p["close"] / self._p["raw_close"])
+        c, o, x = self._p["close"], self._p["open"], self._xd
+        if name == "overnight_ret":
+            return x["on_last"] * f / c.shift(1) - 1
+        if name == "pre_ret":
+            return x["pre_last"] * f / c.shift(1) - 1
+        if name == "pre_to_open":
+            return o / (x["pre_last"] * f) - 1
+        if name == "post_ret":
+            return (x["post_last"] * f / c - 1).shift(1)
+        if name == "pre_vol_share":
+            return x["pre_vol"] / x["reg_vol"]
+        if name == "post_vol_share":
+            return (x["post_vol"] / x["reg_vol"]).shift(1)
+        raise KeyError(name)
 
     def fill_prices(self) -> pd.DataFrame | None:
         """Fill price of each decision row at md.execution (index = decision day t): None for close (the engine
@@ -256,10 +285,10 @@ class EqMarketData:
         fx = None if self._fx is None else self._fx[self._fx.index <= ts]
         kw = self._fund_kw(ts)
         return self._copy({k: v.loc[:ts] for k, v in self._p.items()}, fx, kw["pit"], kw["filings"],
-                          self._ext_cut(None, ts))
+                          self._ext_cut(None, ts), None, ts)
 
     def window(self, start=None, end=None) -> "EqMarketData":
         kw = self._fund_kw(end)
         return self._copy({k: v.loc[start:end] for k, v in self._p.items()},
                           None if self._fx is None else self._fx.loc[:end], kw["pit"], kw["filings"],
-                          self._ext_cut(start, end))
+                          self._ext_cut(start, end), start, end)

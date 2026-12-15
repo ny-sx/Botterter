@@ -121,3 +121,61 @@ def live_window(day: str, point: str, close_ts: float) -> tuple[float, float]:
         return pd.Timestamp(d.year, d.month, d.day, t.hour, t.minute, tz=NY).timestamp()
 
     return ts(start), ts(end)
+
+
+# ---- daily extended-session summary (features) ---------------------------------------------------------------------
+EXT_DAILY_FILE = "eq_ext_daily.parquet"
+EXT_DAILY_COLS = ("pre_last", "pre_vol", "post_last", "post_vol", "on_last", "on_vol", "reg_vol")
+
+
+def summarize_ext_bars(bars: pd.DataFrame) -> pd.DataFrame:
+    """One row per (symbol, date) from 60m_ext bars (unadjusted): the last price and the volume (shares) of the
+    overnight part before the date (bars ending 00:00-04:00), pre (04:00-09:30), regular and post (16:00-20:00)."""
+    if bars.empty:
+        return pd.DataFrame(columns=["symbol", "date", *EXT_DAILY_COLS])
+    end = pd.to_datetime(bars["ts_close"], unit="ms", utc=True).dt.tz_convert(NY)
+    hm = end.dt.hour * 100 + end.dt.minute
+    sess = np.select([(hm > 0) & (hm <= 400), (hm > 400) & (hm <= 930), (hm > 930) & (hm <= 1600),
+                      (hm > 1600) & (hm <= 2000)], ["on", "pre", "reg", "post"], "late")
+    df = pd.DataFrame({"symbol": bars["symbol"].to_numpy(), "date": end.dt.strftime("%Y-%m-%d").to_numpy(),
+                       "sess": sess, "ts": bars["ts_close"].to_numpy(), "close": bars["close"].to_numpy(),
+                       "volume": bars["volume"].to_numpy()})
+    df = df[df["sess"] != "late"].sort_values("ts")
+    g = df.groupby(["symbol", "date", "sess"])
+    agg = pd.DataFrame({"last": g["close"].last(), "vol": g["volume"].sum()}).unstack("sess")
+    out = pd.DataFrame(index=agg.index)
+    for s in ("pre", "post", "on"):
+        out[f"{s}_last"] = agg["last"][s] if ("last", s) in agg.columns else np.nan
+        out[f"{s}_vol"] = agg["vol"][s] if ("vol", s) in agg.columns else np.nan
+    out["reg_vol"] = agg["vol"]["reg"] if ("vol", "reg") in agg.columns else np.nan
+    return out.reset_index()
+
+
+def build_ext_daily(data_dir: Path) -> int:
+    """Rebuild data/eq_ext_daily.parquet from every 60m_ext file (one file at a time: low memory). Returns rows."""
+    files = sorted((Path(data_dir) / "eq_klines" / f"ktype={EXT_KTYPE}").glob("year=*/*.parquet"))
+    parts = [summarize_ext_bars(pd.read_parquet(p, columns=["symbol", "ts_close", "close", "volume"])) for p in files]
+    out = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["symbol", "date", *EXT_DAILY_COLS])
+    out = out.drop_duplicates(["symbol", "date"], keep="last")
+    tmp = Path(data_dir) / (EXT_DAILY_FILE + ".tmp")
+    out.to_parquet(tmp, index=False)
+    tmp.replace(Path(data_dir) / EXT_DAILY_FILE)
+    return len(out)
+
+
+def load_ext_daily(data_dir: Path, index: pd.DatetimeIndex, symbols: list[str], end_ms: int | None
+                   ) -> dict[str, pd.DataFrame]:
+    """{column: days x symbols} of the daily extended-session summary, unadjusted. Rows of dates after end_ms are
+    dropped (a date's post session ends at 20:00 ET: the caller shifts post columns by one row)."""
+    p = Path(data_dir) / EXT_DAILY_FILE
+    if not p.exists() or len(index) == 0:
+        return {}
+    d = pd.read_parquet(p)
+    d = d[d["symbol"].isin(symbols)]
+    if end_ms is not None:
+        cut = pd.Timestamp(end_ms, unit="ms", tz="UTC").tz_convert(NY).strftime("%Y-%m-%d")
+        d = d[d["date"] <= cut]
+    d = d.assign(t=pd.to_datetime(d["date"], utc=True))
+    return {c: d.pivot_table(index="t", columns="symbol", values=c, aggfunc="last").reindex(index=index,
+                                                                                         columns=symbols)
+            for c in EXT_DAILY_COLS}

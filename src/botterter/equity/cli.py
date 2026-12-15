@@ -112,6 +112,13 @@ def run(args) -> None:
             finally:
                 q.close()
                 b.close()
+        elif args.action == "factors":               # the factor sweep on explore data (reports/eq_factors.md)
+            from . import sweep
+            res = sweep.run(mcfg)
+            p = sweep.write(res)
+            n = sum(1 for r in res["rows"] if sweep.is_candidate(r))
+            print(f"{res['tests']} tests on {res['window'][0]} .. {res['window'][1]} in {res['seconds']} s: "
+                  f"{n} candidates -> {p}")
         elif args.action == "signals":               # what the running equity strategies want now (prints only)
             from .data import EqMarketData
             from .gate import registry

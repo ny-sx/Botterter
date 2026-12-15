@@ -230,6 +230,12 @@ def _quarters(known: list[Fact]) -> dict[int, float]:
     """Discrete fiscal quarters (period end day -> value) from the facts known so far."""
     per = _latest(known)
     q = {e: v for (s, e), v in per.items() if s >= 0 and 80 <= e - s <= 100}
+    # year-to-date reports (cash flow statements: 6 and 9 months from the fiscal year start): consecutive
+    # cumulative periods with the same start differ by one quarter (2026-12-15: TTM OCF / capex were missing)
+    cum = sorted(((s, e, v) for (s, e), v in per.items() if s >= 0 and 80 <= e - s <= 380), key=lambda x: (x[0], x[1]))
+    for (s1, e1, v1), (s2, e2, v2) in zip(cum, cum[1:]):
+        if abs(s2 - s1) <= 3 and 80 <= e2 - e1 <= 100 and e2 not in q:
+            q[e2] = v2 - v1
     fy = [(s, e, v) for (s, e), v in per.items() if s >= 0 and 350 <= e - s <= 380]
     ytd = [(s, e, v) for (s, e), v in per.items() if s >= 0 and 260 <= e - s <= 285]
     for s, e, v in sorted(fy, key=lambda x: x[1]):

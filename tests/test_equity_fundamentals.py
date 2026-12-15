@@ -215,3 +215,12 @@ def test_daily_update_runs_fundamentals_only_when_enabled(tmp_path, monkeypatch)
     assert calls == [["US.X"]]
     U.run_update(None, tmp_path, {**cfg, "fundamentals": {"enabled": True}}, symbols=["US.X"])
     assert calls == [["US.X"]]                                  # a targeted kline refresh skips the SEC step
+
+
+def test_quarters_from_year_to_date_cash_flow():
+    from botterter.equity.fundamentals import Fact, _quarters
+
+    # fiscal year from day 0: 3M = 10, 6M YTD = 25, 9M YTD = 45, FY = 70 -> quarters 10, 15, 20, 25
+    known: list[Fact] = [(0, 90, 10.0), (0, 181, 25.0), (0, 273, 45.0), (0, 364, 70.0)]
+    q = _quarters(known)
+    assert [round(q[e], 6) for e in sorted(q)] == [10.0, 15.0, 20.0, 25.0]
