@@ -155,7 +155,8 @@ discovery:
   require_preregistration: true
   queue:
     enforce: true
-    event: {t_day: 3.0, mean_net_bps: 5.0, coins_pos: 0.55, events: 300, coins: 20}
+    # t_excess (2026-12-15, human decision): same-age excess t at horizons >= 1 h, so alt bleed alone cannot qualify
+    event: {t_day: 3.0, mean_net_bps: 5.0, coins_pos: 0.55, events: 300, coins: 20, t_excess: 3.0}
     rare_event: {events: 50, coins: 15}      # FAMILY listing_event (notices are rare)
     rare_families: [listing_event]
     cross: {t_day: 3.0, sharpe: 1.0, periods: 100, names: 10}

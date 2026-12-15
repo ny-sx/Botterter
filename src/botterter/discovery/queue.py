@@ -6,7 +6,9 @@ hypotheses that explored strongly AT THEIR PRE-REGISTERED (horizon, side) qualif
 prompt already used (config/settings.yaml `discovery.queue`, never looser):
 
   event   t_day >= 3, mean net >= +5 bps, median net > 0, every year positive, >= 55 % of coins positive,
-          >= 300 events on >= 20 coins (FAMILY listing_event: >= 50 events on >= 15 coins, notices are rare)
+          >= 300 events on >= 20 coins (FAMILY listing_event: >= 50 events on >= 15 coins, notices are rare);
+          horizons >= 1 h also need same-age excess t >= 3 (2026-12-15, human decision: the raw net t alone lets
+          alt bleed qualify; rows explored before the excess existed must be explored again)
   cross   t_day >= 3, mean and median net > 0, Sharpe >= 1, every year positive, >= 100 periods with >= 10 names,
           both legs positive (not one leg alone)
   REGIME  "every year positive" becomes "every year since REGIME['since'] positive" (human decision 2026-12-09)
@@ -42,7 +44,7 @@ from .screen import (Hypothesis, HypothesisLedger, confirm_fixed_e, load_hypothe
                      regime_problems)
 
 DEFAULTS = {
-    "event": {"t_day": 3.0, "mean_net_bps": 5.0, "coins_pos": 0.55, "events": 300, "coins": 20},
+    "event": {"t_day": 3.0, "mean_net_bps": 5.0, "coins_pos": 0.55, "events": 300, "coins": 20, "t_excess": 3.0},
     "rare_event": {"events": 50, "coins": 15},
     "rare_families": ["listing_event"],
     "cross": {"t_day": 3.0, "sharpe": 1.0, "periods": 100, "names": 10},
@@ -122,6 +124,12 @@ def check_row(row: dict, kind: str, family: str, regime: dict | None, q: dict) -
              f"mean net {float(row.get('mean_net') or 0):+.1f} bps < {ev['mean_net_bps']}")
         need(int(row.get("events") or 0) >= ev["events"], f"{int(row.get('events') or 0)} events < {ev['events']}")
         need(int(row.get("coins") or 0) >= ev["coins"], f"{int(row.get('coins') or 0)} coins < {ev['coins']}")
+        if int(row.get("horizon") or 60) >= 60:     # the screen measures the excess only from 1 h on
+            tx = row.get("t_excess")
+            if _nan(tx):
+                bad.append("no same-age excess t (explore this version again)")
+            else:
+                need(float(tx) >= ev["t_excess"], f"same-age excess t {float(tx):+.2f} < {ev['t_excess']}")
         cp = row.get("coins_pos")
         if not _nan(cp):                # n/a when no coin has >= 5 events (rare notices)
             need(float(cp) >= ev["coins_pos"], f"coins positive {float(cp):.0%} < {ev['coins_pos']:.0%}")

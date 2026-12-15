@@ -207,13 +207,24 @@ def test_re_explore_keeps_the_first_window(root):
 
 def test_regime_rule_uses_only_the_years_since_the_change():
     row = {"t_day": 4.0, "median_net": 10, "mean_net": 50, "events": 400, "coins": 30, "coins_pos": 0.7,
-           "years_pos": "1/2", "by_year": {"2024": -40.0, "2025": 300.0}}
+           "years_pos": "1/2", "by_year": {"2024": -40.0, "2025": 300.0}, "horizon": 1440, "t_excess": 3.5}
     q = {**DEFAULTS}
     assert any("years positive" in r for r in check_row(row, "event", "other", None, q))
     assert check_row(row, "event", "other", {"since": "2025-01-01"}, q) == []
     assert check_row(row, "event", "other", {"since": "2024-01-01"}, q)
     no_years = {k: v for k, v in row.items() if k != "by_year"}
     assert any("per-year" in r for r in check_row(no_years, "event", "other", {"since": "2025-01-01"}, q))
+
+
+def test_event_rule_needs_same_age_excess_from_one_hour():
+    """2026-12-15: the raw net t alone lets alt bleed qualify; horizons >= 1 h also need the same-age excess t."""
+    row = {"t_day": 4.0, "median_net": 10, "mean_net": 50, "events": 400, "coins": 30, "coins_pos": 0.7,
+           "years_pos": "2/2", "horizon": 10080, "t_excess": 3.2}
+    assert check_row(row, "event", "other", None, DEFAULTS) == []
+    assert any("excess t +1.45" in r for r in check_row({**row, "t_excess": 1.45}, "event", "other", None, DEFAULTS))
+    old = {k: v for k, v in row.items() if k != "t_excess"}
+    assert any("explore this version again" in r for r in check_row(old, "event", "other", None, DEFAULTS))
+    assert check_row({**old, "horizon": 30}, "event", "other", None, DEFAULTS) == []   # no excess below 1 h
 
 
 def test_cross_rule_needs_both_legs():

@@ -134,6 +134,8 @@ class OpsBot(discord.Client):
         self.guild = discord.Object(id=int(secrets["DISCORD_GUILD_ID"]))
         self.admins = {int(x) for x in secrets.get("DISCORD_ADMIN_USER_IDS", "").replace(" ", "").split(",") if x}
         self.ch_ids = {k: int(secrets[f"DISCORD_CHANNEL_{k.upper()}"]) for k in ("alerts", "approvals", "daily")}
+        # trade results (paper / live / event-bot fills); falls back to daily until DISCORD_CHANNEL_TRADE is set
+        self.ch_ids["trade"] = int(secrets.get("DISCORD_CHANNEL_TRADE") or self.ch_ids["daily"])
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
         self.state_file = PROJECT_ROOT / "state" / "discord_state.json"
@@ -220,7 +222,7 @@ class OpsBot(discord.Client):
         while not self.is_closed():
             ev = await self.events.get()   # {"kind", "text", optional "strategy", optional "file"}
             kind = ev["kind"]
-            channel = {"alert": "alerts", "paper": "daily", "daily": "daily", "approval": "approvals",
+            channel = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
                        "review": "approvals", "pilot": "approvals"}.get(kind, "alerts")
             try:
                 view = (ApprovalView(self, ev["strategy"]) if kind == "approval"

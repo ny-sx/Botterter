@@ -16,6 +16,8 @@ DISCORD_GUILD_ID=
 DISCORD_CHANNEL_ALERTS=
 DISCORD_CHANNEL_APPROVALS=
 DISCORD_CHANNEL_DAILY=
+# trade results (paper / live / event-bot fills); empty = post them to the daily channel
+DISCORD_CHANNEL_TRADE=
 # Discord user IDs allowed to press approve / kill buttons (comma-separated)
 DISCORD_ADMIN_USER_IDS=
 # Phase 4b (live). LIVE_ENABLED=1 turns order placement on. HL_NETWORK = testnet | mainnet
