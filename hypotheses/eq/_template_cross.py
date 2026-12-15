@@ -4,7 +4,7 @@ and WHO IS ON THE OTHER SIDE (why the spread exists and is not arbitraged away).
 Equity cross-sectional hypothesis (moomoo domain, KIND = "cross"). At every rebalance (every h trading days) the
 screen ranks the tradable universe by scores(md) and measures
   BOOK "long_only":  the top QUANTILE (equal weight) minus the equal-weighted universe. Only the long leg is traded
-                     and charged, so this is the alpha a long-only account can keep (allow_short is false today).
+                     and charged, so this is the alpha a long-only book keeps.
   BOOK "long_short": the top QUANTILE long, the bottom QUANTILE short, 0.5 gross each; shorts pay borrow.
 fade = the mirror book (long_only: the bottom QUANTILE minus the universe).
 Decision at the close of day t, entry at the close of t+1, exit at the close of t+1+h. Costs: moomoo commission 0.132%

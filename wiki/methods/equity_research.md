@@ -17,8 +17,10 @@ Stage 2 since 2026-12-15: research is open, nothing equity is traded or paper-tr
 
 ## What the gate counts
 - **Alpha, not return**: return - beta x SPY. A long-only book that just holds stocks has no alpha.
-- **Long only** while `allow_short` is false: short weights fail. Screens still measure both sides; choose the
-  CONFIRM side you can trade (long_only books, or events whose tradable side is long).
+- **Shorts are allowed** (`allow_short: true` since 2026-12-15, human decision: a moomoo margin account dedicated to
+  the app). Long-short books and short event sides are tradable. Shorts pay borrow (1.5 %/yr in the model; hard-to-
+  borrow names cost more and some cannot be borrowed at all, which the data cannot show), so keep short legs on
+  liquid large names and prefer horizons of days to weeks. Gross (long + |short|) stays <= 1 (no leverage).
 - Costs: ~28-30 bps round trip on liquid names (commission 0.132 % per side dominates). An edge that needs daily
   turnover must earn > 30 bps per trade; weekly or monthly holding is the natural speed for this account.
 - Timing: decide at the close of day t, trade at the close of t+1. Overnight-only or open-to-close ideas cannot be

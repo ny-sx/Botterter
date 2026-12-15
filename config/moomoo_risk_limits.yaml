@@ -17,6 +17,9 @@ capital_jpy: 100000          # 10万円: the most the app may ever have at work 
 trading_enabled: false       # master switch for the (future) moomoo order path; stays false until a human flips it
 trd_env: SIMULATE            # SIMULATE (moomoo paper account) or REAL; REAL also needs trading_enabled and approval
 order_remark_prefix: "botterter"
-allow_short: false           # short selling needs a margin (信用) account, whose collateral would be shared with the
-                             # human's own positions: off until a human decides. Strategies with short weights fail the
-                             # gate's "shorting" check while false (screens still measure both sides).
+allow_short: true            # human decision 2026-12-15: the human opens a moomoo margin (信用) account, deposits the
+                             # allotment and entrusts it to the app. Short weights pass the gate's "shorting" check.
+                             # Limits that still hold for shorts: gross (long + |short|) <= app equity (no leverage
+                             # beyond 1x), borrow charged (1.5 %/yr in the gate), only the app's own positions. Note: a
+                             # moomoo margin account belongs to the same 証券総合口座 as the human's holdings, so the
+                             # (future) order path must check the account's margin ratio as well as the app's ledger.

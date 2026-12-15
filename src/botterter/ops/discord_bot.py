@@ -156,6 +156,18 @@ class ReviewView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
+HL_ROUTES = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
+             "review": "approvals", "pilot": "approvals", "fast": "approvals"}
+
+
+def route(ev: dict, ch_ids: dict) -> str | None:
+    """Channel key for an event. Equity events (domain "moomoo") go to the equity channel and nowhere else: None
+    (drop) when it is not configured, never an HL channel (human decision 2026-12-15). HL events never go there."""
+    if ev.get("domain") == "moomoo":
+        return "equity" if "equity" in ch_ids else None
+    return HL_ROUTES.get(ev["kind"], "alerts")
+
+
 class OpsBot(discord.Client):
     def __init__(self, secrets: dict[str, str], events: asyncio.Queue):
         super().__init__(intents=discord.Intents.default())
@@ -167,6 +179,10 @@ class OpsBot(discord.Client):
         self.ch_ids = {k: int(secrets[f"DISCORD_CHANNEL_{k.upper()}"]) for k in ("alerts", "approvals", "daily")}
         # trade results (paper / live / event-bot fills); falls back to daily until DISCORD_CHANNEL_TRADE is set
         self.ch_ids["trade"] = int(secrets.get("DISCORD_CHANNEL_TRADE") or self.ch_ids["daily"])
+        # moomoo / US equities (2026-12-15, human decision: completely separate from HL). Events with
+        # domain "moomoo" go here and nowhere else; without DISCORD_CHANNEL_EQUITY they are logged and dropped.
+        if secrets.get("DISCORD_CHANNEL_EQUITY"):
+            self.ch_ids["equity"] = int(secrets["DISCORD_CHANNEL_EQUITY"])
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
         self.fast = None          # set by run_ops (FastLane)
@@ -258,9 +274,11 @@ class OpsBot(discord.Client):
         await self.wait_until_ready()
         while not self.is_closed():
             ev = await self.events.get()   # {"kind", "text", optional "strategy", optional "file"}
-            kind = ev["kind"]
-            channel = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
-                       "review": "approvals", "pilot": "approvals", "fast": "approvals"}.get(kind, "alerts")
+            channel = route(ev, self.ch_ids)
+            if channel is None:
+                log.warning("equity event dropped (DISCORD_CHANNEL_EQUITY not set): %s", ev["text"][:200])
+                continue
+            kind = ev["kind"] if channel != "equity" else "info"   # no HL buttons on equity messages
             try:
                 view = (ApprovalView(self, ev["strategy"]) if kind == "approval"
                         else PilotView(self, ev["strategy"]) if kind == "pilot"

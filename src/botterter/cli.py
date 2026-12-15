@@ -483,9 +483,10 @@ def cmd_candidates(args) -> None:
 
 
 def cmd_agent(args) -> None:
-    from .agent.research import RUNS_LOG, run_research
+    from .agent.research import domain_cfg, run_research
 
     s = load_settings()
+    RUNS_LOG = domain_cfg(args.domain)["runs_log"]
     if args.action == "history":
         if not RUNS_LOG.exists():
             print("no agent runs yet")
@@ -523,12 +524,12 @@ def cmd_agent(args) -> None:
             from .config import PROJECT_ROOT
 
             logging.getLogger("botterter.agent").warning("skipped scheduled run: %s", reason)
-            sp = PROJECT_ROOT / "state" / "agent_skips.jsonl"   # the ops service posts it to Discord #daily
+            sp = domain_cfg(args.domain)["skips_log"]   # the ops service posts it to the domain's Discord channel
             with sp.open("a", encoding="utf-8") as f:
                 f.write(_json.dumps({"scheduled": scheduled, "skipped": _time.time(), "reason": reason}) + "\n")
             print(f"skipped: {reason}")
             return
-    rec = run_research(s, max_strategies=args.max_strategies, dry_run=args.dry_run)
+    rec = run_research(s, max_strategies=args.max_strategies, dry_run=args.dry_run, domain=args.domain)
     if rec is None:
         return
     print(f"run {rec.run_id}: {rec.minutes:.1f} min, exit={rec.exit_code}, turns={rec.num_turns}, "
@@ -776,6 +777,8 @@ def main(argv: list[str] | None = None) -> None:
     ag.add_argument("--skip-if-busy", action="store_true",
                     help="scheduled runs: wait (up to agent.busy_wait_minutes) while you use Claude Code, else skip")
     ag.add_argument("--limit", type=int, default=20)
+    ag.add_argument("--domain", choices=["hl", "eq"], default="hl",
+                    help="hl = crypto / Hyperliquid research; eq = moomoo US equities (own prompt, 日報, Discord channel)")
     ag.set_defaults(fn=cmd_agent)
     le = sub.add_parser("ledger", help="forward signal ledger: e-values of every scanner hypothesis")
     le.add_argument("--update", action="store_true", help="compute due markouts, re-evaluate, rewrite leads")

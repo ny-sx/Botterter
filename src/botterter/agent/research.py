@@ -26,6 +26,25 @@ RUNS_LOG = PROJECT_ROOT / "state" / "agent_runs.jsonl"
 REPORT_FILE = PROJECT_ROOT / "research" / "daily_report.md"   # the agent writes its 日報 here too
 LOCK = PROJECT_ROOT / "state" / "agent.lock"
 
+# Research domains (2026-12-15, human decision: equity reports completely separate from HL). Each domain has its own
+# prompt, run log, 日報 directory and Discord channel (the ops service posts state/<runs_log> to it). One lock: runs
+# of both domains never overlap.
+DOMAINS = {
+    "hl": {"prompt": PROMPT_FILE, "runs_log": RUNS_LOG, "report_file": REPORT_FILE,
+           "report_dir": PROJECT_ROOT / "reports" / "daily", "skips_log": PROJECT_ROOT / "state" / "agent_skips.jsonl"},
+    "eq": {"prompt": PROJECT_ROOT / "agents" / "prompts" / "research_eq.md",
+           "runs_log": PROJECT_ROOT / "state" / "eq_agent_runs.jsonl",
+           "report_file": PROJECT_ROOT / "research" / "eq_daily_report.md",
+           "report_dir": PROJECT_ROOT / "reports" / "eq_daily",
+           "skips_log": PROJECT_ROOT / "state" / "eq_agent_skips.jsonl"},
+}
+
+
+def domain_cfg(domain: str) -> dict:
+    if domain not in DOMAINS:
+        raise ValueError(f"unknown research domain {domain!r} (hl | eq)")
+    return DOMAINS[domain]
+
 
 @dataclass
 class RunRecord:
@@ -64,8 +83,9 @@ def find_claude(settings: Settings) -> str:
     raise FileNotFoundError("claude CLI not found; set agent.claude_path in config/settings.yaml")
 
 
-def render_prompt(run_id: str, max_strategies: int, max_hypotheses: int = 8, max_confirms: int = 2) -> str:
-    return (PROMPT_FILE.read_text(encoding="utf-8")
+def render_prompt(run_id: str, max_strategies: int, max_hypotheses: int = 8, max_confirms: int = 2,
+                  domain: str = "hl") -> str:
+    return (domain_cfg(domain)["prompt"].read_text(encoding="utf-8")
             .replace("{run_id}", run_id)
             .replace("{date}", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
             .replace("{max_strategies}", str(max_strategies))
@@ -256,16 +276,29 @@ def _revalidate(name: str, path: str) -> dict:
             "oos_return": rep.oos["total_return"], "dsr": rep.dsr["dsr"]}
 
 
+def _eq_registry() -> Registry:
+    from ..equity.gate import registry
+
+    return registry()
+
+
 def run_research(settings: Settings, max_strategies: int | None = None, dry_run: bool = False,
-                 claude_cmd: list[str] | None = None) -> RunRecord | None:
+                 claude_cmd: list[str] | None = None, domain: str = "hl") -> RunRecord | None:
+    """domain 'hl': the HL / crypto research cycle. domain 'eq': the moomoo US-equity cycle (agents/prompts/
+    research_eq.md): no scanner inbox, the equity registry (state/eq_registry.sqlite), strategies/eq/, its own run log
+    and 日報 (reports/eq_daily/), posted to the equity Discord channel only."""
     from ..scanners.runner import scan_and_store
     from ..scanners.store import CandidateStore
 
+    dc = domain_cfg(domain)
+    eq = domain == "eq"
+    make_reg = _eq_registry if eq else Registry
+    strat_dir = PROJECT_ROOT / "strategies" / ("eq" if eq else "")
     a = settings.get("agent", {}) or {}
     max_strategies = max_strategies or int(a.get("max_strategies_per_run", 2))
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     prompt = render_prompt(run_id, max_strategies, int(a.get("max_hypotheses_per_run", 8)),
-                           int(a.get("max_confirms_per_run", 2)))
+                           int(a.get("max_confirms_per_run", 2)), domain)
     if dry_run:
         print(prompt)
         return None
@@ -273,19 +306,20 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         log.warning("another agent run holds %s; skipping", LOCK)
         return None
     rec = RunRecord(run_id=run_id, started=time.time())
-    run_dir = RUNS_DIR / run_id
+    run_dir = RUNS_DIR / (f"eq-{run_id}" if eq else run_id)
     run_dir.mkdir(parents=True, exist_ok=True)
     try:
-        # 1. fresh inbox
-        try:
-            scan_and_store()
-        except Exception as e:
-            rec.warnings.append(f"pre-run scan failed: {e}")
+        # 1. fresh inbox (HL only: the scanners watch HL)
+        if not eq:
+            try:
+                scan_and_store()
+            except Exception as e:
+                rec.warnings.append(f"pre-run scan failed: {e}")
         cstore = CandidateStore()
-        reg = Registry()
+        reg = make_reg()
         before = _registry_snapshot(reg)
-        new_before = {r["id"] for r in cstore.list("new", 10_000)}
-        strategies_before = {p.name for p in (PROJECT_ROOT / "strategies").glob("*.py")}
+        new_before = {r["id"] for r in cstore.list("new", 10_000)} if not eq else set()
+        strategies_before = {p.name for p in strat_dir.glob("*.py")}
 
         # 2. snapshot protected files
         snap = Snapshot(run_dir)
@@ -300,7 +334,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         if not claude_cmd and a.get("model"):
             cmd += ["--model", str(a["model"])]
         (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
-        log.info("agent run %s starting", run_id)
+        log.info("%sagent run %s starting", "eq " if eq else "", run_id)
         code, timed_out, data = _run_claude(cmd, prompt, float(a.get("timeout_minutes", 90)) * 60, run_dir,
                                             env=research_env())
         rec.exit_code, rec.timed_out = code, timed_out
@@ -312,7 +346,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         rec.summary = data.get("result") or ""
         # 2026-12-10: a background-task notification that arrives after the report starts one more short turn,
         # and the CLI's `result` is only that last reply. The agent also writes the report to a file; prefer it.
-        rf = REPORT_FILE
+        rf = dc["report_file"]
         try:
             if rf.exists() and rf.stat().st_mtime >= rec.started:
                 text = rf.read_text(encoding="utf-8").strip()
@@ -338,15 +372,16 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         tampered = guard.verify_and_restore()
         if tampered:
             rec.warnings.append(f"APPEND-ONLY RECORDS CHANGED (restored: {'; '.join(tampered)})")
-        try:
-            from ..discovery.funnel import write_funnel
+        if not eq:
+            try:
+                from ..discovery.funnel import write_funnel
 
-            write_funnel()
-        except Exception as e:
-            rec.warnings.append(f"funnel update failed: {e}")
+                write_funnel()
+            except Exception as e:
+                rec.warnings.append(f"funnel update failed: {e}")
 
-        # 5. what happened in the registry; re-validate promotions
-        reg = Registry()
+        # 5. what happened in the registry; re-validate promotions (HL: equity has no paper stage yet)
+        reg = make_reg()
         after = _registry_snapshot(reg)
         for name, status in after.items():
             if before.get(name) != status or name not in before:
@@ -354,7 +389,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
                 rec.strategies.append({"name": name, "from": before.get(name), "to": status, "path": row["path"],
                                        "report": row["last_report"]})
         for s in rec.strategies:
-            if s["to"] != "paper":
+            if s["to"] != "paper" or eq:
                 continue
             try:
                 rv = _revalidate(s["name"], s["path"])
@@ -367,7 +402,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
                 rec.warnings.append(f"{s['name']} reached paper but FAILED re-validation -> rejected")
 
         # 6. independent reviewer for every strategy still at paper (it may reject with evidence)
-        if a.get("reviewer_enabled", True):
+        if a.get("reviewer_enabled", True) and not eq:
             from .review import run_review
 
             for s in rec.strategies:
@@ -384,10 +419,10 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
                 elif rv.get("verdict") == "error":
                     rec.warnings.append(f"review of {s['name']} failed: {rv.get('summary')}")
 
-        new_files = {p.name for p in (PROJECT_ROOT / "strategies").glob("*.py")} - strategies_before
+        new_files = {p.name for p in strat_dir.glob("*.py")} - strategies_before
         gated = {Path(s["path"]).name for s in rec.strategies if s.get("path")}
         for f in sorted(new_files - gated):
-            rec.warnings.append(f"strategies/{f} was written but never recorded through the gate")
+            rec.warnings.append(f"strategies/{'eq/' if eq else ''}{f} was written but never recorded through the gate")
         for s in rec.strategies:
             sub = "edges" if s["to"] == "paper" else "failed"
             if not (PROJECT_ROOT / "wiki" / sub / f"{s['name']}.md").exists():
@@ -402,18 +437,18 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         rec.candidates_touched = touched
     finally:
         rec.finished = time.time()
-        with open(RUNS_LOG, "a", encoding="utf-8") as f:
+        with open(dc["runs_log"], "a", encoding="utf-8") as f:
             f.write(json.dumps(asdict(rec), ensure_ascii=False) + "\n")
         try:
             from .report import write_daily_report
-            path = write_daily_report(rec)
+            path = write_daily_report(rec, dc["report_dir"], domain=domain)
             log.info("daily report: %s", path)
         except Exception:
             log.exception("daily report failed")
         from .gitlog import commit_all
 
         strat = ", ".join(f"{s['name']}->{s['to']}" for s in rec.strategies) or "no strategies"
-        h = commit_all(f"agent run {run_id}: {strat}")
+        h = commit_all(f"{'eq ' if eq else ''}agent run {run_id}: {strat}")
         if h:
             log.info("committed %s", h)
         LOCK.unlink(missing_ok=True)

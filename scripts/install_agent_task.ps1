@@ -3,6 +3,10 @@
 # Run:  powershell -ExecutionPolicy Bypass -File scripts\install_agent_task.ps1
 #       powershell -ExecutionPolicy Bypass -File scripts\install_agent_task.ps1 -At "03:00","09:00","13:00","21:00"
 # Remove: schtasks /Delete /TN botterter-agent /F
+# Equity research (moomoo, 2026-12-15): a separate task with its own prompt, 日報 (reports\eq_daily) and Discord channel:
+#       powershell -ExecutionPolicy Bypass -File scripts\install_agent_task.ps1 -Domain eq
+#   (default 10:00 and 22:00, between the HL runs; runs of both domains share one lock and never overlap)
+#   Remove: schtasks /Delete /TN botterter-agent-eq /F
 # Notes:
 #  - The task runs only while you are logged on (Claude Code's login lives in your user profile).
 #    Locking the screen is fine; signing out is not.
@@ -10,18 +14,21 @@
 #    then skips, so it does not eat into the Pro usage you need. After a run hits the plan's usage limit,
 #    the next 4 hours of scheduled runs skip themselves (state/agent_limit.json).
 param(
-    [string]$Name = "botterter-agent",
-    [string[]]$At = @("01:00", "07:00", "13:00", "19:00")
+    [ValidateSet("hl", "eq")][string]$Domain = "hl",
+    [string]$Name = "",
+    [string[]]$At = @()
 )
+if (-not $Name) { $Name = if ($Domain -eq "eq") { "botterter-agent-eq" } else { "botterter-agent" } }
+if (-not $At) { $At = if ($Domain -eq "eq") { @("10:00", "22:00") } else { @("01:00", "07:00", "13:00", "19:00") } }
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root ".venv\Scripts\botterter.exe"
 if (-not (Test-Path $exe)) { throw "not found: $exe" }
 
-$action = New-ScheduledTaskAction -Execute $exe -Argument "agent run --skip-if-busy" -WorkingDirectory $root
+$action = New-ScheduledTaskAction -Execute $exe -Argument "agent run --skip-if-busy --domain $Domain" -WorkingDirectory $root
 $triggers = @($At | ForEach-Object { New-ScheduledTaskTrigger -Daily -At $_ })
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) `
     -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
 Register-ScheduledTask -TaskName $Name -Action $action -Trigger $triggers -Settings $settings `
-    -Description "botterter: unattended research agent" -Force | Out-Null
+    -Description "botterter: unattended research agent ($Domain)" -Force | Out-Null
 Write-Host "task '$Name' registered (daily at $($At -join ', ')). Reports: reports\daily\  History: .venv\Scripts\botterter.exe agent history"

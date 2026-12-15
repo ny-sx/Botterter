@@ -6,8 +6,7 @@ equal-weighted universe) or -1 (expect it to lag) at the close of day t. Each ev
 t+1 to the close of t+1+h as the stock's return minus the universe's; follow trades the sign, fade the opposite.
 Costs: round trip (2 x commission 0.132% + spread tier) plus borrow when the traded side is short. A symbol's next
 event counts only after the previous one's horizon ended. Batches = blocks of h decision days.
-Shorts cannot be traded today (allow_short false): a -1 event in "follow" is tradable only via an inverse view
-(e.g. fade a +1 instead), so prefer hypotheses whose tradable side is long.
+Shorts are tradable (allow_short true since 2026-12-15) and pay borrow; keep short legs on liquid names.
 
 Copy to hypotheses/eq/<name>.py (NAME = file name), then:
   .venv\Scripts\botterter.exe eq screen hypotheses/eq/<name>.py            explore (repeatable, logged)

@@ -8,7 +8,7 @@ Same principles as the HL gate (backtest/gate.py), on daily US stocks with moomo
   (state/eq_registry.sqlite: equity trials never mix with HL trials).
 - causality re-run on truncated data, costs x2, share of positive windows, random-direction test, holdout (the
   newest `holdout_days`, hidden from research sessions), and "shorting": short weights fail while
-  config/moomoo_risk_limits.yaml allow_short is false.
+  config/moomoo_risk_limits.yaml allow_short is false (true since 2026-12-15: margin account dedicated to the app).
 Strategies live in strategies/eq/ (HL tools never look there) and subclass botterter.strategy.Strategy with
 TIMEFRAME = "1d" and FAMILY in EQ_FAMILIES; weights(md) receives an EqMarketData.
 """

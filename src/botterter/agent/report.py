@@ -12,8 +12,8 @@ from ..pipeline.registry import Registry
 JST = timezone(timedelta(hours=9))
 
 
-def _runs(days: float = 30) -> list[dict]:
-    p = PROJECT_ROOT / "state" / "agent_runs.jsonl"
+def _runs(days: float = 30, log_file: str = "agent_runs.jsonl") -> list[dict]:
+    p = PROJECT_ROOT / "state" / log_file
     if not p.exists():
         return []
     cutoff = time.time() - days * 86400
@@ -56,11 +56,31 @@ def daily_report_path(started: float, out_dir: Path | None = None) -> Path:
     return out_dir / (datetime.fromtimestamp(started, tz=JST).strftime("%Y-%m-%d_%H%M") + ".md")
 
 
-def write_daily_report(rec, out_dir: Path | None = None) -> Path:
+def _eq_pipeline_lines() -> list[str]:
+    """Equity facts for the equity 日報 (never in the HL one)."""
+    from ..equity import screen
+    from ..equity.gate import registry
+    from ..equity.update import load_state
+
+    by_status: dict[str, int] = {}
+    for r in registry().list():
+        by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+    con = screen.db()
+    n_x = con.execute("select count(distinct name || file_hash) from screens where mode = 'explore'").fetchone()[0]
+    n_c, n_p = con.execute("select count(*), coalesce(sum(passed), 0) from confirmations").fetchone()
+    st = load_state(load_settings().data_dir)
+    return ["- registry (equity): " + (", ".join(f"{k}={v}" for k, v in sorted(by_status.items())) or "empty"),
+            f"- 仮説: 探索済み {n_x} 版, 確認 {n_c} 回（合格 {n_p}）",
+            f"- データ: 最終更新 {st.get('last_update', 'なし')}, エラー {st.get('last_error_count', 0)} 件"]
+
+
+def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> Path:
     path = daily_report_path(rec.started, out_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     day = datetime.fromtimestamp(rec.started, tz=JST).strftime("%Y-%m-%d %H:%M")
-    lines = [f"# 日報 {day}（agent run `{rec.run_id}`）", ""]
+    eq = domain == "eq"
+    title = "株（moomoo / 米国株）日報" if eq else "日報"
+    lines = [f"# {title} {day}（agent run `{rec.run_id}`）", ""]
     if rec.warnings:
         lines += ["## ⚠ 要確認", *[f"- {w}" for w in rec.warnings], ""]
     lines += ["## エージェントの報告", "", rec.summary.strip() or "_（報告なし: 実行失敗またはタイムアウト）_", ""]
@@ -78,19 +98,25 @@ def write_daily_report(rec, out_dir: Path | None = None) -> Path:
                       + (f"（`{rv['file']}`）" if rv.get("file") else "")]
     lines.append("")
 
-    reg_rows = Registry().list()
-    by_status: dict[str, int] = {}
-    for r in reg_rows:
-        by_status[r["status"]] = by_status.get(r["status"], 0) + 1
-    lines += ["## パイプライン全体", "",
-              "- registry: " + (", ".join(f"{k}={v}" for k, v in sorted(by_status.items())) or "empty"),
-              f"- {_collector_line()}"]
-    cc = _candidate_counts()
-    if cc:
-        lines.append("- 過去24hの候補: " + ", ".join(f"{s} {n}件(未処理{u})" for s, n, u in cc))
-    lines.append("")
+    if eq:
+        try:
+            lines += ["## パイプライン全体（株）", "", *_eq_pipeline_lines(), ""]
+        except Exception as e:  # noqa: BLE001 - the report must still be written
+            lines += ["## パイプライン全体（株）", "", f"_集計失敗: {e}_", ""]
+    else:
+        reg_rows = Registry().list()
+        by_status: dict[str, int] = {}
+        for r in reg_rows:
+            by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+        lines += ["## パイプライン全体", "",
+                  "- registry: " + (", ".join(f"{k}={v}" for k, v in sorted(by_status.items())) or "empty"),
+                  f"- {_collector_line()}"]
+        cc = _candidate_counts()
+        if cc:
+            lines.append("- 過去24hの候補: " + ", ".join(f"{s} {n}件(未処理{u})" for s, n, u in cc))
+        lines.append("")
 
-    runs = _runs(30)
+    runs = _runs(30, "eq_agent_runs.jsonl" if eq else "agent_runs.jsonl")
     cost = sum(r.get("cost_usd_equiv") or 0 for r in runs)
     tested = sum(len(r.get("strategies", [])) for r in runs)
     passed = sum(1 for r in runs for s in r.get("strategies", []) if s.get("to") == "paper")

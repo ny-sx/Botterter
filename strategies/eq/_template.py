@@ -5,8 +5,8 @@ Equity strategy template (moomoo domain). Copy to strategies/eq/<name>.py and va
   .venv\\Scripts\\botterter.exe eq backtest strategies/eq/<name>.py             the one recorded run
 The equity gate (src/botterter/equity/gate.py) judges ALPHA = return - beta x SPY (a long-only book earns the
 market for free), walk-forward over ~12 years, costs x2, 4 of 6 windows positive, deflated Sharpe with all earlier
-equity trials of the FAMILY, causality, and the newest 365 days as holdout. Short weights fail while
-config/moomoo_risk_limits.yaml allow_short is false. Weights are fractions of the bot's capital (gross <= 1, no
+equity trials of the FAMILY, causality, and the newest 365 days as holdout. Short weights are allowed
+(config/moomoo_risk_limits.yaml allow_short: true since 2026-12-15) and pay borrow. Weights are fractions of the bot's capital (gross <= 1, no
 leverage); with ~USD 620 of capital, keep the number of names small enough that each position is worth trading.
 """
 import pandas as pd

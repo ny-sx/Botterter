@@ -487,7 +487,8 @@ async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay
         text = f"⚠ ops task `{name}` {why}"[:1500] + f" — restarting in {delay:.0f} s"
         log.warning(text)
         if events is not None:
-            await events.put({"kind": "alert", "text": text})
+            await events.put({"kind": "alert", "text": text,
+                              **({"domain": "moomoo"} if name.startswith("equity") else {})})
         await asyncio.sleep(delay)
         delay = min(max_delay, delay * 2)
 
@@ -509,8 +510,12 @@ async def run_ops(settings: Settings) -> None:
     from .fastlane import FastLane
 
     fast = FastLane(settings, events, live)              # registers itself as live.fast (positions not the strategies')
+    from .equity_watch import EquityWatch
+
+    equity_watch = EquityWatch(settings, events)          # moomoo: posts to the equity channel only
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
-             "live_monitor": live_monitor.run, "event_paper": event_paper.run, "fast_lane": fast.run}
+             "live_monitor": live_monitor.run, "event_paper": event_paper.run, "fast_lane": fast.run,
+             "equity_watch": equity_watch.run}
     try:
         secrets = load_secrets()
         if not secrets.get("DISCORD_BOT_TOKEN"):
@@ -534,6 +539,6 @@ async def run_ops(settings: Settings) -> None:
         async def drain():
             while True:
                 ev = await events.get()
-                log.info("[%s] %s", ev["kind"], ev["text"])
+                log.info("[%s%s] %s", ev.get("domain", "") + ":" if ev.get("domain") else "", ev["kind"], ev["text"])
         tasks["drain"] = drain
     await asyncio.gather(*(supervise(n, f, events) for n, f in tasks.items()))

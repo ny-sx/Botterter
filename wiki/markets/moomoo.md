@@ -6,7 +6,20 @@ backtest` (strategies/eq/) exist; there is no equity runtime (no paper, no live)
 
 ## Why a second domain
 The human wants every edge the system can find. Equities are a separate domain: own data, own money limit, own gate
-trials, own runtime. Nothing is shared with HL except the lake, statistics, wiki and Discord.
+trials, own runtime. Nothing is shared with HL except the lake and statistics code.
+
+**Separate reporting** (human decision 2026-12-15): every equity message goes only to the equity Discord channel
+(`DISCORD_CHANNEL_EQUITY` in secrets; without it equity messages are dropped, never sent to an HL channel): equity
+research runs (`botterter agent run --domain eq`, task `botterter-agent-eq`, 日報 in `reports/eq_daily/`), the daily
+data update and its failures, equity confirmations and equity gate results (`src/botterter/ops/equity_watch.py`).
+The HL research agent does not touch equities and the equity agent does not touch HL.
+
+**Short selling allowed** (human decision 2026-12-15): the human opens a moomoo margin (信用) account, deposits the
+allotment and entrusts it to the app; `allow_short: true`. Caveats recorded for stage 3: the margin account is part
+of the same 証券総合口座 as the human's own holdings (moomoo counts held US stocks as 70 % collateral), so the order
+path must check the account's margin ratio, not only the app's ledger; initial margin 50 %, maintenance 30 %; the
+minimum deposit for margin trading at moomoo was not verified (other brokers require 300,000 JPY or USD 2,500);
+whether OpenAPI accepts margin short orders for a JP account must be tested on SIMULATE first.
 
 **US stocks only** (human decision 2026-12-15): the account has no OpenAPI quote rights for Japanese stocks or ETFs
 and they are hard to obtain, so JP is disabled in `config/moomoo.yaml` (the code still supports it). Japan exposure
