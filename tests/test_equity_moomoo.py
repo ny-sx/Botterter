@@ -218,7 +218,8 @@ def test_repo_config_allotment_and_settings():
     lim = load_moomoo_limits(ROOT)
     assert lim.capital_jpy > 0 and lim.trading_enabled is False and lim.trd_env == "SIMULATE"
     cfg = load_moomoo_settings(ROOT)
-    assert cfg["markets"] == ["JP", "US"] and "1d" in cfg["klines"]
+    assert cfg["markets"] == ["US"] and "1d" in cfg["klines"]      # US only (human decision 2026-12-15)
+    assert not any(c.startswith("JP.") for c in cfg["universe"]["core"])
 
 
 @pytest.mark.parametrize("bad", ["0", "-5", "'100000'", "true", "null"])

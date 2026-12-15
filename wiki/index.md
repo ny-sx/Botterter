@@ -5,7 +5,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 
 ## Markets
 - [Hyperliquid](markets/hyperliquid.md) — reference — fees, funding, limits, data quirks
-- [moomoo証券 (JP + US equities)](markets/moomoo.md) — stage 1 (data only) — second domain; no equity hypotheses until stage 2
+- [moomoo証券 (US equities)](markets/moomoo.md) — stage 1 (data only) — second domain, US stocks only; no equity hypotheses until stage 2
 
 ## Methods
 - [Backtesting & gate](methods/backtesting.md) — reference — timing, costs, WFO, DSR, known biases

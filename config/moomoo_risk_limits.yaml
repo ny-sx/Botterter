@@ -1,5 +1,5 @@
 # HUMAN-OWNED. LLM agents must never edit this file (see CLAUDE.md; protected by agents/agent_settings.json and
-# src/botterter/agent/integrity.py). The moomoo (JP + US equities) domain's money limits, separate from the HL domain.
+# src/botterter/agent/integrity.py). The moomoo (US equities) domain's money limits, separate from the HL domain.
 #
 # The moomoo account also holds the human's own discretionary money and positions. The app may use ONLY the
 # allotment below, and only through positions it opened itself:

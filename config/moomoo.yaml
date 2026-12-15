@@ -1,10 +1,12 @@
 # HUMAN-OWNED (agents may propose changes; protected like config/settings.yaml).
-# moomoo証券 domain: Japanese and US equities through the moomoo OpenAPI. Stage 1 = data only.
+# moomoo証券 domain: US equities through the moomoo OpenAPI. Stage 1 = data only.
+# Human decision 2026-12-15: US only. JP stocks have no OpenAPI quote rights on this account and are hard to get;
+# the code still supports JP (add it back to markets / max_symbols / min_turnover if that ever changes).
 # Needs OpenD (moomoo's gateway) running and logged in on this machine; the botterter process only talks to OpenD.
 opend:
   host: 127.0.0.1
   port: 11111
-markets: [JP, US]
+markets: [US]
 
 # Universe: which symbols get K-line history. moomoo limits history to a quota of distinct symbols per rolling 30 days
 # (it depends on the account; `botterter eq status` shows it). Selected symbols stay selected (re-requesting one costs
@@ -13,12 +15,12 @@ markets: [JP, US]
 # snapshot at every refresh so that later research can use the universe as it was.
 universe:
   refresh_days: 7
-  max_symbols: {JP: 120, US: 120}
+  max_symbols: {US: 250}         # quota 300 / 30 d: 250 + reserve leaves room for probes
   quota_reserve: 10
   include_etf: true
-  min_turnover: {JP: 500000000, US: 20000000}    # last session's traded value: JPY 5億 / USD 20M
+  min_turnover: {US: 20000000}   # last session's traded value: USD 20M
   exchanges: {US: [US_NYSE, US_NASDAQ, US_AMEX]}   # no OTC (US_PINK)
-  core:              # always kept (JP-US linkage: index, sector and FX-sensitive proxies)
+  core:              # always kept (index, sector, rates, gold; EWJ = US-listed Japan ETF)
     - US.SPY
     - US.QQQ
     - US.IWM
@@ -26,8 +28,6 @@ universe:
     - US.EWJ
     - US.TLT
     - US.GLD
-    - JP.1321        # NEXT FUNDS 日経225連動型
-    - JP.1306        # NEXT FUNDS TOPIX連動型
 
 # K-line history per bar type (moomoo KLType). Stored unadjusted with the backward-adjustment factor (see
 # src/botterter/equity/klines.py). Bars are regular session only.

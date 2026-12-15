@@ -2,7 +2,8 @@
 
 botterter runs two domains side by side, each with its own data, money limits and (later) runtime:
 - HL: Hyperliquid perps (everything outside this package).
-- moomoo: JP + US stocks and ETFs (this package, config/moomoo.yaml, config/moomoo_risk_limits.yaml).
+- moomoo: US stocks and ETFs (this package, config/moomoo.yaml, config/moomoo_risk_limits.yaml). JP is supported by
+  the code but disabled in config (human decision 2026-12-15: no OpenAPI quote rights for JP stocks).
 They share the lake, DuckDB, wiki, statistics and Discord, never money limits, gate trials or processes.
 
 Stages (human decision 2026-12-15: build stage 1 first, judge whether equities offer testable edges, then go on):
