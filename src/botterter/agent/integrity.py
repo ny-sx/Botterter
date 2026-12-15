@@ -96,6 +96,9 @@ APPEND_ONLY = {
     "state/hypotheses.sqlite": {"screens": "id", "confirmations": "seq"},
     "state/registry.sqlite": {"gate_calls": "id"},
     "state/discovery.sqlite": {"events": "id"},
+    # moomoo equity domain (2026-12-15): its own trial counts and confirmations
+    "state/eq_hypotheses.sqlite": {"screens": "id", "confirmations": "seq"},
+    "state/eq_registry.sqlite": {"gate_calls": "id"},
 }
 
 

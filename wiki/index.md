@@ -5,7 +5,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 
 ## Markets
 - [Hyperliquid](markets/hyperliquid.md) — reference — fees, funding, limits, data quirks
-- [moomoo証券 (US equities)](markets/moomoo.md) — stage 1 (data only) — second domain, US stocks only; no equity hypotheses until stage 2
+- [moomoo証券 (US equities)](markets/moomoo.md) — stage 2 (research open, no runtime) — second domain, US stocks only, costs and data caveats
 
 ## Methods
 - [Backtesting & gate](methods/backtesting.md) — reference — timing, costs, WFO, DSR, known biases
@@ -13,6 +13,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [Discovery](methods/discovery.md) — reference — screen hypotheses on 3y Binance history (explore free, confirm once with online FDR), forward ledger on HL (e-values, e-BH), sequential paper, funnel
 - [Hypothesis library](methods/hypothesis_library.md) — reference — mechanisms (who loses) to draw hypotheses from, with test status
 - [Counterparty map](methods/counterparty_map.md) — reference — start from who pays (five questions, MECHANISM memo); map 1 = listing/delisting events (L1–L5)
+- [Equity research](methods/equity_research.md) — procedure — moomoo domain: eq screen / eq backtest, alpha vs SPY, long only, who pays in US stocks
 - [Wallet forensics](methods/wallet_forensics.md) — procedure — W2: find a winning HL wallet's *trigger* with `research/wallet_forensics.py`, then screen it on Binance; usable from ~2027-01-20
 
 ## Edges (live / paper / candidate)

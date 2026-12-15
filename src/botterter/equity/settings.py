@@ -22,6 +22,9 @@ def load_moomoo_settings(root: Path | None = None) -> dict[str, Any]:
     raw.setdefault("universe", {})
     raw.setdefault("klines", {"1d": {"start": "2015-01-01"}})
     raw.setdefault("intraday_time_key", "end")
+    raw.setdefault("costs", {})
+    raw.setdefault("gate", {})
+    raw.setdefault("research", {})
     if raw["intraday_time_key"] not in ("end", "start"):
         raise ValueError("intraday_time_key must be 'end' or 'start'")
     return raw
@@ -33,6 +36,7 @@ class MoomooLimits:
     trading_enabled: bool
     trd_env: str
     order_remark_prefix: str
+    allow_short: bool = False
 
 
 def load_moomoo_limits(root: Path | None = None) -> MoomooLimits:
@@ -51,4 +55,8 @@ def load_moomoo_limits(root: Path | None = None) -> MoomooLimits:
     if not isinstance(enabled, bool):
         raise ValueError("trading_enabled must be true or false")
     prefix = str(raw.get("order_remark_prefix") or "botterter")
-    return MoomooLimits(capital_jpy=float(cap), trading_enabled=enabled, trd_env=env, order_remark_prefix=prefix)
+    short = raw.get("allow_short", False)
+    if not isinstance(short, bool):
+        raise ValueError("allow_short must be true or false")
+    return MoomooLimits(capital_jpy=float(cap), trading_enabled=enabled, trd_env=env, order_remark_prefix=prefix,
+                        allow_short=short)

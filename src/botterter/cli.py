@@ -822,9 +822,13 @@ def main(argv: list[str] | None = None) -> None:
     q = sub.add_parser("sql")
     q.add_argument("query")
     q.set_defaults(fn=cmd_sql)
-    eq = sub.add_parser("eq", help="moomoo domain (JP + US equities via OpenD), stage 1: data only")
-    eq.add_argument("action", choices=["status", "update", "universe", "probe"])
-    eq.add_argument("code", nargs="?", help="probe: a moomoo code, e.g. US.SPY or JP.7203")
+    eq = sub.add_parser("eq", help="moomoo domain (US equities via OpenD): data, hypothesis screens, gate")
+    eq.add_argument("action", choices=["status", "update", "universe", "probe", "screen", "backtest", "registry"])
+    eq.add_argument("code", nargs="?", help="probe: a moomoo code (US.SPY); screen: hypotheses/eq/<name>.py; "
+                                            "backtest: strategies/eq/<name>.py")
+    eq.add_argument("--dry-run", action="store_true", help="backtest: development window only, nothing recorded")
+    eq.add_argument("--confirm", action="store_true", help="screen: the one confirmation on the newest year")
+    eq.add_argument("--status", action="store_true", help="screen: list explored hypotheses and confirmations")
     eq.add_argument("--symbols", help="update: comma-separated codes (default: the selected universe)")
     eq.add_argument("--ktype", help="update: comma-separated bar types (default: all in config/moomoo.yaml); "
                                     "probe: one bar type (default 60m)")

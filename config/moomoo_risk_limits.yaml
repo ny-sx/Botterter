@@ -17,3 +17,6 @@ capital_jpy: 100000          # 10万円: the most the app may ever have at work 
 trading_enabled: false       # master switch for the (future) moomoo order path; stays false until a human flips it
 trd_env: SIMULATE            # SIMULATE (moomoo paper account) or REAL; REAL also needs trading_enabled and approval
 order_remark_prefix: "botterter"
+allow_short: false           # short selling needs a margin (信用) account, whose collateral would be shared with the
+                             # human's own positions: off until a human decides. Strategies with short weights fail the
+                             # gate's "shorting" check while false (screens still measure both sides).

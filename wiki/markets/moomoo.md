@@ -1,8 +1,8 @@
 # moomoo証券: US equities (second domain)
 
-Status: **stage 1, data only** (since 2026-12-15, human decision). There is no equity screen, gate, cost model or
-runtime yet: **do not write equity hypotheses or strategies until stage 2 is announced in CLAUDE.md.** Reading the
-data to plan stage-2 ideas is fine.
+Status: **stage 2, research open** (2026-12-15): data, `botterter eq screen` (hypotheses/eq/) and `botterter eq
+backtest` (strategies/eq/) exist; there is no equity runtime (no paper, no live) yet. How to research:
+[methods/equity_research.md](../methods/equity_research.md).
 
 ## Why a second domain
 The human wants every edge the system can find. Equities are a separate domain: own data, own money limit, own gate
@@ -35,8 +35,11 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
   `eq_universe` once it has history, and treat cross-sectional results on the backfilled years as optimistic.
 - Intraday bars are keyed by their close (`intraday_time_key: end`), verified on US.SPY 2026-12-15: 10:30 ... 15:30,
   then a 30-minute bar keyed 16:00.
-- Costs (to be pinned in stage 2 from moomoo's published schedule): commission, the FX spread on JPY<->USD, short
-  borrow, overnight gaps; the 100,000 JPY allotment (~USD 620 at 161 JPY) limits the number of positions.
+- Costs (config/moomoo.yaml, from moomoo's schedule 2026-12): commission 0.132 % per side (min USD 0.01), FX free
+  (may change), spread tier 1-8 bps per side by dollar volume, short borrow 1.5 %/yr (~900 of ~1100 margin names;
+  none intraday). Round trip on a liquid name ~ 28-30 bps: daily turnover needs > 30 bps per trade of edge.
+- The 100,000 JPY allotment (~USD 620 at 161 JPY) limits the number of positions (fractional shares through the API
+  are unverified).
 
 ## Commands
 `botterter eq status | update [--symbols ..] [--ktype ..] | universe | probe <code> [--ktype 60m]` (needs OpenD).
