@@ -643,6 +643,15 @@ class LiveRuntime:
         self._flattened_for_kill = False
         self._flatten_attempts = 0
         self.monitor = None       # LiveMonitor sets itself here; supplies per-bot size multipliers
+        self.fast = None          # FastLane sets itself here: its positions and stops are not ours (ops/fastlane.py)
+
+    def _own(self, acct: Account) -> Account:
+        """The account without the fast lane's positions: strategies plan, reconcile and stop only their own part."""
+        ext = self.fast.open_positions() if self.fast is not None else {}
+        if not ext:
+            return acct
+        pos = {c: round(q - ext.get(c, 0.0), 10) for c, q in acct.positions.items()}
+        return Account(acct.equity, {c: q for c, q in pos.items() if q != 0}, acct.detail)
 
     async def emit(self, kind: str, text: str, **extra) -> None:
         log.info("[%s] %s", kind, text)
@@ -1012,7 +1021,7 @@ class LiveRuntime:
             # resting maker orders left over from an earlier cycle (protective stops are kept)
             ever = {r[0] for r in self.ledger.db.execute("select distinct symbol from positions")}
             await self.sweep_orders(ever | set(self.risk.state.get("sent_coins", [])))
-            acct = await asyncio.to_thread(self.client.account)
+            acct = self._own(await asyncio.to_thread(self.client.account))
             mids = await asyncio.to_thread(self.client.mids)
             szd = self.client.sz_decimals()
             L = self.risk.limits
@@ -1052,7 +1061,7 @@ class LiveRuntime:
                 log.warning("live: %s", n)
             results = await self._execute(orders, mids, szd)
             self._attribute(sizing, results, mids)
-            after = await asyncio.to_thread(self.client.account)
+            after = self._own(await asyncio.to_thread(self.client.account))
             for name in sizing.per_strategy:
                 self.ledger.book(name, capital[name], {})
                 self.ledger.mark(name, mids)
@@ -1157,8 +1166,9 @@ class LiveRuntime:
         if self.stop_pct <= 0 or not all(hasattr(self.client, m) for m in ("stop", "open_orders", "cancel")):
             return 0
         try:
+            theirs = self.fast.stop_oids() if self.fast is not None else set()
             old = [o for o in await asyncio.to_thread(self.client.open_orders)
-                   if o.get("isTrigger") and o.get("reduceOnly")]
+                   if o.get("isTrigger") and o.get("reduceOnly") and o.get("oid") not in theirs]
         except Exception as e:
             await self.emit("alert", f"live: could not refresh protective stops (existing ones stay): "
                                      f"{type(e).__name__}: {e}")

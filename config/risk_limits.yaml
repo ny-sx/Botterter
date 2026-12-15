@@ -45,6 +45,24 @@ pilot:
   max_scale_ratio: 2.0        # skip a pilot whose smallest deployable size is > 2x the pilot size (too-wide baskets)
   max_concurrent: 4           # at most 4 pilots at once (4 x 2.5% = 10% of the base at risk)
 
+# fast lane (2026-12-15, human decision; ops/fastlane.py, wiki/methods/fast_lane.md): event bots of mode `fast`
+# (settings.yaml events.bots) trade live at a small size before the gate, on a Discord approval that pins the
+# scanner code + config, the bot and THESE limits (changing any of them stops new entries until re-approved).
+fast_lane:
+  enabled: true
+  loss_budget_usd: 25         # whole lane, realised + unrealised (5% of the $500 base); reached -> close all, stop all
+  notional_usd: 15            # per trade, coin leg (the BTC hedge leg is the same notional the other way)
+  max_open: 3
+  catastrophe_stop_pct: 40    # exchange-side reduce-only stop on the coin leg: against ruin only, not a trading stop
+  max_entry_delay_minutes: 60 # skip an entry this late after its scheduled time
+  entry_wait_minutes: 15      # entry = first HH:entry_minute >= burst + this (the confirmed hypothesis' hourly entry)
+  entry_minute: 11
+  hedge_btc: true             # the confirmed return is coin minus BTC
+  stop_e: 20                  # stop a bot when the forward ledger or the lane's own test is this sure it loses
+  promote_e: 20               # ask the human about pilot size after promote_min_closed trades with e >= this
+  promote_min_closed: 30
+  promote_max_cost_ratio: 1.5 # ... and median realised cost <= this x the ledger's cost model
+
 # legacy fixed allocation, used only if a strategy has no recorded OOS drawdown
 per_bot_alloc_pct_min: 2
 per_bot_alloc_pct_max: 5

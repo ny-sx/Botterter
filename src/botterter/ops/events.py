@@ -15,9 +15,10 @@ the bot's horizon, taker (IOC) on both sides as the ledger's cost model assumes.
       skipped. Ledger: secrets/runtime/event_paper.sqlite; summary state/event_paper_summary.json; `botterter events`.
 
 Bots (config/settings.yaml `events.bots`, human-owned): {name: {scanner, horizon_min, side: follow|fade, mode}}.
-mode `paper` is the only mode in phase 3a. Live trading (phase 3b) will need: the bot's (scanner, horizon, side)
-promoted by the forward ledger, a human pilot approval on Discord, LIVE_ENABLED, the loss budget and the kill switch;
-none of that exists yet, so a bot with any other mode is ignored.
+mode `paper` is phase 3a. Live trading of a ledger-promoted bot (phase 3b) is not built. mode `fast` (2026-12-15,
+human decision) is the fast lane (ops/fastlane.py, wiki/methods/fast_lane.md): a bot traded live at a small size under
+a lane-wide loss budget, on a human approval that pins the scanner's code + config (each event carries that
+fingerprint, `fp`). EventPaper ignores fast bots; the worker detects events for both modes.
 
 Shadow limit order (2026-12-15, edge report idea 7: "conditional limit orders judged by markout"): next to every taker
 entry, ops records a hypothetical post-only order at our side's best price, behind the WHOLE displayed queue at that
@@ -30,6 +31,8 @@ unchanged; a limit entry variant would be a new pre-registered bot.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import inspect
 import json
 import logging
 import math
@@ -97,7 +100,7 @@ def config(settings: Settings) -> dict:
 
 
 def event_bots(settings: Settings, mode: str = "paper") -> dict[str, dict]:
-    """Valid bots of the given mode: {name: {scanner, horizon_min, side, mode}}."""
+    """Valid bots of the given mode: {name: {scanner, horizon_min, side, mode[, hypothesis]}}."""
     out = {}
     for name, b in ((config(settings).get("bots") or {}).items()):
         b = b or {}
@@ -108,7 +111,28 @@ def event_bots(settings: Settings, mode: str = "paper") -> dict[str, dict]:
         if (b.get("mode", "paper") == mode and isinstance(b.get("scanner"), str) and b.get("side") in ("follow", "fade")
                 and 1 <= h <= MAX_HORIZON_MIN):
             out[str(name)] = {"scanner": b["scanner"], "horizon_min": h, "side": b["side"], "mode": mode}
+            if isinstance(b.get("hypothesis"), str):
+                out[str(name)]["hypothesis"] = b["hypothesis"]
     return out
+
+
+def scanner_fingerprint(scanner: str, scanner_cfg: dict | None = None) -> str | None:
+    """sha256 (16 hex) of the scanner's module source + its config block. The worker stamps it on each event; the fast
+    lane trades an event only if it equals the fingerprint the human approved (config/scanners.yaml is agent-writable,
+    so thresholds are pinned too, not only src/)."""
+    from ..scanners.base import load_scanner_config
+    from ..scanners.runner import ALL_SCANNERS
+
+    cls = next((c for c in ALL_SCANNERS if c.NAME == scanner), None)
+    if cls is None:
+        return None
+    try:
+        src = Path(inspect.getsourcefile(cls)).read_bytes()
+        cfg = (scanner_cfg if scanner_cfg is not None else load_scanner_config()).get(scanner) or {}
+    except (OSError, TypeError):
+        return None
+    blob = src.replace(b"\r\n", b"\n") + json.dumps(cfg, sort_keys=True, default=str).encode()
+    return hashlib.sha256(blob).hexdigest()[:16]
 
 
 # ---- worker side ---------------------------------------------------------------------------------------------
@@ -132,9 +156,10 @@ def detect_once(settings: Settings, now_ms: int | None = None, out_dir: Path | N
 
     now = int(now_ms or time.time() * 1000)
     out_dir = out_dir or _signal_dir()
-    bots = event_bots(settings)
+    bots = {**event_bots(settings), **event_bots(settings, "fast")}
     if not bots:
         return []
+    fps = {sc: scanner_fingerprint(sc) for sc in {b["scanner"] for b in bots.values()}}
     if scan is None:
         from ..scanners.runner import run_scanners
         scan = lambda names: run_scanners(only=names)[0]          # noqa: E731
@@ -158,7 +183,7 @@ def detect_once(settings: Settings, now_ms: int | None = None, out_dir: Path | N
             d = int(c.direction) * (1 if b["side"] == "follow" else -1)
             new.append({"id": f"{name}:{c.symbol}:{ts}", "bot": name, "scanner": c.scanner, "symbol": c.symbol,
                         "direction": d, "horizon_min": b["horizon_min"], "ts": ts, "score": float(c.score),
-                        "metrics": _numeric_metrics(c.metrics)})
+                        "metrics": _numeric_metrics(c.metrics), "fp": fps.get(c.scanner)})
     if new:                                   # the ledger's cost model for each event (compared with paper fills)
         try:
             cm = (costs or (lambda syms: model_costs(settings.data_dir, syms, now)))({e["symbol"] for e in new})
@@ -215,6 +240,8 @@ def read_events(now_ms: int | None = None, sig_dir: Path | None = None) -> list[
         if (ev["direction"] in (1, -1) and 1 <= len(ev["symbol"]) <= 20 and 1 <= ev["horizon_min"] <= MAX_HORIZON_MIN
                 and 0 <= now - ev["ts"] < KEEP_MS and len(ev["id"]) <= 120):
             ev["metrics"] = _numeric_metrics(e.get("metrics") if isinstance(e.get("metrics"), dict) else None)
+            fp = e.get("fp")
+            ev["fp"] = fp if isinstance(fp, str) and len(fp) <= 64 else None
             try:
                 cm = float(e.get("cost_model_bps"))
                 ev["cost_model_bps"] = cm if math.isfinite(cm) and 0 <= cm <= 1000 else None

@@ -115,6 +115,10 @@ events:
   bots:                          # human decision 2026-12-12: TWAP tracking first, both sides (paper measures costs)
     twap_follow_15m: {scanner: twap_flow, horizon_min: 15, side: follow, mode: paper}
     twap_fade_60m: {scanner: twap_flow, horizon_min: 60, side: fade, mode: paper}
+    # fast lane (human decision 2026-12-15, wiki/methods/fast_lane.md): P6 confirmed (#2) -> live, small, loss-budgeted.
+    # The paper twin records the same events with an immediate taker entry (cost comparison only).
+    p6_short_3d: {scanner: minute_pump, horizon_min: 4320, side: fade, mode: fast, hypothesis: minute_pump_signature_short}
+    p6_short_3d_paper: {scanner: minute_pump, horizon_min: 4320, side: fade, mode: paper}
 
 # live runtime (Phase 4b). On/off and network are NOT here: they are LIVE_ENABLED / HL_NETWORK in
 # secrets/botterter.env (human-only). Risk limits are in config/risk_limits.yaml.
@@ -226,6 +230,7 @@ discovery:
     new_listing: 100000      # once per coin
     liq_cluster: 4
     liq_cluster_cleared: 4
+    minute_pump: 168         # P6: one event per coin per 7 days (the hypothesis' REFRACTORY_MINUTES)
     wallet_markout: 24
   # wallet_follow (discovery/wallets.py): copy each flagged wallet's first trade per coin and hour, for this long
   wallet_follow_days: 3

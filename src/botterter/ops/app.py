@@ -506,8 +506,11 @@ async def run_ops(settings: Settings) -> None:
     from .events import EventPaper
 
     event_paper = EventPaper(settings, events, paper._book, paper.kill)
+    from .fastlane import FastLane
+
+    fast = FastLane(settings, events, live)              # registers itself as live.fast (positions not the strategies')
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
-             "live_monitor": live_monitor.run, "event_paper": event_paper.run}
+             "live_monitor": live_monitor.run, "event_paper": event_paper.run, "fast_lane": fast.run}
     try:
         secrets = load_secrets()
         if not secrets.get("DISCORD_BOT_TOKEN"):
@@ -518,6 +521,7 @@ async def run_ops(settings: Settings) -> None:
             # a fresh client per (re)start: a crashed discord.Client cannot be started again
             bot = OpsBot(secrets, events)
             bot.live = live
+            bot.fast = fast
             try:
                 await bot.start(secrets["DISCORD_BOT_TOKEN"])
             finally:

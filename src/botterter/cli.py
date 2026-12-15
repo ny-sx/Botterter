@@ -579,6 +579,27 @@ def cmd_newlistings(args) -> None:
     print(f"{df['symbol'].nunique() if len(df) else 0} listings, {len(df)} listing-days -> {REPORT}")
 
 
+def cmd_fastlane(args) -> None:
+    """Fast lane (live, small, loss-budgeted; ops/fastlane.py), from state/fast_lane_summary.json (written by ops)."""
+    from .config import PROJECT_ROOT
+
+    p = PROJECT_ROOT / "state" / "fast_lane_summary.json"
+    if not p.exists():
+        print("no fast lane summary yet (fast bots: config events.bots mode fast; limits: risk_limits.yaml fast_lane)")
+        return
+    d = json.loads(p.read_text(encoding="utf-8"))
+    print(f"updated {(time.time() * 1000 - d['updated']) / 1000:.0f}s ago  enabled {d['enabled']}  "
+          f"budget ${d['loss_budget_usd']:g}  left ${d['budget_left_usd']:+.2f}  realised ${d['realised_usd']:+.2f}")
+    for name, x in sorted(d["bots"].items()):
+        f = lambda v, s="+.1f": "-" if v is None else format(v, s)          # noqa: E731
+        print(f"  {name:20} approved {str(x['approved']):5}  pending {x['pending']}  open {x['open']}  "
+              f"closed {x['closed']:3}  skipped {x['skipped']:3}  mean net {f(x['mean_net_bps'])} bps  "
+              f"e for {x['e_for']:.2f} / against {x['e_against']:.2f}  cost/model {f(x['median_cost_ratio'], '.2f')}")
+    for t in d.get("recent", []):
+        print(f"    {t['id']:40} {t['status']:8} {'' if t['net_bps'] is None else format(t['net_bps'], '+.0f') + ' bps':10}"
+              f" {t['note'] or ''}")
+
+
 def cmd_events(args) -> None:
     """Event-bot paper results (phase 3a; mirrored by the ops service to state/event_paper_summary.json)."""
     from .config import PROJECT_ROOT
@@ -742,6 +763,8 @@ def main(argv: list[str] | None = None) -> None:
     sg.set_defaults(fn=cmd_signals)
     sub.add_parser("paper").set_defaults(fn=cmd_paper)
     sub.add_parser("events", help="event-bot paper results (minute-scale runtime, phase 3a)").set_defaults(fn=cmd_events)
+    sub.add_parser("fastlane", help="fast lane: live event bots under a loss budget (wiki/methods/fast_lane.md)"
+                   ).set_defaults(fn=cmd_fastlane)
     sub.add_parser("newlistings", help="first days of new HL listings: spread, mark-oracle, funding "
                    "(reports/new_listings.md)").set_defaults(fn=cmd_newlistings)
     ag = sub.add_parser("agent")

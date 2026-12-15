@@ -98,6 +98,26 @@ def pilots(path: Path | None = None) -> dict[str, dict]:
     return {k: v for k, v in latest.items() if v.get("decision") == "pilot"}
 
 
+FAST_PREFIX = "event:"
+
+
+def fast_approvals(path: Path | None = None) -> dict[str, dict]:
+    """Fast-lane bots (2026-12-15): bot name -> its latest record under key 'event:<bot>', only when that decision is
+    'fast_approve'. A later 'fast_stop' / 'fast_decline' supersedes it. The record pins the scanner fingerprint
+    (code_hash) and the bot + lane limits (params) the human saw."""
+    try:
+        lines = (path or APPROVALS_FILE).read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, PermissionError):
+        return {}
+    latest: dict[str, dict] = {}
+    for line in lines:
+        if line.strip():
+            d = json.loads(line)
+            if str(d.get("strategy", "")).startswith(FAST_PREFIX):
+                latest[d["strategy"][len(FAST_PREFIX):]] = d
+    return {k: v for k, v in latest.items() if v.get("decision") == "fast_approve"}
+
+
 def approved_strategies() -> set[str]:
     return set(approvals())
 

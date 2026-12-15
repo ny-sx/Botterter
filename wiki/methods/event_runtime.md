@@ -35,3 +35,7 @@ Next to every taker entry, ops records a hypothetical post-only order at our bes
 that date; ops alerts on Discord), `stop_drawdown` (paper drawdown that ends the exception: flatten + alert).
 xs_volume_shock_follow: re-gate 2027-01-15, stop at -14.3 % (2 x its backtest drawdown 7.15 %). At the $500 base its
 full size is deployable but a pilot (25 %) is not: a pass would need more capital for a pilot.
+
+## Fast lane (since 2026-12-15)
+Bots with `mode: fast` are traded live by `ops/fastlane.py` under a lane-wide loss budget, not by EventPaper; rules and the
+pre-registered evidence rule are in `fast_lane.md`. This does not change the phase 3b requirements for ledger-promoted bots.

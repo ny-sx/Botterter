@@ -106,6 +106,37 @@ class PilotStopView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
+class FastLaneView(discord.ui.View):
+    """Fast lane (ops/fastlane.py): start a fast bot (live, small, under the lane's loss budget) or decline."""
+
+    def __init__(self, bot: OpsBot, name: str):
+        super().__init__(timeout=None)
+        self.bot = bot
+        go = discord.ui.Button(label=f"Start fast lane {name}", style=discord.ButtonStyle.success,
+                               custom_id=f"fastgo:{name}")
+        no = discord.ui.Button(label="Decline", style=discord.ButtonStyle.secondary, custom_id=f"fastno:{name}")
+        go.callback = self._cb
+        no.callback = self._cb
+        self.add_item(go)
+        self.add_item(no)
+
+    async def _cb(self, interaction: discord.Interaction) -> None:
+        await self.bot.handle_button(interaction)
+
+
+class FastStopView(discord.ui.View):
+    def __init__(self, bot: OpsBot, name: str):
+        super().__init__(timeout=None)
+        self.bot = bot
+        stop = discord.ui.Button(label=f"Stop fast lane {name}", style=discord.ButtonStyle.danger,
+                                 custom_id=f"faststop:{name}")
+        stop.callback = self._cb
+        self.add_item(stop)
+
+    async def _cb(self, interaction: discord.Interaction) -> None:
+        await self.bot.handle_button(interaction)
+
+
 class ReviewView(discord.ui.View):
     """Continue / retire buttons for a live strategy that failed its weekly re-validation."""
 
@@ -138,6 +169,7 @@ class OpsBot(discord.Client):
         self.ch_ids["trade"] = int(secrets.get("DISCORD_CHANNEL_TRADE") or self.ch_ids["daily"])
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
+        self.fast = None          # set by run_ops (FastLane)
         self.state_file = PROJECT_ROOT / "state" / "discord_state.json"
         self._register_commands()
 
@@ -199,6 +231,11 @@ class OpsBot(discord.Client):
                 self.add_view(PilotStopView(self, r["name"]))
             if r["status"] in ("live_small", "live"):
                 self.add_view(ReviewView(self, r["name"]))
+        from .events import event_bots
+
+        for name in event_bots(load_settings(), "fast"):
+            self.add_view(FastLaneView(self, name))
+            self.add_view(FastStopView(self, name))
         self.loop.create_task(self._event_pump())
 
     async def on_ready(self) -> None:
@@ -223,10 +260,11 @@ class OpsBot(discord.Client):
             ev = await self.events.get()   # {"kind", "text", optional "strategy", optional "file"}
             kind = ev["kind"]
             channel = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
-                       "review": "approvals", "pilot": "approvals"}.get(kind, "alerts")
+                       "review": "approvals", "pilot": "approvals", "fast": "approvals"}.get(kind, "alerts")
             try:
                 view = (ApprovalView(self, ev["strategy"]) if kind == "approval"
                         else PilotView(self, ev["strategy"]) if kind == "pilot"
+                        else FastLaneView(self, ev["strategy"]) if kind == "fast"
                         else ReviewView(self, ev["strategy"]) if kind == "review" else None)
                 file = Path(ev["file"]) if ev.get("file") else None
                 await self.post(channel, ev["text"], file=file, view=view)
@@ -237,6 +275,8 @@ class OpsBot(discord.Client):
         action, strategy = interaction.data["custom_id"].split(":", 1)
         if not self.is_admin(interaction):
             return await interaction.response.send_message("権限がありません", ephemeral=True)
+        if action in ("fastgo", "fastno", "faststop"):
+            return await self._fast_button(interaction, action, strategy)
         reg = Registry()
         row = reg.get(strategy)
         if action in ("keep", "retire"):
@@ -309,6 +349,41 @@ class OpsBot(discord.Client):
             f"（損失予算 ${L.pilot_budget_usd():,.2f}）。止めるときは下のボタンを押してください。",
             view=PilotStopView(self, strategy))
 
+    async def _fast_button(self, interaction: discord.Interaction, action: str, name: str) -> None:
+        from .events import event_bots, scanner_fingerprint
+        from .fastlane import FastLimits, approval_params
+        from .protected import FAST_PREFIX, fast_approvals
+
+        uid = interaction.user.id
+        bot = event_bots(load_settings(), "fast").get(name)
+        if action == "faststop":
+            if name not in fast_approvals():
+                return await interaction.response.send_message(f"{name} は動いていません", ephemeral=True)
+            record_approval(FAST_PREFIX + name, "fast_stop", uid, params={"reason": "discord"})
+            return await interaction.response.send_message(
+                f"🛑 <@{uid}> が高速レーン **{name}** を停止しました（新規エントリーなし。建玉は満期で決済、"
+                "すぐ閉じるならキルスイッチ）")
+        if action == "fastno":
+            record_approval(FAST_PREFIX + name, "fast_decline", uid)
+            return await interaction.response.send_message(f"⏭ <@{uid}> が高速レーン **{name}** を見送りました")
+        if bot is None:
+            return await interaction.response.send_message(
+                f"{name} は settings.yaml の events.bots に mode: fast でありません", ephemeral=True)
+        limits = FastLimits.load()
+        fp = scanner_fingerprint(bot["scanner"])
+        why = [w for w, bad in (("fast_lane が無効です（risk_limits.yaml）", not limits.enabled),
+                                (f"scanner {bot['scanner']} が見つかりません", fp is None)) if bad]
+        if self.fast is not None and limits.enabled and self.fast.budget_left(limits) <= 0:
+            why.append("レーンの損失予算を使い切っています（risk_limits.yaml の fast_lane.loss_budget_usd）")
+        if why:
+            return await interaction.response.send_message("開始できません:\n" + "\n".join(f"・{w}" for w in why),
+                                                           ephemeral=True)
+        record_approval(FAST_PREFIX + name, "fast_approve", uid, fp, approval_params(bot, limits))
+        await interaction.response.send_message(
+            f"⚡ <@{uid}> が高速レーン **{name}** を開始しました（1件 ${limits.notional_usd:g}、レーンの損失予算 "
+            f"${limits.loss_budget_usd:g}、scanner {fp}）。次のイベントから本番で取引します。",
+            view=FastStopView(self, name))
+
     def status_text(self) -> str:
         s = load_settings()
         lines = []
@@ -328,6 +403,10 @@ class OpsBot(discord.Client):
 
         p = pilots()
         lines.append("pilots: " + (", ".join(sorted(p)) if p else "none"))
+        from .protected import fast_approvals
+
+        fa = fast_approvals()
+        lines.append("fast lane: " + (", ".join(sorted(fa)) if fa else "none"))
         ps = PROJECT_ROOT / "state" / "paper_summary.json"
         if ps.exists():
             for x in json.loads(ps.read_text(encoding="utf-8")).get("strategies", []):

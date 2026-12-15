@@ -68,3 +68,10 @@ liq_cluster_cleared:       # H1b (b): a cluster that stood lookback_rounds ago w
   min_density: 0.25
   lookback_rounds: 4       # 4 x 15 min = 1 h
   min_drop: 0.5            # share of the cluster's notional gone since
+
+minute_pump:               # P6 (2026-12-15): minute_pump_signature_short's event, live (fast lane, wiki/methods/fast_lane.md)
+  min_listed_days: 90      # Binance USD-M listing age (data/listings.parquet)
+  max_mean_day_usd: 20000000   # mean daily Binance quote volume over the prior 30 full days
+  min_move_vs_btc: 0.08    # 5-min return vs BTC
+  min_volume_ratio: 30     # 5-min quote volume / prior-24 h mean 5-min quote volume
+  lookback_minutes: 30     # windows ending this recently are checked (Binance 1m poll lag + 15-min scan grid)
