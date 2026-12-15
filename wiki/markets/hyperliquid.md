@@ -51,6 +51,15 @@ Script `research/chk_hl_mark_oracle.py` (output `.txt`) used HL `market_ctx`, 12
 - **Hourly test.** At HH:11, |dx| > 15 bps fired 729 times on 36 coins. Fading the perp lost: −0.4 bps at 1 h, −38 bps mean (median +20) at 4 h, t_day −1.1. Over the same windows the oracle moved toward the old mark: +8.6 bps at 1 h, +43 bps at 4 h.
 - **Reading.** The HL perp leads and the oracle (spot) follows. This matches the dead Binance `premium_dislocation` result. It is not a stale-quote edge: the HL oracle is a 3 s CEX median, not a threshold oracle.
 
+## HIP-3 builder dexes (recorded since 2026-12-15, not traded)
+- **What they are.** Builders deploy their own perp dexes on HyperCore. Coins are named `dex:COIN`, for example `xyz:TSLA`. Each dex sets its own oracle updater, funding multipliers and interest rates, OI caps and fee scale, and its premium is mid-of-impact / oracle − 1.
+- **Size on 2026-12-15.** There are 10 dexes with 347 assets.
+  - `xyz` (equities, indices, metals) carries ~$3.2B of the ~$3.3B day volume, and its 156 assets include SP500, NVDA and SILVER.
+  - `io` has $76M and `para` $4M. The other dexes are nearly idle.
+- **Data.** Rows sit under `exchange = 'hip3'` in `market_ctx` (5 min), `universe` (hourly) and `l2` (the 10 largest assets plus listings under 7 days old). Dex metadata is in `data/hip3_dexs.json`. There are no candles or trades.
+- **Caveats.** The builder controls the oracle and can halt or settle a market. US-equity perps trade 24/7 while their oracle follows the underlying's hours. Treat a mark–oracle gap outside market hours as a feature of the oracle, not an edge.
+- **Why record it.** Thin books and frequent new markets make this the "nobody is here yet" venue (edge report). Qiita's HL maker markouts were positive only on thin HIP-3 books.
+
 ## Data quirks
 - `k`-prefixed coins (kPEPE, kBONK, kSHIB…) are 1000× contracts; mapped to `1000XXX/USDT:USDT` on Binance/Bybit.
 - Public trades include `[buyer, seller]` addresses → wallet-level analysis is possible from `trades`.

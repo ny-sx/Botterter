@@ -12,6 +12,7 @@ from ..config import Settings
 from ..data.compact import compact_all
 from ..data.query import connect
 from ..data.store import ParquetSink
+from .hip3 import Hip3Collector
 from .hl_stream import HLStream
 from .polling import CandleCollector, FundingCollector, L2SnapshotCollector, MarketCtxCollector, PositionsCollector
 from .status import Status
@@ -44,6 +45,14 @@ def load_first_ts(settings: Settings, dataset: str) -> dict[str, dict[str, int]]
     for ex, sym, ts in rows:
         out.setdefault(ex, {})[sym] = int(ts)
     return out
+
+
+def hip3_first_seen(first: dict[str, int], day_ms: int = 86_400_000) -> dict[str, int]:
+    """Lake first-seen times of HIP-3 coins; coins already present on the lake's first day count as old (0)."""
+    if not first:
+        return {}
+    start = min(first.values())
+    return {s: (0 if ts <= start + day_ms else ts) for s, ts in first.items()}
 
 
 class CollectorApp:
@@ -144,6 +153,12 @@ class CollectorApp:
         tasks.append(L2SnapshotCollector(self.hl, self.sink, self.universe, self.status,
                                          c["hl_stream"].get("l2_rest_seconds", 300),
                                          c["hl_stream"].get("l2_rest_depth", 5)).run())
+        hc = c.get("hip3") or {}
+        if hc.get("enabled", False):              # HIP-3 builder dexes, record only (exchange = "hip3")
+            tasks.append(Hip3Collector(self.hl, self.sink, self.status, self.s.data_dir,
+                                       hip3_first_seen(load_first_ts(self.s, "universe").get("hip3", {})),
+                                       float(hc.get("ctx_seconds", 300)), int(hc.get("l2_top_n", 10)),
+                                       int(hc.get("l2_depth", 5)), float(hc.get("new_listing_days", 7))).run())
         pc = c.get("positions") or {}
         if pc.get("enabled", True):
             tasks.append(PositionsCollector(self.hl, self.sink, self.status, self.s.data_dir,

@@ -61,37 +61,24 @@ class HyperliquidAdapter(MarketAdapter):
                 delay = min(delay * 2, 30)
 
     # ---- universe / context -------------------------------------------------
-    async def meta_and_ctxs(self) -> list[dict]:
-        """Perp universe merged with live asset contexts."""
-        meta, ctxs = await self.info({"type": "metaAndAssetCtxs"})
+    async def meta_and_ctxs(self, dex: str | None = None) -> list[dict]:
+        """Perp universe merged with live asset contexts. `dex` = a HIP-3 builder dex (its coins are named
+        "<dex>:<COIN>"); None = the main HL perp dex."""
+        payload = {"type": "metaAndAssetCtxs"}
+        if dex:
+            payload["dex"] = dex
+        meta, ctxs = await self.info(payload)
         out = []
         for asset, ctx in zip(meta["universe"], ctxs):
             out.append({**asset, **ctx, "symbol": asset["name"]})
         return out
 
+    async def perp_dexs(self) -> list[dict]:
+        """HIP-3 builder-deployed perp dexes (the main dex, listed as null, is dropped)."""
+        return [d for d in await self.info({"type": "perpDexs"}) if d and d.get("name")]
+
     async def fetch_market_ctx(self, symbols: list[str] | None = None) -> list[dict]:
-        ts = now_ms()
-        wanted = set(symbols) if symbols else None
-        rows = []
-        for a in await self.meta_and_ctxs():
-            if wanted is not None and a["symbol"] not in wanted:
-                continue
-            mark = _f(a.get("markPx"))
-            oi = _f(a.get("openInterest"))
-            rows.append({
-                "ts": ts,
-                "symbol": a["symbol"],
-                "mark": mark,
-                "index": _f(a.get("oraclePx")),
-                "mid": _f(a.get("midPx")),
-                "funding_rate": _f(a.get("funding")),
-                "funding_interval_h": FUNDING_INTERVAL_H,
-                "open_interest": oi,
-                "open_interest_usd": oi * mark if oi is not None and mark is not None else None,
-                "premium": _f(a.get("premium")),
-                "day_volume_usd": _f(a.get("dayNtlVlm")),
-            })
-        return rows
+        return ctx_rows(await self.meta_and_ctxs(), now_ms(), symbols)
 
     # ---- candles ------------------------------------------------------------
     async def fetch_candles(self, symbol: str, since_ms: int, until_ms: int, timeframe: str = "1m") -> list[dict]:
@@ -153,3 +140,28 @@ class HyperliquidAdapter(MarketAdapter):
     async def close(self) -> None:
         if self._own_session and self._session and not self._session.closed:
             await self._session.close()
+
+
+def ctx_rows(assets: list[dict], ts: int, symbols: list[str] | None = None) -> list[dict]:
+    """Rows of schema 'market_ctx' from metaAndAssetCtxs assets (main dex or a HIP-3 dex)."""
+    wanted = set(symbols) if symbols else None
+    rows = []
+    for a in assets:
+        if wanted is not None and a["symbol"] not in wanted:
+            continue
+        mark = _f(a.get("markPx"))
+        oi = _f(a.get("openInterest"))
+        rows.append({
+            "ts": ts,
+            "symbol": a["symbol"],
+            "mark": mark,
+            "index": _f(a.get("oraclePx")),
+            "mid": _f(a.get("midPx")),
+            "funding_rate": _f(a.get("funding")),
+            "funding_interval_h": FUNDING_INTERVAL_H,
+            "open_interest": oi,
+            "open_interest_usd": oi * mark if oi is not None and mark is not None else None,
+            "premium": _f(a.get("premium")),
+            "day_volume_usd": _f(a.get("dayNtlVlm")),
+        })
+    return rows

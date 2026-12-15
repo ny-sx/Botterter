@@ -42,6 +42,14 @@ collect:
     poll_seconds: 1800
     backfill_days: 210
     include_inactive_hl: true   # also HL assets below the volume floor / delisted (survivorship)
+  # HIP-3 builder dexes (xyz, flx, ...), record only under exchange = hip3 (2026-12-15): market_ctx of every asset,
+  # hourly universe rows, L2 of the largest assets and of new listings. ~10 dexes x weight 20 per cycle.
+  hip3:
+    enabled: true
+    ctx_seconds: 300
+    l2_top_n: 10
+    l2_depth: 5
+    new_listing_days: 7
   # largest HL accounts' positions / liquidation prices (clearinghouseState, weight 2 each)
   positions:
     enabled: true
