@@ -31,7 +31,9 @@ def load_max_gross(root: Path = PROJECT_ROOT) -> float:
     return float(risk.get("max_leverage", 3))
 
 
-FAMILIES = ("funding_oi", "wallet", "listing_event", "lead_lag", "other")
+# "ml" (2026-12-16, human decision): the combination family - composites of pre-registered hypotheses and ML
+# combiners (discovery/combo.py, discovery/ml.py); its trials never mix with the single-signal families
+FAMILIES = ("funding_oi", "wallet", "listing_event", "lead_lag", "other", "ml")
 
 
 def rules_hash(root: Path = PROJECT_ROOT) -> str:
@@ -267,6 +269,12 @@ def long_history_check(strategy_cls: type[Strategy], grid: list[dict], md: Marke
     lc = cfg.get("long_history") or {}
     if not lc.get("enabled"):
         return {"status": "disabled"}
+    trained = getattr(strategy_cls, "TRAINED_UNTIL_MS", None)
+    if trained is not None:
+        # a frozen model fitted on Binance history up to this time (discovery/ml.py): re-running the walk-forward
+        # over those years would count the training data as out of sample
+        return {"status": "n/a", "reason": "frozen model trained on Binance history until "
+                f"{pd.Timestamp(int(trained), unit='ms', tz='UTC'):%Y-%m-%d} (long history would be in-sample)"}
     end = md.end_ms
     mdl = MarketData(md.timeframe, end - int(float(lc["days"]) * 86_400_000), end, md._symbols, md.con,
                      venue=str(lc["venue"]), min_day_usd=md.min_day_usd, respect_cutoff=md._respect_cutoff)

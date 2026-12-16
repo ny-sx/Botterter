@@ -327,6 +327,28 @@ def cmd_factors(args) -> None:
               f"Sharpe {r['sharpe']:+.2f}, t {r['t_day']:+.2f}, years {r['years_pos']}")
 
 
+def cmd_ml(args) -> None:
+    """Combination family (composites / ML combiners, wiki/methods/ml_discovery.md): check = explore-window
+    diagnostics (purged CV, PBO, IC, importance) -> reports/ml/<name>.md; train = the frozen model for a strategy."""
+    from .discovery import ml
+
+    s = load_settings()
+    setup_logging(s.log_dir, "ml")
+    prog = lambda d, t: (sys.stdout.write(f"\r  panel {d}/{t} coins"), sys.stdout.flush())  # noqa: E731
+    if args.action == "check":
+        rep, out = ml.check(Path(args.file), progress=prog)
+        print(f"\n-> {rep}")
+        for p in out.get("pin_problems") or []:
+            print(f"  PIN PROBLEM: {p}")
+        for k, v in out["ic"].items():
+            print(f"  {k}: IC {v['mean']:+.4f} (t {v['t']:+.2f}, {v['days']} days)")
+        print(f"  PBO {out['pbo']['pbo']:.2f}")
+    else:
+        out = ml.train(Path(args.file), progress=prog)
+        print(f"\nmodel -> {out['path']}\n  sha256 {out['sha256']}\n  pin it in the strategy: MODEL_SHA256 = "
+              f"\"{out['sha256']}\", TRAINED_UNTIL_MS = {out['train_end_ms']}")
+
+
 def cmd_funnel(args) -> None:
     """Discovery funnel per week (counts only): writes reports/funnel.md."""
     from .discovery.funnel import write_funnel
@@ -832,6 +854,11 @@ def main(argv: list[str] | None = None) -> None:
     fn.set_defaults(fn=cmd_funnel)
     fa = sub.add_parser("factors", help="mechanical sweep of textbook cross-sectional factors (reports/factors.md)")
     fa.set_defaults(fn=cmd_factors)
+    ml_p = sub.add_parser("ml", help="combination family: diagnostics (check) or the frozen model (train) of "
+                                     "hypotheses/<name>.py with FAMILY = 'ml'")
+    ml_p.add_argument("action", choices=["check", "train"])
+    ml_p.add_argument("file")
+    ml_p.set_defaults(fn=cmd_ml)
     bl = sub.add_parser("backfill-long")
     bl.add_argument("--exchange", default="binanceusdm")
     bl.add_argument("--days", type=float, default=1100)

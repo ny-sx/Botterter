@@ -1,0 +1,33 @@
+{
+ "hypothesis": "xs_ml_v1",
+ "version": "bcb368d925059ba4",
+ "sha256": "bee281d7863a4fa061c1532a4d3612e4ceafbd1ab2c5b07ac4a84f97daf5c663",
+ "train_end_ms": 1765756800000,
+ "horizon_min": 10080,
+ "features": [
+  "mom_1d",
+  "mom_3d",
+  "mom_7d",
+  "mom_28d",
+  "mom_28d_skip7",
+  "resid_mom_7d",
+  "low_vol",
+  "low_max_ret",
+  "low_beta",
+  "size_liquidity",
+  "volume_shock",
+  "oi_change_3d",
+  "oi_to_volume",
+  "funding_carry",
+  "funding_change",
+  "premium_level",
+  "young_listing",
+  "near_30d_high",
+  "m:xs_attention_composite",
+  "m:xs_frog_in_pan",
+  "m:xs_funding_stubborn",
+  "m:xs_participation_shock",
+  "m:xs_young_supply_overhang"
+ ],
+ "written": 1797417953.3215985
+}
