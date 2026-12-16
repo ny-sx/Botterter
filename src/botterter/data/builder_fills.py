@@ -56,13 +56,16 @@ def parse(blob: bytes, day: str, label: str) -> pd.DataFrame:
     df = pd.read_csv(io.BytesIO(raw), dtype=str)
     df.columns = [str(c).strip() for c in df.columns]
     day_ms = int(pd.Timestamp(day, tz="UTC").value // 1_000_000)
-    t = pd.to_numeric(df["time"], errors="coerce") if "time" in df.columns else None
-    if t is not None and t.notna().any():
-        # epoch ms (or ISO strings: parse them)
-        ts = t if t.dropna().gt(1e12).all() else pd.to_datetime(df["time"], utc=True, errors="coerce").astype("int64") // 1_000_000
+    df["ts"] = day_ms
+    if "time" in df.columns:
+        # the files carry ISO-8601 UTC strings ("2026-12-14T00:00:03Z", probed 2026-12-16); epoch ms also accepted
+        t = pd.to_numeric(df["time"], errors="coerce")
+        if t.notna().mean() > 0.5:
+            ts = t.where(t > 1e12)
+        else:
+            ts = pd.Series(pd.to_datetime(df["time"], utc=True, errors="coerce"), index=df.index)
+            ts = ts.fillna(pd.Timestamp(day, tz="UTC")).dt.as_unit("ms").astype("int64")
         df["ts"] = ts.fillna(day_ms).astype("int64")
-    else:
-        df["ts"] = day_ms
     for c in ("px", "sz", "builder_fee", "builderFee", "fee", "closedPnl"):
         if c in df.columns:
             df[c] = pd.to_numeric(df[c], errors="coerce")

@@ -155,5 +155,9 @@ def test_builder_fills_url_and_parse():
     df = bf.parse(lz4.frame.compress(csv.encode()), "2025-01-01", "app")
     assert df.loc[0, "ts"] == 1735689600123 and df.loc[0, "px"] == pytest.approx(95000.5)
     assert df.loc[0, "builder"] == "app"
+    iso = ("time,user,coin,side,px,sz\n2026-12-14T00:00:03Z,0xu,BTC,Ask,47566.0,0.1\n"
+           "2026-12-14T01:00:00Z,0xu,SOL,Bid,57.4,1\n")
+    di = bf.parse(lz4.frame.compress(iso.encode()), "2026-12-14", "app")
+    assert list(di["ts"]) == [1797206403000, 1797210000000]
     nod = bf.parse(lz4.frame.compress(b"coin,px\nETH,1\n"), "2025-01-01", "app")
     assert nod.loc[0, "ts"] == int(pd.Timestamp("2025-01-01", tz="UTC").value // 1_000_000)
