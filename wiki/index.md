@@ -30,6 +30,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 ## Sources
 - [Qiita Advent Calendar 2026 botter](sources/qiita_advent_2026.md) — read 2026-12-12 — 21 articles checked against our record; one new screen (`funding_spike_follow`, dropped); maker-fill adverse selection and placebo-date ideas; S2-22 quarterly anomaly pending
 - [Edge-source survey of botters (report 2026-12-15)](sources/edge_report_2026-12-15.md) — read 2026-12-15 — 10 ideas checked against our record: funding×OI, naive MM and carry not adopted (dead); HL constants ledger written; mark–oracle dead; H1b, W3 and W4 pre-registered for `positions`; do-not-re-propose index added to hypotheses.md
+- [Worldwide automated-trading survey (2026-12-16)](sources/global_survey_2026-12-16.md) — read 2026-12-16 — system-level proposals to the human (composite lane, parameter ensembles, after-tax routing, backfillable data, base yield, lifecycle, portfolio layer, cost, safety); nothing adopted; agents may use parameter ensembles now
 - [nomi_po4 2026-12 (X + note)](sources/nomi_po4_2026-12.md) — read 2026-12-15 — "take over watched wallets' edges" → W2 wallet forensics adopted; oracle-lag, backrun and liquidation ideas already covered or out of scope; exploration returns are falling
 
 ## Logs
