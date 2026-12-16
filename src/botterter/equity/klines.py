@@ -5,10 +5,12 @@ Columns: ts (bar open, UTC ms), ts_close (bar final, UTC ms; see markets.py), da
 (moomoo code: JP.7203, US.AAPL), market, open, high, low, close, volume (shares), turnover (local currency),
 adj_factor.
 
-Prices are UNADJUSTED (real traded prices: lot sizes and minimum orders need them). adj_factor = moomoo's
-backward-adjusted (HFQ) close / unadjusted close of the same day; price x adj_factor is a continuous series for returns.
-Backward adjustment keeps past values fixed when a new split or dividend happens, so stored rows never need rewriting.
+Prices are UNADJUSTED (real traded prices: lot sizes and minimum orders need them). adj_factor = a multiplicative
+backward split / dividend factor built from moomoo's corporate-action events (equity/adjust.py, since 2026-12-16;
+before, it was moomoo's HFQ close / raw close, which is additive for dividends and understated returns); price x
+adj_factor is a total-return series. Backward adjustment keeps past values fixed when a new split or dividend happens.
 Intraday bars take the factor of their trading date from the stored daily bars (NaN until the daily bar exists).
+Bars without a positive close (moomoo sends all-zero extended-hours bars on some days) are not stored.
 
 Intraday labels: moomoo keys intraday bars by their close ("end", config intraday_time_key). With "end",
 ts_close = key and ts = key - bar length, clipped to the previous bar's close of the same day (JP lunch break,
@@ -95,7 +97,7 @@ def normalize(raw: pd.DataFrame, code: str, ktype: str, label: str = "end",
     else:
         out["adj_factor"] = np.nan
     out["time_key"] = df["time_key"].to_numpy()
-    out = out.dropna(subset=["close"])
+    out = out[out["close"] > 0]
     return out[COLS + (["time_key"] if keep_key else [])].reset_index(drop=True)
 
 
@@ -144,10 +146,11 @@ def daily_factors(data_dir: Path, code: str) -> dict[str, float]:
 
 
 def update_symbol(client, data_dir: Path, code: str, ktype: str, start: str, today: date, now_ms: int,
-                  label: str = "end", overlap_days: int = 5) -> int:
+                  label: str = "end", overlap_days: int = 5, events=None) -> int:
     """Fetch new bars of one symbol (from the stored last date minus an overlap, else from `start`). Returns rows
     stored. Bars not final at now_ms (the running session's bar) are dropped; the overlap fetches them again later.
-    Daily bars first: intraday bars take their adjustment factor from them."""
+    Daily bars first: intraday bars take their adjustment factor from them. events: the code's corporate actions
+    (adjust.events_of); None = not fetched yet: new daily rows carry on the last stored factor."""
     last = last_date(data_dir, ktype, code)
     begin = start
     if last:
@@ -157,10 +160,19 @@ def update_symbol(client, data_dir: Path, code: str, ktype: str, start: str, tod
     if raw is None or raw.empty:
         return 0
     if KTYPES[ktype][1] == 0:
-        hfq = client.history(code, ktype, begin, end, adjusted=True)
-        df = normalize(raw, code, ktype, label, adj=hfq)
-    else:
-        df = normalize(raw, code, ktype, label, day_factor=daily_factors(data_dir, code))
+        df = normalize(raw, code, ktype, label)
+        df = df[df["ts_close"] <= now_ms]
+        prev = daily_factors(data_dir, code)
+        if prev:                                    # placeholder until adjust.apply_daily (and when no events)
+            last = prev[max(prev)]
+            df = df.assign(adj_factor=df["date"].map(prev).fillna(last))
+        write(data_dir, ktype, df)
+        from . import adjust
+
+        if adjust.apply_daily(data_dir, code, events) is None and not prev:
+            log.warning("%s: no corporate-action events and no stored factor: adj_factor stays NaN", code)
+        return len(df)
+    df = normalize(raw, code, ktype, label, day_factor=daily_factors(data_dir, code))
     df = df[df["ts_close"] <= now_ms]
     write(data_dir, ktype, df)
     return len(df)

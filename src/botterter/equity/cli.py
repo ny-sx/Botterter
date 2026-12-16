@@ -8,7 +8,7 @@ from ..logging_setup import setup_logging
 from .settings import load_moomoo_limits, load_moomoo_settings
 
 
-NEEDS_OPEND = ("status", "update", "universe", "probe")    # research actions read the lake only
+NEEDS_OPEND = ("status", "update", "universe", "probe", "readjust")    # research actions read the lake only
 # broker-check opens its own trade connection (read-only queries)
 
 
@@ -48,6 +48,18 @@ def run(args) -> None:
             n_k = max(1, len(res["rows"]))
             if res["symbols"] and len(res["errors"]) >= res["symbols"] * n_k:
                 raise SystemExit(2)                     # every request failed (OpenD logged out?): mark the task failed
+        elif args.action == "readjust":              # refetch corporate actions, recompute every stored factor
+            from . import adjust, universe as uni
+            sel = uni.load_selected(data_dir)
+            codes = ([c.strip() for c in args.symbols.split(",")] if args.symbols
+                     else sorted(c for c, v in sel.items() if v.get("active", True)))
+            changed, errs = adjust.refresh(client, data_dir, codes)
+            res = adjust.readjust(data_dir, codes)
+            print(f"readjust: events of {len(codes)} symbols fetched ({len(changed)} changed, {len(errs)} errors); "
+                  f"factors recomputed for {res['symbols']}, {res['intraday_files']} intraday files rewritten, "
+                  f"skipped {res['skipped'][:10]}")
+            for e in errs[:10]:
+                print("  ", e)
         elif args.action == "fundamentals":           # SEC EDGAR only: no OpenD needed
             from . import fundamentals, universe as uni
             sel = uni.load_selected(data_dir)

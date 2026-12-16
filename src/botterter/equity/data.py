@@ -100,6 +100,9 @@ class EqMarketData:
         idx = panel["close"].index
         cols = sorted(panel["close"].columns)
         panel = {k: v.reindex(index=idx, columns=cols) for k, v in panel.items()}
+        from . import adjust
+
+        panel["dividend"] = adjust.dividends(adjust.load(data_dir), idx, cols)
         fx = None
         p = data_dir / refdata.FX_FILE
         if p.exists():
@@ -130,6 +133,13 @@ class EqMarketData:
         if p is not None and name in p:
             return p[name]
         raise AttributeError(name)
+
+    def dividends(self) -> pd.DataFrame:
+        """Cash dividend per share (unadjusted USD, regular + special) on its ex-date row, NaN on other days. Known
+        on the ex-date itself (the declaration date is not in the data: do not trade BEFORE an ex-date on it).
+        Dividend yield of the event: md.dividends() / md.raw_close.shift(1). Returns (md.close) already include
+        dividends: the ex-date drop is added back."""
+        return self._p["dividend"]
 
     def bars_per_year(self) -> float:
         return BARS_PER_YEAR
