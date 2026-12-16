@@ -1,11 +1,12 @@
-# Registers the research-agent runs (default 01:00, 07:00, 13:00 and 19:00 local time, current user, no admin needed;
-# 4 runs a day decided 2026-12-09).
+# Registers the research-agent runs (default 04:00 and 16:00 local time, current user, no admin needed;
+# 2 HL runs a day since 2026-12-16 (human decision), alternating with the equity runs at 10:00 and 22:00;
+# 4 runs a day 2026-12-09..15).
 # Run:  powershell -ExecutionPolicy Bypass -File scripts\install_agent_task.ps1
 #       powershell -ExecutionPolicy Bypass -File scripts\install_agent_task.ps1 -At "03:00","09:00","13:00","21:00"
 # Remove: schtasks /Delete /TN botterter-agent /F
 # Equity research (moomoo, 2026-12-15): a separate task with its own prompt, 日報 (reports\eq_daily) and Discord channel:
 #       powershell -ExecutionPolicy Bypass -File scripts\install_agent_task.ps1 -Domain eq
-#   (default 10:00 and 22:00, between the HL runs; runs of both domains share one lock and never overlap)
+#   (default 10:00 and 22:00, alternating with the HL runs every 6 hours; runs of both domains share one lock and never overlap)
 #   Remove: schtasks /Delete /TN botterter-agent-eq /F
 # Notes:
 #  - The task runs only while you are logged on (Claude Code's login lives in your user profile).
@@ -19,7 +20,7 @@ param(
     [string[]]$At = @()
 )
 if (-not $Name) { $Name = if ($Domain -eq "eq") { "botterter-agent-eq" } else { "botterter-agent" } }
-if (-not $At) { $At = if ($Domain -eq "eq") { @("10:00", "22:00") } else { @("01:00", "07:00", "13:00", "19:00") } }
+if (-not $At) { $At = if ($Domain -eq "eq") { @("10:00", "22:00") } else { @("04:00", "16:00") } }
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root ".venv\Scripts\botterter.exe"
