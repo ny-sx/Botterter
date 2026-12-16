@@ -74,6 +74,12 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
 - `usdjpy(ts, rate)`: Fed noon NY USD/JPY per US business day; the rate of day D is known only after D's noon ET.
 
 ## Caveats
+- **(found 2026-12-16) `adj_factor` is additive, not multiplicative**: moomoo's backward adjustment adds cumulative
+  dividends (hfq = A x raw + B), so `close * adj_factor` damps the daily returns of dividend payers (T x0.40, MO x0.59,
+  KO x0.72, SPY x0.92) and the factor changes on most days (ex-dates cannot be read from it). Returns, vol, beta and
+  alpha vs SPY computed from md.close are distorted until the loader is fixed (research_log [eq] 2026-12-16).
+- **(found 2026-12-16) zero-price extended-hours bars** (60m_ext close = 0, e.g. US.HWM 2020-03-23): pre / post fills
+  can be 0 -> inf returns in screens.
 - **History quota**: moomoo gives history for a limited number of distinct symbols per 30 days (account-dependent;
   `botterter eq status`). The selected universe = core ETFs + the most traded names at selection time, capped per
   (250 US symbols). That is **survivorship-biased** for the past: today's large, liquid names. Prefer the point-in-time

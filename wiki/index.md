@@ -5,7 +5,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 
 ## Markets
 - [Hyperliquid](markets/hyperliquid.md) — reference — fees, funding, limits, data quirks
-- [moomoo証券 (US equities)](markets/moomoo.md) — stage 2 (research open, no runtime) — second domain, US stocks only, costs and data caveats
+- [moomoo証券 (US equities)](markets/moomoo.md) — stage 2-4 (research open, paper/live runtime built) — second domain, US stocks only, costs and data caveats
 
 ## Methods
 - [Backtesting & gate](methods/backtesting.md) — reference — timing, costs, WFO, DSR, known biases
@@ -21,6 +21,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - (none)
 
 ## Failed / rejected ideas
+- [eq_accruals_ls](failed/eq_accruals_ls.md) — rejected 2026-12-16 — 米国株 E10 アクルーアル long-short（未確認: confirm e 0.89）。alpha +25 %/10年, alpha SR 0.21, DSR 0.76, holdout +21 %; sign-flip p 0.14, 4/6 windows で FAIL
 - [pump_signature_short](failed/pump_signature_short.md) — rejected 2026-12-15 — implements `minute_pump_signature_short` (confirm #2 PASSED, fixed bar). HL OOS +35.1%, SR 2.0, 4/4 windows, costs×2 +29.6%, but DSR 0.23 and 45-day holdout −5.2%; Binance 2.5y −9% (2025 −24%/−24%). The 1h translation (+8% hour on 2.5x volume) is not the minute burst; the hypothesis stays forward-tracked.
 - [xs_volume_shock_follow](failed/xs_volume_shock_follow.md) — rejected 2026-12-12 — gate-direct (unconfirmed) attention factor, 7d follow. HL OOS +3.8%, SR 0.80, DSR 0.08, sign-flip p 0.24 (4 months too short). Binance 2.5y +172% (6/6 windows), but the post-explore windows shrank to +10% / +6% per 5 months: real but decaying.
 - [xs_reversal_3d](failed/xs_reversal_3d.md) — rejected 2026-12-07 — 3-day XS reversal. Passed the old gate (+17.9%), but with a point-in-time universe and the fixed gate: OOS −0.5%, DSR 0.11, costs×2 −8.4%, 45-day holdout −1.1%, Binance 2.6y −55%. The edge came from today's-universe small caps and one recent regime.
