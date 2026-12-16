@@ -48,6 +48,9 @@ class FakeClient:
     def quota(self):
         return 0, self.remain
 
+    def rehab(self, code):
+        return pd.DataFrame()                       # no splits / dividends
+
     def trading_days(self, market, start, end):
         return [{"time": start, "trade_date_type": "WHOLE"}]
 
@@ -121,18 +124,24 @@ def test_update_symbol_incremental_drops_unfinished_and_adjusts_intraday(tmp_pat
     days = [f"2025-01-{d:02d} 00:00:00" for d in (6, 7, 8, 9, 10)]
     daily = bars(days)
     intra = bars(["2025-01-10 10:30:00", "2025-01-10 11:30:00"])
-    c = FakeClient(hist={("US.SPY", "1d", False): daily, ("US.SPY", "1d", True): daily.assign(close=daily["close"] * 3),
-                         ("US.SPY", "60m", False): intra})
+    c = FakeClient(hist={("US.SPY", "1d", False): daily, ("US.SPY", "60m", False): intra})
+    from botterter.equity import adjust
+    ev = adjust.normalize_events(pd.DataFrame({"ex_div_date": ["2025-01-08"], "forward_adj_factorA": [0.5],
+                                               "forward_adj_factorB": [0.0], "split_ratio": [0.5]}), "US.SPY")
     now = utc("2025-01-10 18:00")                    # 13:00 ET on the 10th: that day's daily bar is not final
-    n = klines.update_symbol(c, tmp_path, "US.SPY", "1d", "2025-01-01", date(2025, 1, 11), now)
+    n = klines.update_symbol(c, tmp_path, "US.SPY", "1d", "2025-01-01", date(2025, 1, 11), now, events=ev)
     assert n == 4 and klines.last_date(tmp_path, "1d", "US.SPY") == "2025-01-09"
     assert c.calls[0][2] == "2025-01-01"
-    klines.update_symbol(c, tmp_path, "US.SPY", "1d", "2025-01-01", date(2025, 1, 11), utc("2025-01-11 00:00"))
+    klines.update_symbol(c, tmp_path, "US.SPY", "1d", "2025-01-01", date(2025, 1, 11), utc("2025-01-11 00:00"),
+                         events=ev)
     assert c.calls[-1][2] == "2025-01-04"             # last stored date minus the 5-day overlap
     assert klines.last_date(tmp_path, "1d", "US.SPY") == "2025-01-10"
+    assert not any(call[4] for call in c.calls)       # no HFQ requests any more (2026-12-16)
+    d = pd.read_parquet(klines.symbol_file(tmp_path, "1d", "2025", "US.SPY"))
+    assert d["adj_factor"].tolist() == [1.0, 1.0, 2.0, 2.0, 2.0]       # 2:1 split on the 8th
     klines.update_symbol(c, tmp_path, "US.SPY", "60m", "2025-01-01", date(2025, 1, 11), utc("2025-01-11 00:00"))
     f = pd.read_parquet(klines.symbol_file(tmp_path, "60m", "2025", "US.SPY"))
-    assert f["adj_factor"].tolist() == [3.0, 3.0]
+    assert f["adj_factor"].tolist() == [2.0, 2.0]
 
 
 # --- universe ----------------------------------------------------------------------------------------------------
@@ -192,7 +201,7 @@ def test_run_update_end_to_end(tmp_path, monkeypatch):
     cfg = {"markets": ["US"], "universe": {**UCFG}, "klines": {"1d": {"start": "2025-01-01"}},
            "intraday_time_key": "end"}
     res = update.run_update(c, tmp_path, cfg, now_ms=utc("2025-01-08 00:00"))
-    assert res["errors"] == [] and res["rows"] == {"1d": 2} and res["symbols"] == 1
+    assert res["errors"] == [] and res["rows"] == {"1d": 2, "rehab_changed": 1} and res["symbols"] == 1
     st = update.load_state(tmp_path)
     assert st["universe_refreshed"] == "2025-01-08" and st["calendar_refreshed"] == "2025-01-08"
     res = update.run_update(c, tmp_path, cfg, now_ms=utc("2025-01-08 01:00"), symbols=[])   # `eq universe` path

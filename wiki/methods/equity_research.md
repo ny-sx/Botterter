@@ -29,7 +29,9 @@ account automatically and later, after a human approval, to the real margin acco
 
 ## Data you have / do not have
 Have: daily adjusted OHLC, dollar volume (2015-), 60m bars (2024-), SPY / QQQ / IWM / sector and bond ETFs, USD/JPY,
-the trading calendar, `adj_factor` jumps (= split and ex-dividend dates, usable as events).
+the trading calendar, `md.dividends()` (cash dividend per share on each ex-date row, regular + special; since
+2026-12-16, from moomoo's corporate-action events: the ex-date is known, the declaration date is not, so do not trade
+before an ex-date on it). `md.close` returns are total returns (dividends added back on the ex-date).
 **Fundamentals and earnings dates** (since 2026-12-15, SEC EDGAR, point in time; `src/botterter/equity/fundamentals.py`):
 - `md.fund(field)` gives a field as known at each close. A value appears from the first close at or after the
   filing's acceptance time; restatements count only from their own filing. `md.fund_fields()` lists the fields:
@@ -117,7 +119,7 @@ better than they were. ETF-only timing ideas (SPY, TLT, sector ETFs) do not have
 | E2 | month-end / quarter-end pension and balanced-fund rebalancing (stocks vs bonds after a big month) | rule-based, calendar-dated, price-insensitive | yes (timing on SPY / TLT around month ends) |
 | E3 | turn-of-month inflows (payroll, 401k contributions) | scheduled buying in the first days of a month | yes (timing on SPY / QQQ / IWM) |
 | E4 | leveraged and inverse ETF daily rebalancing (TQQQ, SOXL, SQQQ, SOXS in the universe) | must trade in the direction of the day's move near the close | partly: daily bars miss the last hour; 60m bars only since 2024 |
-| E5 | dividend-driven flows (capture before ex-date, selling after) | tax and mandate constraints | yes: `adj_factor` jumps date the ex-dates |
+| E5 | dividend-driven flows (capture before ex-date, selling after) | tax and mandate constraints | yes: `md.dividends()` dates the ex-dates (on the ex-date row only) |
 | E6 | slow reaction to large gap + volume days (earnings-like news) | attention limits; drift after information days | yes as events (gap + volume shock), without earnings dates |
 | E7 | Russell reconstitution (late June) and S&P index changes | index funds trade at the close on the effective date | dates only for Russell (rule-based); membership is not in the data |
 | E8 | post-earnings drift (PEAD): investors underreact to earnings news | attention limits, anchoring; drift lasts weeks | yes: `md.earnings()` + `_sue` or the reaction-day return; well known, weaker in large caps since 2010 |

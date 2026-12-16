@@ -81,12 +81,30 @@ def run_update(client, data_dir: Path, mcfg: dict, now_ms: int | None = None, sy
     if ktypes:
         order = [k for k in order if k in ktypes]
     rows = {k: 0 for k in order}
+    events, changed = None, set()
+    if "1d" in order and codes:
+        # corporate actions first: the daily bars' adjustment factors are built from them (equity/adjust.py)
+        from . import adjust
+
+        try:
+            changed, errs = adjust.refresh(client, data_dir, codes)
+            errors += errs[:20]
+            rows["rehab_changed"] = len(changed)
+        except Exception as e:  # noqa: BLE001 - keep the stored events
+            errors.append(f"rehab: {e}")
+        events = adjust.load(data_dir)
 
     def fetch(k: str) -> None:
+        from . import adjust
+
         for i, code in enumerate(codes):
             try:
+                ev = adjust.events_of(events, code) if k == "1d" else None
                 rows[k] += klines.update_symbol(client, data_dir, code, k, starts[k], today + timedelta(days=1),
-                                                now_ms, label=mcfg.get("intraday_time_key", "end"))
+                                                now_ms, label=mcfg.get("intraday_time_key", "end"), events=ev)
+                if k == "1d" and code in changed:       # an event was added or revised: intraday factors follow
+                    day = klines.daily_factors(data_dir, code)
+                    adjust.apply_intraday(data_dir, code, day)
             except Exception as e:  # noqa: BLE001 - one symbol must not stop the rest
                 errors.append(f"{code} {k}: {e}")
             if (i + 1) % 50 == 0:

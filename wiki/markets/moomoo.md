@@ -65,8 +65,9 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
 ## Data (views; research sessions see them up to `bulk.confirm_days` before now, like the Binance bulk data)
 - `eq_klines(ts, ts_close, date, symbol, market, open, high, low, close, volume, turnover, adj_factor, ktype, year)`:
   regular-session bars, `ktype` = `1d` (since 2015) or `60m` (since 2024). `symbol` is the moomoo code
-  (`US.AAPL`). Prices are **unadjusted**; `close * adj_factor` is the split/dividend-adjusted series
-  (backward adjusted, stable over time). Use `ts_close` for causality: it is when the bar was final. Daily `ts_close`
+  (`US.AAPL`). Prices are **unadjusted**; `close * adj_factor` is the split/dividend-adjusted total-return series
+  (backward adjusted, stable over time; since 2026-12-16 a multiplicative factor built from moomoo's corporate-action
+  events, `src/botterter/equity/adjust.py`: the factor changes only on split and ex-dividend dates). Use `ts_close` for causality: it is when the bar was final. Daily `ts_close`
   is conservative (16:00 ET even on early-close days).
 - `eq_universe(ts, date, market, symbol, name, stock_type, exchange_type, last_price, turnover, volume, market_cap,
   lot_size, suspended, selected)`: point-in-time snapshot of every listed stock/ETF at each refresh (weekly).
@@ -74,12 +75,16 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
 - `usdjpy(ts, rate)`: Fed noon NY USD/JPY per US business day; the rate of day D is known only after D's noon ET.
 
 ## Caveats
-- **(found 2026-12-16) `adj_factor` is additive, not multiplicative**: moomoo's backward adjustment adds cumulative
-  dividends (hfq = A x raw + B), so `close * adj_factor` damps the daily returns of dividend payers (T x0.40, MO x0.59,
-  KO x0.72, SPY x0.92) and the factor changes on most days (ex-dates cannot be read from it). Returns, vol, beta and
-  alpha vs SPY computed from md.close are distorted until the loader is fixed (research_log [eq] 2026-12-16).
-- **(found 2026-12-16) zero-price extended-hours bars** (60m_ext close = 0, e.g. US.HWM 2020-03-23): pre / post fills
-  can be 0 -> inf returns in screens.
+- **(found and FIXED 2026-12-16) `adj_factor` was additive**: moomoo's HFQ prices add cumulative dividends
+  (hfq = A x raw + B), so the old `close * adj_factor` damped dividend payers' daily returns (T x0.44, KO x0.72,
+  SPY x0.92; the inverse ETFs SOXS / SQQQ also had wrong days). Fixed the same evening: every stored factor was
+  recomputed from `data/eq_rehab.parquet` (moomoo `get_rehab`: ex-date, split ratio, cash dividend, per-event forward
+  factor; refreshed by every `eq update`, `botterter eq readjust` recomputes all). Ex-dividend dates and amounts:
+  `md.dividends()` (known on the ex-date row; declaration dates are not in the data). **Every equity explore,
+  confirmation, gate run and the factor sweep before 2026-12-16 20:00 JST used the damped returns: re-explore before
+  relying on them** (eq_accruals_ls' monthly long-short barely changed per the research run's own check).
+- **(found and FIXED 2026-12-16) zero-price extended-hours bars** (60m_ext close = 0, e.g. US.HWM 2020-03-23): deleted
+  from the lake and no longer stored or read.
 - **History quota**: moomoo gives history for a limited number of distinct symbols per 30 days (account-dependent;
   `botterter eq status`). The selected universe = core ETFs + the most traded names at selection time, capped per
   (250 US symbols). That is **survivorship-biased** for the past: today's large, liquid names. Prefer the point-in-time
