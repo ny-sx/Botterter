@@ -66,3 +66,7 @@ Members' daily IC: young_supply_overhang +0.130 (4.04), attention_composite +0.0
 participation_shock +0.062 (1.75), funding_stubborn +0.029 (1.19). PBO 0.01. ML purged 5-fold CV IC +0.08 … +0.16
 in every fold. Explore numbers are biased upward (the members were selected on this window); only the one
 confirmation on the hidden year is evidence. The ML did not beat the linear composite (as the survey expected).
+
+**Confirmation #3 (2026-12-17, run 20261216-190108): xs_combo_v1 FAILED** — e 1.67 (needs 20), net +47.0 bps / 7 d on the
+hidden newest year (explore +140). Positive but about a third of the explore number: the members' selection on the explore
+window inflated it, as warned. The file stays as the record; a v2 needs a new cutoff and a reason that is not this result.

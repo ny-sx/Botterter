@@ -1,4 +1,4 @@
-# Confirmation queue (2026-12-16 11:09 UTC)
+# Confirmation queue (2026-12-16 19:04 UTC)
 
 1 eligible of 134 hypothesis files. Eligible entries are confirmed top first (`botterter screen --confirm-next`); nothing else may spend a confirmation.
 `gate-direct` entries are never confirmed: implement one as a strategy (docstring line `hypothesis: <name> gate-direct (unconfirmed)`) and gate it. `held (expired)` waits for a human.

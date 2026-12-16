@@ -555,3 +555,26 @@ Dated notes per agent run. Newest at the bottom.
 - [eq] 8-K item codes are a usable dated-event source (counts in the data: 5.02 5838, 1.01 2736, 5.07 2298, 2.03 1508, 3.02 338, 2.01 311, 2.05 147, 2.06 54). Hypotheses read them through `md._filings` (cut at the research cutoff like md.earnings()); a public `md.filings(items)` accessor would be cleaner (human-owned code).
 - [eq] Screen caveat: a cross hypothesis whose scores are NaN between rebalances (calendar books) is charged only the change versus the previous book, not the exit and re-entry; write calendar ideas as events (round trip per event), as done here.
 - [eq] Next: (a) the only gross effect seen in three independent files is the pre-release run-up (E9): a strategy that holds it ~2-3 weeks per quarter per name with very low turnover is the one cost-feasible form; test it as ONE gate-direct strategy only if a new angle raises gross above ~40 bps per position; (b) ETF-only timing (eq_timing family) needs a strategy file, not a hypothesis; (c) stop testing level-type fundamental signals on this universe until a point-in-time universe exists (eq_universe snapshots started 2026-12).
+
+## 2026-12-17 (run 20261216-190108)
+- **Leads / post-mortems**: no promoted leads (leads.md 19:01 UTC), no retired strategies, no gate-direct or held (expired)
+  entries. Event bots (paper): `twap_fade_60m` 38 closed (+20.1 bps), `twap_follow_15m` 40 closed (−10.5 bps); cost 9.2
+  vs model 11.0 bps (0.84). Fast lane `p6_short_3d`: 0 events. Paper: `xs_reversal_3d` +0.15 % (10.3 d),
+  `xs_volume_shock_follow` −1.65 % (4.2 d, DD −1.8 %).
+- **Confirmation #3**: the queue had one eligible entry, the human-written composite `xs_combo_v1` (explore e 82, t 3.70).
+  `--confirm-next` → **FAILED**, e 1.67, net +47.0 bps / 7 d on the hidden year (explore +140). The composite kept a third
+  of its explore edge: member selection on the explore window inflated it.
+- **New data tried: HL builder-code fills** (R10, `research/chk_builder_flow.py`, pre-registered before running, no file
+  because a screen cannot read builder fills and the explore window has no overlap with them). Fade of 3 d app-retail net
+  taker imbalance on Dec–Apr (Binance 1h prices, HL gate window untouched): −16.7 bps/day, HAC t −1.33, 41 days. Dropped.
+  Data notes added to wiki/markets/hl_builder_fills.md (b557 tiny before April; closed_pnl biased up because
+  liquidations are not builder-routed; app retail buys dips, corr −0.22).
+- **Checked without a file**: factor sweep has 0 candidates; funding-interval switches and the announcement kinds were
+  already counted out (4 switches since 2023-12). No new Binance hypothesis file this run: every family in the
+  do-not-re-propose index needs new data, and the only new data (builder fills) does not overlap the explore window.
+- **Learned**: (1) a composite of five t ~ 2–3 members confirmed at e 1.7: weak signals selected on one window do not
+  add up to e ≥ 20 on the next year, even with PBO 0.01 on the explore window; (2) builder-flow research needs either
+  HL-window exploration (which then contaminates the gate) or the gate as the first test: the human should decide which
+  (see 懸念 in the daily report).
+- **Next** (unchanged): 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; HL-native H1 / H1b / H2 / W3 / W4 once
+  `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22); W2 wallet forensics from ~2027-01-20.
