@@ -175,13 +175,16 @@ class EqView(discord.ui.View):
 
 
 HL_ROUTES = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
-             "review": "approvals", "pilot": "approvals", "fast": "approvals"}
+             "review": "approvals", "pilot": "approvals", "fast": "approvals", "strategy": "strategy"}
 
 
 def route(ev: dict, ch_ids: dict) -> str | None:
     """Channel key for an event. Equity events (domain "moomoo") go to the equity channel and nowhere else: None
-    (drop) when it is not configured, never an HL channel (human decision 2026-12-15). HL events never go there."""
+    (drop) when it is not configured, never an HL channel (human decision 2026-12-15). HL events never go there.
+    Strategy status reports (kind "strategy", 2026-12-16) go to each domain's strategy channel when it is set."""
     if ev.get("domain") == "moomoo":
+        if ev.get("kind") == "strategy" and "eq_strategy" in ch_ids:
+            return "eq_strategy"
         return "equity" if "equity" in ch_ids else None
     return HL_ROUTES.get(ev["kind"], "alerts")
 
@@ -201,6 +204,10 @@ class OpsBot(discord.Client):
         # domain "moomoo" go here and nowhere else; without DISCORD_CHANNEL_EQUITY they are logged and dropped.
         if secrets.get("DISCORD_CHANNEL_EQUITY"):
             self.ch_ids["equity"] = int(secrets["DISCORD_CHANNEL_EQUITY"])
+        # strategy status after each research run (2026-12-16): HL falls back to daily, equity to the equity channel
+        self.ch_ids["strategy"] = int(secrets.get("DISCORD_CHANNEL_STRATEGY") or self.ch_ids["daily"])
+        if secrets.get("DISCORD_CHANNEL_EQ_STRATEGY"):
+            self.ch_ids["eq_strategy"] = int(secrets["DISCORD_CHANNEL_EQ_STRATEGY"])
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
         self.eq = None            # set by run_ops (EqRuntime, moomoo)

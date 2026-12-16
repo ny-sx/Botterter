@@ -437,6 +437,12 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         rec.candidates_touched = touched
     finally:
         rec.finished = time.time()
+        try:      # written before the run-log line: the ops service posts it after the 日報 (human request 2026-12-16)
+            from .strategy_status import write as write_status
+
+            log.info("strategy status: %s", write_status(domain, rec.started))
+        except Exception:
+            log.exception("strategy status failed")
         with open(dc["runs_log"], "a", encoding="utf-8") as f:
             f.write(json.dumps(asdict(rec), ensure_ascii=False) + "\n")
         try:

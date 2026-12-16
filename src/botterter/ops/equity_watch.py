@@ -106,6 +106,13 @@ class EquityWatch:
                             file=str(report) if report.exists() else None)
             for w in r.get("warnings", []):
                 await self.emit(f"⚠ 株 agent run {r['run_id']}: {w}")
+            from ..agent.strategy_status import status_path
+
+            try:      # strategy status after the 日報 (human request 2026-12-16): equity strategy channel
+                text = status_path(r["started"], "eq", self.root).read_text(encoding="utf-8")
+                await self.events.put({"kind": "strategy", "text": text, "domain": DOMAIN})
+            except OSError:
+                pass
         self.state["runs_seen"] = len(lines)
 
     async def check_agent_skips(self) -> None:

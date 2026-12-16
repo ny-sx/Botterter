@@ -877,7 +877,7 @@ def main(argv: list[str] | None = None) -> None:
     q.set_defaults(fn=cmd_sql)
     eq = sub.add_parser("eq", help="moomoo domain (US equities via OpenD): data, hypothesis screens, gate")
     eq.add_argument("action", choices=["status", "update", "universe", "probe", "fundamentals", "screen", "backtest",
-                                       "registry", "broker-check", "sim-test", "signals", "paper", "factors"])
+                                       "registry", "broker-check", "sim-test", "signals", "paper", "factors", "readjust"])
     eq.add_argument("code", nargs="?", help="probe: a moomoo code (US.SPY); screen: hypotheses/eq/<name>.py; "
                                             "backtest: strategies/eq/<name>.py")
     eq.add_argument("--dry-run", action="store_true", help="backtest: development window only, nothing recorded")

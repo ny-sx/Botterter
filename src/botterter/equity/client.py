@@ -97,6 +97,12 @@ class MoomooQuote:
         ret, data = self._ctx.request_trading_days(market=getattr(self._m.TradeDateMarket, market), start=start, end=end)
         return list(self._ok(ret, data, f"request_trading_days {market}"))
 
+    def rehab(self, code: str) -> pd.DataFrame:
+        """Corporate-action events of `code` (ex-date, split ratio, cash dividend, per-event adjustment factors)."""
+        self._wait()
+        ret, data = self._ctx.get_rehab(code)
+        return self._ok(ret, data, f"get_rehab {code}")
+
     def history(self, code: str, ktype: str, start: str, end: str, adjusted: bool = False) -> pd.DataFrame:
         """All bars of `code` between local dates start..end (inclusive), paged. adjusted=True = backward-adjusted
         (HFQ: past prices fixed, later prices scaled), else unadjusted. Regular session only, except *_ext bar types:

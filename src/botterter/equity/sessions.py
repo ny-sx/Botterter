@@ -106,7 +106,7 @@ def load_ext_fills(data_dir: Path, index: pd.DatetimeIndex, symbols: list[str], 
     flist = ", ".join(f"'{p.as_posix()}'" for p in files)
     syms = ", ".join(f"'{s}'" for s in symbols)
     bars = con.execute(f"select k.symbol, k.ts_close, k.close from read_parquet([{flist}], union_by_name=true) k "
-                       f"join want w on k.ts_close = w.ts_close where k.symbol in ({syms})").df()
+                       f"join want w on k.ts_close = w.ts_close where k.symbol in ({syms}) and k.close > 0").df()
     con.close()
     piv = bars.pivot_table(index="ts_close", columns="symbol", values="close", aggfunc="last")
     nxt = next_days(index)
@@ -154,7 +154,7 @@ def summarize_ext_bars(bars: pd.DataFrame) -> pd.DataFrame:
     df = pd.DataFrame({"symbol": bars["symbol"].to_numpy(), "date": end.dt.strftime("%Y-%m-%d").to_numpy(),
                        "sess": sess, "ts": bars["ts_close"].to_numpy(), "close": bars["close"].to_numpy(),
                        "volume": bars["volume"].to_numpy()})
-    df = df[df["sess"] != "late"].sort_values("ts")
+    df = df[(df["sess"] != "late") & (df["close"] > 0)].sort_values("ts")     # all-zero bars: no trade
     g = df.groupby(["symbol", "date", "sess"])
     agg = pd.DataFrame({"last": g["close"].last(), "vol": g["volume"].sum()}).unstack("sess")
     out = pd.DataFrame(index=agg.index)
