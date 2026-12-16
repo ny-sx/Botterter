@@ -159,9 +159,11 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
             src = (data_dir / pattern).as_posix()
             con.execute(f"create view {ds} as select * from read_parquet('{src}', hive_partitioning={str(hive).lower()}, "
                         f"union_by_name=true){bwhere}")
-    # HL builder-code fills (data/builder_fills.py): backfilled history, cut like the bulk data
+    # HL builder-code fills (data/builder_fills.py): cut like the HL-collected data (the research holdout), not like
+    # the bulk data: the files start ~2025-12, so a reserved newest year would leave research nothing (human
+    # decision 2026-12-16). Hypotheses on them are judged by the gate holdout, the forward ledger and paper.
     if any(data_dir.glob("builder_fills/builder=*/*.parquet")):
         src = (data_dir / "builder_fills" / "builder=*" / "*.parquet").as_posix()
         con.execute(f"create view builder_fills as select * from read_parquet('{src}', hive_partitioning=false, "
-                    f"union_by_name=true){bwhere}")
+                    f"union_by_name=true){where}")
     return con

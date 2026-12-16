@@ -161,3 +161,16 @@ def test_builder_fills_url_and_parse():
     assert list(di["ts"]) == [1797206403000, 1797210000000]
     nod = bf.parse(lz4.frame.compress(b"coin,px\nETH,1\n"), "2025-01-01", "app")
     assert nod.loc[0, "ts"] == int(pd.Timestamp("2025-01-01", tz="UTC").value // 1_000_000)
+
+
+def test_builder_fills_view_uses_the_research_holdout_not_the_bulk_year(tmp_path, monkeypatch):
+    from botterter.data import query
+
+    d = tmp_path / "builder_fills" / "builder=x"
+    d.mkdir(parents=True)
+    now = int(time.time() * 1000)
+    pd.DataFrame({"ts": [now - 200 * 86_400_000, now - 10 * 86_400_000], "coin": ["BTC", "ETH"]}).to_parquet(d / "a.parquet")
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", str(now - 45 * 86_400_000))
+    monkeypatch.setattr(query, "bulk_cutoff_ms", lambda: now - 365 * 86_400_000)
+    assert query.connect(tmp_path).execute("select count(*) from builder_fills").fetchone()[0] == 1
+    assert query.connect(tmp_path, respect_cutoff=False).execute("select count(*) from builder_fills").fetchone()[0] == 2
