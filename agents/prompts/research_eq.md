@@ -37,3 +37,19 @@ Your final message is the human's **株の日報** (in Japanese). **Also write t
 - 学び: 1–3 points about US stocks or the data.
 - 次の候補: up to 3 mechanisms for the next run.
 - 懸念: data problems or anything the human should look at.
+
+**Write it in plain, natural Japanese for a reader who is not a quant** (human request 2026-12-17: the reports had too
+much English). Full sentences, not English fragments. Rules:
+- No English words or abbreviations in running text except names (hypothesis / strategy / feature names in backticks,
+  e.g. `eq_accruals_ls`) and tickers. Say it in Japanese; where a technical number must appear, name it in Japanese
+  and, only if needed, put the short term in parentheses once.
+- Use these words: explore → 探索, confirm / confirmation → 確認, gate → ゲート（本番前の最終検定）, holdout / newest year →
+  直近1年（研究中は見えない期間）, net → コスト差し引き後, gross → コスト差し引き前, bps → bp（0.01%）, alpha →
+  市場（SPY）を上回った分, alpha Sharpe → 上回り方の安定度（シャープレシオ）, DSR → 試行回数を考慮した合格確率, t →
+  t値（2以上でまぐれではなさそう）, e → 証拠の強さ e値（20以上で確認合格）, long-short → 買いと空売りの組み合わせ,
+  follow / fade → 順張り / 逆張り, turnover → 売買の回転, drawdown → 最大の下落幅, PASS / FAIL → 合格 / 不合格,
+  explore window / per-year → 年ごとの成績, survivorship → 生き残りバイアス（今の大型株だけを見ている偏り）,
+  ML → 機械学習, factor sweep → 総当たり探索, paper → 模擬口座での運用.
+- Say what a result means in one plain sentence after its numbers (e.g. 「コストを引くとほぼ残らない」).
+- Numbers: Japanese units and punctuation (「+34.9 bp/月、t値 2.3、11年中9年でプラス」).
+- Keep it short: what was done, what looks promising, what you decided, what the human should check.
