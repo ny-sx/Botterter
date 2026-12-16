@@ -250,7 +250,13 @@ discovery:
 # a human after checking each address (Hyperliquid publishes no list); the daily bulk update then fetches `days`
 # days; backfill once with `botterter builder-fills --days 800`
 builder_fills:
-  builders: {}
+  # found 2026-12-16 (human-approved): the builders most often approved by 300 random small HL traders (info
+  # approvedBuilders); each verified by downloading a daily file. App names unconfirmed: labels = address prefix.
+  builders:
+    b557: "0x557edb253b1d7ed5f15b248a5a3fd919fa5d3c81"
+    bb841: "0xb84168cf3be63c6b8dad05ff5d755e97432ff80b"
+    b2a2b: "0x2a2b6b093a9813fbd8cddae800c3d17d46460d17"
+    b9598: "0x95985ed24b5d1047cd09c380c7d9cb7d6f2c22ae"
   days: 30
 
 bulk:
