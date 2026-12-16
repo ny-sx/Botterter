@@ -24,7 +24,7 @@ Everything that changes live behaviour has a config switch; the defaults below a
 - Turn it on in `config/risk_limits.yaml` (human) when the third bot goes live.
 
 ## #8 Costs
-- `botterter tca` -> `reports/tca.md`: per ledger (paper / live), strategy and coin, measured one-way cost (slippage
+- `reports/tca.md`, written daily by the ops service (the ledgers in secrets/runtime are SYSTEM-only; `botterter tca` from a normal account says so): per ledger (paper / live), strategy and coin, measured one-way cost (slippage
   vs mid + fee, notional-weighted) vs half the gate's modelled round trip. Ratio > 1 = the gate is optimistic for that
   coin; a human recalibrates the cost tiers.
 - Referral code (-4 % fees on the first $25M) is a wallet action: human only (see "Actions only a human can take").

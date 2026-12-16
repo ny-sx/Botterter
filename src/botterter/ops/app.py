@@ -469,6 +469,16 @@ class Monitor:
                                          f"strategies/{name}.py`, no edits). PASS -> the normal review / pilot path "
                                          f"({c.get('capital_note', '')}); FAIL -> remove it from paper.human_paper_only.")
 
+    async def check_tca(self) -> None:
+        """Once a day: measured fills vs the cost model -> reports/tca.md (survey #8). Runs here because the paper and
+        live ledgers are readable only by this (SYSTEM) service."""
+        if time.time() - self.state.get("tca_ts", 0) < 86400:
+            return
+        self.state["tca_ts"] = time.time()
+        from .tca import run as run_tca
+
+        await asyncio.to_thread(run_tca)
+
     async def check_hibernating(self) -> None:
         """Strategies the live monitor retired keep a paper book from their retirement on (signals.hibernating).
         When that post-retirement paper shows an edge again (e_edge >= 1 / paper_seq_alpha on complete days), ask
@@ -496,7 +506,8 @@ class Monitor:
     async def run(self) -> None:
         while True:
             for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_agent_skips,
-                       self.check_discovery, self.check_paper, self.check_paper_only, self.check_hibernating):
+                       self.check_discovery, self.check_paper, self.check_paper_only, self.check_hibernating,
+                       self.check_tca):
                 try:
                     await fn()
                 except Exception:

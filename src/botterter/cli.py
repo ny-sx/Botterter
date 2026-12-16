@@ -339,7 +339,7 @@ def cmd_tca(args) -> None:
     """Measured paper / live fills vs the cost model (ops/tca.py): writes reports/tca.md."""
     from .ops.tca import run
 
-    print(run().read_text(encoding="utf-8"))
+    print(run()[1])
 
 
 def cmd_builder_fills(args) -> None:

@@ -4,7 +4,8 @@ The gate and the screens charge a modelled HL cost (fee + slippage tier by 24h v
 This report compares it with what our own fills paid: per ledger (paper / live), strategy and coin, the notional-
 weighted one-way cost = slippage vs mid + fee, against half the modelled round trip. A ratio well above 1 means the
 gate is optimistic for that coin; evidence for a human to recalibrate config/costs (the gate's inputs stay human-
-owned). `botterter tca` -> reports/tca.md.
+owned). The ledgers live in secrets/runtime (SYSTEM only), so the ops service writes reports/tca.md once a day
+(ops/app.py Monitor.check_tca); `botterter tca` from a normal account reports which ledgers it cannot read.
 """
 from __future__ import annotations
 
@@ -20,9 +21,16 @@ from .protected import RUNTIME_DIR
 LEDGERS = {"paper": "paper.sqlite", "live": "live_books.sqlite"}
 
 
+class Unreadable(Exception):
+    pass
+
+
 def fills_frame(path: Path) -> pd.DataFrame:
-    if not path.exists():
-        return pd.DataFrame()
+    try:
+        if not path.exists():
+            return pd.DataFrame()
+    except PermissionError as e:
+        raise Unreadable(str(path)) from e
     con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
     try:
         return pd.read_sql("select ts, strategy, symbol, qty, px, mid, fee, slip_bps, notional from fills", con)
@@ -49,11 +57,18 @@ def summarize(f: pd.DataFrame, model_rt_bps: dict[str, float]) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values("notional", ascending=False)
 
 
-def run(runtime_dir: Path = RUNTIME_DIR, root: Path = PROJECT_ROOT) -> Path:
+def run(runtime_dir: Path = RUNTIME_DIR, root: Path = PROJECT_ROOT) -> tuple[Path, str]:
+    """(report path, text). The file is written only when every ledger was readable (i.e. by the ops service)."""
     from ..discovery.screen import hl_costs
 
     s = load_settings(root)
-    frames = {k: fills_frame(runtime_dir / v) for k, v in LEDGERS.items()}
+    frames, unreadable = {}, []
+    for k, v in LEDGERS.items():
+        try:
+            frames[k] = fills_frame(runtime_dir / v)
+        except (Unreadable, PermissionError, sqlite3.OperationalError):
+            frames[k] = pd.DataFrame()
+            unreadable.append(k)
     coins = sorted({c for f in frames.values() if len(f) for c in f["symbol"].unique()})
     model = hl_costs(s.data_dir, coins, root) if coins else {}
     L = ["# Transaction-cost analysis (measured fills vs the cost model)", "",
@@ -62,6 +77,10 @@ def run(runtime_dir: Path = RUNTIME_DIR, root: Path = PROJECT_ROOT) -> Path:
     for k, f in frames.items():
         t = summarize(f, model)
         L += [f"## {k}", ""]
+        if k in unreadable:
+            L += ["(ledger not readable from this account: the ops service, which runs as SYSTEM, writes this report "
+                  "daily)", ""]
+            continue
         if t.empty:
             L += ["(no fills)", ""]
             continue
@@ -74,6 +93,8 @@ def run(runtime_dir: Path = RUNTIME_DIR, root: Path = PROJECT_ROOT) -> Path:
               f"{r.one_way_bps:+.2f} | {r.model_one_way_bps:.2f} | {r.ratio:.2f} |" for r in t.head(60).itertuples()]
         L.append("")
     p = root / "reports" / "tca.md"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("\n".join(L) + "\n", encoding="utf-8")
-    return p
+    text = "\n".join(L) + "\n"
+    if not unreadable:              # never overwrite the ops service's full report with a partial one
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    return p, text
