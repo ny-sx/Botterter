@@ -20,6 +20,9 @@ DISCORD_CHANNEL_DAILY=
 DISCORD_CHANNEL_TRADE=
 # moomoo / US equities: every equity message goes here and nowhere else (empty = equity messages are dropped)
 DISCORD_CHANNEL_EQUITY=
+# strategy status after each research run (HL: empty = daily channel; equity: empty = equity channel)
+DISCORD_CHANNEL_STRATEGY=
+DISCORD_CHANNEL_EQ_STRATEGY=
 # Discord user IDs allowed to press approve / kill buttons (comma-separated)
 DISCORD_ADMIN_USER_IDS=
 # Phase 4b (live). LIVE_ENABLED=1 turns order placement on. HL_NETWORK = testnet | mainnet

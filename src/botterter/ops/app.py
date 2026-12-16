@@ -241,7 +241,22 @@ class Monitor:
                                      f"検証: {strat}", file=str(report) if report.exists() else None)
             for w in r.get("warnings", []):
                 await self.emit("alert", f"⚠ agent run {r['run_id']}: {w}")
+            await self.emit_strategy_status(r["started"], "hl")
         self.state["agent_runs_seen"] = len(lines)
+
+    async def emit_strategy_status(self, started: float, domain: str) -> None:
+        """Post the run's strategy status (written by the research-run wrapper) after its 日報, as text only."""
+        from ..agent.strategy_status import status_path
+
+        p = status_path(started, domain)
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError:
+            return
+        ev = {"kind": "strategy", "text": text}
+        if domain == "eq":
+            ev["domain"] = "moomoo"
+        await self.events.put(ev)
 
     async def check_agent_skips(self) -> None:
         """Scheduled research runs skipped because the operator was busy (cli.py writes agent_skips.jsonl)."""

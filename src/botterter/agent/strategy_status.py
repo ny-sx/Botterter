@@ -1,0 +1,228 @@
+"""Strategy status report (human request 2026-12-16): after every research run, one Japanese message per domain
+listing every strategy and hypothesis that is not finally dropped, posted to that domain's `strategy` Discord channel.
+
+Built here, in the research-run wrapper (normal user, the same account that already runs screens), because the HL
+part reads the confirmation queue, which loads hypothesis files: the ops service (SYSTEM) never imports agent code,
+it only posts the text file this writes (reports/strategy_status/<domain>_<YYYY-MM-DD_HHMM>.md).
+
+"Not finally dropped": registry paper / live_small / live, human paper-only exceptions, event and fast-lane bots,
+queue entries that are eligible, gate-direct (not gated yet) or held, and the forward watch list. Rejected
+strategies and blocked hypotheses are left out; hypotheses that are simply below the queue rule are counted.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from ..config import PROJECT_ROOT, Settings, load_settings
+from .report import JST
+
+LIVE_LABEL = {"live_small": "パイロット（少額の実弾）", "live": "本番サイズ"}
+
+
+def status_path(started: float, domain: str, root: Path = PROJECT_ROOT) -> Path:
+    stamp = datetime.fromtimestamp(started, tz=JST).strftime("%Y-%m-%d_%H%M")
+    return root / "reports" / "strategy_status" / f"{domain}_{stamp}.md"
+
+
+def _json(p: Path) -> dict:
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _pct(x) -> str:
+    return "-" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{float(x):+.1%}"
+
+
+SIDE = {"follow": "順張り", "fade": "逆張り"}
+
+
+def _horizon(minutes: int) -> str:
+    m = int(minutes)
+    return f"{m // 1440}日" if m % 1440 == 0 else f"{m // 60}時間" if m % 60 == 0 else f"{m}分"
+
+
+# ---- HL ---------------------------------------------------------------------------------------------------------
+def _hl_registry(root: Path) -> list[dict]:
+    from ..pipeline.registry import Registry
+
+    return Registry(root / "state" / "registry.sqlite").list() if (root / "state" / "registry.sqlite").exists() else []
+
+
+def hl_lines(root: Path = PROJECT_ROOT, s: Settings | None = None, queue_items: list | None = None) -> list[str]:
+    s = s or load_settings(root)
+    rows = _hl_registry(root)
+    paper = {p["strategy"]: p for p in (_json(root / "state" / "paper_summary.json").get("strategies") or [])}
+    pinned = (s.get("paper.human_paper_only", {}) or {})
+
+    out = ["**■ 実弾で運用中**"]
+    live = [r for r in rows if r["status"] in LIVE_LABEL]
+    out += [f"- `{r['name']}`：{LIVE_LABEL[r['status']]}" for r in live] or ["- なし"]
+
+    out += ["", "**■ ペーパー運用中（計算だけ）**"]
+    pp = []
+    for r in rows:
+        if r["status"] == "paper":
+            p = paper.get(r["name"], {})
+            pp.append(f"- `{r['name']}`：ゲート合格。損益 {_pct(p.get('return'))}、最大下落 {_pct(p.get('max_drawdown'))}、"
+                      f"{p.get('days', 0):.0f}日・リバランス {p.get('rebalances', 0)}回")
+    for name, cfg in pinned.items():
+        cfg = cfg if isinstance(cfg, dict) else {}
+        p = paper.get(name, {})
+        stop = cfg.get("stop_drawdown")
+        pp.append(f"- `{name}`：人間の特例（ゲート不合格のままペーパーのみ）。損益 {_pct(p.get('return'))}、"
+                  f"最大下落 {_pct(p.get('max_drawdown'))}" + (f"（−{float(stop):.1%} で停止）" if stop else "")
+                  + f"、{p.get('days', 0):.0f}日" + (f"。再ゲート {cfg['regate_on']}" if cfg.get("regate_on") else ""))
+    out += pp or ["- なし"]
+
+    ev = (_json(root / "state" / "event_paper_summary.json").get("bots") or {})
+    out += ["", "**■ イベントbot（ペーパー、コストの実測）**"]
+    eb = []
+    for name, b in ev.items():
+        led = "台帳で昇格済み" if b.get("ledger") == "promoted" else "台帳で未昇格"
+        cr = f"、コスト比 {b['cost_ratio']:.2f}" if b.get("cost_ratio") is not None else ""
+        eb.append(f"- `{name}`：完了 {b.get('closed', 0)}件{cr}、{led}、本番の条件 "
+                  f"{'達成' if b.get('live_ready') else '未達'}")
+    out += eb or ["- なし"]
+
+    fl = _json(root / "state" / "fast_lane_summary.json")
+    if fl.get("bots"):
+        out += ["", f"**■ 先行レーン（少額の実弾、損失枠の残り ${float(fl.get('budget_left_usd', 0)):.2f}）**"]
+        for name, b in fl["bots"].items():
+            out.append(f"- `{name}`：{'承認済み' if b.get('approved') else '承認待ち'}。完了 {b.get('closed', 0)}件・"
+                       f"保有中 {b.get('open', 0)}件")
+
+    out += ["", "**■ 仮説（確認・ゲート待ち、保留）**"]
+    try:
+        if queue_items is None:
+            from ..discovery.queue import build_queue
+
+            queue_items = build_queue(root, s=s)
+    except Exception as e:
+        queue_items = None
+        out.append(f"- （確認キューを読めませんでした：{type(e).__name__}）")
+    if queue_items is not None:
+        label = {"eligible": "確認できる", "gate-direct": "ゲート直行（戦略化待ち）", "held": "保留",
+                 "held (expired)": "保留の期限切れ（人間の判断待ち）"}
+        hq = [i for i in queue_items if i.status in label]
+        for i in hq:
+            m = re.search(r"until (\d{4}-\d{2}-\d{2})", " ".join(i.reasons))
+            why = f"、期限 {m.group(1)}" if i.status.startswith("held") and m else ""
+            hs = f"{_horizon(i.horizon)} {SIDE.get(i.side, i.side)}" if i.horizon else "-"
+            out.append(f"- `{i.name}`：{label[i.status]}（{hs}、探索 e {i.e:.3g}{why}）")
+        if not hq:
+            out.append("- なし")
+        rest: dict[str, int] = {}
+        for i in queue_items:
+            if i.status in ("ineligible", "not explored", "not pre-registered"):
+                rest[i.status] = rest.get(i.status, 0) + 1
+        if rest:
+            names = {"ineligible": "基準未達", "not explored": "未探索", "not pre-registered": "事前登録なし"}
+            out.append("- そのほか（棄却ではないが確認の対象外）：" +
+                       "、".join(f"{names[k]} {v}件" for k, v in rest.items()))
+
+    watch = s.get("discovery.watch", {}) or {}
+    leads = _json(root / "state" / "discovery" / "leads.json")
+    promoted = leads.get("promoted") if isinstance(leads.get("promoted"), list) else []
+    out += ["", "**■ 前向き記録で追跡中（HLの実データ）**",
+            "- 監視リスト：" + ("、".join(f"`{k}`（{_horizon(v)}）" for k, v in watch.items()) if watch else "なし"),
+            f"- 台帳で昇格したリード：{len(promoted)}件"]
+    return out
+
+
+# ---- equity -----------------------------------------------------------------------------------------------------
+def _eq_paper(root: Path) -> dict[str, dict]:
+    p = root / "state" / "eq_paper.sqlite"
+    if not p.exists():
+        return {}
+    con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=30)
+    try:
+        out: dict[str, dict] = {}
+        for strat, ret in con.execute("select strategy, ret from days order by strategy, day"):
+            d = out.setdefault(strat, {"days": 0, "growth": 1.0})
+            d["days"] += 1
+            d["growth"] *= 1.0 + float(ret or 0.0)
+        return out
+    except sqlite3.OperationalError:
+        return {}
+    finally:
+        con.close()
+
+
+def eq_lines(root: Path = PROJECT_ROOT) -> list[str]:
+    from ..equity.gate import registry
+    from ..equity.settings import load_moomoo_settings
+
+    rows = registry().list()
+    paper = _eq_paper(root)
+
+    def perf(name: str) -> str:
+        p = paper.get(name)
+        return f"損益 {p['growth'] - 1:+.1%}、{p['days']}営業日" if p else "まだ取引日なし"
+
+    out = ["**■ 実弾で運用中**"]
+    out += [f"- `{r['name']}`：{LIVE_LABEL[r['status']]}。{perf(r['name'])}"
+            for r in rows if r["status"] in LIVE_LABEL] or ["- なし"]
+    out += ["", "**■ ペーパー運用中（moomoo の SIMULATE 口座）**"]
+    gated = [r for r in rows if r["status"] == "paper" and r["family"] != "eq_lead"]
+    out += [f"- `{r['name']}`：ゲート合格。{perf(r['name'])}" for r in gated] or ["- なし"]
+    out += ["", "**■ 短期リード（前向き監視の警報から自動作成、ゲートなし）**"]
+    leads = [r for r in rows if r["status"] == "paper" and r["family"] == "eq_lead"]
+    out += [f"- `{r['name']}`：{perf(r['name'])}" for r in leads] or ["- なし"]
+
+    out += ["", "**■ 仮説（最新の版）**"]
+    from ..equity import screen
+
+    con = screen.db(root)
+    min_t = float((load_moomoo_settings(root).get("research") or {}).get("min_explore_t", 2.0))
+    latest: dict[str, tuple[str, dict]] = {}
+    for name, fh, res in con.execute("select name, file_hash, result_json from screens where mode = 'explore' "
+                                     "order by id"):
+        latest[name] = (fh, json.loads(res or "{}"))
+    conf = {(n, f): (p, e) for n, f, p, e in con.execute("select name, file_hash, passed, e from confirmations")}
+    names = {r["name"] for r in rows}
+    hyp_lines, below, failed = [], 0, 0
+    for name, (fh, res) in sorted(latest.items()):
+        c = conf.get((name, fh))
+        cf = res.get("confirm") or {}
+        st = ((res.get("horizons") or {}).get(str(cf.get("horizon_days"))) or {}).get(cf.get("side")) or {}
+        if c is not None:
+            if c[0] and name not in names:
+                hyp_lines.append(f"- `{name}`：確認に合格（e {c[1]:.1f}）、戦略化待ち")
+            elif not c[0]:
+                failed += 1
+            continue
+        if st.get("batches") and st.get("net_bps", 0) > 0 and st.get("t", 0) >= min_t:
+            hyp_lines.append(f"- `{name}`：確認できる（{cf.get('horizon_days')}日 {SIDE.get(cf.get('side'), cf.get('side'))}、探索 net "
+                             f"{st['net_bps']:+.1f} bps、t {st['t']:.2f}）")
+        else:
+            below += 1
+    out += hyp_lines or ["- 確認できる・戦略化待ちの仮説はなし"]
+    if below or failed:
+        out.append(f"- そのほか：探索の基準未達 {below}件、確認で不合格 {failed}件（新しい版なら再挑戦できる）")
+
+    fw = _json(root / "state" / "eq_forward.json")
+    out += ["", "**■ 前向き監視**",
+            f"- 監視中のテスト {len(fw.get('tests') or {})}件、最終実行 {fw.get('last_run', 'なし')}"]
+    return out
+
+
+# ---- entry point --------------------------------------------------------------------------------------------------
+def build(domain: str, root: Path = PROJECT_ROOT, now: float | None = None) -> str:
+    when = datetime.fromtimestamp(now, tz=JST) if now else datetime.now(JST)
+    title = "HL（暗号資産）" if domain == "hl" else "株（moomoo・米国株）"
+    body = hl_lines(root) if domain == "hl" else eq_lines(root)
+    return "\n".join([f"📋 **戦略の現状：{title}**（{when:%m/%d %H:%M}）", "", *body]) + "\n"
+
+
+def write(domain: str, started: float, root: Path = PROJECT_ROOT) -> Path:
+    p = status_path(started, domain, root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(build(domain, root), encoding="utf-8")
+    return p
