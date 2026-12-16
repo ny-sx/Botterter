@@ -119,11 +119,33 @@ def paper_only_deployability(name: str) -> str:
             f"(need {L.min_deployable:.0%}) -> deployable: {ok}")
 
 
+def hibernating(settings: Settings, reg: Registry | None = None, now: float | None = None) -> dict[str, float]:
+    """{name: retired_ts} of strategies the LIVE MONITOR retired within `paper.hibernate_days` (default 180; 0 =
+    off): they keep running in paper on a separate book (survey proposal #6, 2026-12-16) so a returning edge can
+    be seen; a human retirement or a reject is final. Reactivation is never automatic (ops/app.py alerts)."""
+    days = float((settings.get("paper", {}) or {}).get("hibernate_days", 180))
+    if days <= 0:
+        return {}
+    reg = reg or Registry()
+    now = now or time.time()
+    out = {}
+    for r in reg.list():
+        if r["status"] != "retired":
+            continue
+        t = reg.db.execute("select ts, actor from transitions where name = ? and to_status = 'retired' "
+                           "order by ts desc limit 1", (r["name"],)).fetchone()
+        if t and t[1] == "monitor" and now - float(t[0]) <= days * 86400:
+            out[r["name"]] = float(t[0])
+    return out
+
+
 def paper_rows(settings: Settings) -> list:
-    """Registry rows the paper engine runs: status `paper`, plus rejected rows pinned in `paper_only`."""
+    """Registry rows the paper engine runs: status `paper`, rejected rows pinned in `paper_only`, and
+    hibernating (monitor-retired) strategies."""
     pinned = paper_only(settings)
+    hib = hibernating(settings)
     return [r for r in Registry().list()
-            if r["status"] == "paper" or (r["status"] == "rejected" and r["name"] in pinned)]
+            if r["status"] == "paper" or (r["status"] == "rejected" and r["name"] in pinned) or r["name"] in hib]
 
 
 def run_signals_once(settings: Settings, hour_open_ms: int) -> dict[str, str]:
@@ -137,8 +159,9 @@ def run_signals_once(settings: Settings, hour_open_ms: int) -> dict[str, str]:
     lookback = float((settings.get("paper", {}) or {}).get("lookback_days", 30))
     out = {}
     pinned = paper_only(settings)
+    hib = hibernating(settings)
     for r in Registry().list():
-        if r["status"] not in RUN_STATUSES and not (r["status"] == "rejected" and r["name"] in pinned):
+        if r["status"] not in RUN_STATUSES and not (r["status"] == "rejected" and r["name"] in pinned)                 and r["name"] not in hib:
             continue
         params = json.loads(r["params_json"] or "{}")
         try:

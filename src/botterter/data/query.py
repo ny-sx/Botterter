@@ -159,4 +159,9 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
             src = (data_dir / pattern).as_posix()
             con.execute(f"create view {ds} as select * from read_parquet('{src}', hive_partitioning={str(hive).lower()}, "
                         f"union_by_name=true){bwhere}")
+    # HL builder-code fills (data/builder_fills.py): backfilled history, cut like the bulk data
+    if any(data_dir.glob("builder_fills/builder=*/*.parquet")):
+        src = (data_dir / "builder_fills" / "builder=*" / "*.parquet").as_posix()
+        con.execute(f"create view builder_fills as select * from read_parquet('{src}', hive_partitioning=false, "
+                    f"union_by_name=true){bwhere}")
     return con

@@ -55,6 +55,16 @@ Added after reviewing an external guide ("one-person hedge fund on Claude"). Eve
 - **Avg trade bps** in reports is now per traded notional (what you compare with the ~10–20 bps round-trip cost); the old capital-weighted figure is `avg_trade_bps_capital`.
 - **Rule versions.** Every gate run records `rules` (hash of gate.yaml, reviewer prompt, risk limits) and `code_hash`. Approval is refused for a file that differs from the passing version, and flagged when the passing run used older rules. Change rules for the *next* strategy, not to rescue the current one.
 
+## Parameter ensembles instead of picking a grid point (survey #2, 2026-12-16)
+- When a mechanism has a free lookback / threshold, average the signal over a few pre-chosen values inside ONE
+  parameter set (e.g. the mean of the 1-, 3- and 7-day scores, or of trend signals at 1/3/12 months) and keep
+  `PARAM_GRID` at a single point. That is one trial instead of k, so the deflated-Sharpe bar is lower, and the result
+  does not hinge on which lookback won in-sample (`tsmom_majors` died of lookback instability).
+- Evidence: equal-weight 1/3/12-month trend was positive every decade since 1880 (Hurst, Ooi & Pedersen 2017);
+  picking recent winners among 1,023 trend specifications gave no consistent gain over the ensemble (Newfound 2019).
+- Choose the members of the ensemble before any result (from the mechanism's natural horizons), never from a grid
+  you already ran. Apply to new hypotheses and strategies, not to re-parameterise a rejected one.
+
 ## Known limitations (keep in mind when interpreting results)
 - **Maker edges are adverse-selected** (external measurements, Qiita botter Advent 2026): lead-lag maker orders filled on 3 of 19 signals with −27.9 bps mean on the fills while unfilled signals moved +8.4 bps the right way; a +5–6 bps cross-venue board gap vanished conditioned on own fills; HL BTC market-making net −2.2 bps after adverse selection (45 min, 70k fills), positive only on thin HIP-3 books. An edge that appears only in a screen's `maker net` column is presumptively this artefact; paper fills (tape-through only) are the test.
 - **Survivorship bias**: reduced, not gone. HL coins below the floor or delisted are collected from 2026-12-07 (`universe`, 1h candles, funding), and the point-in-time filter hides coins until they are liquid. History before that still lacks coins that were delisted earlier, and the Binance long-history check has the same gap.

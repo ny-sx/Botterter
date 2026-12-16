@@ -32,6 +32,16 @@ live_monitor:
   persist_hours: 72         # still below 3 days later -> retire + flatten; back in range -> full size again
   slip_ratio: 2.0           # live slippage > 2x paper slippage -> warning
   reval_days: 7             # weekly gate re-run on the latest data; fail -> Discord buttons, human decides
+  # survey #6 / #7 (human decision 2026-12-16; ops/live_monitor.py)
+  expected_haircut: 0.5     # live is judged against 50 % of the backtest's mean return (OOS ~ halves live)
+  rule: cusum               # cusum = one-sided CUSUM on complete days (k, h below); z = the old hourly z test
+  cusum_k: 0.5
+  cusum_h: 5.0
+  portfolio_enabled: false  # inverse-vol tilt across live bots (only with >= portfolio_min_bots live bots)
+  portfolio_min_bots: 3
+  portfolio_min: 0.6
+  portfolio_max: 1.4
+  portfolio_corr: 0.7
 
 # Pilot (decided 2026-12-08: "start live at the minimum size in parallel with paper, scale up after the paper floor").
 # After a strategy passes the gate and its independent review, Discord asks once whether to start a pilot.

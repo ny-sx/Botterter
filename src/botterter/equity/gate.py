@@ -223,6 +223,10 @@ def evaluate_equity(strategy_cls: type[Strategy], md, mcfg: dict, limits, reg=No
                 "alpha_max_drawdown": a_oos["max_drawdown"], "holdout_alpha": h_alpha, "holdout_return": h_ret,
                 "data_confidence": conf, "minbtl_years": None if math.isinf(need) else need,
                 "evidence_years": years, "code_hash": code_hash, "domain": "moomoo", "execution": md.execution})
+    # survey #10 (2026-12-16, reference only): one-side monthly turnover of the in-sample best params; anomalies
+    # above ~50 %/month rarely survive costs (Novy-Marx & Velikov 2016)
+    wb = runs[int(np.argmax(is_srs))][1]
+    oos["monthly_turnover_one_side"] = float(wb.fillna(0.0).diff().abs().sum(axis=1).mean() / 2 * 21) if len(wb) > 1 else 0.0
 
     min_frac = float(gcfg.get("min_positive_fold_frac", 0.67))
     checks = {
@@ -276,7 +280,9 @@ def write_report(rep: GateReport, path: str, out_dir: Path | None = None) -> Pat
              f"- execution {rep.oos.get('execution', 'close')}, family {rep.family}, period {rep.period[0]} .. {rep.period[1]}, {rep.n_symbols} symbols, "
              f"grid {rep.n_trials}, final params {json.dumps(rep.final_params)}",
              f"- costs: {json.dumps(rep.cost)}",
-             "- survivorship: the universe is today's most traded names; results on the past are optimistic.", "",
+             "- survivorship: the universe is today's most traded names; results on the past are optimistic.",
+             f"- one-side turnover {rep.oos.get('monthly_turnover_one_side', float('nan')):.0%} per month (reference: "
+             "anomalies above ~50 %/month rarely survive costs, Novy-Marx & Velikov 2016)", "",
              "## Checks", "", "| check | ok | detail |", "|---|---|---|"]
     lines += [f"| {k} | {'✅' if ok else '❌'} | {msg} |" for k, (ok, msg) in rep.checks.items()]
     lines += ["", "## Out of sample (stitched)", "", fmt_metrics({k: v for k, v in rep.oos.items()

@@ -122,6 +122,14 @@ def cmd_bulk(args) -> None:
             print(f"upbit: {_sync_upbit(s.data_dir)}")
         except Exception as e:
             print(f"upbit: not updated ({type(e).__name__}: {e})")
+        builders = s.get("builder_fills.builders", {}) or {}
+        if builders:                           # survey #4: only once a human configured builder addresses
+            try:
+                from .data.builder_fills import sync as sync_builders
+
+                print(f"builder fills: {sync_builders(s.data_dir, builders, int(s.get('builder_fills.days', 30)))}")
+            except Exception as e:
+                print(f"builder fills: not updated ({type(e).__name__}: {e})")
         try:
             from .discovery.factors import run as run_factors
 
@@ -325,6 +333,31 @@ def cmd_factors(args) -> None:
     for r in cands:
         print(f"  {r['factor']} {r['side']} @ {r['horizon'] // 1440}d: net {r['mean_net']:+.1f} bps, "
               f"Sharpe {r['sharpe']:+.2f}, t {r['t_day']:+.2f}, years {r['years_pos']}")
+
+
+def cmd_tca(args) -> None:
+    """Measured paper / live fills vs the cost model (ops/tca.py): writes reports/tca.md."""
+    from .ops.tca import run
+
+    print(run().read_text(encoding="utf-8"))
+
+
+def cmd_builder_fills(args) -> None:
+    """HL builder-code fills (data/builder_fills.py): --probe <address> checks the format; otherwise downloads the
+    last --days days of every builder in builder_fills.builders (config/settings.yaml)."""
+    from .config import PROJECT_ROOT
+    from .data import builder_fills as bf
+
+    s = load_settings()
+    if args.probe:
+        print(bf.probe(args.probe, PROJECT_ROOT / "state" / "builder_fills_probe.md").read_text(encoding="utf-8"))
+        return
+    builders = s.get("builder_fills.builders", {}) or {}
+    if not builders:
+        print("no builders configured (builder_fills.builders in config/settings.yaml: {label: 0x-address})")
+        return
+    out = bf.sync(s.data_dir, builders, int(args.days or s.get("builder_fills.days", 30)))
+    print(f"builder fills: {out}")
 
 
 def cmd_ml(args) -> None:
@@ -854,6 +887,11 @@ def main(argv: list[str] | None = None) -> None:
     fn.set_defaults(fn=cmd_funnel)
     fa = sub.add_parser("factors", help="mechanical sweep of textbook cross-sectional factors (reports/factors.md)")
     fa.set_defaults(fn=cmd_factors)
+    sub.add_parser("tca", help="measured fills vs the cost model (reports/tca.md)").set_defaults(fn=cmd_tca)
+    bfp = sub.add_parser("builder-fills", help="HL builder-code fills (retail flow by front-end app)")
+    bfp.add_argument("--probe", help="one builder address: write its file format to state/builder_fills_probe.md")
+    bfp.add_argument("--days", type=int)
+    bfp.set_defaults(fn=cmd_builder_fills)
     ml_p = sub.add_parser("ml", help="combination family: diagnostics (check) or the frozen model (train) of "
                                      "hypotheses/<name>.py with FAMILY = 'ml'")
     ml_p.add_argument("action", choices=["check", "train"])

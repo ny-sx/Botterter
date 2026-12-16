@@ -10,6 +10,8 @@ from botterter.ops.live import RiskLimits, min_deployable_scale
 from botterter.ops.live_monitor import MonitorConfig, decide, degradation_z, expected_hourly
 
 CFG = MonitorConfig()
+# the pre-2026-12-16 rule (hourly z vs the full backtest), still selectable with rule: z
+CFG_Z = MonitorConfig(rule="z", expected_haircut=1.0)
 
 
 def test_expected_hourly_and_z():
@@ -64,10 +66,10 @@ class FakeRT:
         self.cycles += 1
 
 
-def make(tmp_path, monkeypatch, pnl, hours):
+def make(tmp_path, monkeypatch, pnl, hours, cfg=CFG):
     st = {"equity": 369 + pnl, "capital": 369.0, "started": 1_000_000.0, "fills": 5, "avg_slip_bps": 3.0}
     rt = FakeRT(st, [{"name": "s", "path": "x.py"}])
-    mon = LM.LiveMonitor(rt, CFG, tmp_path / "m.json")
+    mon = LM.LiveMonitor(rt, cfg, tmp_path / "m.json")
     monkeypatch.setattr(mon, "_latest_oos", staticmethod(lambda n: {"total_return": 0.179, "bars": 3841, "ann_vol": 0.2077}))
     retired = []
 
@@ -84,15 +86,27 @@ def test_hard_stop_retires(tmp_path, monkeypatch):
 
 
 def test_breach_halves_then_retires_or_restores(tmp_path, monkeypatch):
-    rt, mon, retired, now = make(tmp_path, monkeypatch, pnl=-40, hours=72)
+    rt, mon, retired, now = make(tmp_path, monkeypatch, pnl=-40, hours=72, cfg=CFG_Z)
     asyncio.run(mon.check(now))
     assert mon.multiplier("s") == 0.5 and rt.cycles == 1 and not retired
     asyncio.run(mon.check(now + 73 * 3600))
     assert retired and "下回り続けた" in retired[0]
     # recovery path
-    rt2, mon2, retired2, now2 = make(tmp_path / "b", monkeypatch, pnl=-40, hours=72)
+    rt2, mon2, retired2, now2 = make(tmp_path / "b", monkeypatch, pnl=-40, hours=72, cfg=CFG_Z)
     (tmp_path / "b").mkdir(exist_ok=True)
     asyncio.run(mon2.check(now2))
     rt2._stats["equity"] = 369 + 10
     asyncio.run(mon2.check(now2 + 3600))
     assert mon2.multiplier("s") == 1.0 and not retired2
+
+
+def test_cusum_rule_shrinks_after_days_of_shortfall_then_retires(tmp_path, monkeypatch):
+    """Default rule (2026-12-16): the CUSUM needs complete days; a large loss on day 3 breaches it."""
+    rt, mon, retired, now = make(tmp_path, monkeypatch, pnl=0.0, hours=1)
+    asyncio.run(mon.check(now))                                   # starts the CUSUM
+    assert mon.multiplier("s") == 1.0
+    rt._stats["equity"] = 369 - 40
+    asyncio.run(mon.check(now + 3 * 86400))
+    assert mon.state["s"]["cusum"] > CFG.cusum_h and mon.multiplier("s") == 0.5 and not retired
+    asyncio.run(mon.check(now + 3 * 86400 + 73 * 3600))
+    assert retired

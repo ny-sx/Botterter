@@ -221,10 +221,12 @@ class HyperliquidClient:
             out.append({"oid": int(f["oid"]), "coin": str(f["coin"]), "sz": sz, "px": float(f["px"])})
         return out
 
-    def stop(self, coin: str, size: float, trigger_px: float, limit_px: float) -> PostResult:
-        """Reduce-only stop-market (trigger) order: closes `size` when the mark crosses trigger_px."""
-        return self._post(coin, size, limit_px, {"trigger": {"triggerPx": trigger_px, "isMarket": True, "tpsl": "sl"}},
-                          True)
+    def stop(self, coin: str, size: float, trigger_px: float, limit_px: float, is_market: bool = True) -> PostResult:
+        """Reduce-only stop (trigger) order: closes `size` when the mark crosses trigger_px. is_market=False makes
+        it a stop-LIMIT at limit_px (live.stop_order: limit): HL fills market stops with up to 10 % slippage on thin
+        books, a limit caps that but may leave the position open in a gap (survey section 2)."""
+        return self._post(coin, size, limit_px, {"trigger": {"triggerPx": trigger_px, "isMarket": bool(is_market),
+                                                             "tpsl": "sl"}}, True)
 
     def cancel(self, coin: str, oid: int) -> None:
         self._w(self.W_ACTION)
@@ -629,6 +631,7 @@ class LiveRuntime:
         self.maker_wait_s = float(cfg.get("maker_wait_seconds", 120))
         self.signal_wait_s = float(cfg.get("signal_wait_seconds", 300))
         self.stop_pct = float(cfg.get("protective_stop_pct", 0) or 0) / 100
+        self.stop_market = str(cfg.get("stop_order", "market")) != "limit"     # survey #9: limit caps stop slippage
         self.reconcile_tol_usd = float(cfg.get("reconcile_tolerance_usd", 2.0))
         self.guard_seconds = float(cfg.get("guard_seconds", 30))
         self.events = events
@@ -1182,7 +1185,8 @@ class LiveRuntime:
             trig = valid_px(mids[c] * (1 - self.stop_pct) if q > 0 else mids[c] * (1 + self.stop_pct), szd[c])
             lim = limit_price(trig, q < 0, self.max_slippage, szd[c])
             try:
-                r = await asyncio.to_thread(self.client.stop, c, -q, trig, lim)
+                r = await asyncio.to_thread(self.client.stop, c, -q, trig, lim,
+                                            **({} if self.stop_market else {"is_market": False}))
             except Exception as e:
                 r = PostResult(None, 0.0, f"{type(e).__name__}: {e}")
             if r.error:

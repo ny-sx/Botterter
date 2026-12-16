@@ -82,6 +82,9 @@ paper:
   fee_bps: 4.5
   min_trade_usd: 1.0         # ignore rebalances smaller than this
   lookback_days: 30          # data window passed to strategy.weights()
+  # survey #6 (2026-12-16): a strategy the live monitor retired keeps a separate paper book this many days; when
+  # its post-retirement paper shows an edge again the human is asked (never automatic). 0 = off
+  hibernate_days: 180
   run_minute_offset: 12      # run each hour at HH:12 (1m bars through the close are collected by then)
   hl_weight_per_minute: 200  # HL REST budget for the ops process (collector uses 800; IP limit 1200)
   # execution model (2026-12-07): maker = post at our best price, fill only what TRADED THROUGH it on the real
@@ -132,6 +135,12 @@ live:
   maker_wait_seconds: 120
   signal_wait_seconds: 300
   protective_stop_pct: 15    # exchange-side reduce-only stop this far from mid (protects while the PC is off)
+  # survey #9 (2026-12-16, wiki/methods/safety.md): market stops fill with up to 10 % slippage on thin books;
+  # 'limit' makes them stop-limits at max_slippage (caps the slippage, may not fill in a gap)
+  stop_order: market
+  agent_expiry_warn_days: 14    # venue watch: alarm before the API wallet's validUntil
+  schedule_cancel_seconds: 0    # dead man's switch (scheduleCancel); 0 = off. Test on testnet first: unverified
+                                # whether it also cancels the protective (trigger) stops
   reconcile_tolerance_usd: 2 # alert when ledger books and the exchange position differ by more than this
 
 # unattended research agent (Phase 3): `botterter agent run`, scheduled daily 03:00 JST
@@ -237,6 +246,13 @@ discovery:
 
 # Binance USD-M bulk history (`botterter bulk`; daily task botterter-bulk). data/bn_klines|bn_metrics|bn_premium,
 # one file per coin-month, for coins with Binance 1h history in the lake. See src/botterter/data/bulk.py.
+# survey #4 (2026-12-16): HL builder-code fills (data/builder_fills.py). builders = {label: 0x-address}, added by
+# a human after checking each address (Hyperliquid publishes no list); the daily bulk update then fetches `days`
+# days; backfill once with `botterter builder-fills --days 800`
+builder_fills:
+  builders: {}
+  days: 30
+
 bulk:
   datasets: [bn_klines, bn_metrics, bn_premium, bn_funding]
   days: {bn_klines: 1095, bn_metrics: 730, bn_premium: 1095, bn_funding: 1095}

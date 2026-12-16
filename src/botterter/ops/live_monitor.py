@@ -12,6 +12,18 @@ Weekly:
   4. Re-validation  gate on the latest 200 days fails                          -> Discord buttons (human decides)
                     (the gate runs in the signal worker, ops/signals.py; this reads its result file)
 Decided with the operator on 2026-12-07.
+
+Lifecycle and portfolio changes (survey proposals #6 / #7, human decision 2026-12-16):
+- expected live return = expected_haircut (0.5) x the backtest's (OOS Sharpe ~ halves live: Falck-Rej-Thesmar);
+- rule "cusum" (default): a one-sided CUSUM on complete days of standardized shortfall replaces the hourly z test
+  repeated every hour (which over-fires: Bailey-Lopez de Prado). k = cusum_k daily sd, alarm at cusum_h; "z" keeps
+  the old rule;
+- a bot the monitor retires keeps a paper book (signals.hibernating; ops/app.py asks the human when its
+  post-retirement paper shows an edge again);
+- portfolio layer (portfolio_enabled, off by default; only with >= portfolio_min_bots live bots): inverse-volatility
+  tilt across live bots from their daily live returns, clipped to [portfolio_min, portfolio_max], and bots whose
+  returns correlate above portfolio_corr share their weight (/ sqrt(group size)). It only multiplies each bot's
+  size; every risk limit still applies afterwards.
 """
 from __future__ import annotations
 
@@ -43,18 +55,32 @@ class MonitorConfig:
     slip_ratio: float = 2.0
     min_fills_for_slip: int = 20
     reval_days: float = 7
+    expected_haircut: float = 0.5
+    rule: str = "cusum"
+    cusum_k: float = 0.5
+    cusum_h: float = 5.0
+    portfolio_enabled: bool = False
+    portfolio_min_bots: int = 3
+    portfolio_min_days: int = 14
+    portfolio_min: float = 0.6
+    portfolio_max: float = 1.4
+    portfolio_corr: float = 0.7
 
     @classmethod
     def load(cls) -> MonitorConfig:
         d = yaml.safe_load((PROJECT_ROOT / "config" / "risk_limits.yaml").read_text(encoding="utf-8"))
         m = d.get("live_monitor", {}) or {}
-        return cls(**{k: type(getattr(cls, k))(v) for k, v in m.items() if hasattr(cls, k)})
+        def cast(k, v):
+            t = type(getattr(cls, k))
+            return (str(v).lower() in ("1", "true", "yes", "on")) if t is bool else t(v)
+
+        return cls(**{k: cast(k, v) for k, v in m.items() if hasattr(cls, k)})
 
 
-def expected_hourly(oos: dict) -> tuple[float, float] | None:
-    """(mean, sd) of hourly return implied by the gate's OOS stats (1h strategies)."""
+def expected_hourly(oos: dict, haircut: float = 1.0) -> tuple[float, float] | None:
+    """(mean, sd) of hourly return implied by the gate's OOS stats (1h strategies); the mean x haircut."""
     try:
-        mu = math.log1p(float(oos["total_return"])) / float(oos["bars"])
+        mu = haircut * math.log1p(float(oos["total_return"])) / float(oos["bars"])
         sd = float(oos["ann_vol"]) / math.sqrt(HOURS_PER_YEAR)
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return None
@@ -69,11 +95,19 @@ def degradation_z(pnl_usd: float, capital: float, hours: float, mu_h: float, sd_
     return (realized - hours * mu_h) / (sd_h * math.sqrt(hours))
 
 
-def decide(z: float, hours: float, state: dict, cfg: MonitorConfig, now: float) -> str:
-    """'ok' | 'shrink' | 'restore' | 'retire' | 'hold' given the bot's current degradation z and state."""
+def cusum_update(s_prev: float, day_return: float, mu_d: float, sd_d: float, k: float) -> float:
+    """One-sided (downward) CUSUM of standardized daily shortfall: S = max(0, S + (mu - r) / sd - k)."""
+    if sd_d <= 0:
+        return s_prev
+    return max(0.0, s_prev + (mu_d - day_return) / sd_d - k)
+
+
+def decide(z: float, hours: float, state: dict, cfg: MonitorConfig, now: float, below: bool | None = None) -> str:
+    """'ok' | 'shrink' | 'restore' | 'retire' | 'hold' given the bot's current degradation (z, or an explicit
+    `below` from the CUSUM rule) and state."""
     if hours < cfg.min_hours:
         return "ok"
-    below = z < cfg.z_breach
+    below = (z < cfg.z_breach) if below is None else below
     warned = state.get("warn_since")
     if below and warned is None:
         return "shrink"
@@ -100,7 +134,39 @@ class LiveMonitor:
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
 
     def multiplier(self, name: str) -> float:
-        return float(self.state.get(name, {}).get("mult", 1.0))
+        pf = float((self.state.get("_portfolio", {}).get("factors") or {}).get(name, 1.0)) \
+            if self.cfg.portfolio_enabled else 1.0
+        return float(self.state.get(name, {}).get("mult", 1.0)) * pf
+
+    def update_cusum(self, s: dict, pnl: float, capital: float, now: float, exp: tuple[float, float]) -> float:
+        """Advance the bot's CUSUM by every complete day since its last update (state: cusum, cusum_t, cusum_pnl)."""
+        if "cusum_t" not in s:
+            s.update(cusum=0.0, cusum_t=now, cusum_pnl=pnl)
+            return 0.0
+        days = int((now - s["cusum_t"]) // 86400)
+        if days < 1 or capital <= 0:
+            return float(s["cusum"])
+        r = math.log1p(max((pnl - s["cusum_pnl"]) / capital, -0.999)) / days      # mean daily return of the span
+        mu_d, sd_d = 24 * exp[0], math.sqrt(24) * exp[1]
+        for _ in range(days):
+            s["cusum"] = cusum_update(float(s["cusum"]), r, mu_d, sd_d, self.cfg.cusum_k)
+        s["cusum_t"] += days * 86400
+        s["cusum_pnl"] = pnl
+        return float(s["cusum"])
+
+    def update_portfolio(self, names: list[str], now: float) -> None:
+        """Once a day: inverse-volatility factors across the live bots (see the module docstring)."""
+        P = self.state.setdefault("_portfolio", {})
+        if not self.cfg.portfolio_enabled or now - P.get("ts", 0) < 86400:
+            return
+        rets = {}
+        for n in names:
+            st = self.rt.ledger.stats(n) or {}
+            r = st.get("daily_log_returns") or []
+            if len(r) >= self.cfg.portfolio_min_days:
+                rets[n] = r[-60:]
+        P.update(ts=now, factors=portfolio_factors(rets, self.cfg))
+        self._save()
 
     @staticmethod
     def _latest_oos(name: str) -> dict | None:
@@ -222,22 +288,26 @@ class LiveMonitor:
             if pnl <= -budget:
                 await self.retire(name, f"損失 ${-pnl:,.2f} が bot の損失予算 ${budget:,.2f} に到達")
                 continue
-            # 2. degradation vs the backtest
-            exp = expected_hourly(self._latest_oos(name) or {})
+            # 2. degradation vs the (haircut) backtest
+            exp = expected_hourly(self._latest_oos(name) or {}, self.cfg.expected_haircut)
             if exp is not None:
                 z = degradation_z(pnl, st["capital"], hours, *exp)
                 s["last_z"], s["last_check"] = z, now
-                action = decide(z, hours, s, self.cfg, now)
+                below = None
+                if self.cfg.rule == "cusum":
+                    below = self.update_cusum(s, pnl, st["capital"], now, exp) > self.cfg.cusum_h
+                action = decide(z, hours, s, self.cfg, now, below)
                 if action == "shrink":
                     s["warn_since"], s["mult"] = now, self.cfg.half_mult
                     self._save()
-                    await self.rt.emit("alert", f"⚠ **{name}** の成績が想定の下位2.5%を下回りました"
-                                                f"（z={z:.2f}、{hours / 24:.1f}日で ${pnl:+,.2f}）。建玉を半分にします。"
+                    await self.rt.emit("alert", f"⚠ **{name}** の成績が想定（バックテストの"
+                                                f"{self.cfg.expected_haircut:.0%}）を有意に下回りました"
+                                                f"（{self._why(s, z)}、{hours / 24:.1f}日で ${pnl:+,.2f}）。建玉を半分にします。"
                                                 f"{self.cfg.persist_hours / 24:.0f}日後も下回っていれば退役します。")
                     await self.rebalance_now()
                 elif action == "retire":
-                    await self.retire(name, f"成績が{self.cfg.persist_hours / 24:.0f}日間、想定の下位2.5%を下回り続けた"
-                                            f"（z={z:.2f}）")
+                    await self.retire(name, f"成績が{self.cfg.persist_hours / 24:.0f}日間、想定を有意に下回り続けた"
+                                            f"（{self._why(s, z)}）")
                     continue
                 elif action == "restore":
                     s["warn_since"], s["mult"] = None, 1.0
@@ -258,7 +328,14 @@ class LiveMonitor:
                     s["reval_stale_alert"] = now
                     await self.rt.emit("alert", f"⚠ {name}: 週次再検証の結果が {self.cfg.reval_days + 2:.0f} 日以上ありません"
                                                 f"（botterter-signals サービスを確認してください）")
+        live_names = [r["name"] for r in self.rt.eligible() if r["name"] not in piloted]
+        if len(live_names) >= self.cfg.portfolio_min_bots:
+            self.update_portfolio(live_names, now)
         self._save()
+
+    def _why(self, s: dict, z: float) -> str:
+        return (f"CUSUM {s.get('cusum', 0.0):.1f} > {self.cfg.cusum_h:g}" if self.cfg.rule == "cusum"
+                else f"z={z:.2f}")
 
     async def _flush_slip_alert(self, s: dict) -> None:
         msg = s.pop("slip_alert", None)
@@ -292,3 +369,24 @@ class LiveMonitor:
             except Exception as e:
                 log.exception("live monitor failed")
                 await self.rt.emit("alert", f"live monitor error: {type(e).__name__}: {e}")
+
+
+def portfolio_factors(rets: dict[str, list[float]], cfg: MonitorConfig) -> dict[str, float]:
+    """Inverse-volatility size factors (mean 1 before clipping) across bots from their daily returns; bots whose
+    returns correlate above cfg.portfolio_corr share weight (/ sqrt(group size)). Inverse-vol rather than
+    HRP / mean-variance: estimated covariances are too noisy at this scale (survey section 1)."""
+    import numpy as np
+
+    names = [n for n, r in rets.items() if len(r) >= 2 and np.std(r) > 0]
+    if len(names) < 2:
+        return {}
+    vol = np.array([np.std(rets[n], ddof=1) for n in names])
+    iv = (1 / vol) / np.mean(1 / vol)
+    m = min(len(rets[n]) for n in names)
+    R = np.array([rets[n][-m:] for n in names])
+    corr = np.corrcoef(R) if m >= 3 else np.eye(len(names))
+    out = {}
+    for i, n in enumerate(names):
+        group = int((np.nan_to_num(corr[i]) > cfg.portfolio_corr).sum())        # includes itself
+        out[n] = float(np.clip(iv[i] / math.sqrt(max(group, 1)), cfg.portfolio_min, cfg.portfolio_max))
+    return out

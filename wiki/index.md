@@ -5,6 +5,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 
 ## Markets
 - [Hyperliquid](markets/hyperliquid.md) — reference — fees, funding, limits, data quirks
+- [HL builder-code fills](markets/hl_builder_fills.md) — data (survey #4, 2026-12-16) — retail flow by front-end app, backfillable; downloader built, builder addresses still to be added by a human
 - [moomoo証券 (US equities)](markets/moomoo.md) — stage 2-4 (research open, paper/live runtime built) — second domain, US stocks only, costs and data caveats
 
 ## Methods
@@ -14,6 +15,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [Hypothesis library](methods/hypothesis_library.md) — reference — mechanisms (who loses) to draw hypotheses from, with test status
 - [Counterparty map](methods/counterparty_map.md) — reference — start from who pays (five questions, MECHANISM memo); map 1 = listing/delisting events (L1–L5)
 - [Fast lane](methods/fast_lane.md) — reference — live under a $25 lane loss budget before the gate (human decision 2026-12-15): rules, evidence rule, bots (P6)
+- [Live lifecycle & safety](methods/live_safety_and_lifecycle.md) — reference — survey #5-#9 (2026-12-16): 50 % haircut + CUSUM monitor, hibernation, portfolio layer, `botterter tca`, venue watch (API wallet expiry, delistings, OI caps), human-only actions
 - [Combination family](methods/ml_discovery.md) — reference — composite of weak cross hypotheses (fixed member rule) and LightGBM combiner with a pinned frozen model (human decision 2026-12-16): `botterter ml check|train`
 - [Equity research](methods/equity_research.md) — procedure — moomoo domain: eq screen / eq backtest, alpha vs SPY, long only, who pays in US stocks
 - [Wallet forensics](methods/wallet_forensics.md) — procedure — W2: find a winning HL wallet's *trigger* with `research/wallet_forensics.py`, then screen it on Binance; usable from ~2027-01-20

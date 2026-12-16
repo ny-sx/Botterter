@@ -61,6 +61,7 @@ class Fill:
 
 
 STOPPED_FILE = "paper_only_stopped.json"
+HIBERNATE_SUFFIX = "#hib"     # paper book of a hibernating (retired) strategy
 
 
 def _stopped() -> dict:
@@ -274,6 +275,9 @@ class PaperRuntime:
         from .signals import SignalError, wait_for_signal
 
         name = row["name"]
+        # hibernating (retired by the live monitor, survey proposal #6): a separate book from the retirement on,
+        # so its statistics are post-retirement evidence only (signals.hibernating)
+        signal_name, name = name, (f"{name}{HIBERNATE_SUFFIX}" if row["status"] == "retired" else name)
         params = json.loads(row["params_json"] or "{}")
         book = self.ledger.book(name, self.capital, params)
         if book["last_bar"] is not None and book["last_bar"] >= hour_open_ms:
@@ -284,14 +288,14 @@ class PaperRuntime:
                 self.ledger.apply_funding(name, sym, qty * mids[sym] * funding[sym])
 
         try:
-            sig = await wait_for_signal(name, hour_open_ms, self.max_gross, self.signal_wait_s)
+            sig = await wait_for_signal(signal_name, hour_open_ms, self.max_gross, self.signal_wait_s)
         except SignalError as e:
             self.ledger.commit()
             await self.emit("alert", f"paper {name}: no usable signal for bar "
                                      f"{pd.Timestamp(hour_open_ms, unit='ms', tz='UTC')}: {e}")
             return
         stop_now = False
-        if row["status"] != "paper":            # human paper-only exception: the signal must be the pinned code
+        if row["status"] == "rejected":         # human paper-only exception: the signal must be the pinned code
             from .signals import paper_only_cfg
 
             pc = paper_only_cfg(self.s).get(name) or {}

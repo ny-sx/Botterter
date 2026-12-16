@@ -469,10 +469,34 @@ class Monitor:
                                          f"strategies/{name}.py`, no edits). PASS -> the normal review / pilot path "
                                          f"({c.get('capital_note', '')}); FAIL -> remove it from paper.human_paper_only.")
 
+    async def check_hibernating(self) -> None:
+        """Strategies the live monitor retired keep a paper book from their retirement on (signals.hibernating).
+        When that post-retirement paper shows an edge again (e_edge >= 1 / paper_seq_alpha on complete days), ask
+        the human once; reactivation is a human decision (re-gate, then the pilot path), never automatic."""
+        from .live import strategy_gate_oos
+        from .live_monitor import expected_hourly
+        from .paper import HIBERNATE_SUFFIX
+        from .signals import hibernating
+
+        gate = gate_config()
+        need = 1.0 / float(gate.get("paper_seq_alpha", 0.05))
+        told = self.state.setdefault("hibernate_notified", [])
+        for name, since in hibernating(self.s).items():
+            st = self.ledger.stats(name + HIBERNATE_SUFFIX)
+            if not st or name in told:
+                continue
+            seq = paper_sequential(st, expected_hourly(strategy_gate_oos(name) or {}))
+            if seq and seq["e_edge"] >= need:
+                told.append(name)
+                await self.emit("review", f"🌱 退役中の **{name}** のペーパー運用（退役後 {seq['days']} 日）で、エッジが戻った"
+                                          f"証拠が出ました（e={seq['e_edge']:.3g} ≥ {need:.0f}）。再開するなら同じファイルで gate "
+                                          f"を再実行し、通ればパイロットからやり直します（自動では再開しません）。",
+                                strategy=name)
+
     async def run(self) -> None:
         while True:
             for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_agent_skips,
-                       self.check_discovery, self.check_paper, self.check_paper_only):
+                       self.check_discovery, self.check_paper, self.check_paper_only, self.check_hibernating):
                 try:
                     await fn()
                 except Exception:
@@ -519,6 +543,9 @@ async def run_ops(settings: Settings) -> None:
 
     live = LiveRuntime(settings, events, limiter=paper.hl.limiter)   # one HL REST budget for this process
     live_monitor = LiveMonitor(live)
+    from .venue_watch import VenueWatch
+
+    venue_watch = VenueWatch(live)                        # survey #9: API wallet expiry, delistings, OI caps
     from .events import EventPaper
 
     event_paper = EventPaper(settings, events, paper._book, paper.kill)
@@ -531,7 +558,7 @@ async def run_ops(settings: Settings) -> None:
     equity_watch = EquityWatch(settings, events)          # moomoo: posts to the equity channel only
     eq_runtime = EqRuntime(settings, events)              # moomoo paper (SIMULATE) and approved live (REAL)
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
-             "live_monitor": live_monitor.run, "event_paper": event_paper.run, "fast_lane": fast.run,
+             "live_monitor": live_monitor.run, "venue_watch": venue_watch.run, "event_paper": event_paper.run, "fast_lane": fast.run,
              "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run}
     try:
         secrets = load_secrets()
