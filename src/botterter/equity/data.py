@@ -153,6 +153,20 @@ class EqMarketData:
     def tradable(self, min_usd: float, n: int = 20) -> pd.DataFrame:
         return (self.dollar_volume_median(n) >= float(min_usd)) & self._p["close"].notna()
 
+    def affordable(self, n_names: int, gross: float = 1.0, min_shares: int = 1) -> pd.DataFrame:
+        """True where `min_shares` whole shares (unadjusted price of that day) fit into one name's slice of the app's
+        allotment at its smallest live size: capital_jpy x pilot_fraction (config/moomoo_risk_limits.yaml, one
+        strategy) at that day's USD/JPY, x gross / n_names. The runtime trades whole shares only: a name above this
+        price is not bought at all, so a book that needs it backtests better than it can trade. Raising capital_jpy
+        widens the set (the strategy's output then changes with it)."""
+        from .settings import load_moomoo_limits
+
+        lim = load_moomoo_limits()
+        fx = self.fx().bfill().fillna(150.0)
+        budget = lim.capital_jpy * lim.rt("pilot_fraction") * float(gross) / max(1, int(n_names)) / fx
+        px = self._p["raw_close"]
+        return px.mul(max(1, int(min_shares))).le(budget, axis=0) & px.notna()
+
     def market(self, symbol: str = "US.SPY") -> pd.Series:
         return self._p["close"][symbol]
 
@@ -199,14 +213,41 @@ class EqMarketData:
     def pending_earnings(self) -> pd.DataFrame:
         """1.0 on row t when an earnings release was accepted after the close of t and before the information cut of
         md.execution (post: 17:00 ET t; pre / open: 06:30 ET t+1): known before the trade. All 0 for close."""
-        key = f"_pend:{self.execution}"
+        return self.pending_filings(items=(fundm.EARNINGS_ITEM,))
+
+    def filings(self, items=None, forms=("8-K",)) -> pd.DataFrame:
+        """SEC filings known to this md (cut like every other field): ts (SEC acceptance, UTC ms), symbol, cik, accn,
+        form, items (comma-separated 8-K item numbers, e.g. "5.02,9.01"), report_date. `forms` match by prefix
+        ("8-K" includes "8-K/A"; None = every form); `items` keeps rows listing any of them.
+        For signals prefer filing_events() / pending_filings(), which align ts to trading days causally. If you use
+        ts yourself, a filing may act only on the first row whose close (fundamentals.close_ms) is >= ts."""
+        f = fundm.select_filings(self._filings, items, forms)
+        cols = ["ts", "symbol", "cik", "accn", "form", "items", "report_date"]
+        return pd.DataFrame(columns=cols) if f is None else f.reset_index(drop=True).copy()
+
+    def filing_events(self, items=None, forms=("8-K",)) -> pd.DataFrame:
+        """1.0 on the reaction day of each matching filing (first close at or after its SEC acceptance: one filed
+        after the close reacts the next day), else 0. Common 8-K items: 1.01 material agreement, 1.02 its
+        termination, 2.01 acquisition / disposal completed, 2.02 earnings, 2.03 new debt, 2.05 restructuring
+        costs, 2.06 impairment, 3.01 delisting notice, 3.02 unregistered equity sale, 3.03 shareholder rights
+        change, 4.01 auditor change, 4.02 non-reliance (restatement), 5.02 officer / director change, 5.03 bylaws,
+        5.07 shareholder vote, 7.01 Reg FD, 8.01 other events, 9.01 exhibits."""
+        key = f"_fe:{items}:{forms}"
+        if key not in self._fcache:
+            self._fcache[key] = fundm.filings_frame(self._filings, self.index, self.symbols, items, forms)
+        return self._fcache[key].copy()
+
+    def pending_filings(self, items=None, forms=("8-K",)) -> pd.DataFrame:
+        """1.0 on row t when a matching filing was accepted after the close of t and before the information cut of
+        md.execution (post: 17:00 ET t; pre / open: 06:30 ET t+1): known before the trade. All 0 for close."""
+        key = f"_pend:{self.execution}:{items}:{forms}"
         if key not in self._fcache:
             out = pd.DataFrame(0.0, index=self.index, columns=self.symbols)
             f = self._filings
             if self.execution != "close" and f is not None and not f.empty and len(self.index):
                 cm = fundm.close_ms(self.index)
                 cut = sessions.cut_ms(self.index, self.execution)
-                e = f[f["form"].str.startswith("8-K") & f["items"].str.contains("2.02", regex=False)]
+                e = fundm.select_filings(f, items, forms)
                 for sym, g in e.groupby("symbol"):
                     if sym not in out.columns:
                         continue

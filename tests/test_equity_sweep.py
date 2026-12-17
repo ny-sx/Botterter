@@ -94,6 +94,7 @@ class _ML(MLStrategy):
     MIN_DOLLAR_VOLUME = 1e6
     ROUNDS = 20
     MODEL = {"learning_rate": 0.1, "num_leaves": 7, "min_data_in_leaf": 50}
+    AFFORDABLE = False                   # synthetic prices are not real share prices (see test_ml_affordable_universe)
 
 
 def test_ml_labels_never_leak_and_weights_are_causal():
@@ -118,3 +119,28 @@ def test_ml_labels_never_leak_and_weights_are_causal():
     lw = Leaky().weights(md)
     ok, _ = check_causality(Leaky(), md, lw, n_checks=3)
     assert not ok
+
+
+def test_ml_affordable_universe(monkeypatch):
+    """Whole shares out of a small allotment: the universe keeps only names whose share fits one name's live slice."""
+    from botterter.equity import settings as eqs
+
+    md = _md(60, 6)
+    lim = eqs.MoomooLimits(100000, False, "SIMULATE", "botterter")          # pilot_fraction 0.5, fx fallback 150
+    monkeypatch.setattr(eqs, "load_moomoo_limits", lambda root=None: lim)
+    px = md.raw_close
+    budget4 = 100000 * 0.5 / 150.0 / 4
+    a = md.affordable(4)
+    assert a.equals(px.le(budget4) & px.notna())
+    assert (md.affordable(4, min_shares=2) <= a).all().all()             # two shares: a subset
+    assert md.affordable(10).sum().sum() <= a.sum().sum()                 # more names: smaller slices
+
+    class Small(_ML):
+        AFFORDABLE = True
+        N_LONG, N_SHORT = 2, 2
+
+    u = Small().universe(md)
+    assert (u <= a).all().all()
+    monkeypatch.setattr(eqs, "load_moomoo_limits",
+                        lambda root=None: eqs.MoomooLimits(1.0, False, "SIMULATE", "botterter"))   # nothing fits
+    assert not Small().universe(md).any().any()

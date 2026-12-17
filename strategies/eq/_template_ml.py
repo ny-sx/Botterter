@@ -6,7 +6,9 @@ once (one trial; the newest 365 days are the holdout). Every edit is a new versi
 settings before the first recorded run, never tune them on gate results.
   .venv\\Scripts\\botterter.exe eq backtest strategies/eq/<name>.py --dry-run   development window only
   .venv\\Scripts\\botterter.exe eq backtest strategies/eq/<name>.py             the one recorded run (slow: minutes)
-Capital is ~USD 620: N_LONG + N_SHORT names must stay above the USD 20 minimum position (10 names x USD 31).
+Capital is ~USD 620 and the first live stage trades pilot_fraction (0.5) of it, in whole shares: with 2 + 2 names a
+name gets ~USD 77, and AFFORDABLE keeps only stocks with a share price below that (~60 of 250 today; 5 + 5 names
+leaves ~15). Choose few names; raising capital_jpy is the human's decision.
 """
 from botterter.equity.ml import MLStrategy
 
@@ -17,5 +19,7 @@ class EqMlTemplate(MLStrategy):
     EXIT = None                  # session holding (e.g. "open" with close = overnight only); then HORIZON = 1
     HORIZON = 5                  # label horizon = rebalance period (trading days)
     FEATURES = None              # None = every feature valid at EXECUTION; or a list from equity/features.py
-    N_LONG = 5
-    N_SHORT = 5
+    N_LONG = 2
+    N_SHORT = 2
+    AFFORDABLE = True            # universe = stocks whose whole share fits a name's slice (md.affordable)
+    MIN_SHARES = 1
