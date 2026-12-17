@@ -1,57 +1,57 @@
-# Confirmation queue (2026-12-16 19:04 UTC)
+# Confirmation queue (2026-12-17 07:07 UTC)
 
-1 eligible of 134 hypothesis files. Eligible entries are confirmed top first (`botterter screen --confirm-next`); nothing else may spend a confirmation.
+0 eligible of 135 hypothesis files. Eligible entries are confirmed top first (`botterter screen --confirm-next`); nothing else may spend a confirmation.
 `gate-direct` entries are never confirmed: implement one as a strategy (docstring line `hypothesis: <name> gate-direct (unconfirmed)`) and gate it. `held (expired)` waits for a human.
-Next confirmation is attempt #3: it needs e >= 20.
+Next confirmation is attempt #4: it needs e >= 20.
 
 | # | hypothesis | status | horizon / side | explore e | t_day | mean / median net bps | years | why not |
 |---|---|---|---|---|---|---|---|---|
-| 1 | xs_combo_v1 | eligible | 10080m follow | 82.4 | +3.70 | +140 / +121 | 3/3 |  |
-| 2 | monitoring_tag_short | held | 10080m follow | 132 | +4.84 | +1890 / +1536 | 2/2 | held by human until 2027-06-30: human decision 2026-12-15: strongest explore so far (12 notices / 34 coins, same-age excess +1833 bps t 4.49 @7d, e 132) but 34 < 50 events: the rare-event floor stays (not changed after s |
-| 3 | xs_participation_shock | held | 10080m follow | 5.47 | +3.31 | +105 / +38 | 3/3 | held by human until 2027-03-31: human decision 2026-12-12: a sister definition of xs_volume_shock_follow (its own docstring: confirmed instead of, never in addition to, the volume version). Only the volume version goes t |
-| 4 | free_token_listing_short | held | 10080m follow | 4.84 | +5.77 | +2160 / +2651 | 3/3 | held by human until 2027-06-30: human decision 2026-12-15: dormant - the pre-registered order (airdrop notice, then the perp listing) has hardly occurred since 2025-12; gating it on an event-free window would fail it for |
-| 5 | xs_volume_shock_follow | gated | 10080m follow | 6.27 | +3.15 | +103 / +32 | 3/3 | sent to the gate as strategy xs_volume_shock_follow (unconfirmed): never confirmed |
-| 6 | zombie_pump_fade | ineligible | 4320m follow | 2.95e+04 | +4.79 | +1089 / +1368 | 2/2 | 94 events < 300; no same-age excess t (explore this version again) |
-| 7 | exchange_warning_short | ineligible | 10080m follow | 117 | +5.64 | +2014 / +1624 | 2/2 | 38 events < 50 |
-| 8 | wash_volume_short | ineligible | 10080m follow | 79.8 | +2.00 | +496 / +632 | 2/2 | t_day +2.00 < 3.0; same-age excess t +0.55 < 3.0 |
-| 9 | binance_listing_exit_fade | ineligible | 10080m follow | 20.2 | +4.22 | +2752 / +2227 | 1/2 | 49 events < 50; no same-age excess t (explore this version again) |
-| 10 | young_attention_exit | ineligible | 10080m follow | 18 | +2.49 | +328 / +396 | 2/2 | t_day +2.49 < 3.0; no same-age excess t (explore this version again) |
-| 11 | xs_young_supply_overhang | ineligible | 10080m follow | 9.38 | +2.15 | +78 / +45 | 2/3 | t_day +2.15 < 3.0; years positive 2/3 |
-| 12 | xs_frog_in_pan | ineligible | 10080m follow | 5.95 | +2.80 | +97 / +115 | 2/2 | t_day +2.80 < 3.0 |
-| 13 | delist_risk_short | ineligible | 10080m follow | 4.39 | +1.91 | +165 / +268 | 2/2 | t_day +1.91 < 3.0; same-age excess t -0.06 < 3.0 |
-| 14 | crash_overshoot_rebound | ineligible | 1440m follow | 3 | +2.54 | +148 / +96 | 3/3 | t_day +2.54 < 3.0; no same-age excess t (explore this version again) |
-| 15 | xs_attention_composite | ineligible | 10080m follow | 2.88 | +2.99 | +101 / +130 | 3/3 | t_day +2.99 < 3.0 |
-| 16 | xs_beta_overshoot_reversal | ineligible | 4320m follow | 2.73 | +1.64 | +74 / +19 | 2/2 | t_day +1.64 < 3.0; 47 periods < 100; one leg alone (long +144.8, short -62.6 bps) |
-| 17 | xs_funding_stubborn | ineligible | 10080m follow | 2.68 | +2.16 | +61 / +61 | 2/3 | t_day +2.16 < 3.0; years positive 2/3; one leg alone (long -8.7, short +56.9 bps) |
-| 18 | xs_ml_v1 | ineligible | 10080m follow | 1.86 | +2.18 | +82 / +59 | 2/2 | t_day +2.18 < 3.0; 79 periods < 100 |
-| 19 | xs_bab_leverage_price | ineligible | 4320m follow | 1.69 | +1.33 | +49 / +54 | 2/2 | t_day +1.33 < 3.0 |
-| 20 | kimchi_spike_follow | ineligible | 4320m follow | 1.22 | +0.49 | +367 / +389 | 1/3 | t_day +0.49 < 3.0; years positive 1/3; 159 events < 300; same-age excess t -0.40 < 3.0 |
-| 21 | record_short_fuel | ineligible | 4320m follow | 1.19 | +0.76 | +174 / +39 | 1/1 | t_day +0.76 < 3.0; 97 events < 300; no same-age excess t (explore this version again) |
-| 22 | spot_pair_removal_short | ineligible | 10080m follow | 1.11 | +1.04 | +309 / +368 | 3/3 | t_day +1.04 < 3.0; same-age excess t -0.62 < 3.0 |
-| 23 | kimchi_mkt_alt_euphoria | ineligible | 10080m follow | 1 | -1.72 | -384 / -229 | 0/2 | t_day -1.72 < 3.0; years positive 0/2; median net -229.3 bps <= 0; mean net -384.0 bps < 5.0; 159 events < 300; same-age excess t +1.00 < 3.0; coins positive 11% < 55% |
-| 24 | delist_peer_contagion | ineligible | 10080m follow | 0.95 | +2.07 | +187 / +257 | 2/2 | t_day +2.07 < 3.0; same-age excess t +1.25 < 3.0 |
-| 25 | zombie_dump_follow | ineligible | 4320m follow | 0.893 | +1.14 | +387 / +375 | 2/2 | t_day +1.14 < 3.0; 26 events < 300; same-age excess t +2.02 < 3.0 |
-| 26 | thin_dump_calm_short | ineligible | 4320m follow | 0.78 | +1.11 | +309 / +342 | 2/2 | t_day +1.11 < 3.0; 217 events < 300; same-age excess t +1.09 < 3.0; coins positive 0% < 55% |
-| 27 | long_flush_rebound | ineligible | 4320m follow | 0.754 | +1.38 | +363 / +335 | 2/2 | t_day +1.38 < 3.0; 110 events < 300; no same-age excess t (explore this version again) |
-| 28 | xs_retail_ticket_shift | ineligible | 10080m follow | 0.725 | +0.92 | +29 / +19 | 2/2 | t_day +0.92 < 3.0; Sharpe +0.66 < 1.0; 99 periods < 100 |
-| 29 | retail_flush_alt_rebound | ineligible | 4320m follow | 0.707 | +0.73 | +180 / +79 | 2/2 | t_day +0.73 < 3.0; same-age excess t +1.23 < 3.0 |
-| 30 | xs_retail_ticket | ineligible | 10080m follow | 0.621 | +0.86 | +32 / +13 | 1/3 | t_day +0.86 < 3.0; years positive 1/3; Sharpe +0.61 < 1.0; one leg alone (long -1.2, short +37.5 bps) |
-| 31 | smooth_markup_short | ineligible | 10080m follow | 0.613 | +0.58 | +381 / +636 | 2/2 | t_day +0.58 < 3.0; 38 events < 300; same-age excess t -0.30 < 3.0 |
-| 32 | xs_wick_supply | ineligible | 10080m follow | 0.594 | +0.98 | +30 / +33 | 2/3 | t_day +0.98 < 3.0; years positive 2/3; Sharpe +0.69 < 1.0 |
-| 33 | xs_new_listing_beta | ineligible | 10080m follow | 0.558 | +0.71 | +35 / +27 | 2/3 | t_day +0.71 < 3.0; years positive 2/3; Sharpe +0.59 < 1.0; 76 periods < 100; one leg alone (long -36.6, short +75.1 bps) |
-| 34 | xs_capital_gains_overhang | ineligible | 10080m follow | 0.536 | +1.15 | +43 / +59 | 2/2 | t_day +1.15 < 3.0; Sharpe +0.84 < 1.0; 98 periods < 100 |
-| 35 | margin_pair_removal_short | ineligible | 10080m follow | 0.518 | -0.33 | +102 / +236 | 1/2 | t_day -0.33 < 3.0; years positive 1/2; same-age excess t +0.28 < 3.0 |
-| 36 | btc_rally_laggard_rotation | ineligible | 10080m follow | 0.448 | -0.17 | -64 / -135 | 1/2 | t_day -0.17 < 3.0; years positive 1/2; median net -135.1 bps <= 0; mean net -64.0 bps < 5.0; 180 events < 300; same-age excess t -1.32 < 3.0; coins positive 40% < 55% |
-| 37 | hedge_unwind_long | ineligible | 4320m follow | 0.418 | +0.30 | -20 / -15 | 0/1 | t_day +0.30 < 3.0; years positive 0/1; median net -15.3 bps <= 0; mean net -19.9 bps < 5.0; 66 events < 300; same-age excess t +1.85 < 3.0; coins positive 0% < 55% |
-| 38 | young_atl_break_short | ineligible | 4320m follow | 0.382 | +1.48 | -156 / -46 | 1/2 | t_day +1.48 < 3.0; years positive 1/2; median net -46.3 bps <= 0; mean net -155.7 bps < 5.0; same-age excess t +1.95 < 3.0; coins positive 54% < 55% |
-| 39 | xs_unit_bias | ineligible | 10080m follow | 0.373 | +1.12 | +35 / +79 | 2/3 | t_day +1.12 < 3.0; years positive 2/3; Sharpe +0.79 < 1.0 |
-| 40 | retail_capitulation | ineligible | 4320m follow | 0.365 | -0.40 | +270 / +324 | 2/2 | t_day -0.40 < 3.0; 239 events < 300; same-age excess t -0.53 < 3.0 |
-| 41 | xs_kimchi_persistent_demand | ineligible | 10080m follow | 0.357 | +0.09 | +2 / +0 | 2/3 | t_day +0.09 < 3.0; years positive 2/3; Sharpe +0.06 < 1.0; 9 names < 10; one leg alone (long -28.6, short +29.5 bps) |
-| 42 | xs_dilution_drift | ineligible | 10080m follow | 0.35 | +0.66 | +28 / +80 | 2/2 | t_day +0.66 < 3.0; Sharpe +0.50 < 1.0; 90 periods < 100; one leg alone (long -51.2, short +86.1 bps) |
-| 43 | carry_exhaustion_short | ineligible | 4320m follow | 0.348 | -0.52 | +97 / +214 | 1/3 | t_day -0.52 < 3.0; years positive 1/3; 119 events < 300; same-age excess t -0.17 < 3.0; coins positive 50% < 55% |
-| 44 | trapped_longs_short | ineligible | 4320m follow | 0.334 | +1.04 | +122 / +152 | 2/2 | t_day +1.04 < 3.0; 121 events < 300; same-age excess t +1.01 < 3.0; coins positive 50% < 55% |
-| 45 | month_end_marking | ineligible | 4320m follow | 0.329 | -0.49 | +15 / -10 | 2/3 | t_day -0.49 < 3.0; years positive 2/3; median net -9.8 bps <= 0; no same-age excess t (explore this version again); coins positive 33% < 55% |
-| 46 | retail_dip_buyers | ineligible | 4320m follow | 0.326 | +0.93 | +142 / +142 | 1/2 | t_day +0.93 < 3.0; years positive 1/2; 53 events < 300; same-age excess t +1.20 < 3.0 |
+| 1 | monitoring_tag_short | held | 10080m follow | 132 | +4.84 | +1890 / +1536 | 2/2 | held by human until 2027-06-30: human decision 2026-12-15: strongest explore so far (12 notices / 34 coins, same-age excess +1833 bps t 4.49 @7d, e 132) but 34 < 50 events: the rare-event floor stays (not changed after s |
+| 2 | xs_participation_shock | held | 10080m follow | 5.47 | +3.31 | +105 / +38 | 3/3 | held by human until 2027-03-31: human decision 2026-12-12: a sister definition of xs_volume_shock_follow (its own docstring: confirmed instead of, never in addition to, the volume version). Only the volume version goes t |
+| 3 | free_token_listing_short | held | 10080m follow | 4.84 | +5.77 | +2160 / +2651 | 3/3 | held by human until 2027-06-30: human decision 2026-12-15: dormant - the pre-registered order (airdrop notice, then the perp listing) has hardly occurred since 2025-12; gating it on an event-free window would fail it for |
+| 4 | xs_volume_shock_follow | gated | 10080m follow | 6.27 | +3.15 | +103 / +32 | 3/3 | sent to the gate as strategy xs_volume_shock_follow (unconfirmed): never confirmed |
+| 5 | zombie_pump_fade | ineligible | 4320m follow | 2.95e+04 | +4.79 | +1089 / +1368 | 2/2 | 94 events < 300; no same-age excess t (explore this version again) |
+| 6 | exchange_warning_short | ineligible | 10080m follow | 117 | +5.64 | +2014 / +1624 | 2/2 | 38 events < 50 |
+| 7 | wash_volume_short | ineligible | 10080m follow | 79.8 | +2.00 | +496 / +632 | 2/2 | t_day +2.00 < 3.0; same-age excess t +0.55 < 3.0 |
+| 8 | binance_listing_exit_fade | ineligible | 10080m follow | 20.2 | +4.22 | +2752 / +2227 | 1/2 | 49 events < 50; no same-age excess t (explore this version again) |
+| 9 | young_attention_exit | ineligible | 10080m follow | 18 | +2.49 | +328 / +396 | 2/2 | t_day +2.49 < 3.0; no same-age excess t (explore this version again) |
+| 10 | xs_young_supply_overhang | ineligible | 10080m follow | 9.38 | +2.15 | +78 / +45 | 2/3 | t_day +2.15 < 3.0; years positive 2/3 |
+| 11 | xs_frog_in_pan | ineligible | 10080m follow | 5.95 | +2.80 | +97 / +115 | 2/2 | t_day +2.80 < 3.0 |
+| 12 | delist_risk_short | ineligible | 10080m follow | 4.39 | +1.91 | +165 / +268 | 2/2 | t_day +1.91 < 3.0; same-age excess t -0.06 < 3.0 |
+| 13 | crash_overshoot_rebound | ineligible | 1440m follow | 3 | +2.54 | +148 / +96 | 3/3 | t_day +2.54 < 3.0; no same-age excess t (explore this version again) |
+| 14 | xs_attention_composite | ineligible | 10080m follow | 2.88 | +2.99 | +101 / +130 | 3/3 | t_day +2.99 < 3.0 |
+| 15 | xs_beta_overshoot_reversal | ineligible | 4320m follow | 2.73 | +1.64 | +74 / +19 | 2/2 | t_day +1.64 < 3.0; 47 periods < 100; one leg alone (long +144.8, short -62.6 bps) |
+| 16 | xs_funding_stubborn | ineligible | 10080m follow | 2.68 | +2.16 | +61 / +61 | 2/3 | t_day +2.16 < 3.0; years positive 2/3; one leg alone (long -8.7, short +56.9 bps) |
+| 17 | xs_ml_v1 | ineligible | 10080m follow | 1.86 | +2.18 | +82 / +59 | 2/2 | t_day +2.18 < 3.0; 79 periods < 100 |
+| 18 | xs_bab_leverage_price | ineligible | 4320m follow | 1.69 | +1.33 | +49 / +54 | 2/2 | t_day +1.33 < 3.0 |
+| 19 | kimchi_spike_follow | ineligible | 4320m follow | 1.22 | +0.49 | +367 / +389 | 1/3 | t_day +0.49 < 3.0; years positive 1/3; 159 events < 300; same-age excess t -0.40 < 3.0 |
+| 20 | record_short_fuel | ineligible | 4320m follow | 1.19 | +0.76 | +174 / +39 | 1/1 | t_day +0.76 < 3.0; 97 events < 300; no same-age excess t (explore this version again) |
+| 21 | spot_pair_removal_short | ineligible | 10080m follow | 1.11 | +1.04 | +309 / +368 | 3/3 | t_day +1.04 < 3.0; same-age excess t -0.62 < 3.0 |
+| 22 | kimchi_mkt_alt_euphoria | ineligible | 10080m follow | 1 | -1.72 | -384 / -229 | 0/2 | t_day -1.72 < 3.0; years positive 0/2; median net -229.3 bps <= 0; mean net -384.0 bps < 5.0; 159 events < 300; same-age excess t +1.00 < 3.0; coins positive 11% < 55% |
+| 23 | delist_peer_contagion | ineligible | 10080m follow | 0.95 | +2.07 | +187 / +257 | 2/2 | t_day +2.07 < 3.0; same-age excess t +1.25 < 3.0 |
+| 24 | zombie_dump_follow | ineligible | 4320m follow | 0.893 | +1.14 | +387 / +375 | 2/2 | t_day +1.14 < 3.0; 26 events < 300; same-age excess t +2.02 < 3.0 |
+| 25 | thin_dump_calm_short | ineligible | 4320m follow | 0.78 | +1.11 | +309 / +342 | 2/2 | t_day +1.11 < 3.0; 217 events < 300; same-age excess t +1.09 < 3.0; coins positive 0% < 55% |
+| 26 | long_flush_rebound | ineligible | 4320m follow | 0.754 | +1.38 | +363 / +335 | 2/2 | t_day +1.38 < 3.0; 110 events < 300; no same-age excess t (explore this version again) |
+| 27 | xs_retail_ticket_shift | ineligible | 10080m follow | 0.725 | +0.92 | +29 / +19 | 2/2 | t_day +0.92 < 3.0; Sharpe +0.66 < 1.0; 99 periods < 100 |
+| 28 | retail_flush_alt_rebound | ineligible | 4320m follow | 0.707 | +0.73 | +180 / +79 | 2/2 | t_day +0.73 < 3.0; same-age excess t +1.23 < 3.0 |
+| 29 | xs_retail_ticket | ineligible | 10080m follow | 0.621 | +0.86 | +32 / +13 | 1/3 | t_day +0.86 < 3.0; years positive 1/3; Sharpe +0.61 < 1.0; one leg alone (long -1.2, short +37.5 bps) |
+| 30 | smooth_markup_short | ineligible | 10080m follow | 0.613 | +0.58 | +381 / +636 | 2/2 | t_day +0.58 < 3.0; 38 events < 300; same-age excess t -0.30 < 3.0 |
+| 31 | xs_wick_supply | ineligible | 10080m follow | 0.594 | +0.98 | +30 / +33 | 2/3 | t_day +0.98 < 3.0; years positive 2/3; Sharpe +0.69 < 1.0 |
+| 32 | xs_new_listing_beta | ineligible | 10080m follow | 0.558 | +0.71 | +35 / +27 | 2/3 | t_day +0.71 < 3.0; years positive 2/3; Sharpe +0.59 < 1.0; 76 periods < 100; one leg alone (long -36.6, short +75.1 bps) |
+| 33 | xs_capital_gains_overhang | ineligible | 10080m follow | 0.536 | +1.15 | +43 / +59 | 2/2 | t_day +1.15 < 3.0; Sharpe +0.84 < 1.0; 98 periods < 100 |
+| 34 | margin_pair_removal_short | ineligible | 10080m follow | 0.518 | -0.33 | +102 / +236 | 1/2 | t_day -0.33 < 3.0; years positive 1/2; same-age excess t +0.28 < 3.0 |
+| 35 | btc_rally_laggard_rotation | ineligible | 10080m follow | 0.448 | -0.17 | -64 / -135 | 1/2 | t_day -0.17 < 3.0; years positive 1/2; median net -135.1 bps <= 0; mean net -64.0 bps < 5.0; 180 events < 300; same-age excess t -1.32 < 3.0; coins positive 40% < 55% |
+| 36 | hedge_unwind_long | ineligible | 4320m follow | 0.418 | +0.30 | -20 / -15 | 0/1 | t_day +0.30 < 3.0; years positive 0/1; median net -15.3 bps <= 0; mean net -19.9 bps < 5.0; 66 events < 300; same-age excess t +1.85 < 3.0; coins positive 0% < 55% |
+| 37 | young_atl_break_short | ineligible | 4320m follow | 0.382 | +1.48 | -156 / -46 | 1/2 | t_day +1.48 < 3.0; years positive 1/2; median net -46.3 bps <= 0; mean net -155.7 bps < 5.0; same-age excess t +1.95 < 3.0; coins positive 54% < 55% |
+| 38 | xs_unit_bias | ineligible | 10080m follow | 0.373 | +1.12 | +35 / +79 | 2/3 | t_day +1.12 < 3.0; years positive 2/3; Sharpe +0.79 < 1.0 |
+| 39 | retail_capitulation | ineligible | 4320m follow | 0.365 | -0.40 | +270 / +324 | 2/2 | t_day -0.40 < 3.0; 239 events < 300; same-age excess t -0.53 < 3.0 |
+| 40 | xs_kimchi_persistent_demand | ineligible | 10080m follow | 0.357 | +0.09 | +2 / +0 | 2/3 | t_day +0.09 < 3.0; years positive 2/3; Sharpe +0.06 < 1.0; 9 names < 10; one leg alone (long -28.6, short +29.5 bps) |
+| 41 | xs_dilution_drift | ineligible | 10080m follow | 0.35 | +0.66 | +28 / +80 | 2/2 | t_day +0.66 < 3.0; Sharpe +0.50 < 1.0; 90 periods < 100; one leg alone (long -51.2, short +86.1 bps) |
+| 42 | carry_exhaustion_short | ineligible | 4320m follow | 0.348 | -0.52 | +97 / +214 | 1/3 | t_day -0.52 < 3.0; years positive 1/3; 119 events < 300; same-age excess t -0.17 < 3.0; coins positive 50% < 55% |
+| 43 | trapped_longs_short | ineligible | 4320m follow | 0.334 | +1.04 | +122 / +152 | 2/2 | t_day +1.04 < 3.0; 121 events < 300; same-age excess t +1.01 < 3.0; coins positive 50% < 55% |
+| 44 | month_end_marking | ineligible | 4320m follow | 0.329 | -0.49 | +15 / -10 | 2/3 | t_day -0.49 < 3.0; years positive 2/3; median net -9.8 bps <= 0; no same-age excess t (explore this version again); coins positive 33% < 55% |
+| 45 | retail_dip_buyers | ineligible | 4320m follow | 0.326 | +0.93 | +142 / +142 | 1/2 | t_day +0.93 < 3.0; years positive 1/2; 53 events < 300; same-age excess t +1.20 < 3.0 |
+| 46 | xs_decoupled_residual_follow | ineligible | 10080m follow | 0.301 | +0.99 | +32 / -6 | 2/2 | t_day +0.99 < 3.0; median net -6.4 bps <= 0; Sharpe +0.73 < 1.0; 97 periods < 100 |
 | 47 | xs_oi_entry_overhang | ineligible | 4320m follow | 0.295 | +0.52 | +12 / +27 | 1/2 | t_day +0.52 < 3.0; years positive 1/2; Sharpe +0.52 < 1.0; one leg alone (long -33.9, short +54.2 bps) |
 | 48 | funding_spike_follow | ineligible | 10080m follow | 0.279 | +0.30 | +14 / -210 | 1/2 | t_day +0.30 < 3.0; years positive 1/2; median net -210.0 bps <= 0; 64 events < 300; same-age excess t +1.11 < 3.0; coins positive 50% < 55% |
 | 49 | thin_pump_fade_hl | ineligible | 4320m follow | 0.263 | -1.50 | -972 / -641 | 0/1 | t_day -1.50 < 3.0; years positive 0/1; median net -640.9 bps <= 0; mean net -972.2 bps < 5.0; 10 events < 300; 9 coins < 20; no same-age excess t (explore this version again) |
@@ -139,4 +139,5 @@ Next confirmation is attempt #3: it needs e >= 20.
 | 131 | new_perp_fade | blocked | - | 0 |  | +0 / +0 | - | dropped: alt-bleed base rate: same-age placebo coins fall as much (wiki/hypotheses.md) |
 | 132 | unlock_cliff_fade | blocked | - | 0 |  | +0 / +0 | - | dropped: alt bleed: excess over same-age alts equals the 120/270/450-day placebos |
 | 133 | minute_pump_signature_short | confirmed | 4320m follow | 0 |  | +0 / +0 | - | this version was already confirmed |
-| 134 | xs_spot_led_momentum | confirmed | 10080m follow | 0 |  | +0 / +0 | - | this version was already confirmed |
+| 134 | xs_combo_v1 | confirmed | 10080m follow | 0 |  | +0 / +0 | - | this version was already confirmed |
+| 135 | xs_spot_led_momentum | confirmed | 10080m follow | 0 |  | +0 / +0 | - | this version was already confirmed |

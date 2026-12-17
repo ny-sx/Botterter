@@ -585,3 +585,29 @@ Dated notes per agent run. Newest at the bottom.
 - [eq] `eq_distracted_pead` (PEAD only on busy reporting days): gross +68.6 bps / 21 d vs +1.3 for all reaction days: the distraction split is large, but net +32.0, t 0.94 (event noise over 21 d). Lead, not evidence.
 - [eq] Learned: attention conditioning (past release volume, busy days) is the one lens that consistently raises gross in these 250 names (E9 x2, E8 x50 vs unconditioned); both still sit at about 1-2 round trips of gross. Short-vol carry (leveraged-ETF decay) is the only survivorship-free positive result so far, but its cost is borrow, not commission.
 - [eq] Next: (a) attention-conditioned drift with fewer, larger events (e.g. busy-day AND high-past-volume reactions, or a monthly cross book of distracted-day reactions to cut the event noise) as ONE new file with its own mechanism, not a threshold sweep; (b) ask the human for moomoo's borrow fee / availability on SQQQ, SOXS, TQQQ, SOXL before anything else on decay; (c) eq_event family now has 1 trial (DSR N grows).
+
+## 2026-12-17 (run 20261217-070108)
+- **Leads / post-mortems**: no promoted leads (leads.md 07:01 UTC), no retired strategies, confirmation queue 0 eligible of 135
+  (only held / gated entries), so no confirmation and no strategy this run. Event bots (paper): `twap_fade_60m` 43 closed
+  (+6.6 bps), `twap_follow_15m` 46 closed (−9.1 bps), cost 9.2–9.3 vs model 11.0 bps (0.84); fast lane `p6_short_3d` 0 events.
+  Paper: `xs_reversal_3d` +0.15 % (10.8 d), `xs_volume_shock_follow` −0.84 % (4.7 d, DD −1.8 %).
+- **Searched the announcement catalogue again for an untested notice kind** (aggregated titles): `binance_listing_other` is
+  quote-pair additions, margin pairs (L18, not separable) and "Notice on New Trading Pairs & Trading Bots"; fiat-pair notices
+  (TRY/EUR/BRL…) have no parsed symbol and are mostly pre-2023; leverage-tier notices are the 2023 BUSD perp delistings;
+  `upbit_other` holds ~35 KRW listings without a coin in the title (cannot be used) and a few "유의 촉구" (caution-urging)
+  notices. **No unused notice kind with enough HL-tradable events remains.**
+- L2b (old spot coin gets its first Binance perp: holders can hedge for the first time): 23 of 180 launches, **0 on HL** →
+  not written.
+- D5 `xs_decoupled_residual_follow` (follow the BTC-hedged residual only where the coin decoupled from BTC): t 0.99 @7d →
+  dropped. Plain or conditioned residual momentum in liquid alts is ~10 bps/day gross, under costs.
+- **Data / scanner note**: `funding_extreme` printed z = −3.2e18 for NOT (a new HL coin with an almost constant funding
+  history: `robust_z` divides by a MAD of ~0). Directional hits still enter the ledger; a MAD floor or a minimum history
+  length would stop this (human-owned code).
+- **State of the search**: with today's data, every Binance-side family in the do-not-re-propose index is dead or waiting
+  for events (monitoring tag, free-token listings). New families need new data, not new thresholds. Data that would open
+  one (human decisions): (a) Upbit KRW turnover (`up_klines.value_krw`) on event bars / cross panels = Korean share of a
+  coin's turnover (Korean retail clientele by volume, not price: K1–K3 only used the premium); (b) a token-unlock calendar
+  (L8 was tested only with placebo ages); (c) other venues' listing notices (Coinbase / OKX / Bybit) to widen L1 / L5 beyond
+  Binance and Upbit; (d) HL trades and `positions` in research (planned ~2027-01-20 / -25).
+- **Next**: unchanged — 2027-01-15 re-gate `xs_volume_shock_follow` once, unedited; H1 / H1b / H2 / W3 / W4 once
+  `positions` is visible (~2027-01-25); Q1 after the Qiita S2-22 article (2026-12-22); W2 wallet forensics from ~2027-01-20.
