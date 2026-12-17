@@ -139,7 +139,7 @@ def test_runtime_factors_use_only_runtime_fields():
     assert set(DEFAULT_FEATURES) <= set(F.RUNTIME_FACTORS) <= set(F.FACTORS)
     p = {k: v for k, v in _panel(n_days=40).items() if k in RUNTIME_FIELDS}
     nan = p["close"] * np.nan
-    for f in ("ls_accounts", "top_ls_accounts", "kimchi", "taker_buy_quote_volume", "trades"):
+    for f in ("ls_accounts", "top_ls_accounts", "kimchi", "korea_share_24h", "taker_buy_quote_volume", "trades"):
         p[f] = nan
     for name in F.RUNTIME_FACTORS:
         s = F.FACTORS[name][2](p)

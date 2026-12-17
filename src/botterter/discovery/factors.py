@@ -109,6 +109,11 @@ FACTORS = {
     "kimchi_change_3d": ("other", "minus the 3-day change of the Korean premium relative to BTC",
                          lambda p: -(p["kimchi"].rolling(8, min_periods=3).mean()
                                      - p["kimchi"].shift(3 * D).rolling(8, min_periods=3).mean())),
+    # since 2026-12-17 (human decision "a": Upbit KRW traded value; coins not on Upbit KRW have no score)
+    "korea_share_1d": ("other", "Upbit KRW share of the coin's traded value over 24 h (Korean retail crowding)",
+                       lambda p: p["korea_share_24h"]),
+    "korea_share_change_3d": ("other", "change of the 24 h Upbit KRW traded-value share over 3 days",
+                              lambda p: p["korea_share_24h"] - p["korea_share_24h"].shift(3 * D)),
     "taker_buy_share": ("other", "1-day taker-buy share of quote volume",
                         lambda p: p["taker_buy_quote_volume"].rolling(D).sum() / p["quote_volume"].rolling(D).sum()),
     "young_listing": ("listing_event", "minus days since the Binance listing", lambda p: -p["age_days"]),

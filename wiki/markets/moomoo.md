@@ -94,6 +94,10 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
 - Costs (config/moomoo.yaml, from moomoo's schedule 2026-12): commission 0.132 % per side (min USD 0.01), FX free
   (may change), spread tier 1-8 bps per side by dollar volume, short borrow 1.5 %/yr (~900 of ~1100 margin names;
   none intraday). Round trip on a liquid name ~ 28-30 bps: daily turnover needs > 30 bps per trade of edge.
+- Leveraged ETFs (asked by the eq research run 2026-12-17 for `eq_levetf_decay_short`): the human checked in the moomoo
+  app on 2026-12-17 that **SQQQ, SOXS, TQQQ and SOXL show as shortable**. The borrow rate was not reported: it
+  is still unknown, and the inverse ETFs often cost far more than the modelled 1.5 %/yr. A strategy that
+  shorts them must state the borrow rate it assumes and survive a high-borrow case (e.g. 10 %/yr on SQQQ / SOXS).
 - The 100,000 JPY allotment (~USD 620 at 161 JPY) limits the number of positions (fractional shares through the API
   are unverified).
 

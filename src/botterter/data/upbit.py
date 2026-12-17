@@ -20,6 +20,13 @@ Derived (kimchi_frame), per hour h, known at h + 1 h (the Upbit candle's close):
               the latest business day D with D + 1 day <= the hour's close (a day's noon rate is never used early).
 Binance prices are the close of the minute bar ending at h + 1 h. Research sessions see up_klines like the Binance
 bulk datasets (up to `bulk.confirm_days` before now).
+(since 2026-12-17, human decision "a": where Korean retail trades, by volume rather than price)
+- up_value_usd     the hour's Upbit KRW traded value in USD-equivalent, converted at Binance BTC / Upbit BTC of that
+                   hour (no FX lag; it removes the market-wide premium too). 0 for hours without an Upbit trade
+                   inside the coin's Upbit history, NaN outside it.
+- korea_share      up_value_usd / (up_value_usd + the hour's Binance USD-M quote volume): the Korean share of the
+                   coin's traded value (Binance perp as the global reference; NaN without Binance volume).
+- korea_share_24h  the same over the trailing 24 hours (sums of both sides; needs >= 12 hours).
 """
 from __future__ import annotations
 
@@ -236,13 +243,41 @@ def sync(data_dir: Path, symbols: dict[str, str], progress=None) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------------- derived
+UPBIT_COLS = ("kimchi", "kimchi_mkt", "up_value_usd", "korea_share", "korea_share_24h")
+
+
 def _up_hours(con, data_dir: Path, coin: str, lo: int, hi: int) -> pd.DataFrame:
     files = sorted((data_dir / "up_klines").glob(f"month=*/{coin}.parquet"))
     if not files:
-        return pd.DataFrame(columns=["ts", "close"])
+        return pd.DataFrame(columns=["ts", "close", "value_krw"])
     fl = ", ".join(f"'{p.as_posix()}'" for p in files)
-    return con.execute(f"select ts, close from read_parquet([{fl}]) where ts between {int(lo)} and {int(hi)} "
-                       "order by ts").df()
+    return con.execute(f"select ts, close, value_krw from read_parquet([{fl}]) where ts between {int(lo)} and "
+                       f"{int(hi)} order by ts").df()
+
+
+def _up_span(con, data_dir: Path, coin: str) -> tuple[int, int] | None:
+    """First and last stored Upbit hour of the coin (an hour inside the span without a row had no trade)."""
+    files = sorted((data_dir / "up_klines").glob(f"month=*/{coin}.parquet"))
+    if not files:
+        return None
+    fl = ", ".join(f"'{p.as_posix()}'" for p in files)
+    r = con.execute(f"select min(ts), max(ts) from read_parquet([{fl}])").fetchone()
+    return (int(r[0]), int(r[1])) if r and r[0] is not None else None
+
+
+def _bn_hour_volume(con, data_dir: Path, coin: str, lo: int, hi: int) -> pd.DataFrame:
+    """Binance USD-M quote volume per hour (keyed by the hour's open time); empty without the column or data."""
+    files = sorted((data_dir / "bn_klines").glob(f"month=*/{coin}.parquet"))
+    if not files:
+        return pd.DataFrame(columns=["ts", "bq"])
+    fl = ", ".join(f"'{p.as_posix()}'" for p in files)
+    try:
+        return con.execute(f"select (ts // {HOUR}) * {HOUR} as ts, sum(quote_volume) as bq, count(*) as n "
+                           f"from read_parquet([{fl}]) where ts between {int(lo)} and {int(hi) + HOUR - MIN} "
+                           "group by 1 order by 1").df()
+    except Exception as e:                   # optional: kimchi must not depend on it
+        log.warning("binance hourly volume for %s unavailable: %s", coin, e)
+        return pd.DataFrame(columns=["ts", "bq"])
 
 
 def _bn_hours(con, data_dir: Path, coin: str, lo: int, hi: int) -> pd.DataFrame:
@@ -257,29 +292,51 @@ def _bn_hours(con, data_dir: Path, coin: str, lo: int, hi: int) -> pd.DataFrame:
 
 
 def kimchi_frame(data_dir: Path, coin: str, lo: int, hi: int, con=None) -> pd.DataFrame:
-    """Columns ts_avail (ms, = hour open + 1 h: when the value is known), kimchi, kimchi_mkt. Empty when the coin
-    has no validated Upbit market. For BTC, kimchi is 0 by construction (only kimchi_mkt carries information)."""
+    """Columns ts_avail (ms, = hour open + 1 h: when the value is known) and UPBIT_COLS (kimchi, kimchi_mkt,
+    up_value_usd, korea_share, korea_share_24h; see the module docstring). Empty when the coin has no validated
+    Upbit market. For BTC, kimchi is 0 by construction (only kimchi_mkt carries information)."""
     import duckdb
 
+    empty = pd.DataFrame(columns=["ts_avail", *UPBIT_COLS])
     info = markets(data_dir).get(coin)
     if not info or not info.get("ok"):
-        return pd.DataFrame(columns=["ts_avail", "kimchi", "kimchi_mkt"])
+        return empty
     own = con is None
     con = con or duckdb.connect()
     try:
-        lo2 = int(lo) - 2 * HOUR
+        lo2 = int(lo) - 26 * HOUR                     # 24 h of warm-up for korea_share_24h
         u, ub = _up_hours(con, data_dir, coin, lo2, hi), _up_hours(con, data_dir, "BTC", lo2, hi)
         b, bb = _bn_hours(con, data_dir, coin, lo2, hi), _bn_hours(con, data_dir, "BTC", lo2, hi)
+        bq = _bn_hour_volume(con, data_dir, coin, lo2, hi)
+        span = _up_span(con, data_dir, coin)
     finally:
         if own:
             con.close()
     if u.empty or ub.empty or b.empty or bb.empty:
-        return pd.DataFrame(columns=["ts_avail", "kimchi", "kimchi_mkt"])
-    f = (bb.rename(columns={"close": "bb"}).merge(ub.rename(columns={"close": "ub"}), on="ts", how="inner")
+        return empty
+    f = (bb.rename(columns={"close": "bb"}).merge(ub[["ts", "close"]].rename(columns={"close": "ub"}), on="ts",
+                                                   how="inner")
          .merge(b.rename(columns={"close": "b"}), on="ts", how="left")
          .merge(u.rename(columns={"close": "u"}), on="ts", how="left"))
     f["ts_avail"] = f["ts"].astype(np.int64) + HOUR
     f["kimchi"] = np.log(f["u"] / f["ub"]) - np.log(f["b"] / f["bb"])
+    # traded value: KRW -> USD-equivalent at this hour's Binance BTC / Upbit BTC
+    inside = (f["ts"] >= span[0]) & (f["ts"] <= span[1]) if span else pd.Series(False, index=f.index)
+    vkrw = f["value_krw"].where(f["value_krw"].notna() | ~inside, 0.0).where(inside)
+    f["up_value_usd"] = vkrw * f["bb"] / f["ub"]
+    if not bq.empty:
+        full = bq[bq["n"] >= 50][["ts", "bq"]] if "n" in bq else bq      # hours with most of their minutes only
+        f = f.merge(full, on="ts", how="left")
+    else:
+        f["bq"] = np.nan
+    tot = f["up_value_usd"] + f["bq"]
+    f["korea_share"] = (f["up_value_usd"] / tot).where(tot > 0)
+    r = f.set_index(pd.to_datetime(f["ts"], unit="ms", utc=True))[["up_value_usd", "bq"]]
+    both = r.notna().all(axis=1)
+    s_up = r["up_value_usd"].where(both).rolling("24h", min_periods=12).sum()
+    s_bq = r["bq"].where(both).rolling("24h", min_periods=12).sum()
+    n_ok = both.astype(float).rolling("24h").sum()
+    f["korea_share_24h"] = (s_up / (s_up + s_bq)).where((n_ok >= 12) & ((s_up + s_bq) > 0)).to_numpy()
     fx = load_fx(data_dir)
     if len(fx):
         fx = fx.assign(ts_avail=fx["ts"].astype(np.int64) + DAY)[["ts_avail", "rate"]].sort_values("ts_avail")
@@ -287,4 +344,5 @@ def kimchi_frame(data_dir: Path, coin: str, lo: int, hi: int, con=None) -> pd.Da
         f["kimchi_mkt"] = np.log(f["ub"] / f["rate"]) - np.log(f["bb"])
     else:
         f["kimchi_mkt"] = np.nan
-    return f[["ts_avail", "kimchi", "kimchi_mkt"]].reset_index(drop=True)
+    f = f[f["ts"] >= int(lo) - 2 * HOUR]              # the warm-up hours only fed the 24 h sums
+    return f[["ts_avail", *UPBIT_COLS]].reset_index(drop=True)

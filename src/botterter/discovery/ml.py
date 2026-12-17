@@ -352,7 +352,8 @@ def panel_from_md(md, ref: str = "binanceusdm", data_dir: Path | None = None) ->
     ob = onboard_ms(data_dir or load_settings().data_dir)
     t_ms = md.index.as_unit("ms").asi8.astype(float) + _bar_ms(md.index)
     p["age_days"] = pd.DataFrame({c: (t_ms - ob[c]) / DAY if c in ob else np.nan for c in cols}, index=md.index)
-    for f in ("trades", "taker_buy_quote_volume", "ls_accounts", "top_ls_accounts", "kimchi", "kimchi_mkt"):
+    for f in ("trades", "taker_buy_quote_volume", "ls_accounts", "top_ls_accounts", "kimchi", "kimchi_mkt",
+              "up_value_usd", "korea_share", "korea_share_24h"):
         p[f] = pd.DataFrame(np.nan, index=md.index, columns=cols)
     return p
 

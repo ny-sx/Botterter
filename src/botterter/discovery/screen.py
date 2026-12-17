@@ -224,7 +224,9 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
       published (data/announcements.py; None / NaN on other bars);
     - kimchi, kimchi_mkt (since 2026-12-12): the coin's Korean premium relative to BTC's and the market-wide
       Korean premium (ln units; data/upbit.py), hourly, the latest value known at the bar's open; NaN for coins
-      Upbit does not list in KRW and before 2023-12;
+      Upbit does not list in KRW and before 2023-12; (since 2026-12-17) up_value_usd, korea_share,
+      korea_share_24h: the coin's Upbit KRW traded value (USD-equivalent, per hour) and its share of Upbit + Binance
+      USD-M traded value, hourly and over 24 h (where Korean retail trades, by volume), on the same timing;
     - btc_close, btc_funding_rate_h: BTC's close and funding rate per hour in the same minute.
     Rows of a decision at bar t may use only columns at rows <= t."""
     own = con is None
@@ -267,12 +269,13 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
             con.close()
 
 
-KIMCHI_COLS = ("kimchi", "kimchi_mkt")
+from ..data.upbit import UPBIT_COLS as KIMCHI_COLS   # noqa: E402  kimchi, kimchi_mkt + (2026-12-17) Upbit volume
 
 
 def _merge_kimchi(con, data_dir: Path, coin: str, f: pd.DataFrame, start_ms: int, end_ms: int) -> None:
-    """kimchi / kimchi_mkt (data/upbit.py, since 2026-12-12): the latest hourly value known at the bar's open
-    (stale after 3 hours without an Upbit trade -> NaN); NaN for coins without a validated Upbit KRW market."""
+    """kimchi / kimchi_mkt (since 2026-12-12) and up_value_usd / korea_share / korea_share_24h (since 2026-12-17;
+    data/upbit.py): the latest hourly value known at the bar's open (stale after 3 hours -> NaN); NaN for coins
+    without a validated Upbit KRW market."""
     from ..data.upbit import kimchi_frame
 
     for c in KIMCHI_COLS:

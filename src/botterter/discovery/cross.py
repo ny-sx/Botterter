@@ -10,6 +10,8 @@ hypotheses (discovery/screen.py); only the measurement differs:
   top_ls_accounts (top traders') are the last 5m metric stamped >= 5 minutes before the bar's close; premium is the bar's last premium close.
   kimchi / kimchi_mkt (since 2026-12-12, data/upbit.py): the coin's Korean premium relative to BTC's and the
   market-wide Korean premium, the last hourly value known by the bar's close; NaN for coins not on Upbit KRW.
+  up_value_usd / korea_share / korea_share_24h (since 2026-12-17): the coin's Upbit KRW traded value per hour
+  (USD-equivalent) and its share of Upbit + Binance USD-M traded value, hourly and over 24 h, same timing.
 - decision at the close of bar t; entry = close of the FIRST MINUTE of bar t+1 (one-minute delay); positions held
   for h minutes, then rebalanced (non-overlapping periods, aligned to UTC multiples of h).
 - weights: top QUANTILE of finite scores long, bottom QUANTILE short, 0.5 gross per leg (total gross 1, dollar
@@ -33,7 +35,9 @@ MIN = 60_000
 DAY = 86_400_000
 BAR_CHOICES = (15, 60, 240, 1440)
 PANEL_FIELDS = ("open", "high", "low", "close", "volume", "quote_volume", "trades", "taker_buy_quote_volume",
-                "oi_usd", "ls_accounts", "top_ls_accounts", "premium", "funding_h", "kimchi", "kimchi_mkt")
+                "oi_usd", "ls_accounts", "top_ls_accounts", "premium", "funding_h", "kimchi", "kimchi_mkt",
+                "up_value_usd", "korea_share", "korea_share_24h")
+UPBIT_FIELDS = ("kimchi", "kimchi_mkt", "up_value_usd", "korea_share", "korea_share_24h")   # = data.upbit.UPBIT_COLS
 # 5m Binance metrics in the panel (since 2026-12-11 also the retail and top-trader long/short ACCOUNT ratios; the
 # metrics archive starts 2024-12, NaN before)
 METRIC_FIELDS = ("oi_usd", "ls_accounts", "top_ls_accounts")
@@ -112,13 +116,16 @@ def _add_kimchi(k: pd.DataFrame, kf: pd.DataFrame, bar: int) -> pd.DataFrame:
     """kimchi / kimchi_mkt per bar: the last hourly value known by the bar's close (ts_avail <= close), forward-
     filled for up to 3 hours."""
     B = bar * MIN
-    if kf is None or kf.empty:
-        return k.assign(kimchi=np.nan, kimchi_mkt=np.nan)
+    cols = [c for c in UPBIT_FIELDS if kf is not None and c in kf]
+    if kf is None or kf.empty or not cols:
+        return k.assign(**{c: np.nan for c in UPBIT_FIELDS})
     kf = kf.assign(t=((kf["ts_avail"].astype(np.int64) - 1) // B) * B).sort_values("ts_avail")
-    g = kf.groupby("t")[["kimchi", "kimchi_mkt"]].last()
+    g = kf.groupby("t")[cols].last()
     k = k.join(g, how="left")
     lim = max(1, 180 // bar)
-    for c in ("kimchi", "kimchi_mkt"):
+    for c in UPBIT_FIELDS:
+        if c not in k:
+            k[c] = np.nan
         k[c] = k[c].ffill(limit=lim)
     return k
 
