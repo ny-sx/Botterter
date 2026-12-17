@@ -257,6 +257,9 @@ builder_fills:
     bb841: "0xb84168cf3be63c6b8dad05ff5d755e97432ff80b"
     b2a2b: "0x2a2b6b093a9813fbd8cddae800c3d17d46460d17"
     b9598: "0x95985ed24b5d1047cd09c380c7d9cb7d6f2c22ae"
+    bad9b: "0xad9be64fd7a35d99a138b87cb212baefbcdcf045"     # added 2026-12-17 (human request)
+    b5af1: "0x5af1b5f44207784dcb850bbb4143c5dcd1885f71"
+    be95a: "0xe95a5e31904e005066614247d309e00d8ad753aa"
   days: 30
 
 bulk:
