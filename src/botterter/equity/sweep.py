@@ -109,6 +109,15 @@ def year_share(s: pd.Series, sign: float) -> float:
     return float((np.sign(g) == sign).mean()) if len(g) else float("nan")
 
 
+def _row_quantile(C: np.ndarray, q: float) -> np.ndarray:
+    """Per-row nan-quantile (column vector); NaN for rows without any value (no All-NaN warning)."""
+    out = np.full((C.shape[0], 1), np.nan)
+    ok = ~np.isnan(C).all(axis=1)
+    if ok.any():
+        out[ok] = np.nanquantile(C[ok], q, axis=1, keepdims=True)
+    return out
+
+
 def quintile_book(f: np.ndarray, y: np.ndarray, cost_bps: np.ndarray, h: int, sign: float, idx: pd.DatetimeIndex,
                   borrow: float, q: float = 0.2, round_trip: bool = False) -> dict:
     """Top-minus-bottom quintile of sign x feature, rebalanced every h rows, 0.5 gross per leg: mean gross / net bps
@@ -249,10 +258,9 @@ def run(mcfg: dict, md=None, now_ms: int | None = None, which: list[str] | None 
             if c not in Xs:
                 continue
             C = Xs[c]
-            lo_q = np.nanquantile(C, 1 / 3, axis=1, keepdims=True) if not np.isnan(C).all() else None
-            hi_q = np.nanquantile(C, 2 / 3, axis=1, keepdims=True) if lo_q is not None else None
-            if lo_q is None:
+            if np.isnan(C).all():
                 continue
+            lo_q, hi_q = _row_quantile(C, 1 / 3), _row_quantile(C, 2 / 3)
             for r in top:
                 if r["feature"] == c:
                     continue

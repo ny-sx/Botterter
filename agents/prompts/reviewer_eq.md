@@ -12,6 +12,7 @@ You did **not** write the strategy `{name}`. Another agent wrote it, and it pass
 ## Rules
 - You cannot edit or write files (it is blocked). Use Read, Grep and read-only Python/DuckDB through the shell. Never modify `strategies/`, `state/`, or anything else.
 - Never touch moomoo's trading API, OpenD or anything under `secrets/`.
+- **Holdout.** Your equity data view ends 365 days before today, as for the research agent (`EqMarketData.load()` and `connect()` hide newer rows). The gate report already shows the holdout result. Do not try to read the hidden year in any other way (raw Parquet files under `data/`, OpenD).
 - Keep shell output small. Aggregate in SQL and use `| Select-Object -First N`. The machine has limited memory.
 - Finish within about 20 minutes of work.
 

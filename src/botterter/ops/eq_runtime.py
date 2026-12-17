@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from ..fsutil import replace_atomic
 from ..config import PROJECT_ROOT, Settings
 from ..equity import sessions
 from . import eq_monitor as M
@@ -54,7 +55,7 @@ def _write_json(p: Path, d: dict) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False, default=float), encoding="utf-8")
-    os.replace(tmp, p)
+    replace_atomic(tmp, p)
 
 
 class Calendar:

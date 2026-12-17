@@ -9,6 +9,7 @@ from pathlib import Path
 
 import duckdb
 
+from ..fsutil import replace_atomic
 from .schemas import DEDUP_KEYS, SCHEMAS
 
 log = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ def compact_partition(part_dir: Path, dataset: str) -> tuple[int, int] | None:
         n_out = con.execute(f"select count(*) from read_parquet('{tmp.as_posix()}')").fetchone()[0]
     finally:
         con.close()
-    os.replace(tmp, out)
+    replace_atomic(tmp, out)
     for p in files:  # remove only the files we merged; parts written meanwhile survive
         p.unlink()
     return len(files), n_out

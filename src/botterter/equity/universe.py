@@ -15,6 +15,7 @@ import logging
 from pathlib import Path
 
 import pandas as pd
+from ..fsutil import replace_atomic
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ def save_selected(data_dir: Path, sel: dict[str, dict]) -> None:
     p = data_dir / SELECTED_FILE
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(sel, indent=1, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-    tmp.replace(p)
+    replace_atomic(tmp, p)
 
 
 def listed(client, market: str, ucfg: dict) -> pd.DataFrame:

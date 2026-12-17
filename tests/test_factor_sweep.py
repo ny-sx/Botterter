@@ -72,8 +72,13 @@ def test_market_features_are_causal():
     for k in full:
         a, b = full[k].iloc[:cut].to_numpy(dtype=float), short[k].to_numpy(dtype=float)
         assert np.allclose(a, b, equal_nan=True), k
-        sa, sb = F._signal(full[k]).iloc[:cut].to_numpy(dtype=float), F._signal(short[k]).to_numpy(dtype=float)
+        b = k in F.BINARY_FEATURES
+        sa, sb = F._signal(full[k], b).iloc[:cut].to_numpy(dtype=float), F._signal(short[k], b).to_numpy(dtype=float)
         assert np.allclose(sa, sb, equal_nan=True), k
+    assert set(F._signal(full["weekend_hold"], True).dropna().unique()) == {-1.0, 1.0}
+    # a continuous feature with only two distinct values so far is still judged against its median, not as 0 / 1
+    two = pd.Series(np.where(np.arange(len(full["breadth_7d"])) % 2, 0.4, 0.6), full["breadth_7d"].index)
+    assert set(F._signal(two).dropna().unique()) <= {-1.0, 0.0, 1.0} and F._signal(two).iloc[-1] != 2 * 0.6 - 1
     # breadth is NaN until the 7-day mean exists (not 0), weekend_hold marks Fri-Sun closes
     assert full["breadth_7d"].iloc[:24].isna().all()
     wk = full["weekend_hold"]
@@ -113,6 +118,17 @@ def test_timing_periods_planted_signal_costs_and_funding():
     # a flat signal is inactive and costs nothing
     p0 = F.timing_periods(sig * 0, "BTC", first, close, [1440], lo, hi, {"BTC": 4.0}, zero)
     assert not p0["active"].any() and (p0["cost"] == 0).all()
+    assert cross.summarize(p0).empty
+    # going flat pays the exit (2026-12-17: summarize used to drop that row with the inactive ones)
+    flat = sig.copy()
+    flat.iloc[10 * 24:15 * 24] = 0.0
+    pf2 = F.timing_periods(flat, "BTC", first, close, [1440], lo, hi, {"BTC": 4.0}, zero)
+    exits = pf2[~pf2["active"] & (pf2["turnover"] > 0)]
+    assert len(exits) == 1 and exits["cost"].iloc[0] == pytest.approx(2.0)
+    t2 = cross.summarize(pf2).set_index("side")
+    kept = pf2[pf2["active"] | (pf2["turnover"] > 0)]
+    assert t2.loc["follow", "events"] == len(kept) == int(pf2["active"].sum()) + 1
+    assert t2.loc["follow", "mean_net"] == pytest.approx(float((kept["gross"] - kept["cost"]).mean()))
 
 
 def test_runtime_factors_use_only_runtime_fields():

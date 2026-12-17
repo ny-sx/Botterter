@@ -37,6 +37,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
+from ..fsutil import replace_atomic
 from ..config import PROJECT_ROOT, load_settings
 from . import cross
 from .factors import FACTORS, MIN_COINS, RUNTIME_FACTORS, _liquid
@@ -70,7 +71,7 @@ def _save(p: Path, d: dict) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, indent=0, default=float), encoding="utf-8")
-    tmp.replace(p)
+    replace_atomic(tmp, p)
 
 
 def event(text: str, path: Path | None = None, **extra) -> None:
@@ -205,7 +206,8 @@ def evaluate(panel: dict, first: pd.DataFrame, nmin: pd.DataFrame, fpaid: pd.Dat
         if p.empty:
             continue
         for tid, t in items:
-            g = p[(p["horizon"] == int(t["h"])) & (p["ts"] > int(t["start_ms"])) & p["active"]].sort_values("ts")
+            live = p["active"] | (p["turnover"] > 0)            # an exit to flat pays its cost (cross.summarize)
+            g = p[(p["horizon"] == int(t["h"])) & (p["ts"] > int(t["start_ms"])) & live].sort_values("ts")
             if g.empty:
                 continue
             sgn = 1.0 if t["side"] == "follow" else -1.0

@@ -36,6 +36,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from ..fsutil import replace_atomic
 from ..config import PROJECT_ROOT, load_settings
 from ..data.query import range_sql, research_cutoff_ms
 from . import estats
@@ -609,7 +610,7 @@ def _public(h: HypothesisResult) -> dict:
 def _atomic_write(p: Path, text: str) -> None:
     tmp = p.with_suffix(p.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
-    tmp.replace(p)
+    replace_atomic(tmp, p)
 
 
 def refresh(led: SignalLedger, data_dir: Path, found=None, scanner_cfg: dict | None = None) -> tuple[dict, LedgerResult]:

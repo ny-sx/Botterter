@@ -27,6 +27,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from ..fsutil import replace_atomic
 from .markets import KTYPES, SESSIONS, at_local_time, is_extended, local_to_utc_ms, market_of
 
 log = logging.getLogger(__name__)
@@ -119,7 +120,7 @@ def write(data_dir: Path, ktype: str, df: pd.DataFrame) -> int:
         tmp = p.with_suffix(".parquet.tmp")
         pq.write_table(pa.Table.from_pandas(part[COLS], schema=SCHEMA, preserve_index=False), tmp,
                        compression="zstd")
-        tmp.replace(p)
+        replace_atomic(tmp, p)
         n += len(part)
     return n
 

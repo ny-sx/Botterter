@@ -7,9 +7,10 @@ You did **not** write the strategy `{name}`. Another agent wrote it, and it pass
 - The latest gate report: `{report}`. It includes walk-forward windows, costs x2, a long-history check on Binance and data confidence.
 - Its wiki page under `wiki/edges/` or `wiki/failed/`, plus `wiki/methods/backtesting.md` and `wiki/markets/hyperliquid.md`.
 - Data: DuckDB views described in CLAUDE.md. Use `from botterter.data.query import connect`.
-- `.venv\Scripts\botterter.exe backtest {path} --dry-run` re-runs the gate without touching the registry.
+- `.venv\Scripts\botterter.exe backtest {path} --dry-run` re-runs the development window (the first walk-forward chunk) and the causality check without touching the registry. It shows no out-of-sample result: use the gate report for those.
 
 ## Rules
+- **Holdout.** Your HL data view ends `holdout_days` (config/gate.yaml) before today and your Binance bulk view ends `bulk.confirm_days` before today, as for the research agent: `connect()` and `MarketData` hide newer rows. The gate report already shows the holdout result. Do not try to read the hidden days in any other way (raw Parquet files, the API).
 - You cannot edit or write files (it is blocked). Use Read, Grep and read-only Python/DuckDB through the shell. Never modify `strategies/`, `state/`, or anything else.
 - Keep shell output small. Aggregate in SQL and use `| Select-Object -First N`. The machine has limited memory.
 - Finish within about 20 minutes of work.

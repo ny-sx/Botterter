@@ -36,8 +36,22 @@ scanners for equity, risk-budget sizing for equity, a composite lane for equity.
 - `eqpilot` refuses in two cases:
   - the file's hash differs from the code hash of its passing gate run (eq_lead excepted);
   - the latest review is `reject`.
-- Open point: the reviewer subprocess does not get the research cutoff env. This predates the change and affects both
-  domains.
+- The reviewer runs with the research agent's data view (`research_env()`: HL ends `holdout_days` before now,
+  Binance bulk and equity data the confirm year before now). Before 2026-12-17 it inherited the caller's environment
+  and could read the holdout, in both domains.
+
+## Other fixes found along the way (2026-12-17)
+- **Atomic writes on Windows** (`botterter/fsutil.replace_atomic`): every tmp-file + `os.replace` (state JSON,
+  signal files, Parquet partitions, ledgers' state) retries for up to 5 s on PermissionError. Windows refuses the
+  move while another process has the destination open (ops reading a signal file the worker is replacing, DuckDB
+  reading a Parquet file, antivirus). It showed up as rare test failures; in the services it could drop a write.
+- **Exit to flat is charged** in cross-sectional screens, the factor sweep, timing cells and the factor watch
+  (`cross.summarize`): a period in which the book went flat (too few ranked coins, a zero timing signal) paid the
+  closing turnover but was dropped with the inactive periods, so exits were free. Rare, small, optimistic.
+- **Binary timing features are declared** (`factors.BINARY_FEATURES`), not guessed from the number of distinct
+  values.
+- The reviewer prompt said `backtest --dry-run` "re-runs the gate"; it shows only the development window and the
+  causality check.
 
 ## HL #1: forward watch of the factor sweep (`discovery/factor_watch.py`, `discovery/hl_leads.py`)
 - Every single-factor sweep cell of a runtime factor (`factors.RUNTIME_FACTORS`) at 1 / 3 days is registered with the

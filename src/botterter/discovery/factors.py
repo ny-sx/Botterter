@@ -246,9 +246,14 @@ def timing_periods(sig: pd.Series, asset: str, first: pd.DataFrame, close: pd.Da
     return pd.DataFrame(rows)
 
 
-def _signal(f: pd.Series) -> pd.Series:
-    """+1 / -1: a binary feature as is (1 -> +1, 0 -> -1), else above / below its trailing 30-day median."""
-    if f.dropna().nunique() <= 2:
+BINARY_FEATURES = ("weekend_hold",)     # market features that are 0 / 1 by construction
+
+
+def _signal(f: pd.Series, binary: bool = False) -> pd.Series:
+    """+1 / -1: a binary feature as is (1 -> +1, 0 -> -1), else above / below its trailing 30-day median. Binary is
+    declared (BINARY_FEATURES), not guessed from the number of distinct values, which a short or sparse sample of a
+    continuous feature can also have."""
+    if binary:
         return (2 * f - 1).where(f.notna())
     return np.sign(f - f.rolling(30 * D, min_periods=10 * D).median())
 
@@ -348,7 +353,8 @@ def timing_rows(panel, liquid, first, lo, hi, cost, fpaid, maker) -> list[dict]:
             continue
         for fname, f in feats.items():
             try:
-                p = timing_periods(_signal(f), asset, first, close, HORIZONS, lo, hi, cost, fpaid, maker)
+                p = timing_periods(_signal(f, fname in BINARY_FEATURES), asset, first, close, HORIZONS, lo, hi, cost,
+                                   fpaid, maker)
                 tab = cross.summarize(p)
             except Exception as e:  # noqa: BLE001
                 log.warning("timing %s %s failed: %s", asset, fname, e)
