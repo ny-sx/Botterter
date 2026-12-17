@@ -294,6 +294,24 @@ def write_report(rep: GateReport, path: str, out_dir: Path | None = None) -> Pat
     return p
 
 
+def revalidate(path: str, data_dir: Path | None = None, reg=None, mcfg: dict | None = None, limits=None) -> dict:
+    """Re-run the gate on the newest data outside the research agent's control (2026-12-17): after an agent run
+    promotes a strategy to paper (agent/research.py) and weekly for live strategies (signal worker,
+    equity/signals.revalidate_due). Logged as gate call mode 'revalidate' under the same code hash, so it adds no
+    trial; nothing is recorded in `runs` and the status does not change here."""
+    from .data import EqMarketData
+    from .settings import load_moomoo_limits, load_moomoo_settings
+
+    cls, h = load_eq_strategy(path)
+    md = EqMarketData.load(data_dir, respect_cutoff=False)
+    rep = evaluate_equity(cls, md, mcfg if mcfg is not None else load_moomoo_settings(),
+                          limits if limits is not None else load_moomoo_limits(),
+                          reg if reg is not None else registry(), code_hash=h, mode="revalidate")
+    return {"name": cls.NAME, "passed": bool(rep.passed), "failed_checks": rep.failed_checks(), "code_hash": h,
+            "alpha_total": rep.oos.get("alpha_total"), "alpha_sharpe": rep.oos.get("alpha_sharpe"),
+            "dsr": rep.dsr.get("dsr"), "holdout_alpha": rep.oos.get("holdout_alpha")}
+
+
 def run_backtest_cli(path: str, dry_run: bool, mcfg: dict, limits, data_dir: Path | None = None) -> str:
     from .data import EqMarketData
 

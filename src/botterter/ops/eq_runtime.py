@@ -13,7 +13,9 @@ Every US trading day:
         account buying power / short power, marketable limit orders until the deadline.
       - strategies that hold positions but no longer run (retired, stopped, removed) are flattened.
   close + 20 min  snapshot: mark the books, record each strategy's day, drawdown stop, daily loss kill (REAL), the
-      paper -> live and pilot -> full approval requests, a daily summary to the equity channel.
+      live monitor (ops/eq_monitor.py, 2026-12-17: CUSUM vs half the gate's alpha -> half size -> retire; weekly
+      re-validation results; hibernating books of monitor-retired strategies on SIMULATE), the paper -> live and
+      pilot -> full approval requests, a daily summary to the equity channel.
 Every message goes to the equity Discord channel only (domain "moomoo").
 """
 from __future__ import annotations
@@ -33,6 +35,7 @@ import pandas as pd
 
 from ..config import PROJECT_ROOT, Settings
 from ..equity import sessions
+from . import eq_monitor as M
 
 log = logging.getLogger(__name__)
 NY = ZoneInfo("America/New_York")
@@ -93,7 +96,8 @@ class EqRuntime:
                  reg=None, limits_fn=None, mcfg=None, clock=time.time, state_path: Path | None = None,
                  paper_ledger: Path | None = None, live_ledger: Path | None = None, sig_dir: Path | None = None,
                  approvals_path: Path | None = None, kill=None, eq_kill=None, calendar: Calendar | None = None,
-                 fx_fn=None, secrets_fn=None, sleep=time.sleep, split_fn=None):
+                 fx_fn=None, secrets_fn=None, sleep=time.sleep, split_fn=None, reval_dir: Path | None = None,
+                 reviews_path: Path | None = None):
         from . import protected as P
 
         self.s = settings
@@ -109,6 +113,8 @@ class EqRuntime:
         self.state_path = state_path or P.EQ_RUNTIME_FILE
         self.ledger_paths = {"SIMULATE": paper_ledger or PROJECT_ROOT / "state" / "eq_paper.sqlite",
                              "REAL": live_ledger or P.EQ_LIVE_LEDGER}
+        if sig_dir is None:                # production: point_of / exit_of read it directly (was None -> TypeError)
+            from ..equity.signals import EQ_SIGNAL_DIR as sig_dir
         self.sig_dir = sig_dir
         self.approvals_path = approvals_path
         self.kill = kill or P.KillSwitch()
@@ -116,8 +122,12 @@ class EqRuntime:
         self._calendar = calendar
         self._fx_fn = fx_fn or (lambda: latest_usdjpy(self.s.data_dir))
         self._secrets_fn = secrets_fn or P.load_secrets
+        self.reval_dir = reval_dir or M.EQ_REVAL_DIR
+        self.reviews_path = reviews_path
         self.state = _load_json(self.state_path)
-        for k in ("executed", "snapshotted", "asked", "stopped", "peaks", "alerted"):
+        # monitor: live strategy -> CUSUM state and size multiplier; bench: day -> benchmark mark at the snapshot;
+        # hib_told: hibernating strategies the human was already asked about
+        for k in ("executed", "snapshotted", "asked", "stopped", "peaks", "alerted", "monitor", "bench", "hib_told"):
             self.state.setdefault(k, {})
         self._ledgers: dict = {}
 
@@ -172,15 +182,16 @@ class EqRuntime:
     def point_of(self, name: str) -> str:
         """The execution point a strategy's latest signal file declares (close when unknown)."""
         try:
-            p = json.loads((self.sig_dir / f"{name}.json").read_text(encoding="utf-8")).get("execution") or "close"
-        except (OSError, ValueError):
+            p = json.loads((self.sig_dir / f"{M.base_name(name)}.json").read_text(encoding="utf-8")).get("execution") \
+                or "close"
+        except (OSError, ValueError, TypeError):
             p = "close"
         return p if p in sessions.POINTS else "close"
 
     def exit_of(self, name: str) -> str | None:
         """The session-holding exit point a strategy's latest signal file declares (None: hold to the next entry)."""
         try:
-            p = json.loads((self.sig_dir / f"{name}.json").read_text(encoding="utf-8")).get("exit")
+            p = json.loads((self.sig_dir / f"{M.base_name(name)}.json").read_text(encoding="utf-8")).get("exit")
         except (OSError, ValueError):
             p = None
         return p if p in sessions.POINTS else None
@@ -277,11 +288,20 @@ class EqRuntime:
         n_leads = int(limits.rt("max_paper_leads"))
         out["_blocked"] += [(r["name"], f"max_paper_leads {n_leads} reached") for r in leads[n_leads:]]
         out["SIMULATE"] += leads[:n_leads]
+        # hibernation: monitor-retired strategies keep a SIMULATE book "<name>#hib" (status "hibernating")
+        hib = M.hibernating(self.registry(), limits.rt("hibernate_days"), self.clock())
+        hrows = [{**dict(r), "name": r["name"] + M.HIB, "status": "hibernating"}
+                 for r in sorted(rows, key=lambda r: (r["updated"] or 0))
+                 if r["name"] in hib and r["name"] + M.HIB not in self.state["stopped"]]
+        n_hib = int(limits.rt("max_hibernating"))
+        out["_blocked"] += [(r["name"], f"max_hibernating {n_hib} reached") for r in hrows[n_hib:]]
+        out["SIMULATE"] += hrows[:n_hib]
         return out
 
     def base_usd(self, limits, env: str, row, n: int, fx: float) -> float:
         full = limits.capital_jpy / fx / max(1, n)
-        return full * (limits.rt("pilot_fraction") if row["status"] == "live_small" else 1.0)
+        mult = float(self.state["monitor"].get(row["name"], {}).get("mult", 1.0)) if env == "REAL" else 1.0
+        return full * mult * (limits.rt("pilot_fraction") if row["status"] == "live_small" else 1.0)
 
     # ------------------------------------------------------------------------------------------------ execution
     def execute_env(self, env: str, rows: list, day: str, deadline_ts: float, limits, point: str = "close",
@@ -334,7 +354,7 @@ class EqRuntime:
                 if killed:
                     break
                 try:
-                    sig = read(r["name"], asof, limits.rt("max_gross"), known or None, self.sig_dir)
+                    sig = read(M.base_name(r["name"]), asof, limits.rt("max_gross"), known or None, self.sig_dir)
                 except EqSignalError as e:
                     msgs.append(f"⚠ [{env}] {r['name']}: シグナルなし（ポジション維持）: {e}")
                     continue
@@ -485,6 +505,8 @@ class EqRuntime:
         codes = sorted({c for p in held.values() for c in p})
         quotes = self.quotes(codes)
         marks = {c: float(q.get("last") or 0) for c, q in quotes.items()}
+        if env == "REAL" and rows:
+            self.mark_bench(day)
         fx = self._fx_fn()
         by = {r["name"]: r for r in rows}
         msgs = []
@@ -495,7 +517,9 @@ class EqRuntime:
                 msgs.append(f"⚠ [{env}] {name}: 評価できません: {e}")
                 continue
             r = by.get(name)
-            base = self.base_usd(limits, env, r, len(names), fx)   # all running, any point if r is not None else 0.0
+            # the same base as the execution: split over every strategy running in this environment; a strategy that
+            # no longer runs (flattened at the next execution) has none (before 2026-12-17 this raised TypeError)
+            base = self.base_usd(limits, env, r, len(rows), fx) if r is not None else 0.0
             eq_usd = base + pnl
             gross = sum(abs(q) * marks[c] for c, q in held.get(name, {}).items())
             traded = led.db.execute("select count(*) from fills where strategy = ? and exec_day = ?",
@@ -510,7 +534,7 @@ class EqRuntime:
             if r is not None and dd >= limits.rt("strategy_max_drawdown") and name not in self.state["stopped"]:
                 self.state["stopped"][name] = f"{day}: drawdown {dd:.1%} >= {limits.rt('strategy_max_drawdown'):.0%}"
                 if r["status"] in ("live_small", "live"):
-                    self.registry().transition(name, "retired", "monitor", self.state["stopped"][name])
+                    self.retire_live(name, self.state["stopped"][name])      # hibernates on SIMULATE from here
                 msgs.append(f"🛑 [{env}] {name}: 損益が最大時から資金の {dd:.1%} 減ったため停止します（次の執行で決済）")
         if env == "REAL":
             total = sum(float(d["pnl_usd"]) for n in names for d in led.days(n)[-1:] if d["day"] == day)
@@ -587,10 +611,127 @@ class EqRuntime:
             return False, f"paper の e 値 {e:.1f} < {limits.rt('lead_min_e'):.0f}（{n} 日）"
         return True, f"paper {n} 日で e 値 {e:.1f}（平均 {np.mean(rets) * 1e4:+.1f} bps/日）"
 
+    # ------------------------------------------------------------------------------------------------ live monitor
+    def mark_bench(self, day: str) -> None:
+        """The benchmark's mark at today's snapshot (the live monitor's alpha = return - beta x its change)."""
+        bench = str((self.mcfg().get("gate") or {}).get("benchmark", "US.SPY"))
+        try:
+            px = float((self.quotes([bench]).get(bench) or {}).get("last") or 0)
+        except Exception as e:  # noqa: BLE001 - without it the monitor judges raw returns that day
+            log.warning("benchmark mark %s failed: %s", bench, e)
+            return
+        if px > 0:
+            self.state["bench"][day] = px
+            for d in sorted(self.state["bench"])[:-60]:
+                del self.state["bench"][d]
+
+    def retire_live(self, name: str, reason: str) -> None:
+        """Monitor retirement of a live strategy: registry -> retired (tagged, so it hibernates), approval revoked;
+        the next execution flattens it."""
+        from . import protected as P
+        from .live_monitor import LiveMonitor
+
+        row = self.registry().get(name)
+        if row is not None and row["status"] in ("live_small", "live"):
+            self.registry().transition(name, "retired", "monitor", M.MONITOR_TAG + reason)
+        P.record_approval(P.EQ_PREFIX + name, "eq_stop", 0, None, None, self.approvals_path)
+        try:
+            LiveMonitor._wiki_note(name, f"株の本番を自動退役: {reason}")
+        except OSError:
+            log.exception("wiki note for %s", name)
+
+    def monitor_live(self, rows_real: list, limits) -> list[dict]:
+        """After the snapshot: each live strategy's CUSUM vs half the gate's alpha (shrink / restore / retire), and
+        new weekly re-validation results. Returns events."""
+        out: list[dict] = []
+        led = self.ledger("REAL")
+        h, haircut = limits.rt("monitor_cusum_h"), limits.rt("monitor_expected_haircut")
+        persist = limits.rt("monitor_persist_days")
+        now = self.clock()
+        for r in rows_real:
+            name = r["name"]
+            s = self.state["monitor"].setdefault(name, {"mult": 1.0})
+            s.setdefault("since", now)
+            exp = M.expected_daily(M.latest_oos(self.registry(), name), haircut)
+            if exp is None:
+                out.append({"kind": "alert", "text": f"⚠ 株の戦略 {name}: 合格した gate の記録がないため、成績監視が"
+                                                     f"できません"})
+            elif M.advance(s, led.days(name), self.state["bench"], exp, limits.rt("monitor_cusum_k")):
+                act = M.decide(s, limits)
+                why = (f"CUSUM {s['cusum']:.1f} > {h:g}、{'alpha' if exp['kind'] == 'alpha' else '日次損益'}を"
+                       f"バックテストの {haircut:.0%} と比較、本番 {s['n']} 日")
+                if act == "shrink":
+                    s["warn_n"], s["mult"] = s["n"], limits.rt("monitor_half_mult")
+                    out.append({"kind": "alert", "text": f"⚠ 株の戦略 **{name}** の本番成績が想定を有意に下回りました"
+                                                         f"（{why}）。次の執行から建玉を {s['mult']:g} 倍にします。"
+                                                         f"{persist:.0f} 取引日後も下回っていれば退役します。"})
+                elif act == "retire":
+                    reason = f"成績が {persist:.0f} 取引日、想定を有意に下回り続けた（{why}）"
+                    self.retire_live(name, reason)
+                    out.append({"kind": "alert", "text": f"🪦 株の戦略 **{name}** を退役させました: {reason}。次の執行で"
+                                                         f"決済し、SIMULATE で休眠運用（最長 "
+                                                         f"{limits.rt('hibernate_days'):.0f} 日）を続けます。"})
+                    continue
+                elif act == "restore":
+                    s["warn_n"], s["mult"] = None, 1.0
+                    out.append({"kind": "alert", "text": f"✅ 株の戦略 **{name}** の成績が想定の範囲に戻りました"
+                                                         f"（CUSUM {s['cusum']:.1f}）。次の執行から建玉を元に戻します。"})
+            # weekly re-validation (signal worker): report new results; alert when none arrives
+            rv = M.read_revalidation(name, self.reval_dir)
+            if rv is not None and float(rv.get("ts", 0)) > float(s.get("last_reval", 0)):
+                s["last_reval"] = float(rv["ts"])
+                text, failed = M.revalidation_text(name, rv)
+                out.append({"kind": "eq_live", "strategy": name, "text": text} if failed
+                           else {"kind": "daily", "text": text})
+            elif now - max(float(s.get("last_reval", 0)), float(s["since"])) > (limits.rt("reval_days") + 2) * 86400 \
+                    and now - float(s.get("reval_stale_alert", 0)) > 86400:
+                s["reval_stale_alert"] = now
+                out.append({"kind": "alert", "text": f"⚠ 株の戦略 {name}: 週次再検証の結果が "
+                                                     f"{limits.rt('reval_days') + 2:.0f} 日以上ありません"
+                                                     f"（botterter-signals サービスを確認してください）"})
+        live = {r["name"] for r in rows_real}
+        for name in [n for n in self.state["monitor"] if n not in live]:
+            del self.state["monitor"][name]          # retired or stopped by the human: start fresh if it returns
+        return out
+
+    def hibernation_messages(self, rows_sim: list, limits) -> list[dict]:
+        """Ask the human once when a hibernating book shows an edge again (never reactivates by itself)."""
+        out = []
+        need = limits.rt("hibernate_min_e")
+        for r in rows_sim:
+            if r["status"] != "hibernating":
+                continue
+            name = M.base_name(r["name"])
+            if name in self.state["hib_told"]:
+                continue
+            rets = [float(d["ret"]) for d in self.ledger("SIMULATE").days(r["name"]) if d["ret"] is not None]
+            e = self.paper_e(rets)
+            if e >= need:
+                self.state["hib_told"][name] = self.clock()
+                out.append({"kind": "daily", "text": f"🌱 退役中の株の戦略 **{name}** の休眠 paper（退役後 {len(rets)} 日）"
+                                                     f"で、エッジが戻った証拠が出ました（e 値 {e:.1f} ≥ {need:.0f}、平均 "
+                                                     f"{np.mean(rets) * 1e4:+.1f} bps/日）。自動では再開しません。退役した"
+                                                     f"名前は gate を再実行できないため、再開するなら同じコードを新しい"
+                                                     f"名前のファイルにして eq backtest から通してください。"})
+        return out
+
+    def review_line(self, name: str) -> str:
+        """The latest independent review (agent/review.py, equity since 2026-12-17) for the approval message."""
+        from ..agent.review import latest_review
+
+        try:
+            rv = latest_review(name, "eq", self.reviews_path)
+        except Exception as e:  # noqa: BLE001
+            return f"独立レビュー: 読めません（{type(e).__name__}）"
+        if rv is None:
+            return "独立レビュー: 記録なし"
+        mark = {"ok": "✅ ok", "concern": "⚠ concern", "reject": "❌ reject"}.get(rv.get("verdict"), rv.get("verdict"))
+        return f"独立レビュー: {mark} — {str(rv.get('summary') or '')[:400]}（{rv.get('file', '')}）"
+
     def approval_requests(self, rows_sim: list, rows_real: list, limits) -> list[dict]:
         out = []
         for r in rows_sim:
-            if r["name"] in self.state["asked"]:
+            if r["name"] in self.state["asked"] or r["status"] == "hibernating":
                 continue
             ok, why = self.paper_verdict(r["name"], limits)
             if r["family"] == "eq_lead":
@@ -614,11 +755,15 @@ class EqRuntime:
                 cap = limits.capital_jpy * limits.rt("pilot_fraction") / max(1, len(rows_real) + 1)
                 out.append({"kind": "eq_approval", "strategy": r["name"],
                             "text": f"🟢 株の戦略 **{r['name']}** が paper の基準を満たしました: {why}\n"
+                                    f"{self.review_line(r['name'])}\n"
                                     f"承認すると、本番口座で少額（約 {cap:,.0f} 円）から始めます。"
                                     f"本番の発注には config/moomoo_risk_limits.yaml の trading_enabled: true と "
                                     f"trd_env: REAL も必要です。"})
         for r in rows_real:
             if r["status"] != "live_small" or f"full:{r['name']}" in self.state["asked"]:
+                continue
+            cur = self.registry().get(r["name"])
+            if cur is None or cur["status"] != "live_small":            # e.g. the monitor retired it just now
                 continue
             days = self.ledger("REAL").days(r["name"])
             if len(days) >= limits.rt("pilot_min_days"):
@@ -673,7 +818,17 @@ class EqRuntime:
                 except Exception as e:  # noqa: BLE001
                     log.exception("equity snapshot %s failed", env)
                     lines.append(f"⚠ [{env}] 評価に失敗しました: {type(e).__name__}: {e}")
-            for req in self.approval_requests(run["SIMULATE"], run["REAL"], limits):
+            events = []
+            for fn, args in ((self.monitor_live, (run["REAL"], limits)),
+                             (self.hibernation_messages, (run["SIMULATE"], limits)),
+                             (self.approval_requests, (run["SIMULATE"], run["REAL"], limits))):
+                try:
+                    events += fn(*args)
+                except Exception as e:  # noqa: BLE001 - one failing check must not hide the others
+                    log.exception("equity %s failed", fn.__name__)
+                    events.append({"kind": "alert", "text": f"⚠ 株の {fn.__name__} に失敗しました: "
+                                                            f"{type(e).__name__}: {e}"})
+            for req in events:
                 await self.emit(req.pop("text"), **req)
             if lines:
                 await self.emit(f"📊 株の日次 {day}\n" + "\n".join(lines))
@@ -704,5 +859,7 @@ class EqRuntime:
                 out.append(f"[{env}] {n}: " + (f"{last['day']} 評価額 {last['equity_usd']:,.0f} USD 損益 "
                                                 f"{last['pnl_usd']:+,.2f}" if last else "記録なし")
                            + f"、保有 {len(pos)} 銘柄" + (f"（停止: {self.state['stopped'][n]}）"
-                                                          if n in self.state["stopped"] else ""))
+                                                          if n in self.state["stopped"] else "")
+                           + (f"、監視 CUSUM {m.get('cusum', 0.0):.1f}・建玉倍率 {m.get('mult', 1.0):g}"
+                              if env == "REAL" and (m := self.state["monitor"].get(n)) else ""))
         return "\n".join(out)

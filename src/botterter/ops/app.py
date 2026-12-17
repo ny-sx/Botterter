@@ -499,8 +499,9 @@ class Monitor:
             if seq and seq["e_edge"] >= need:
                 told.append(name)
                 await self.emit("review", f"🌱 退役中の **{name}** のペーパー運用（退役後 {seq['days']} 日）で、エッジが戻った"
-                                          f"証拠が出ました（e={seq['e_edge']:.3g} ≥ {need:.0f}）。再開するなら同じファイルで gate "
-                                          f"を再実行し、通ればパイロットからやり直します（自動では再開しません）。",
+                                          f"証拠が出ました（e={seq['e_edge']:.3g} ≥ {need:.0f}）。自動では再開しません。退役した"
+                                          f"名前は gate を再実行できないため（registry が拒否）、再開するなら同じコードを新しい"
+                                          f"名前のファイルにして gate に通し、パイロットからやり直します。",
                                 strategy=name)
 
     async def run(self) -> None:

@@ -559,7 +559,7 @@ def cmd_agent(args) -> None:
 
         if not args.name:
             raise SystemExit("--name is required for review")
-        r = run_review(s, args.name, apply=not args.no_apply)
+        r = run_review(s, args.name, apply=not args.no_apply, domain=getattr(args, "domain", None) or "hl")
         print(f"review {args.name}: {r['verdict']} ({r['minutes']:.1f} min, ${r.get('cost_usd_equiv') or 0:.2f}) -> {r['file']}")
         for w in r.get("warnings", []):
             print("  WARN", w)

@@ -276,6 +276,15 @@ def _revalidate(name: str, path: str) -> dict:
             "oos_return": rep.oos["total_return"], "dsr": rep.dsr["dsr"]}
 
 
+def _eq_revalidate(name: str, path: str) -> dict:
+    """The equity counterpart of _revalidate: the equity gate re-run on the newest data (equity/gate.revalidate)."""
+    from ..equity.gate import revalidate
+
+    r = revalidate(path)
+    return {"name": name, "passed": r["passed"], "failed_checks": r["failed_checks"],
+            "oos_return": r.get("alpha_total"), "dsr": r.get("dsr")}
+
+
 def _eq_registry() -> Registry:
     from ..equity.gate import registry
 
@@ -380,19 +389,20 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             except Exception as e:
                 rec.warnings.append(f"funnel update failed: {e}")
 
-        # 5. what happened in the registry; re-validate promotions (HL: equity has no paper stage yet)
+        # 5. what happened in the registry; re-validate promotions (equity too since 2026-12-17; forward-watch leads
+        #    enter paper without the gate by design and are left out)
         reg = make_reg()
         after = _registry_snapshot(reg)
         for name, status in after.items():
             if before.get(name) != status or name not in before:
                 row = reg.get(name)
                 rec.strategies.append({"name": name, "from": before.get(name), "to": status, "path": row["path"],
-                                       "report": row["last_report"]})
+                                       "report": row["last_report"], "family": row["family"]})
         for s in rec.strategies:
-            if s["to"] != "paper" or eq:
+            if s["to"] != "paper" or s.get("family") == "eq_lead":
                 continue
             try:
-                rv = _revalidate(s["name"], s["path"])
+                rv = _eq_revalidate(s["name"], s["path"]) if eq else _revalidate(s["name"], s["path"])
             except Exception as e:
                 rv = {"name": s["name"], "passed": False, "failed_checks": [f"revalidation error: {e}"]}
             rec.revalidation.append(rv)
@@ -401,15 +411,16 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
                 s["to"] = "rejected"
                 rec.warnings.append(f"{s['name']} reached paper but FAILED re-validation -> rejected")
 
-        # 6. independent reviewer for every strategy still at paper (it may reject with evidence)
-        if a.get("reviewer_enabled", True) and not eq:
+        # 6. independent reviewer for every strategy still at paper (it may reject with evidence); equity too since
+        #    2026-12-17 (forward-watch leads are not gated, so not reviewed)
+        if a.get("reviewer_enabled", True):
             from .review import run_review
 
             for s in rec.strategies:
-                if s["to"] != "paper":
+                if s["to"] != "paper" or s.get("family") == "eq_lead":
                     continue
                 try:
-                    rv = run_review(settings, s["name"])
+                    rv = run_review(settings, s["name"], domain=domain)
                 except Exception as e:
                     rv = {"name": s["name"], "verdict": "error", "summary": str(e)}
                 rec.reviews.append({k: rv.get(k) for k in ("name", "verdict", "summary", "file")})

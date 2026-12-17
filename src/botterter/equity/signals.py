@@ -1,7 +1,8 @@
 """Equity signals (stage 3/4): the signal worker executes equity strategy code, the ops service reads numbers only.
 
 Same split as HL (ops/signals.py): `botterter signals` (low-privilege service) runs every equity strategy whose
-status in state/eq_registry.sqlite is paper / live_small / live once per new daily bar and writes
+status in state/eq_registry.sqlite is paper / live_small / live (and monitor-retired ones while they hibernate,
+ops/eq_monitor.py) once per new daily bar and writes
 state/signals/eq/<name>.json = {name, asof (the decision day, YYYY-MM-DD), weights, code_hash, params, path}. The
 ops service validates the file (finite numbers, gross cap, known codes, asof = the previous US trading day of the
 execution day, approved code hash for live) and never imports strategy code.
@@ -65,7 +66,8 @@ def run_once(md=None, reg=None, out_dir: Path | None = None, root: Path | None =
     from .settings import load_moomoo_settings
 
     reg = reg if reg is not None else registry()
-    rows = [r for r in reg.list() if r["status"] in RUN_STATUSES]
+    hib = _hibernating(reg, root)
+    rows = [r for r in reg.list() if r["status"] in RUN_STATUSES or r["name"] in hib]
     if not rows:
         return {}
     if md is None:
@@ -104,6 +106,57 @@ def run_once(md=None, reg=None, out_dir: Path | None = None, root: Path | None =
                             "params": params, "path": r["path"], "created": time.time()})
             res[r["name"]] = f"error: {e}"
     return res
+
+
+def _limit(key: str, root: Path | None = None) -> float:
+    from .settings import RUNTIME_DEFAULTS, load_moomoo_limits
+
+    try:
+        return load_moomoo_limits(root).rt(key)
+    except Exception:  # noqa: BLE001 - the runtime refuses a broken limits file anyway
+        return float(RUNTIME_DEFAULTS[key])
+
+
+def _hibernating(reg, root: Path | None = None) -> dict[str, float]:
+    """Monitor-retired strategies that keep a SIMULATE book (ops/eq_monitor.py): their signals are still written."""
+    from ..ops.eq_monitor import hibernating
+
+    return hibernating(reg, _limit("hibernate_days", root))
+
+
+def revalidate_due(reg=None, now: float | None = None, out_dir: Path | None = None, root: Path | None = None,
+                   fn=None) -> list[dict]:
+    """Weekly gate re-run of live equity strategies on the newest data (2026-12-17, the HL weekly re-validation).
+    Heavy, so it runs here in the signal worker; writes state/revalidation/eq/<name>.json, which the equity runtime
+    reports (a FAIL asks the human; nothing changes automatically)."""
+    from ..ops.eq_monitor import EQ_REVAL_DIR
+    from .gate import registry, revalidate
+
+    reg = reg if reg is not None else registry()
+    now = now or time.time()
+    days = _limit("reval_days", root)
+    out_dir = out_dir or EQ_REVAL_DIR
+    fn = fn or revalidate
+    done = []
+    for r in reg.list():
+        if r["status"] not in ("live_small", "live"):
+            continue
+        p = out_dir / f"{r['name']}.json"
+        try:
+            last = float(json.loads(p.read_text(encoding="utf-8")).get("ts", 0))
+        except (FileNotFoundError, json.JSONDecodeError, ValueError):
+            last = 0.0
+        if now - last < days * 86400:
+            continue
+        try:
+            res = fn(r["path"])
+        except Exception as e:  # noqa: BLE001
+            log.exception("equity revalidation %s failed", r["name"])
+            res = {"passed": False, "failed_checks": [f"error: {type(e).__name__}: {e}"[:300]]}
+        res.update({"name": r["name"], "ts": now})
+        _write_json(p, res)
+        done.append(res)
+    return done
 
 
 def run_if_due(settings, state: dict) -> dict | None:

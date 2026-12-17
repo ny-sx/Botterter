@@ -61,11 +61,12 @@ def test_hibernating_lists_only_recent_monitor_retirements(tmp_path):
 
     reg = Registry(tmp_path / "r.sqlite")
     now = time.time()
-    for name, actor, age in (("a", "monitor", 5), ("b", "human", 5), ("c", "monitor", 400)):
+    for name, actor, age, why in (("a", "monitor", 5, "x"), ("b", "human", 5, "x"), ("c", "monitor", 400, "x"),
+                                  ("d", "monitor", 5, "retired on discord by 42")):   # a human decision is final
         reg.db.execute("insert into strategies (name, family, path, status, params_json, created, updated, last_report) "
                        "values (?,?,?,?,?,?,?,?)", (name, "other", f"strategies/{name}.py", "retired", "{}", now, now, ""))
         reg.db.execute("insert into transitions (name, ts, from_status, to_status, actor, reason) values (?,?,?,?,?,?)",
-                       (name, now - age * 86400, "live", "retired", actor, "x"))
+                       (name, now - age * 86400, "live", "retired", actor, why))
     reg.db.commit()
     s = Settings(raw={"paper": {"hibernate_days": 180}}, root=tmp_path)
     assert set(hibernating(s, reg, now)) == {"a"}

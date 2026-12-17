@@ -144,6 +144,25 @@ def test_run_review_rejects_and_reverts_edits(tmp_path, monkeypatch):
     assert any("reverted" in w for w in rec["warnings"])
     assert R.latest_review("s")["verdict"] == "reject"
     assert json.loads((root / "state" / "reviews.jsonl").read_text(encoding="utf-8").splitlines()[-1])["name"] == "s"
+    # equity (2026-12-17): its own prompt, strategies/eq/ and registry; the record is kept apart by domain
+    (root / "strategies" / "eq").mkdir()
+    (root / "strategies" / "eq" / "s.py").write_text("y = 1\n", encoding="utf-8")
+    ereg = Registry(root / "eq.sqlite")
+    ereg.db.execute("insert into strategies (name, family, path, status, params_json, created, updated, last_report) "
+                    f"values ('s','eq_other',?,'paper','{{}}',0,0,?)",
+                    (str(root / "strategies" / "eq" / "s.py"), str(root / "reports" / "eq_backtests" / "s.md")))
+    ereg.db.commit()
+    monkeypatch.setattr(R, "_domain_paths", lambda d: (Registry(root / "eq.sqlite"), root / "strategies" / "eq"))
+    monkeypatch.setattr(R, "EQ_PROMPT_FILE", tmp_path / "pe.md")
+    (tmp_path / "pe.md").write_text("eq review {name} {path} {report}", encoding="utf-8")
+    rec = R.run_review(settings, "s", claude_cmd=[sys.executable, str(fake)], domain="eq")
+    assert rec["domain"] == "eq" and rec["applied"] == "paper -> rejected"
+    assert Registry(root / "eq.sqlite").get("s")["status"] == "rejected" and rec["file"].startswith("reports")
+    assert "eq-s_" in rec["file"]
+    prompt = next((root / "state" / "agent_runs").glob("review-eq-s-*")) / "prompt.md"
+    assert prompt.read_text(encoding="utf-8") == "eq review s strategies/eq/s.py reports/eq_backtests/s.md"
+    assert R.latest_review("s", "eq")["domain"] == "eq"
+    assert R.latest_review("s")["domain"] == "hl"                          # HL keeps its own record
 
 
 def test_sign_flip_pvalue_separates_skill_from_noise():

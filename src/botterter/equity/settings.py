@@ -57,6 +57,17 @@ RUNTIME_DEFAULTS: dict[str, float] = {
     "lead_min_days": 20,               # paper trading days before a lead can qualify
     "lead_min_e": 20.0,                # paper e-value (bets on its own daily returns) a lead needs
     "lead_max_paper_days": 60,         # a lead that has not qualified by then retires
+    # live monitor (ops/eq_monitor.py, 2026-12-17: the HL lifecycle for equity)
+    "monitor_expected_haircut": 0.5,   # live is expected to earn this share of the gate's out-of-sample alpha
+    "monitor_cusum_k": 0.5,            # CUSUM allowance per day (in SDs of daily alpha)
+    "monitor_cusum_h": 5.0,            # CUSUM threshold: above it the strategy is significantly below expectations
+    "monitor_min_days": 5,             # live trading days before the monitor acts
+    "monitor_half_mult": 0.5,          # size multiplier while warned
+    "monitor_persist_days": 5,         # warned this many trading days and still below -> retire
+    "hibernate_days": 180,             # a monitor-retired strategy keeps a SIMULATE book this many calendar days (0: off)
+    "max_hibernating": 2,              # hibernating books on SIMULATE at once
+    "hibernate_min_e": 20.0,           # e-value of the hibernating book's daily returns that asks the human again
+    "reval_days": 7,                   # live strategies are re-gated on the newest data this often (signal worker)
 }
 JP_ACC_TYPES = ("JP_GENERAL", "JP_TOKUTEI")
 
@@ -114,5 +125,7 @@ def load_moomoo_limits(root: Path | None = None) -> MoomooLimits:
         raise ValueError("runtime: pilot_fraction in (0, 1], max_strategies >= 1")
     if rt["order_deadline_minutes_before_close"] >= rt["exec_minutes_before_close"]:
         raise ValueError("runtime: the order deadline must come after the order time")
+    if not (0 < rt["monitor_half_mult"] <= 1) or rt["monitor_expected_haircut"] > 1 or rt["reval_days"] < 1:
+        raise ValueError("runtime: monitor_half_mult in (0, 1], monitor_expected_haircut <= 1, reval_days >= 1")
     return MoomooLimits(capital_jpy=float(cap), trading_enabled=enabled, trd_env=env, order_remark_prefix=prefix,
                         allow_short=short, jp_acc_type=jat, runtime=rt)

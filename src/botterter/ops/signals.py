@@ -132,9 +132,11 @@ def hibernating(settings: Settings, reg: Registry | None = None, now: float | No
     for r in reg.list():
         if r["status"] != "retired":
             continue
-        t = reg.db.execute("select ts, actor from transitions where name = ? and to_status = 'retired' "
+        t = reg.db.execute("select ts, actor, reason from transitions where name = ? and to_status = 'retired' "
                            "order by ts desc limit 1", (r["name"],)).fetchone()
-        if t and t[1] == "monitor" and now - float(t[0]) <= days * 86400:
+        # Discord retire / reject buttons also use actor 'monitor' (the registry allows no other): a human decision
+        # is final, so those do not hibernate (2026-12-17)
+        if t and t[1] == "monitor" and "on discord by" not in str(t[2] or "") and now - float(t[0]) <= days * 86400:
             out[r["name"]] = float(t[0])
     return out
 
@@ -232,6 +234,13 @@ def run_worker(settings: Settings) -> None:
                 log.info("revalidated %s: passed=%s", r["name"], r["passed"])
         except Exception:
             log.exception("revalidation failed")
+        try:                       # equity: weekly re-gate of live strategies (2026-12-17)
+            from ..equity.signals import revalidate_due as eq_revalidate_due
+
+            for r in eq_revalidate_due():
+                log.info("equity revalidated %s: passed=%s", r["name"], r["passed"])
+        except Exception:
+            log.exception("equity revalidation failed")
         next_run = hour_open + 2 * HOUR + delay_ms
         while True:                # moomoo equities: checked every minute (post-market trades the same evening)
             _equity_signals(settings, eq_state)

@@ -405,6 +405,7 @@ def test_paper_approval_request_once(tmp_path):
 def test_eq_buttons_ladder(tmp_path):
     path = _strategy_file(tmp_path, "s1")
     reg = _reg(tmp_path, [("s1", "paper", path)])
+    _passed_run(reg, "s1", {"code_hash": eq_discord.current_hash(path, tmp_path)})
     ap = tmp_path / "appr.jsonl"
     lim = limits()
     text, follow = eq_discord.handle("eqfull", "s1", 7, reg, lim, ap, tmp_path)
@@ -417,6 +418,30 @@ def test_eq_buttons_ladder(tmp_path):
     assert reg.get("s1")["status"] == "live" and P.eq_approvals(ap)["s1"]["decision"] == "eq_full"
     eq_discord.handle("eqstop", "s1", 7, reg, lim, ap, tmp_path)
     assert reg.get("s1")["status"] == "retired" and "s1" not in P.eq_approvals(ap)
+
+
+def test_eq_pilot_refused_when_file_changed_or_review_rejects(tmp_path):
+    path = _strategy_file(tmp_path, "s1")
+    reg = _reg(tmp_path, [("s1", "paper", path)])
+    ap = tmp_path / "appr.jsonl"
+
+    def pilot():
+        return eq_discord.handle("eqpilot", "s1", 7, reg, limits(), ap, tmp_path)[0]
+
+    assert "合格した gate の記録がありません" in pilot() and reg.get("s1")["status"] == "paper"
+    _passed_run(reg, "s1", {"code_hash": "old"})
+    assert "ファイルが変わりました" in pilot()
+    _passed_run(reg, "s1", {"code_hash": eq_discord.current_hash(path, tmp_path)})
+    (tmp_path / "state").mkdir()
+    log = tmp_path / "state" / "reviews.jsonl"
+    log.write_text(json.dumps({"name": "s1", "domain": "eq", "verdict": "reject"}) + "\n"
+                   + json.dumps({"name": "s1", "verdict": "ok"}) + "\n", encoding="utf-8")   # an HL record: not ours
+    assert "reject" in pilot() and reg.get("s1")["status"] == "paper"
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"name": "s1", "domain": "eq", "verdict": "concern", "summary": "要注意"}) + "\n")
+    assert "承認しました" in pilot() and reg.get("s1")["status"] == "live_small"
+    rt, q = _rt(tmp_path, reg, limits(), {}, lambda: 0, reviews_path=log)
+    assert "⚠ concern — 要注意" in rt.review_line("s1")
 
 
 def test_equity_approval_events_route_to_equity_channel_with_buttons():
@@ -637,3 +662,126 @@ def test_gate_dev_check_runs_at_the_execution_point(tmp_path):
 
     with pytest.raises(ValueError, match="EXECUTION"):
         dev_check(Bad, md, {})
+
+
+# ---- live monitor, hibernation, weekly re-validation (2026-12-17) ------------------------------------------------------
+from botterter.ops import eq_monitor as M  # noqa: E402
+
+
+def _passed_run(reg, name, oos):
+    reg.db.execute("insert into runs (name, ts, passed, n_trials, params_json, oos_json, dsr_json, checks_json, report)"
+                   " values (?, 0, 1, 1, '{}', ?, '{}', '{}', '')", (name, json.dumps(oos)))
+    reg.db.commit()
+
+
+def test_eq_monitor_expectation_alpha_and_rule():
+    exp = M.expected_daily({"alpha_total": 0.504, "alpha_sharpe": 1.0, "evidence_years": 2.0, "beta": 0.8}, 0.5)
+    assert exp["kind"] == "alpha" and exp["beta"] == 0.8
+    assert exp["mu"] == pytest.approx(0.0005) and exp["sd"] == pytest.approx(0.001 * 252 ** 0.5)
+    raw = M.expected_daily({"ann_return": 0.252, "ann_vol": 0.2}, 1.0)
+    assert raw["kind"] == "return" and raw["mu"] == pytest.approx(0.001) and raw["beta"] == 0.0
+    assert M.expected_daily({}, 0.5) is None
+    # the benchmark's move x beta is taken out of the day's return before the CUSUM
+    s = {}
+    days = [{"day": "2026-01-02", "ret": None}, {"day": "2026-01-05", "ret": 0.02}]
+    e = {"mu": 0.0, "sd": 0.01, "beta": 1.0, "kind": "alpha"}
+    assert M.advance(s, days, {"2026-01-02": 100.0, "2026-01-05": 102.5}, e, 0.0) == 1
+    assert s["cusum"] == pytest.approx(0.5) and s["n"] == 1      # alpha 0.02 - 0.025 = -0.5 SD
+    assert M.advance(s, days, {}, e, 0.0) == 0                     # each day once
+    lim = limits(rt={"monitor_min_days": 2, "monitor_persist_days": 2, "monitor_cusum_h": 1.0})
+    assert M.decide({"n": 1, "cusum": 9}, lim) == "ok"
+    assert M.decide({"n": 2, "cusum": 9}, lim) == "shrink"
+    assert M.decide({"n": 3, "cusum": 9, "warn_n": 2}, lim) == "hold"
+    assert M.decide({"n": 4, "cusum": 9, "warn_n": 2}, lim) == "retire"
+    assert M.decide({"n": 4, "cusum": 0.5, "warn_n": 2}, lim) == "restore"
+
+
+
+def test_monitor_limits_validate(tmp_path):
+    (tmp_path / "config").mkdir()
+    f = tmp_path / "config" / "moomoo_risk_limits.yaml"
+    f.write_text("capital_jpy: 1\nruntime:\n  monitor_half_mult: 0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="monitor_half_mult"):
+        load_moomoo_limits(tmp_path)
+    assert load_moomoo_limits(ROOT).rt("monitor_cusum_h") == 5      # the repo's file carries every new key
+
+
+def test_live_monitor_halves_retires_and_hibernates(tmp_path):
+    reg = _reg(tmp_path, [("s2", "live", "strategies/eq/s2.py")])
+    _passed_run(reg, "s2", {"alpha_total": 0.504, "alpha_sharpe": 1.0, "evidence_years": 2.0, "beta": 0.0})
+    P.record_approval("eq:s2", "eq_full", 1, "h1", {}, tmp_path / "appr.jsonl")
+    lim = limits(trading_enabled=True, trd_env="REAL", rt={"monitor_min_days": 2, "monitor_persist_days": 2})
+    now = [_ts("2026-01-05", 16, 30)]
+    rt, q = _rt(tmp_path, reg, lim, {"REAL": FakeBroker("REAL"), "SIMULATE": FakeBroker()}, lambda: now[0])
+    run = rt.running(lim)
+    assert [r["name"] for r in run["REAL"]] == ["s2"]
+    led = rt.ledger("REAL")
+    led.record_day("s2", "2026-01-01", 1000, 0, 0, 1000, True)
+    acts = []
+    for i, day in enumerate(["2026-01-02", "2026-01-05", "2026-01-06", "2026-01-07"], 1):
+        led.record_day("s2", day, 1000 - 50 * i, -50.0 * i, 0, 1000, True)      # -5 % a day: far below expectations
+        acts.append(rt.monitor_live(run["REAL"], lim))
+        if i == 2:
+            assert rt.base_usd(lim, "REAL", reg.get("s2"), 1, 150.0) == pytest.approx(500)   # halved
+            assert rt.base_usd(lim, "SIMULATE", reg.get("s2"), 1, 150.0) == pytest.approx(1000)
+    assert acts[0] == [] and "0.5 倍" in acts[1][0]["text"] and acts[2] == []
+    assert "退役" in acts[3][0]["text"]
+    assert reg.get("s2")["status"] == "retired" and "s2" not in P.eq_approvals(tmp_path / "appr.jsonl")
+    assert set(M.hibernating(reg, 180)) == {"s2"}
+    # the hibernating book trades the same signal on SIMULATE under its own name; never asked for approval
+    _sig(tmp_path / "sig", "s2", "2026-01-02", {"US.A": 0.3})
+    now[0] = _ts("2026-01-05", 15, 46)
+    asyncio.run(rt.tick())
+    assert rt.ledger("SIMULATE").positions("s2#hib") == {"US.A": 3.0}
+    run = rt.running(lim)
+    assert [r["name"] for r in run["SIMULATE"]] == ["s2#hib"] and run["REAL"] == []
+    assert rt.approval_requests(run["SIMULATE"], run["REAL"], lim) == []
+    sim = rt.ledger("SIMULATE")
+    for i in range(16):                                            # the edge comes back on the hibernating book
+        sim.record_day("s2#hib", f"2026-02-{i + 1:02d}", 1000, 10.0 * i + (i % 2), 0, 1000, True)
+    msgs = rt.hibernation_messages(run["SIMULATE"], lim)
+    assert len(msgs) == 1 and "s2" in msgs[0]["text"] and "自動では再開しません" in msgs[0]["text"]
+    assert rt.hibernation_messages(run["SIMULATE"], lim) == []    # asked once
+
+
+def test_human_stop_and_unqualified_leads_do_not_hibernate(tmp_path):
+    path = _strategy_file(tmp_path, "s3")
+    reg = _reg(tmp_path, [("s3", "live", path), ("lead1", "paper", path)])
+    P.record_approval("eq:s3", "eq_full", 1, "h1", {}, tmp_path / "appr.jsonl")
+    eq_discord.handle("eqstop", "s3", 7, reg, limits(), tmp_path / "appr.jsonl", tmp_path)
+    reg.transition("lead1", "retired", "monitor", "lead did not qualify: x")
+    assert reg.get("s3")["status"] == "retired" and M.hibernating(reg, 180) == {}
+
+
+def test_weekly_revalidation_written_by_worker_and_reported(tmp_path):
+    from botterter.equity.signals import revalidate_due
+
+    reg = _reg(tmp_path, [("s2", "live", "strategies/eq/s2.py"), ("s1", "paper", "strategies/eq/s1.py")])
+    calls = []
+
+    def fake(path):
+        calls.append(path)
+        return {"passed": False, "failed_checks": ["holdout"], "alpha_total": -0.01, "alpha_sharpe": -0.2, "dsr": 0.1}
+
+    out = revalidate_due(reg, now=1_000_000.0, out_dir=tmp_path / "rv", fn=fake)
+    assert calls == ["strategies/eq/s2.py"] and out[0]["name"] == "s2" and (tmp_path / "rv" / "s2.json").exists()
+    assert revalidate_due(reg, now=1_000_000.0 + 86400, out_dir=tmp_path / "rv", fn=fake) == []   # weekly
+    _passed_run(reg, "s2", {"alpha_total": 0.504, "alpha_sharpe": 1.0, "evidence_years": 2.0})
+    P.record_approval("eq:s2", "eq_full", 1, "h1", {}, tmp_path / "appr.jsonl")
+    lim = limits(trading_enabled=True, trd_env="REAL")
+    rt, q = _rt(tmp_path, reg, lim, {}, lambda: 1_000_100.0, reval_dir=tmp_path / "rv")
+    run = rt.running(lim)
+    ev = rt.monitor_live(run["REAL"], lim)
+    assert len(ev) == 1 and ev[0]["kind"] == "eq_live" and ev[0]["strategy"] == "s2" and "不合格" in ev[0]["text"]
+    assert rt.monitor_live(run["REAL"], lim) == []                 # reported once
+
+
+def test_snapshot_of_a_strategy_that_no_longer_runs(tmp_path):
+    reg = _reg(tmp_path, [("s1", "retired", "strategies/eq/s1.py")])
+    rt, q = _rt(tmp_path, reg, limits(), {"SIMULATE": FakeBroker()}, lambda: _ts("2026-01-05", 16, 30))
+    led = rt.ledger("SIMULATE")
+    led.db.execute("insert into fills (ts, strategy, code, qty, px, fee, order_id, exec_day) values "
+                   "(0, 's1', 'US.A', 3, 100, 0, 'x', '2026-01-02')")
+    led.db.commit()
+    msgs = rt.snapshot_env("SIMULATE", [], "2026-01-05", limits())     # used to raise TypeError (base of no row)
+    assert any("s1" in m for m in msgs) and led.days("s1")[-1]["base_usd"] == 0

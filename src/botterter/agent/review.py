@@ -1,7 +1,11 @@
 """Independent reviewer: a second headless Claude Code session, told it did not write the strategy and that
 its job is to find why it will not work. Runs for strategies that pass the gate. It can read and query but
 not edit; a `reject` backed by evidence sends the strategy back to `rejected`. Everything around it
-(file hashes, registry changes, records) is deterministic."""
+(file hashes, registry changes, records) is deterministic.
+
+Since 2026-12-17 (cross-domain adoption #2) it also reviews equity gate passes (domain "eq"): prompt
+agents/prompts/reviewer_eq.md, strategies/eq/, the equity registry. Both domains share state/reviews.jsonl; equity
+records carry "domain": "eq" (records without it are HL)."""
 from __future__ import annotations
 
 import hashlib
@@ -19,6 +23,7 @@ from .integrity import Snapshot
 log = logging.getLogger(__name__)
 
 PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "reviewer.md"
+EQ_PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "reviewer_eq.md"
 SETTINGS_FILE = PROJECT_ROOT / "agents" / "reviewer_settings.json"
 REVIEWS_LOG = PROJECT_ROOT / "state" / "reviews.jsonl"
 REVIEWS_DIR = PROJECT_ROOT / "reports" / "reviews"
@@ -44,22 +49,34 @@ def _hash_dir(d: Path) -> dict[str, str]:
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(d.glob("*.py"))}
 
 
-def latest_review(name: str) -> dict | None:
-    if not REVIEWS_LOG.exists():
+def latest_review(name: str, domain: str = "hl", log_path: Path | None = None) -> dict | None:
+    p = log_path or REVIEWS_LOG
+    if not p.exists():
         return None
     out = None
-    for line in REVIEWS_LOG.read_text(encoding="utf-8").splitlines():
+    for line in p.read_text(encoding="utf-8").splitlines():
         r = json.loads(line)
-        if r.get("name") == name:
+        if r.get("name") == name and r.get("domain", "hl") == domain:
             out = r
     return out
 
 
+def _domain_paths(domain: str) -> tuple[Registry, Path]:
+    if domain == "eq":
+        from ..equity.gate import registry
+
+        return registry(), PROJECT_ROOT / "strategies" / "eq"
+    if domain != "hl":
+        raise ValueError(f"unknown domain {domain!r}")
+    return Registry(), PROJECT_ROOT / "strategies"
+
+
 def write_review_report(rec: dict) -> Path:
     REVIEWS_DIR.mkdir(parents=True, exist_ok=True)
-    path = REVIEWS_DIR / f"{rec['name']}_{rec['review_id']}.md"
+    eq = rec.get("domain") == "eq"
+    path = REVIEWS_DIR / f"{'eq-' if eq else ''}{rec['name']}_{rec['review_id']}.md"
     mark = {"ok": "✅ ok", "concern": "⚠ concern", "reject": "❌ reject"}.get(rec["verdict"], rec["verdict"])
-    lines = [f"# 独立レビュー: {rec['name']} — **{mark}**", "",
+    lines = [f"# 独立レビュー{'（株）' if eq else ''}: {rec['name']} — **{mark}**", "",
              f"- review: `{rec['review_id']}` ({rec['minutes']:.1f}分, API換算 ${rec.get('cost_usd_equiv') or 0:.2f})",
              f"- 対象レポート: `{rec.get('report')}`", "", rec.get("summary", ""), ""]
     for i in rec.get("issues", []):
@@ -70,27 +87,39 @@ def write_review_report(rec: dict) -> Path:
     return path
 
 
+def _rel(p: str | None) -> str:
+    """Registry paths are absolute for equity strategies (record_gate stores the resolved path): show them relative."""
+    if not p:
+        return "?"
+    if not Path(p).is_absolute():
+        return str(p)
+    try:
+        return Path(p).resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
+    except ValueError:
+        return str(p)
+
+
 def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = None,
-               apply: bool = True) -> dict:
+               apply: bool = True, domain: str = "hl") -> dict:
     """Review one strategy. apply=True: a `reject` moves a `paper` strategy to `rejected` (actor reviewer)."""
     from .research import _run_claude, find_claude
 
-    reg = Registry()
+    reg, strat_dir = _domain_paths(domain)
     row = reg.get(name)
     if row is None:
-        raise ValueError(f"unknown strategy {name}")
+        raise ValueError(f"unknown {domain} strategy {name}")
     a = settings.get("agent", {}) or {}
     review_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    run_dir = PROJECT_ROOT / "state" / "agent_runs" / f"review-{name}-{review_id}"
+    run_dir = PROJECT_ROOT / "state" / "agent_runs" / f"review-{'eq-' if domain == 'eq' else ''}{name}-{review_id}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    prompt = (PROMPT_FILE.read_text(encoding="utf-8")
+    prompt = ((EQ_PROMPT_FILE if domain == "eq" else PROMPT_FILE).read_text(encoding="utf-8")
               .replace("{review_id}", review_id).replace("{date}", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-              .replace("{name}", name).replace("{path}", row["path"]).replace("{report}", row["last_report"] or "?"))
+              .replace("{name}", name).replace("{path}", _rel(row["path"]))
+              .replace("{report}", _rel(row["last_report"])))
     (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
 
     snap = Snapshot(run_dir)
     snap.take()
-    strat_dir = PROJECT_ROOT / "strategies"
     before = _hash_dir(strat_dir)
     backup = {p.name: p.read_bytes() for p in strat_dir.glob("*.py")}
 
@@ -100,7 +129,7 @@ def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = Non
         cmd += ["--model", str(a["reviewer_model"])]
     t0 = time.time()
     code, timed_out, data = _run_claude(cmd, prompt, float(a.get("reviewer_timeout_minutes", 30)) * 60, run_dir)
-    rec = {"review_id": review_id, "name": name, "started": t0, "minutes": (time.time() - t0) / 60,
+    rec = {"review_id": review_id, "name": name, "domain": domain, "started": t0, "minutes": (time.time() - t0) / 60,
            "report": row["last_report"], "exit_code": code, "timed_out": timed_out,
            "cost_usd_equiv": data.get("total_cost_usd"), "num_turns": data.get("num_turns"), "warnings": []}
 
@@ -114,7 +143,8 @@ def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = Non
                 (strat_dir / fname).write_bytes(backup[fname])
             else:
                 (strat_dir / fname).unlink(missing_ok=True)
-            rec["warnings"].append(f"reviewer changed strategies/{fname} (reverted)")
+            rec["warnings"].append(f"reviewer changed {strat_dir.relative_to(PROJECT_ROOT).as_posix()}/{fname} "
+                                   f"(reverted)")
 
     v = parse_verdict(data.get("result") or "")
     if v is None:
