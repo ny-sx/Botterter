@@ -46,8 +46,11 @@ Everything that changes live behaviour has a config switch; the defaults below a
 - **#5 Base yield on idle capital**: HL Earn supply (~3-4 % APY, Oct 2026); moomoo USD MMF (min $5) for idle USD;
   HL spot/perp carry (spot leg HYPE or Unit uBTC/uETH + short perp, ~5-6 %/yr on capital under standard margin; risks:
   negative funding, ADL of the short leg, Unit custody). A spot leg needs new ops code and a human decision first.
+  Human decision 2026-12-17: spot leg not built, kept as a future idea (see [carry](carry.md)).
 - **#8 Referral code**: set on the trading account (unverified whether it can be set after the account has traded).
 - **HYPE staking** for fee discounts (-5 % above 10 HYPE): only worth it at much larger volume.
+- Human decision 2026-12-17 on #8 and staking: kept as future ideas only. Steady profit comes first, and at the current
+  volume either discount is worth cents a month. Revisit when monthly fees exceed about $100 (e.g. a live quoting bot).
 - **External dead-man check**: a ping from the ops service to an outside monitor (e.g. a healthcheck service) that
   alerts when pings stop; needs an account the human creates.
 

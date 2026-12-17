@@ -21,13 +21,16 @@ STALE_SECONDS = 90
 
 class HLStream:
     def __init__(self, sink: ParquetSink, universe: Universe, status: Status,
-                 trades: bool = True, l2_sample_seconds: float = 5, l2_depth: int = 20):
+                 trades: bool = True, l2_sample_seconds: float = 5, l2_depth: int = 20,
+                 l2_extra_depth: int | None = None):
         self.sink = sink
         self.universe = universe
         self.status = status
         self.trades = trades
         self.l2_sample_ms = int(l2_sample_seconds * 1000)
         self.l2_depth = l2_depth
+        # levels kept for universe.l2_lite coins (2026-12-17: the quote simulator reads levels 0-1 only)
+        self.l2_extra_depth = l2_depth if l2_extra_depth is None else int(l2_extra_depth)
         self._last_l2: dict[str, int] = {}
         self.name = "stream/hyperliquid"
         self.reconnects = 0
@@ -50,9 +53,10 @@ class HLStream:
         if ts - self._last_l2.get(coin, 0) < self.l2_sample_ms:
             return 0
         self._last_l2[coin] = ts
+        depth = self.l2_extra_depth if coin in self.universe.l2_lite else self.l2_depth
         rows = []
         for side, levels in zip(("bid", "ask"), data["levels"]):
-            for i, lv in enumerate(levels[: self.l2_depth]):
+            for i, lv in enumerate(levels[:depth]):
                 rows.append({"ts": ts, "symbol": coin, "side": side, "level": i,
                              "px": float(lv["px"]), "sz": float(lv["sz"]), "n": int(lv["n"])})
         self.sink.add("l2", "hyperliquid", rows)

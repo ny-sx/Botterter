@@ -152,6 +152,20 @@ def cmd_bulk(args) -> None:
             print(f"new listings: {nl['symbol'].nunique() if len(nl) else 0} -> reports/new_listings.md")
         except Exception as e:
             print(f"new listings: not refreshed ({type(e).__name__}: {e})")
+        try:                                   # execution lane stage 1 + base-yield measurement (2026-12-17)
+            from .discovery.quote_sim import run as run_quote_sim
+
+            qs = run_quote_sim(settings=s)
+            print(f"quote sim: {qs['days_measured']} new days, {len(qs['leads'])} leads -> reports/quote_sim.md")
+        except Exception as e:
+            print(f"quote sim: not updated ({type(e).__name__}: {e})")
+        try:
+            from .discovery.carry import run as run_carry
+
+            cr = run_carry(settings=s)
+            print(f"carry: {cr['coins']} coins -> reports/carry.md")
+        except Exception as e:
+            print(f"carry: not refreshed ({type(e).__name__}: {e})")
 
 
 def _sync_upbit(data_dir: Path, verbose: bool = False) -> dict:
@@ -655,6 +669,26 @@ def cmd_newlistings(args) -> None:
     print(f"{df['symbol'].nunique() if len(df) else 0} listings, {len(df)} listing-days -> {REPORT}")
 
 
+def cmd_quotesim(args) -> None:
+    """Execution lane stage 1: passive quotes simulated on the real HL book and tape (measurement only)."""
+    from .discovery.quote_sim import REPORT, run
+
+    s = load_settings()
+    setup_logging(s.log_dir, "quotesim")
+    out = run(settings=s, backfill_days=args.days)
+    print(f"quote sim: {out['days_measured']} new days, {out['cells']} cells ({out['forward_cells']} with forward "
+          f"days), {len(out['leads'])} leads -> {REPORT}")
+
+
+def cmd_carry(args) -> None:
+    """Base-yield measurement: HL short-perp funding (spot hedge) and the HL - Binance funding spread."""
+    from .discovery.carry import REPORT, run
+
+    s = load_settings()
+    out = run(settings=s, lookback_days=args.days)
+    print(f"carry: {out['coins']} coins, {out['days']} days -> {REPORT}")
+
+
 def cmd_fastlane(args) -> None:
     """Fast lane (live, small, loss-budgeted; ops/fastlane.py), from state/fast_lane_summary.json (written by ops)."""
     from .config import PROJECT_ROOT
@@ -843,6 +877,14 @@ def main(argv: list[str] | None = None) -> None:
                    ).set_defaults(fn=cmd_fastlane)
     sub.add_parser("newlistings", help="first days of new HL listings: spread, mark-oracle, funding "
                    "(reports/new_listings.md)").set_defaults(fn=cmd_newlistings)
+    qs = sub.add_parser("quotesim", help="execution lane: passive quotes simulated on the real HL book and tape, "
+                        "measurement only (reports/quote_sim.md)")
+    qs.add_argument("--days", type=int, help="backfill window in days (default quote_sim.backfill_days)")
+    qs.set_defaults(fn=cmd_quotesim)
+    ca = sub.add_parser("carry", help="base-yield measurement: HL funding to a hedged short, HL - Binance funding "
+                        "spread (reports/carry.md)")
+    ca.add_argument("--days", type=int, help="lookback in days (default carry.lookback_days)")
+    ca.set_defaults(fn=cmd_carry)
     ag = sub.add_parser("agent")
     ag.add_argument("action", choices=["run", "history", "review"])
     ag.add_argument("--name", help="review: strategy to review")

@@ -36,6 +36,10 @@ def test_hl_status_lists_live_paper_events_and_held(tmp_path: Path):
                        "last_report) values (?,?,?,?,?,?,?,?)", (name, "other", f"strategies/{name}.py", status,
                                                                  "{}", now, now, None))
     reg.db.commit()
+    (st / "quote_sim").mkdir()
+    (st / "quote_sim" / "summary.json").write_text(json.dumps({"coin_days": 42, "cells": 9, "forward_cells": 6,
+        "leads": [{"cell": "*new", "policy": "level2", "forward_days": 15, "e": 31.4, "orders_per_usd": 1.7},
+                  {"cell": "ETH", "policy": "touch", "forward_days": 20, "e": 25.0, "orders_per_usd": 0.4}]}), "utf-8")
     s = SimpleNamespace(get=lambda k, d=None: {
         "paper.human_paper_only": {"pinned_x": {"regate_on": "2027-01-15", "stop_drawdown": 0.143}},
         "discovery.watch": {"some_watch": 10080}}.get(k, d))
@@ -50,6 +54,9 @@ def test_hl_status_lists_live_paper_events_and_held(tmp_path: Path):
     assert "`twap_fade_60m`：完了 36件、コスト比 0.84" in text
     assert "`h1`：保留（7日 順張り、探索 e 132、期限 2027-06-30）" in text
     assert "基準未達 1件" in text and "`some_watch`（7日）" in text
+    assert "計測したコイン×日：42、セル 9（前向きの日があるもの 6）、リード 2件" in text
+    assert "リード `*new` × `level2`：前向き 15日、e 31.4、取引$1あたりの注文 1.70回（1超：HLの注文回数の枠が足りない）" in text
+    assert "リード `ETH` × `touch`：前向き 20日、e 25、取引$1あたりの注文 0.40回（人間が段階2の設計を判断）" in text
 
 
 def test_equity_watch_posts_status_after_the_daily_report(tmp_path: Path):

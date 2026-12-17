@@ -74,6 +74,8 @@ class CollectorApp:
             max_mismatch=float(u["max_price_mismatch"]),
             sink=self.sink,
             new_listing_days=float(u.get("new_listing_days", 0) or 0),
+            l2_new_listings=bool(self.s.get("collect.hl_stream.l2_new_listings", False)),
+            l2_extra_n=int(self.s.get("collect.hl_stream.l2_extra_n", 0) or 0),
         )
         self.status.ok("universe", coins=len(self.universe.coins), version=self.universe.version,
                        ref_mapped={r.name: len(r.symbol_map) for r in self.refs})
@@ -142,7 +144,8 @@ class CollectorApp:
                                c["market_ctx"]["hyperliquid_seconds"]).run(),
             HLStream(self.sink, self.universe, self.status, trades=c["hl_stream"]["trades"],
                      l2_sample_seconds=c["hl_stream"]["l2_sample_seconds"],
-                     l2_depth=c["hl_stream"]["l2_depth"]).run(),
+                     l2_depth=c["hl_stream"]["l2_depth"],
+                     l2_extra_depth=c["hl_stream"].get("l2_extra_depth")).run(),
         ]
         for ref in self.refs:
             tasks.append(CandleCollector(ref, self.sink, self.universe, self.status, polls.get(ref.name, 300),

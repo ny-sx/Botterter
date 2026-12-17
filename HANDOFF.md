@@ -1,4 +1,4 @@
-# 引き継ぎ: 株と HL の相互取り入れ（2026-12-17 作成）
+# 引き継ぎ: 株と HL の相互取り入れ、収益を高める改善（2026-12-17 作成）
 
 > **読み手**: 運用 PC で人間と対話している Claude Code。人間は「これを読んで実行して」とだけ伝えます。
 > このファイルの手順を上から順に進めてください。**STOP** と書いた所では、必ず人間に結果を見せて OK をもらってから先へ進みます。
@@ -38,10 +38,22 @@
 - BTC/ETH タイミングの 0/1 特徴量を、値の種類の数から推測せず、明示するようにしました。
 - レビュアーのプロンプトにあった `--dry-run` の説明の誤りを直しました。
 
+その後の追加（5 つ目のコミット。人間の依頼「収益を高める改善のうち、このセッションで実装できるものを全て実装」）:
+
+| 項目 | 中身 | 主な場所 |
+|---|---|---|
+| 執行レーン 段階1 | 実際の板（5 秒ごとの L2）と約定履歴の上で、指値を出し続けた場合をシミュレーションする。**計測のみで、取引はしない**。スプレッドの取り分、5 秒・60 秒・5 分後のマークアウト（不利な約定の度合い）、手数料後の損益をコイン×日で記録し、前向きの日だけで e-BH のリードを出す | `discovery/quote_sim.py`, `botterter quotesim`, `reports/quote_sim.md`, `wiki/methods/execution_lane.md` |
+| 5 秒 L2 の対象を拡大 | 上場から 7 日以内のコインにも 5 秒 L2 を付ける（今までは出来高上位 20 だけ）。人間の判断「C」で、出来高 21〜50 位も 5 秒 L2 に加える（最良価格と 2 段目だけ保存） | `collectors/universe.py`, `collectors/hl_stream.py`, `config/settings.yaml` の `collect.hl_stream.l2_new_listings` / `l2_extra_n` / `l2_extra_depth` |
+| キャリー計測 | ヘッジした HL ショートが受け取る funding、HL と Binance の funding 差のペア（固定ルール）。人間の判断（現物レッグ、2 つ目の取引所）の材料 | `discovery/carry.py`, `botterter carry`, `reports/carry.md`, `wiki/methods/carry.md` |
+| 研究の向き | 研究エージェントのプロンプトに、HL 固有の情報（ポジション、TWAP、アドレス）、maker で取れるエッジ、計測レポートの使い方を追加 | `agents/prompts/research.md` |
+| 戦略の現状 | Discord の戦略チャンネルに執行レーンのリードを表示 | `agent/strategy_status.py` |
+
+毎日の bulk タスク（12:00）が、`newlistings` のあとに `quotesim` と `carry` を実行します。
+
 ## 1. 最初に読むもの
 
-1. `CLAUDE.md`（自動で読み込まれます）。今回の追記は 4 か所です: Factor sweep の段落、HL forward watch、gate の Market alpha、Runtime layout の Equity lifecycle。
-2. `wiki/methods/cross_domain_adoptions.md`。
+1. `CLAUDE.md`（自動で読み込まれます）。今回の追記は 5 か所です: Factor sweep の段落、HL forward watch、Execution lane / Carry、gate の Market alpha、Runtime layout の Equity lifecycle。
+2. `wiki/methods/cross_domain_adoptions.md`、`wiki/methods/execution_lane.md`、`wiki/methods/carry.md`。
 
 ## 2. 手順
 
@@ -75,7 +87,11 @@ git merge origin/feat/cross-domain-adoptions
 ```powershell
 nssm restart botterter-signals
 nssm restart botterter-ops
+nssm restart botterter-collector
 ```
+- コレクターの再起動は、5 秒 L2 の対象を広げる設定（`l2_new_listings`、`l2_extra_n`、`l2_extra_depth`）を読み込むためです。
+  - 再起動後のログ（`logs\` のコレクターのログ）に「universe v… (l2: …; reduced depth: 30 more)」が出ることを確認します。30 より少ないのは、出来高の下限を超えるコインが 50 未満のときで、正常です。
+  - 注意: コレクターは「いつ上場したか」をプロセスの中だけで覚えています。再起動すると、その時点で上場 7 日以内のコインも「既存」扱いになり、出来高の下限未満なら収集から外れます（以前からの挙動です）。新規上場の直後は再起動を避けてください。
 - 数分待ってから、次のログに新しいエラーが出ていないかを見ます。
   - `logs\ops_service.err.log`
   - `logs\signals_service.err.log`
@@ -109,6 +125,17 @@ nssm restart botterter-ops
 6. **株のレビュアー（株 #2）**: 次の株の研究実行（10:00 / 22:00）で、paper に上がった株戦略にレビューが付くかを確認します。
    - レポートは `eq-` で始まる名前で出ます。
    - 上がる戦略がなければ、確認は次の機会に持ち越します。
+7. **執行レーン（段階1）**: `.\.venv\Scripts\botterter.exe quotesim` を実行します。
+   - 初回は過去 14 日分を計測します（開発 PC の合成データでは、1 コイン×1 日×1 方針で約 0.35 秒でした。20 コイン×14 日×3 方針で数分の見込み）。かかった時間を記録します。
+   - 出来高 21〜50 位のコインは、コレクターの再起動後から 5 秒 L2 が貯まり始めます。初回の計測には入らず、翌日以降に加わります。毎日の計測は 50 コインで 1 分前後の見込みです。
+   - 初回に計測したセルはすべて「探索」扱いで、前向きの日は 0 が正常です。翌日以降の bulk タスクが 1 日ずつ前向きの日を足します。
+   - `reports\quote_sim.md` を要約します: 計測できたコイン数、方針ごとのプールの損益、スプレッドの取り分（capture）と 60 秒後のマークアウト（mo60）の差が小さいコイン、方針ごとの取引 $1 あたりの注文回数（orders / $。1 を超えると HL の注文回数の枠が足りない）。
+   - 1 日もコインが計測されなければ、`l2` の 5 秒データ（`data\l2\exchange=hyperliquid\`）があるかを確認します。
+   - 1 日後に `data\l2` の 1 日分のサイズを、以前の日と比べます。上場直後のコインと 21〜50 位の分で、15〜20% 程度増えるのが見込みです（行数からの見積もり）。大きく違えば、実測値とディスクの空き容量を人間に伝えます。
+8. **キャリー計測**: `.\.venv\Scripts\botterter.exe carry` を実行し、`reports\carry.md` を要約します。
+   - A 表（ヘッジした HL ショート）: HL に現物がある BTC・ETH・SOL・HYPE の APR と、損益分岐の日数。
+   - B 表（HL と Binance の funding 差）: 純損益が正のコイン数と、全体（Pooled）の年率。
+   - どちらも計測です。取引には人間の判断が要ります（下の「人間の判断が必要なもの」）。
 
 ### Step 4: 後片付け
 
@@ -116,6 +143,20 @@ nssm restart botterter-ops
 - 人間の OK のあと、次を行います。
   - このファイル（`HANDOFF.md`）を削除するコミットを作って push する。
   - ブランチ `feat/cross-domain-adoptions` を削除する（ローカルとリモート）。
+
+## 2.5 人間の判断が必要なもの（Claude は実行しない。人間に一覧で伝えるだけ）
+
+収益を高める改善のうち、コードでは決められないものです。2026-12-17 に開発 PC で人間がすべて判断しました（各項目の「→」）。運用 PC では、判断済みであることを伝えるだけで構いません。
+- **リファラルコード**（手数料 −4%、最初の $25M まで）と **HYPE のステーキング**（10 HYPE 超で手数料 −5%）。どちらもウォレットの操作です。
+  → 2026-12-17 人間が判断：将来のアイデアとして残すだけ（着実に収益が出る仕組みを優先。今の取引高では月に数十セントの差）。手数料が月 $100 を超えたら見直します。
+- **現物レッグ**（HL の現物−先物キャリー）を ops に入れるか。`reports/carry.md` の A 表が材料です。
+  → 2026-12-17 人間が判断：見送り（将来のアイデア）。100 万円で試算すると平常の年で年 5.5 万円ほどで、HL Earn に置くだけとの差は年 2 万円前後でした。一方で ADL、急騰時の組み直し、取引所リスクへの対策が要ります。`carry` の計測は毎日続けます。
+- **2 つ目の取引所**（Binance）の口座と API 取引。`reports/carry.md` の B 表が材料です。
+  → 2026-12-17 人間が判断：見送り（将来のアイデア）。Binance の先物は人間が使えません。Binance の公開データは今まで通り使います。研究エージェントのプロンプトに「キャリーの仮説・戦略は書かない」と追記しました。
+- **執行レーン 段階2**（小さな損失枠で実際に指値を出す bot）を作るか。`reports/quote_sim.md` にリードが出てからの判断です。設計の条件は `wiki/methods/execution_lane.md` にあります。
+  → 2026-12-17 人間が判断：リードが出てから判断する（先に作らない）。判断材料として、シミュレーションに注文回数（1 日あたり、取引 $1 あたり）を追加しました。HL の注文回数の枠は「最初の 1 万回＋取引 $1 につき 1 回」なので、取引 $1 あたり 1 回を超える方針は、そのままでは段階 2 で枠が足りません。
+- `collect.hl_stream.l2_top_n`（5 秒 L2 の対象、今は上位 20）を増やすか。計測できるコインが増える代わりに、ディスクの使用量が増えます。
+  → 2026-12-17 人間が判断：案 C。上位 20 は 20 段のまま、21〜50 位を 2 段で 5 秒 L2 に追加しました（実装済み）。Step 3 の 7 でディスクの増え方を確認します。
 
 ## 3. 守ること
 
@@ -132,4 +173,6 @@ nssm restart botterter-ops
 - [ ] `factors`、`factor-watch`、`tca` を実データで実行し、結果を人間に見せた
 - [ ] paper 中の HL 戦略を再 gate するかどうか、人間が決めた
 - [ ] 株ランタイムの引け後の処理（bench、paper の判定）を確認した
+- [ ] collector を再起動し、`quotesim` と `carry` を実データで実行して、結果を人間に見せた
+- [ ] 「人間の判断が必要なもの」を人間に伝えた
 - [ ] `HANDOFF.md` を削除し、ブランチを片付けた
