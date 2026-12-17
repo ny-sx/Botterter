@@ -18,6 +18,7 @@ from pathlib import Path
 import duckdb
 import numpy as np
 import pandas as pd
+from ..fsutil import replace_atomic
 
 log = logging.getLogger(__name__)
 EXCHANGE_INFO = "https://fapi.binance.com/fapi/v1/exchangeInfo"
@@ -69,7 +70,7 @@ def refresh(data_dir: Path, symbols: dict[str, str]) -> int:
     p = listings_path(data_dir)
     tmp = p.with_suffix(".parquet.tmp")
     df.to_parquet(tmp, index=False)
-    tmp.replace(p)
+    replace_atomic(tmp, p)
     return len(df)
 
 

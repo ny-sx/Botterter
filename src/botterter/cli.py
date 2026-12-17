@@ -138,6 +138,13 @@ def cmd_bulk(args) -> None:
                   f"-> reports/factors.md")
         except Exception as e:
             print(f"factors: not refreshed ({type(e).__name__}: {e})")
+        try:                                   # forward watch of the sweep's tests on HL data (2026-12-17)
+            from .discovery.factor_watch import run as run_factor_watch
+
+            fw = run_factor_watch()
+            print(f"factor watch: {fw} -> reports/factor_leads.md")
+        except Exception as e:
+            print(f"factor watch: not updated ({type(e).__name__}: {e})")
         try:
             from .discovery.new_listings import run as run_new_listings
 
@@ -145,6 +152,20 @@ def cmd_bulk(args) -> None:
             print(f"new listings: {nl['symbol'].nunique() if len(nl) else 0} -> reports/new_listings.md")
         except Exception as e:
             print(f"new listings: not refreshed ({type(e).__name__}: {e})")
+        try:                                   # execution lane stage 1 + base-yield measurement (2026-12-17)
+            from .discovery.quote_sim import run as run_quote_sim
+
+            qs = run_quote_sim(settings=s)
+            print(f"quote sim: {qs['days_measured']} new days, {len(qs['leads'])} leads -> reports/quote_sim.md")
+        except Exception as e:
+            print(f"quote sim: not updated ({type(e).__name__}: {e})")
+        try:
+            from .discovery.carry import run as run_carry
+
+            cr = run_carry(settings=s)
+            print(f"carry: {cr['coins']} coins -> reports/carry.md")
+        except Exception as e:
+            print(f"carry: not refreshed ({type(e).__name__}: {e})")
 
 
 def _sync_upbit(data_dir: Path, verbose: bool = False) -> dict:
@@ -331,15 +352,28 @@ def cmd_factors(args) -> None:
     cands = [r for r in out["rows"] if r["candidate"]]
     print(f"\nfactors: {out['cells']} cells in {out['seconds']} s, candidates: {len(cands)} -> reports/factors.md")
     for r in cands:
-        print(f"  {r['factor']} {r['side']} @ {r['horizon'] // 1440}d: net {r['mean_net']:+.1f} bps, "
-              f"Sharpe {r['sharpe']:+.2f}, t {r['t_day']:+.2f}, years {r['years_pos']}")
+        where = r.get("condition") or r.get("asset") or ""
+        print(f"  [{r.get('kind', 'single')}] {r['factor']} {where} {r['side']} @ {r['horizon'] // 1440}d: net "
+              f"{r['mean_net']:+.1f} bps, Sharpe {r['sharpe']:+.2f}, t {r['t_day']:+.2f}, q {r.get('q', float('nan')):.3f}, "
+              f"years {r['years_pos']}")
+
+
+def cmd_factor_watch(args) -> None:
+    """Forward watch of the factor sweep's tests on HL data (also run by the daily bulk update)."""
+    from .discovery.factor_watch import run
+
+    s = load_settings()
+    setup_logging(s.log_dir, "factor_watch")
+    print(f"factor watch: {run(s)} -> reports/factor_leads.md")
 
 
 def cmd_tca(args) -> None:
-    """Measured paper / live fills vs the cost model (ops/tca.py): writes reports/tca.md."""
-    from .ops.tca import run
+    """Measured paper / live fills vs the cost model (ops/tca.py): writes reports/tca.md (HL) and reports/eq_tca.md
+    (equity, since 2026-12-17)."""
+    from .ops.tca import run, run_eq
 
     print(run()[1])
+    print(run_eq()[1])
 
 
 def cmd_builder_fills(args) -> None:
@@ -559,7 +593,7 @@ def cmd_agent(args) -> None:
 
         if not args.name:
             raise SystemExit("--name is required for review")
-        r = run_review(s, args.name, apply=not args.no_apply)
+        r = run_review(s, args.name, apply=not args.no_apply, domain=getattr(args, "domain", None) or "hl")
         print(f"review {args.name}: {r['verdict']} ({r['minutes']:.1f} min, ${r.get('cost_usd_equiv') or 0:.2f}) -> {r['file']}")
         for w in r.get("warnings", []):
             print("  WARN", w)
@@ -633,6 +667,26 @@ def cmd_newlistings(args) -> None:
 
     df = run()
     print(f"{df['symbol'].nunique() if len(df) else 0} listings, {len(df)} listing-days -> {REPORT}")
+
+
+def cmd_quotesim(args) -> None:
+    """Execution lane stage 1: passive quotes simulated on the real HL book and tape (measurement only)."""
+    from .discovery.quote_sim import REPORT, run
+
+    s = load_settings()
+    setup_logging(s.log_dir, "quotesim")
+    out = run(settings=s, backfill_days=args.days)
+    print(f"quote sim: {out['days_measured']} new days, {out['cells']} cells ({out['forward_cells']} with forward "
+          f"days), {len(out['leads'])} leads -> {REPORT}")
+
+
+def cmd_carry(args) -> None:
+    """Base-yield measurement: HL short-perp funding (spot hedge) and the HL - Binance funding spread."""
+    from .discovery.carry import REPORT, run
+
+    s = load_settings()
+    out = run(settings=s, lookback_days=args.days)
+    print(f"carry: {out['coins']} coins, {out['days']} days -> {REPORT}")
 
 
 def cmd_fastlane(args) -> None:
@@ -823,6 +877,14 @@ def main(argv: list[str] | None = None) -> None:
                    ).set_defaults(fn=cmd_fastlane)
     sub.add_parser("newlistings", help="first days of new HL listings: spread, mark-oracle, funding "
                    "(reports/new_listings.md)").set_defaults(fn=cmd_newlistings)
+    qs = sub.add_parser("quotesim", help="execution lane: passive quotes simulated on the real HL book and tape, "
+                        "measurement only (reports/quote_sim.md)")
+    qs.add_argument("--days", type=int, help="backfill window in days (default quote_sim.backfill_days)")
+    qs.set_defaults(fn=cmd_quotesim)
+    ca = sub.add_parser("carry", help="base-yield measurement: HL funding to a hedged short, HL - Binance funding "
+                        "spread (reports/carry.md)")
+    ca.add_argument("--days", type=int, help="lookback in days (default carry.lookback_days)")
+    ca.set_defaults(fn=cmd_carry)
     ag = sub.add_parser("agent")
     ag.add_argument("action", choices=["run", "history", "review"])
     ag.add_argument("--name", help="review: strategy to review")
@@ -887,6 +949,8 @@ def main(argv: list[str] | None = None) -> None:
     fn.set_defaults(fn=cmd_funnel)
     fa = sub.add_parser("factors", help="mechanical sweep of textbook cross-sectional factors (reports/factors.md)")
     fa.set_defaults(fn=cmd_factors)
+    sub.add_parser("factor-watch", help="forward watch of the factor sweep's tests on HL data: alarms -> paper leads "
+                   "(reports/factor_leads.md)").set_defaults(fn=cmd_factor_watch)
     sub.add_parser("tca", help="measured fills vs the cost model (reports/tca.md)").set_defaults(fn=cmd_tca)
     bfp = sub.add_parser("builder-fills", help="HL builder-code fills (retail flow by front-end app)")
     bfp.add_argument("--probe", help="one builder address: write its file format to state/builder_fills_probe.md")

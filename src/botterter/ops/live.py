@@ -35,6 +35,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from ..fsutil import replace_atomic
 from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
 from .paper import HOUR, Fill, PaperLedger
@@ -524,7 +525,7 @@ class RiskManager:
         tmp.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
         if self.state_path.exists():
             self.state_path.replace(self.backup_path)
-        tmp.replace(self.state_path)
+        replace_atomic(tmp, self.state_path)
 
     def size(self, signals: dict[str, pd.Series], equity: float, capital: dict[str, float]) -> SizingResult:
         """signals: strategy -> target weights; capital: strategy -> bot capital (RiskLimits.bot_capital)."""

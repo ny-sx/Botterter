@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+from ..fsutil import replace_atomic
 
 NY = ZoneInfo("America/New_York")
 POINTS = ("close", "post", "pre", "open")
@@ -173,7 +174,7 @@ def build_ext_daily(data_dir: Path) -> int:
     out = out.drop_duplicates(["symbol", "date"], keep="last")
     tmp = Path(data_dir) / (EXT_DAILY_FILE + ".tmp")
     out.to_parquet(tmp, index=False)
-    tmp.replace(Path(data_dir) / EXT_DAILY_FILE)
+    replace_atomic(tmp, Path(data_dir) / EXT_DAILY_FILE)
     return len(out)
 
 

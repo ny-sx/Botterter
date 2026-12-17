@@ -285,6 +285,30 @@ class Monitor:
             await self.emit("daily", m)
         self.state["leads_announced"] = sorted(current)
 
+    async def check_factor_watch(self) -> None:
+        """Factor-watch alarms (discovery/factor_watch.py events) and, once a day, the paper leads' lifecycle
+        (discovery/hl_leads.lead_messages: qualified -> tell the human once; stale -> retire)."""
+        from ..discovery.factor_watch import EVENTS_FILE, config
+        from ..discovery.hl_leads import lead_messages
+
+        try:
+            lines = EVENTS_FILE.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            lines = []
+        seen = int(self.state.get("factor_watch_seen", 0))
+        for line in lines[seen:]:
+            try:
+                await self.emit("daily", json.loads(line)["text"])
+            except (json.JSONDecodeError, KeyError):
+                continue
+        self.state["factor_watch_seen"] = len(lines)
+        if time.time() - self.state.get("hl_leads_ts", 0) < 86400:
+            return
+        self.state["hl_leads_ts"] = time.time()
+        told = self.state.setdefault("hl_leads_told", {})
+        for m in await asyncio.to_thread(lead_messages, self.ledger.stats, Registry(), told, config(self.s)):
+            await self.emit("daily", m)
+
     async def check_pilots(self, reg: Registry, gate: dict) -> None:
         """Ask once per strategy whether to start a pilot (live at a small size in parallel with paper)."""
         from .live import RiskLimits
@@ -296,7 +320,8 @@ class Monitor:
         active = pilots()
         for r in reg.list():
             name = r["name"]
-            if r["status"] != "paper" or name in active or name in self.state["pilot_requested"]:
+            if r["status"] != "paper" or name in active or name in self.state["pilot_requested"] \
+                    or r["family"] == "hl_lead":           # factor-watch leads are paper only (discovery/hl_leads.py)
                 continue
             st = self.ledger.stats(name)
             ok, _ = pilot_ready(name, st, gate, len(active), L.pilot_max_concurrent)
@@ -357,7 +382,7 @@ class Monitor:
         reg = Registry()
         await self.check_pilots(reg, gate)
         for r in reg.list():
-            if r["status"] != "paper":
+            if r["status"] != "paper" or r["family"] == "hl_lead":   # leads: check_leads (paper only, no approval)
                 continue
             st = self.ledger.stats(r["name"])
             if not st:
@@ -476,8 +501,12 @@ class Monitor:
             return
         self.state["tca_ts"] = time.time()
         from .tca import run as run_tca
+        from .tca import run_eq
 
-        await asyncio.to_thread(run_tca)
+        try:
+            await asyncio.to_thread(run_tca)
+        finally:                    # the equity report (reports/eq_tca.md, since 2026-12-17) runs even if HL's fails
+            await asyncio.to_thread(run_eq)
 
     async def check_hibernating(self) -> None:
         """Strategies the live monitor retired keep a paper book from their retirement on (signals.hibernating).
@@ -499,15 +528,16 @@ class Monitor:
             if seq and seq["e_edge"] >= need:
                 told.append(name)
                 await self.emit("review", f"🌱 退役中の **{name}** のペーパー運用（退役後 {seq['days']} 日）で、エッジが戻った"
-                                          f"証拠が出ました（e={seq['e_edge']:.3g} ≥ {need:.0f}）。再開するなら同じファイルで gate "
-                                          f"を再実行し、通ればパイロットからやり直します（自動では再開しません）。",
+                                          f"証拠が出ました（e={seq['e_edge']:.3g} ≥ {need:.0f}）。自動では再開しません。退役した"
+                                          f"名前は gate を再実行できないため（registry が拒否）、再開するなら同じコードを新しい"
+                                          f"名前のファイルにして gate に通し、パイロットからやり直します。",
                                 strategy=name)
 
     async def run(self) -> None:
         while True:
             for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_agent_skips,
-                       self.check_discovery, self.check_paper, self.check_paper_only, self.check_hibernating,
-                       self.check_tca):
+                       self.check_discovery, self.check_factor_watch, self.check_paper, self.check_paper_only,
+                       self.check_hibernating, self.check_tca):
                 try:
                     await fn()
                 except Exception:

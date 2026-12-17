@@ -37,6 +37,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+from ..fsutil import replace_atomic
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ def _write(data_dir: Path, coin: str, df: pd.DataFrame) -> int:
         part = part.sort_values("ts").reset_index(drop=True)
         tmp = p.with_suffix(".parquet.tmp")
         pq.write_table(pa.Table.from_pandas(part, schema=SCHEMA, preserve_index=False), tmp, compression="zstd")
-        tmp.replace(p)
+        replace_atomic(tmp, p)
         n += len(part)
     return n
 

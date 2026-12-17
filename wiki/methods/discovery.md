@@ -152,3 +152,8 @@ cost per week, and new hypotheses per agent run.
 - `botterter ledger` — full table (human).
 - `botterter ledger --update` — compute due markouts, re-evaluate, rewrite leads.
 - `botterter ledger --seed` — one-off import of the inbox history.
+
+## Since 2026-12-17: broader factor sweep and HL forward watch
+The factor sweep has ~35 factors, conditional pairs and BTC / ETH timing, with BH q as the candidate bar; its single
+cells of runtime factors are watched forward on HL data (`reports/factor_leads.md`, paper-only leads `strategies/lead_*.py`,
+FAMILY `hl_lead`). Details: [cross-domain adoptions](cross_domain_adoptions.md).

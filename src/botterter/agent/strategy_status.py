@@ -98,6 +98,20 @@ def hl_lines(root: Path = PROJECT_ROOT, s: Settings | None = None, queue_items: 
             out.append(f"- `{name}`：{'承認済み' if b.get('approved') else '承認待ち'}。完了 {b.get('closed', 0)}件・"
                        f"保有中 {b.get('open', 0)}件")
 
+    qs = _json(root / "state" / "quote_sim" / "summary.json")
+    if qs:          # execution lane stage 1 (2026-12-17): passive quotes simulated on the real book, measurement only
+        leads = qs.get("leads") if isinstance(qs.get("leads"), list) else []
+        out += ["", "**■ 執行レーン（指値の計測のみ、reports/quote_sim.md）**",
+                f"- 計測したコイン×日：{qs.get('coin_days', 0)}、セル {qs.get('cells', 0)}"
+                f"（前向きの日があるもの {qs.get('forward_cells', 0)}）、リード {len(leads)}件"]
+        for ld in leads[:3]:
+            opu = ld.get("orders_per_usd")
+            budget = ""
+            if isinstance(opu, (int, float)) and math.isfinite(opu):
+                budget = f"、取引$1あたりの注文 {opu:.2f}回" + ("（1超：HLの注文回数の枠が足りない）" if opu > 1 else "")
+            out.append(f"- リード `{ld.get('cell')}` × `{ld.get('policy')}`：前向き {ld.get('forward_days')}日、"
+                       f"e {float(ld.get('e') or 0):.3g}{budget}（人間が段階2の設計を判断）")
+
     out += ["", "**■ 仮説（確認・ゲート待ち、保留）**"]
     try:
         if queue_items is None:

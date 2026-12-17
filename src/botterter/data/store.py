@@ -13,6 +13,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from ..fsutil import replace_atomic
 from .schemas import SCHEMAS
 
 log = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ def write_rows(data_dir: Path, dataset: str, exchange: str, rows: list[dict]) ->
         name = f"part-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}.parquet"
         tmp = d / (name + ".tmp")
         pq.write_table(table, tmp, compression="zstd")
-        os.replace(tmp, d / name)  # atomic: readers never see half-written files
+        replace_atomic(tmp, d / name)  # atomic: readers never see half-written files
     return len(rows)
 
 

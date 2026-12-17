@@ -21,6 +21,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from ..fsutil import replace_atomic
 from . import klines
 
 log = logging.getLogger(__name__)
@@ -80,7 +81,7 @@ def refresh(client, data_dir: Path, codes: list[str]) -> tuple[set[str], list[st
         p = Path(data_dir) / REHAB_FILE
         tmp = p.with_suffix(".parquet.tmp")
         new.sort_values(["symbol", "ex_date"]).reset_index(drop=True).to_parquet(tmp, index=False)
-        tmp.replace(p)
+        replace_atomic(tmp, p)
     return changed, errors
 
 
@@ -130,7 +131,7 @@ def _rewrite(p: Path, part: pd.DataFrame) -> None:
     tmp = p.with_suffix(".parquet.tmp")
     pq.write_table(pa.Table.from_pandas(part[klines.COLS], schema=klines.SCHEMA, preserve_index=False), tmp,
                    compression="zstd")
-    tmp.replace(p)
+    replace_atomic(tmp, p)
 
 
 def _apply_files(files: list[Path], new_factor, drop_bad: bool) -> int:

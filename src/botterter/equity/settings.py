@@ -50,13 +50,28 @@ RUNTIME_DEFAULTS: dict[str, float] = {
     "paper_min_rebalances": 4,         # days with at least one fill
     "paper_min_z": -1.0,               # paper daily mean vs backtest, z (not significantly worse)
     "paper_max_slippage_bps": 15.0,    # median fill vs arrival mid
-    "pilot_min_days": 20,              # trading days at pilot size before full size is asked
+    # sequential paper evidence (ops/eq_monitor.paper_sequential, 2026-12-17: the HL gate.yaml paper_seq_* rule)
+    "paper_seq_alpha": 0.05,           # e >= 1/alpha: e(edge) may replace the floors; e(below backtest) blocks + alerts
+    "paper_seq_min_days": 7,           # trading days of paper before e(edge) can replace paper_min_days
+    "paper_seq_min_rebalances": 3,     # days with fills before e(edge) can replace paper_min_rebalances
+    "pilot_min_days": 20,             # trading days at pilot size before full size is asked
     # short-term lane (equity/leads.py, forward-watch alarms traded without the gate; 2026-12-15)
     "max_paper_leads": 3,              # leads on SIMULATE at once (apart from max_strategies)
     "lead_live_enabled": 0,            # 1 = a lead that qualifies on paper may be proposed for live (human approval)
     "lead_min_days": 20,               # paper trading days before a lead can qualify
     "lead_min_e": 20.0,                # paper e-value (bets on its own daily returns) a lead needs
     "lead_max_paper_days": 60,         # a lead that has not qualified by then retires
+    # live monitor (ops/eq_monitor.py, 2026-12-17: the HL lifecycle for equity)
+    "monitor_expected_haircut": 0.5,   # live is expected to earn this share of the gate's out-of-sample alpha
+    "monitor_cusum_k": 0.5,            # CUSUM allowance per day (in SDs of daily alpha)
+    "monitor_cusum_h": 5.0,            # CUSUM threshold: above it the strategy is significantly below expectations
+    "monitor_min_days": 5,             # live trading days before the monitor acts
+    "monitor_half_mult": 0.5,          # size multiplier while warned
+    "monitor_persist_days": 5,         # warned this many trading days and still below -> retire
+    "hibernate_days": 180,             # a monitor-retired strategy keeps a SIMULATE book this many calendar days (0: off)
+    "max_hibernating": 2,              # hibernating books on SIMULATE at once
+    "hibernate_min_e": 20.0,           # e-value of the hibernating book's daily returns that asks the human again
+    "reval_days": 7,                   # live strategies are re-gated on the newest data this often (signal worker)
 }
 JP_ACC_TYPES = ("JP_GENERAL", "JP_TOKUTEI")
 
@@ -114,5 +129,9 @@ def load_moomoo_limits(root: Path | None = None) -> MoomooLimits:
         raise ValueError("runtime: pilot_fraction in (0, 1], max_strategies >= 1")
     if rt["order_deadline_minutes_before_close"] >= rt["exec_minutes_before_close"]:
         raise ValueError("runtime: the order deadline must come after the order time")
+    if not (0 < rt["monitor_half_mult"] <= 1) or rt["monitor_expected_haircut"] > 1 or rt["reval_days"] < 1:
+        raise ValueError("runtime: monitor_half_mult in (0, 1], monitor_expected_haircut <= 1, reval_days >= 1")
+    if not (0 < rt["paper_seq_alpha"] < 1):
+        raise ValueError("runtime: paper_seq_alpha in (0, 1)")
     return MoomooLimits(capital_jpy=float(cap), trading_enabled=enabled, trd_env=env, order_remark_prefix=prefix,
                         allow_short=short, jp_acc_type=jat, runtime=rt)

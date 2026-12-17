@@ -21,6 +21,9 @@ log = logging.getLogger(__name__)
 class Universe:
     coins: list[str] = field(default_factory=list)       # sorted by 24h volume, desc
     l2_coins: list[str] = field(default_factory=list)
+    # (2026-12-17, execution lane) the part of l2_coins streamed with only `l2_extra_depth` levels: the ranks after
+    # `l2_top_n` that only the quote simulator reads (it needs levels 0-1)
+    l2_lite: list[str] = field(default_factory=list)
     # HL assets outside `coins` (below the volume floor or delisted): their 1h candles and funding are still
     # collected so the history is not limited to today's survivors
     inactive: list[str] = field(default_factory=list)
@@ -30,12 +33,14 @@ class Universe:
     # report's "new market monitor"; reports/new_listings.md reads what the collector records for them).
     first_seen: dict[str, int] = field(default_factory=dict)
 
-    def update(self, coins: list[str], l2_coins: list[str], inactive: list[str] | None = None) -> bool:
+    def update(self, coins: list[str], l2_coins: list[str], inactive: list[str] | None = None,
+               l2_lite: list[str] | None = None) -> bool:
         if inactive is not None:
             self.inactive = inactive
-        if coins == self.coins and l2_coins == self.l2_coins:
+        lite = list(l2_lite or [])
+        if coins == self.coins and l2_coins == self.l2_coins and lite == self.l2_lite:
             return False
-        self.coins, self.l2_coins = coins, l2_coins
+        self.coins, self.l2_coins, self.l2_lite = coins, l2_coins, lite
         self.version += 1
         return True
 
@@ -64,7 +69,15 @@ async def refresh_universe(
     max_mismatch: float,
     sink=None,
     new_listing_days: float = 0,
+    l2_new_listings: bool = False,
+    l2_extra_n: int = 0,
 ) -> bool:
+    """l2_new_listings (2026-12-17, execution lane): young listings also get the 5 s WebSocket L2 stream, not only the
+    `l2_top_n` largest coins, so the quote simulator (discovery/quote_sim.py) can measure their first days.
+
+    l2_extra_n (2026-12-17, human decision): the next `l2_extra_n` coins by volume are streamed too, as `l2_lite`
+    (the stream keeps only `l2_extra_depth` levels of them). Mid-size coins are where passive quoting has a chance;
+    the top coins are the market makers' most contested books. Young listings keep the full depth."""
     assets = await hl.meta_and_ctxs()
     ts = now_ms()
     first = universe.first_seen
@@ -75,10 +88,11 @@ async def refresh_universe(
     live.sort(key=lambda a: float(a.get("dayNtlVlm") or 0), reverse=True)
     if max_coins:
         live = live[:max_coins]
-    if new_listing_days > 0:                  # new listings: collected below the volume floor while they are young
+    young = [a["symbol"] for a in assets if new_listing_days > 0 and not a.get("isDelisted")
+             and first[a["symbol"]] > 0 and ts - first[a["symbol"]] <= new_listing_days * 86_400_000]
+    if young:                                 # new listings: collected below the volume floor while they are young
         have = {a["symbol"] for a in live}
-        live += [a for a in assets if not a.get("isDelisted") and a["symbol"] not in have
-                 and first[a["symbol"]] > 0 and ts - first[a["symbol"]] <= new_listing_days * 86_400_000]
+        live += [a for a in assets if a["symbol"] in set(young) and a["symbol"] not in have]
     coins = [a["symbol"] for a in live]
     inactive = sorted(a["symbol"] for a in assets if a["symbol"] not in set(coins))
     hl_marks = {a["symbol"]: float(a["markPx"]) for a in live if a.get("markPx")}
@@ -91,8 +105,12 @@ async def refresh_universe(
         ref.symbol_map = resolve_reference_symbols(hl_marks, markets, marks, max_mismatch)
         log.info("%s: mapped %d/%d coins", ref.name, len(ref.symbol_map), len(coins))
 
-    changed = universe.update(coins, coins[:l2_top_n], inactive)
+    l2 = coins[:l2_top_n]
+    if l2_new_listings:
+        l2 += [c for c in young if c not in l2 and c in set(coins)]
+    lite = [c for c in coins[l2_top_n:l2_top_n + max(int(l2_extra_n), 0)] if c not in l2]
+    changed = universe.update(coins, l2 + lite, inactive, lite)
     if changed:
-        log.info("universe v%d: %d coins (l2: %s), %d inactive HL assets kept for history",
-                 universe.version, len(coins), ",".join(universe.l2_coins), len(inactive))
+        log.info("universe v%d: %d coins (l2: %s; reduced depth: %d more), %d inactive HL assets kept for history",
+                 universe.version, len(coins), ",".join(l2), len(lite), len(inactive))
     return changed

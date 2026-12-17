@@ -7,6 +7,7 @@ import time
 import traceback
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from ..fsutil import replace_atomic
 
 
 @dataclass
@@ -46,4 +47,4 @@ class Status:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        replace_atomic(tmp, self.path)

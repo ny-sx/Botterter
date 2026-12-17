@@ -24,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from ..fsutil import replace_atomic
 
 log = logging.getLogger(__name__)
 
@@ -256,7 +257,7 @@ def body_tickers_cached(data_dir: Path, raw: list[dict], pause: float = 1.5,
     if changed:
         tmp = cp.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(cache), encoding="utf-8")
-        tmp.replace(cp)
+        replace_atomic(tmp, cp)
     return cache
 
 
@@ -303,7 +304,7 @@ def refresh(data_dir: Path, known: set[str], full: bool = False) -> int:
     df = build(raw, known, body_tickers_cached(data_dir, raw))
     tmp = p.with_suffix(".parquet.tmp")
     df.to_parquet(tmp, index=False)
-    tmp.replace(p)
+    replace_atomic(tmp, p)
     return int(df["id"].nunique())
 
 

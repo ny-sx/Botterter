@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..fsutil import replace_atomic
 from ..config import PROJECT_ROOT
 from . import features as FT
 from .costs import per_side_bps
@@ -53,7 +54,7 @@ def _save(p: Path, d: dict) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, indent=0, default=float), encoding="utf-8")
-    tmp.replace(p)
+    replace_atomic(tmp, p)
 
 
 def event(kind: str, text: str, path: Path | None = None, **extra) -> None:

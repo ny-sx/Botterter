@@ -10,6 +10,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+from ..fsutil import replace_atomic
 from ..config import PROJECT_ROOT
 from . import klines, refdata, universe
 from .markets import SESSIONS, market_of
@@ -33,7 +34,7 @@ def save_state(data_dir: Path, st: dict) -> None:
     p = data_dir / STATE_FILE
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(st, indent=1, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(p)
+    replace_atomic(tmp, p)
 
 
 def _age_days(iso: str | None, today: date) -> float:

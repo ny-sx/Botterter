@@ -265,12 +265,14 @@ def periods(mod, panel, first: pd.DataFrame, nmin: pd.DataFrame, horizons: list[
 
 def summarize(p: pd.DataFrame, tau: float = 0.5) -> pd.DataFrame:
     """One row per (horizon, side). Columns shared with event screens (events, mean_net, t_day, e, ...) keep
-    `screen --status` working; events = active periods."""
+    `screen --status` working; events = periods with a position or a trade. A period in which the book goes flat
+    (too few ranked coins, a zero timing signal) still pays the cost of closing it: before 2026-12-17 those rows were
+    dropped with the inactive ones, so every exit to flat was free."""
     if p.empty:
         return pd.DataFrame()
     rows = []
     for h, g in p.groupby("horizon"):
-        g = g[g["active"]].sort_values("ts")
+        g = g[g["active"] | (g["turnover"] > 0)].sort_values("ts")
         if g.empty:
             continue
         ev = estats.batch_evidence(g["gross"].to_numpy(), g["cost"].to_numpy(), g["se"].to_numpy(), tau=tau)
@@ -291,6 +293,7 @@ def summarize(p: pd.DataFrame, tau: float = 0.5) -> pd.DataFrame:
                          "long_bps": float(sgn * g["long"].mean()), "short_bps": float(sgn * g["short"].mean()),
                          "ann_net_pct": float(net.mean() * per_year / 100),
                          "sharpe": float(net.mean() / sd * math.sqrt(per_year)) if sd and sd > 0 else float("nan"),
+                         "net_sd": sd,                 # per-period SD (scale of the HL factor watch, 2026-12-17)
                          "max_dd_pct": float((eq - eq.cummax()).min() / 100),
                          "t_day": estats.naive_t(daily.to_numpy()),
                          "e": ev.e_follow if side == "follow" else ev.e_fade,

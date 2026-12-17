@@ -2,7 +2,9 @@
 
 Buttons (custom_id = "<action>:<strategy>"):
   eqpilot   paper -> live_small: the human approves trading the strategy for real at pilot size. The approval pins
-            the code hash of the file that is running now (strategies/eq/<name>.py) and its params.
+            the code hash of the file that is running now (strategies/eq/<name>.py) and its params. Refused when
+            that file is not the version that passed the gate or the latest independent review is a reject
+            (approval_blockers, 2026-12-17).
   eqdecline keep it on paper; it is not asked again (the human can approve later with a new gate run).
   eqfull    live_small -> live (full size), same code and params as the pilot approval.
   eqstop    live_small / live -> retired: the runtime flattens it at the next execution.
@@ -30,6 +32,29 @@ def current_hash(path: str, root: Path | None = None) -> str:
     return file_hash(strategy_path(path, root).read_bytes())
 
 
+def approval_blockers(name: str, row, reg, root: Path | None = None) -> list[str]:
+    """Why the strategy may not be approved (2026-12-17, the HL rules): the file must be the exact version that passed
+    the equity gate, and the latest independent review must not be a reject. Forward-watch leads (eq_lead) have no
+    gate run by design; only the review rule applies to them."""
+    from ..agent.review import latest_review
+    from .eq_monitor import latest_oos
+
+    why = []
+    if row["family"] != "eq_lead":
+        oos = latest_oos(reg, name)
+        h = current_hash(row["path"], root)
+        if not oos:
+            why.append("合格した gate の記録がありません")
+        elif oos.get("code_hash") and oos["code_hash"] != h:
+            why.append(f"gate に合格した後でファイルが変わりました（{oos['code_hash']} → {h}）")
+        elif not oos.get("code_hash"):
+            why.append("合格した gate の記録にコードのハッシュがありません（gate を再実行してください）")
+    rv = latest_review(name, "eq", (root / "state" / "reviews.jsonl") if root else None)
+    if rv is not None and rv.get("verdict") == "reject":
+        why.append("最新の独立レビューが reject です")
+    return why
+
+
 def handle(action: str, name: str, user_id: int, reg, limits, approvals_path: Path | None = None,
            root: Path | None = None) -> tuple[str, str | None]:
     """(reply text, follow-up button set or None)."""
@@ -42,6 +67,9 @@ def handle(action: str, name: str, user_id: int, reg, limits, approvals_path: Pa
     if action == "eqpilot":
         if status != "paper":
             return f"{name} は現在 {status} です（paper のときだけ承認できます）", None
+        why = approval_blockers(name, row, reg, root)
+        if why:
+            return f"⛔ {name} は承認できません: {'; '.join(why)}", None
         h = current_hash(row["path"], root)
         P.record_approval(key, "eq_pilot", user_id, h, params, approvals_path)
         reg.transition(name, "live_small", "human", f"pilot approved on Discord by {user_id} (code {h})")

@@ -326,6 +326,36 @@ def sign_flip_pvalue(pnl: pd.Series, costs: pd.Series, n: int = 1000, seed: int 
     return float((1 + (perm >= obs).sum()) / (1 + n)), obs
 
 
+def market_returns(md: MarketData, benchmark: str = "BTC") -> tuple[pd.Series, str]:
+    """Per-bar benchmark return aligned with the engine's pnl (close[u] / close[u-1] - 1, 0 where unknown).
+    The benchmark coin is loaded on its own when the strategy's universe leaves it out; without it (or with
+    benchmark "market") the equal-weight mean of the universe's coins."""
+    close = md.close
+    col = None
+    if benchmark != "market":
+        if benchmark in close.columns and close[benchmark].notna().any():
+            col = close[benchmark]
+        elif md._con is not None:
+            try:
+                b = MarketData(md.timeframe, md.start_ms, md.end_ms, [benchmark], md._con, venue=md.venue,
+                               min_day_usd=0, respect_cutoff=md._respect_cutoff).close
+                if benchmark in b.columns and b[benchmark].notna().any():
+                    col = b[benchmark].reindex(md.index)
+            except Exception:  # noqa: BLE001 - fall back to the universe's own market
+                col = None
+    if col is not None:
+        return col.pct_change(fill_method=None).fillna(0.0), benchmark
+    return close.pct_change(fill_method=None).mean(axis=1).fillna(0.0), "equal-weight market"
+
+
+def market_alpha(pnl: pd.Series, mret: pd.Series) -> tuple[pd.Series, float]:
+    """alpha = pnl - beta x benchmark, beta fitted on these returns (as the equity gate's _alpha)."""
+    m = mret.reindex(pnl.index).fillna(0.0)
+    v = float(m.var(ddof=1)) if len(m) > 2 else 0.0
+    beta = float(pnl.cov(m) / v) if v > 0 else 0.0
+    return pnl - beta * m, beta
+
+
 def strategy_code_hash(strategy_cls: type[Strategy]) -> str | None:
     """sha256 of the strategy's source file (None for classes not defined in a file, e.g. in tests)."""
     import hashlib
@@ -433,6 +463,29 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
     else:
         h_ret, holdout_check = None, (True, "disabled")
 
+    # --- market alpha (since 2026-12-17, cross-domain adoption from the equity gate): a book that is net long in a
+    # rising market earns the market's drift without any edge. alpha = OOS pnl - beta x benchmark (BTC), beta
+    # fitted on the stitched OOS; it must be positive with a Sharpe above min_oos_sharpe. Market-neutral books
+    # (beta ~ 0) are unaffected. Parameter selection in the walk-forward stays on the raw Sharpe. ---
+    acfg = cfg.get("alpha_check") or {}
+    alpha_info: dict[str, Any] = {}
+    if acfg.get("enabled", True):
+        mret, bench = market_returns(md, str(acfg.get("benchmark", "BTC")))
+        alpha, beta = market_alpha(oos_pnl, mret)
+        a_oos = summarize(alpha, None, bpy)
+        h_alpha = float(alpha[alpha.index > h_start].sum()) if hold_days > 0 else None
+        a_ok = bool(alpha.sum() > 0 and a_oos["sharpe"] > float(cfg.get("min_oos_sharpe", 0.0)))
+        a_required = bool(acfg.get("required", True))
+        alpha_check = (a_ok or not a_required,
+                       ("" if a_required else f"reference only ({'pass' if a_ok else 'FAIL'}): ")
+                       + f"alpha vs {bench} {alpha.sum():+.4f} (sum per bar) > 0, SR {a_oos['sharpe']:.2f} > "
+                       f"{float(cfg.get('min_oos_sharpe', 0.0)):g}, beta {beta:+.2f}"
+                       + (f"; holdout alpha {h_alpha:+.4f}" if h_alpha is not None else ""))
+        alpha_info = {"alpha_benchmark": bench, "beta": beta, "alpha_total": float(alpha.sum()),
+                      "alpha_sharpe": a_oos["sharpe"], "holdout_alpha": h_alpha}
+    else:
+        alpha_check = (True, "disabled")
+
     # --- robustness: stressed costs, consistency across windows, long history ---
     mult = float(cfg.get("cost_stress_mult", 2.0))
     stressed = scaled_costs(cost, mult)
@@ -495,9 +548,11 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
                                       f"{int(cfg.get('sign_flip_n', 1000))} runs, daily blocks)"),
         "window_consistency": (frac >= min_frac, f"{frac:.0%} of {len(folds)} test windows positive >= {min_frac:.0%}"),
         "holdout": holdout_check,
+        "market_alpha": alpha_check,
         "long_history": long_check,
     }
     oos["holdout_return"] = h_ret
+    oos.update(alpha_info)
     oos["rules"] = rules_hash()
     oos["code_hash"] = code_hash
     # params for deployment = best on all available data (the OOS stats above estimate how well

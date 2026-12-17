@@ -32,6 +32,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from ..fsutil import replace_atomic
 from ..adapters.symbols import candidate_bases
 from ..config import PROJECT_ROOT
 
@@ -148,7 +149,7 @@ def write_month(data_dir: Path, dataset: str, month: str, coin: str, df: pd.Data
     table = pa.Table.from_pandas(df.reset_index(drop=True), schema=SCHEMAS[dataset], preserve_index=False)
     tmp = p.with_suffix(".parquet.tmp")
     pq.write_table(table, tmp, compression="zstd")
-    os.replace(tmp, p)
+    replace_atomic(tmp, p)
     return table.num_rows
 
 

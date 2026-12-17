@@ -1,6 +1,7 @@
 """Gate robustness checks (costs x2, window consistency, long history, MinBTL) and the independent reviewer."""
 import json
 import sys
+import time
 
 import numpy as np
 import pandas as pd
@@ -125,10 +126,16 @@ def test_run_review_rejects_and_reverts_edits(tmp_path, monkeypatch):
         def verify_and_restore(self):
             return type("IR", (), {"violated": False, "restored": [], "quarantined": []})()
     monkeypatch.setattr(R, "Snapshot", _Snap)
+    from botterter.data.query import BULK_CUTOFF_ENV, CUTOFF_ENV
+
+    monkeypatch.delenv(CUTOFF_ENV, raising=False)
+    monkeypatch.delenv(BULK_CUTOFF_ENV, raising=False)
     fake = tmp_path / "fake_reviewer.py"
     fake.write_text(
-        "import sys, json, pathlib\n"
+        "import os, sys, json, pathlib\n"
         "sys.stdin.read()\n"
+        f"pathlib.Path(r'{root / 'env.json'}').write_text(json.dumps("
+        f"[os.environ.get('{CUTOFF_ENV}'), os.environ.get('{BULK_CUTOFF_ENV}')]))\n"
         f"pathlib.Path(r'{root / 'strategies' / 's.py'}').write_text('tampered')\n"
         "res = '```json\\n' + json.dumps({'verdict': 'reject', 'summary': '先読み', "
         "'issues': [{'severity': 'high', 'title': 'shift(-1)', 'evidence': 'line 3'}]}) + '\\n```'\n"
@@ -142,8 +149,32 @@ def test_run_review_rejects_and_reverts_edits(tmp_path, monkeypatch):
     assert Registry(root / "r.sqlite").get("s")["status"] == "rejected"
     assert (root / "strategies" / "s.py").read_text(encoding="utf-8") == "x = 1\n"     # tampering reverted
     assert any("reverted" in w for w in rec["warnings"])
+    # the reviewer sees the research agent's data view (since 2026-12-17): holdout and confirm year hidden
+    cut, bulk = json.loads((root / "env.json").read_text(encoding="utf-8"))
+    now_ms = time.time() * 1000
+    assert cut is not None and abs(now_ms - int(cut) - 45 * 86_400_000) < 3_600_000
+    assert bulk is not None and abs(now_ms - int(bulk) - 365 * 86_400_000) < 3_600_000
     assert R.latest_review("s")["verdict"] == "reject"
     assert json.loads((root / "state" / "reviews.jsonl").read_text(encoding="utf-8").splitlines()[-1])["name"] == "s"
+    # equity (2026-12-17): its own prompt, strategies/eq/ and registry; the record is kept apart by domain
+    (root / "strategies" / "eq").mkdir()
+    (root / "strategies" / "eq" / "s.py").write_text("y = 1\n", encoding="utf-8")
+    ereg = Registry(root / "eq.sqlite")
+    ereg.db.execute("insert into strategies (name, family, path, status, params_json, created, updated, last_report) "
+                    f"values ('s','eq_other',?,'paper','{{}}',0,0,?)",
+                    (str(root / "strategies" / "eq" / "s.py"), str(root / "reports" / "eq_backtests" / "s.md")))
+    ereg.db.commit()
+    monkeypatch.setattr(R, "_domain_paths", lambda d: (Registry(root / "eq.sqlite"), root / "strategies" / "eq"))
+    monkeypatch.setattr(R, "EQ_PROMPT_FILE", tmp_path / "pe.md")
+    (tmp_path / "pe.md").write_text("eq review {name} {path} {report}", encoding="utf-8")
+    rec = R.run_review(settings, "s", claude_cmd=[sys.executable, str(fake)], domain="eq")
+    assert rec["domain"] == "eq" and rec["applied"] == "paper -> rejected"
+    assert Registry(root / "eq.sqlite").get("s")["status"] == "rejected" and rec["file"].startswith("reports")
+    assert "eq-s_" in rec["file"]
+    prompt = next((root / "state" / "agent_runs").glob("review-eq-s-*")) / "prompt.md"
+    assert prompt.read_text(encoding="utf-8") == "eq review s strategies/eq/s.py reports/eq_backtests/s.md"
+    assert R.latest_review("s", "eq")["domain"] == "eq"
+    assert R.latest_review("s")["domain"] == "hl"                          # HL keeps its own record
 
 
 def test_sign_flip_pvalue_separates_skill_from_noise():
