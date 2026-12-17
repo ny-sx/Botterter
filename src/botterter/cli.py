@@ -138,6 +138,13 @@ def cmd_bulk(args) -> None:
                   f"-> reports/factors.md")
         except Exception as e:
             print(f"factors: not refreshed ({type(e).__name__}: {e})")
+        try:                                   # forward watch of the sweep's tests on HL data (2026-12-17)
+            from .discovery.factor_watch import run as run_factor_watch
+
+            fw = run_factor_watch()
+            print(f"factor watch: {fw} -> reports/factor_leads.md")
+        except Exception as e:
+            print(f"factor watch: not updated ({type(e).__name__}: {e})")
         try:
             from .discovery.new_listings import run as run_new_listings
 
@@ -335,11 +342,22 @@ def cmd_factors(args) -> None:
               f"Sharpe {r['sharpe']:+.2f}, t {r['t_day']:+.2f}, years {r['years_pos']}")
 
 
+def cmd_factor_watch(args) -> None:
+    """Forward watch of the factor sweep's tests on HL data (also run by the daily bulk update)."""
+    from .discovery.factor_watch import run
+
+    s = load_settings()
+    setup_logging(s.log_dir, "factor_watch")
+    print(f"factor watch: {run(s)} -> reports/factor_leads.md")
+
+
 def cmd_tca(args) -> None:
-    """Measured paper / live fills vs the cost model (ops/tca.py): writes reports/tca.md."""
-    from .ops.tca import run
+    """Measured paper / live fills vs the cost model (ops/tca.py): writes reports/tca.md (HL) and reports/eq_tca.md
+    (equity, since 2026-12-17)."""
+    from .ops.tca import run, run_eq
 
     print(run()[1])
+    print(run_eq()[1])
 
 
 def cmd_builder_fills(args) -> None:
@@ -887,6 +905,8 @@ def main(argv: list[str] | None = None) -> None:
     fn.set_defaults(fn=cmd_funnel)
     fa = sub.add_parser("factors", help="mechanical sweep of textbook cross-sectional factors (reports/factors.md)")
     fa.set_defaults(fn=cmd_factors)
+    sub.add_parser("factor-watch", help="forward watch of the factor sweep's tests on HL data: alarms -> paper leads "
+                   "(reports/factor_leads.md)").set_defaults(fn=cmd_factor_watch)
     sub.add_parser("tca", help="measured fills vs the cost model (reports/tca.md)").set_defaults(fn=cmd_tca)
     bfp = sub.add_parser("builder-fills", help="HL builder-code fills (retail flow by front-end app)")
     bfp.add_argument("--probe", help="one builder address: write its file format to state/builder_fills_probe.md")

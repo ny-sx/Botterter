@@ -126,8 +126,10 @@ class EqRuntime:
         self.reviews_path = reviews_path
         self.state = _load_json(self.state_path)
         # monitor: live strategy -> CUSUM state and size multiplier; bench: day -> benchmark mark at the snapshot;
-        # hib_told: hibernating strategies the human was already asked about
-        for k in ("executed", "snapshotted", "asked", "stopped", "peaks", "alerted", "monitor", "bench", "hib_told"):
+        # hib_told: hibernating strategies the human was already asked about; short_told: paper strategies already
+        # reported significantly below their backtest
+        for k in ("executed", "snapshotted", "asked", "stopped", "peaks", "alerted", "monitor", "bench", "hib_told",
+                  "short_told"):
             self.state.setdefault(k, {})
         self._ledgers: dict = {}
 
@@ -505,7 +507,7 @@ class EqRuntime:
         codes = sorted({c for p in held.values() for c in p})
         quotes = self.quotes(codes)
         marks = {c: float(q.get("last") or 0) for c, q in quotes.items()}
-        if env == "REAL" and rows:
+        if rows and day not in self.state["bench"]:     # paper's alpha needs it too (since 2026-12-17: any env)
             self.mark_bench(day)
         fx = self._fx_fn()
         by = {r["name"]: r for r in rows}
@@ -551,29 +553,41 @@ class EqRuntime:
                             f"次の執行で全ポジションを決済します")
         return msgs
 
+    def paper_seq(self, name: str, days: list | None = None) -> tuple[dict | None, dict | None]:
+        """(the latest passing gate run's expected daily alpha, no haircut; the sequential paper evidence)."""
+        days = self.ledger("SIMULATE").days(name) if days is None else days
+        exp = M.expected_daily(M.latest_oos(self.registry(), name), 1.0)
+        return exp, M.paper_sequential(days, self.state["bench"], exp)
+
     def paper_verdict(self, name: str, limits) -> tuple[bool, str]:
-        """Is this paper strategy ready for a live approval request?"""
+        """Is this paper strategy ready for a live approval request? Since 2026-12-17 paper is judged on the quantity
+        the gate judged (daily alpha = return - beta x SPY, raw return for runs without alpha statistics), and
+        sequential e-values (as HL): e(edge) >= 1/paper_seq_alpha after paper_seq_min_days / _rebalances replaces
+        the paper_min_days / paper_min_rebalances floors; e(below the backtest) >= 1/paper_seq_alpha blocks."""
         led = self.ledger("SIMULATE")
         days = led.days(name)
-        row0 = self.registry().get(name)
-        if row0 is not None and row0["family"] == "eq_lead":
+        row = self.registry().get(name)
+        if row is not None and row["family"] == "eq_lead":
             return self.lead_verdict(days, limits)
         n = len(days)
         reb = sum(int(d["traded"]) for d in days)
-        if n < limits.rt("paper_min_days") or reb < limits.rt("paper_min_rebalances"):
-            return False, f"{n}/{limits.rt('paper_min_days'):.0f} 日、リバランス {reb}/{limits.rt('paper_min_rebalances'):.0f} 回"
-        rets = np.array([d["ret"] for d in days if d["ret"] is not None], dtype=float)
-        row = self.registry().get(name)
-        oos = {}
-        try:
-            run = self.registry().db.execute("select oos_json from runs where name = ? order by id desc limit 1",
-                                             (name,)).fetchone()
-            oos = json.loads(run[0] or "{}") if run else {}
-        except Exception:  # noqa: BLE001
-            oos = {}
-        mu = float(oos.get("ann_return") or 0) / 252
-        sd = float(oos.get("ann_vol") or 0) / math.sqrt(252)
-        z = (rets.mean() - mu) / (sd / math.sqrt(len(rets))) if len(rets) > 1 and sd > 0 else float("nan")
+        exp, seq = self.paper_seq(name, days)
+        need = 1.0 / limits.rt("paper_seq_alpha")
+        early = bool(seq and seq["e_edge"] >= need and n >= limits.rt("paper_seq_min_days")
+                     and reb >= limits.rt("paper_seq_min_rebalances"))
+        seq_txt = (f"、逐次検定 e(エッジあり) {seq['e_edge']:.3g}・e(バックテスト未満) {seq['e_short']:.3g}"
+                   if seq else "")
+        if seq and seq["e_short"] >= need:
+            return False, (f"paper がバックテストを有意に下回っています（e(バックテスト未満) {seq['e_short']:.3g} ≥ "
+                           f"{need:.0f}、{n} 日）")
+        if not early and (n < limits.rt("paper_min_days") or reb < limits.rt("paper_min_rebalances")):
+            return False, (f"{n}/{limits.rt('paper_min_days'):.0f} 日、リバランス {reb}/"
+                           f"{limits.rt('paper_min_rebalances'):.0f} 回{seq_txt}")
+        rets = np.array(M.daily_alpha(days, self.state["bench"], exp["beta"] if exp else 0.0), dtype=float)
+        mu, sd = (exp["mu"], exp["sd"]) if exp else (0.0, 0.0)
+        what = "alpha" if exp and exp["kind"] == "alpha" else "損益"
+        mean = float(rets.mean()) if len(rets) else float("nan")
+        z = (mean - mu) / (sd / math.sqrt(len(rets))) if len(rets) > 1 and sd > 0 else float("nan")
         fills = led.fills(name)
         slip = [1e4 * (f["px"] / f["arrival_mid"] - 1) * (1 if f["qty"] > 0 else -1)
                 for f in fills if f["arrival_mid"] and f["px"]]
@@ -582,24 +596,34 @@ class EqRuntime:
         max_slip = limits.rt("paper_max_slippage_bps") * mult          # pre / post: the wider spread the gate charged
         ok = (math.isfinite(z) and z >= limits.rt("paper_min_z")
               and (not slip or med <= max_slip) and row is not None)
-        return ok, (f"{n} 日、リバランス {reb} 回、paper 日次平均 {rets.mean():+.3%}（バックテスト {mu:+.3%}、z {z:+.2f}）、"
-                    f"約定スリッページ中央値 {med:+.1f} bps")
+        return ok, (f"{n} 日、リバランス {reb} 回{'（逐次検定で早期判定）' if early else ''}、paper 日次{what}平均 "
+                    f"{mean:+.3%}（バックテスト {mu:+.3%}、z {z:+.2f}）、約定スリッページ中央値 {med:+.1f} bps{seq_txt}")
+
+    def paper_shortfall_alerts(self, rows_sim: list, limits) -> list[dict]:
+        """Tell the equity channel once when a paper strategy falls significantly below its backtest (it then never
+        gets an approval request on this evidence; the human decides whether to retire it)."""
+        out = []
+        need = 1.0 / limits.rt("paper_seq_alpha")
+        for r in rows_sim:
+            name = r["name"]
+            if r["status"] != "paper" or r["family"] == "eq_lead" or name in self.state["short_told"]:
+                continue
+            _, seq = self.paper_seq(name)
+            if seq and seq["e_short"] >= need:
+                self.state["short_told"][name] = self.clock()
+                out.append({"kind": "alert", "text": f"⚠ 株の戦略 **{name}** の paper がバックテストを有意に下回って"
+                                                     f"います（日次平均 {seq['mean'] * 1e4:+.1f} bps、e(バックテスト"
+                                                     f"未満) {seq['e_short']:.3g} ≥ {need:.0f}、{seq['days']} 日）。"
+                                                     f"本番の提案は出しません。"})
+        return out
 
     @staticmethod
     def paper_e(rets: list[float]) -> float:
         """E-value that the daily returns have a positive mean: a mixture of bets sized by the SD of the returns
-        before each day (predictable), so no day's own return sets its bet."""
-        lams = (0.1, 0.25, 0.5)
-        wealth = np.ones(len(lams))
-        for i, r in enumerate(rets):
-            if i < 5:
-                continue
-            sd = float(np.std(rets[:i], ddof=1))
-            if not sd > 0:
-                continue
-            x = float(np.clip(r / sd, -1.9, 1.9))
-            wealth *= np.maximum(1 + np.array(lams) * x, 0.0)
-        return float(wealth.mean())
+        before each day (predictable), so no day's own return sets its bet (discovery/estats.self_scaled_e)."""
+        from ..discovery.estats import self_scaled_e
+
+        return self_scaled_e(rets)
 
     def lead_verdict(self, days: list, limits) -> tuple[bool, str]:
         n = len(days)
@@ -622,7 +646,7 @@ class EqRuntime:
             return
         if px > 0:
             self.state["bench"][day] = px
-            for d in sorted(self.state["bench"])[:-60]:
+            for d in sorted(self.state["bench"])[:-400]:      # covers a paper run's whole life (alpha per day)
                 del self.state["bench"][d]
 
     def retire_live(self, name: str, reason: str) -> None:
@@ -821,6 +845,7 @@ class EqRuntime:
             events = []
             for fn, args in ((self.monitor_live, (run["REAL"], limits)),
                              (self.hibernation_messages, (run["SIMULATE"], limits)),
+                             (self.paper_shortfall_alerts, (run["SIMULATE"], limits)),
                              (self.approval_requests, (run["SIMULATE"], run["REAL"], limits))):
                 try:
                     events += fn(*args)

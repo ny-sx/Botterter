@@ -50,3 +50,8 @@ Everything that changes live behaviour has a config switch; the defaults below a
 - **HYPE staking** for fee discounts (-5 % above 10 HYPE): only worth it at much larger volume.
 - **External dead-man check**: a ping from the ops service to an outside monitor (e.g. a healthcheck service) that
   alerts when pings stop; needs an account the human creates.
+
+## Equity (2026-12-17)
+The equity runtime now has the same lifecycle (CUSUM on alpha vs 50 % of the gate, halve -> retire, hibernation, weekly
+re-validation) plus the independent reviewer and sequential paper e-values: see [cross-domain adoptions](cross_domain_adoptions.md).
+The HL gate also checks market alpha vs BTC since 2026-12-17.

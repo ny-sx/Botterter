@@ -130,7 +130,7 @@ def hibernating(settings: Settings, reg: Registry | None = None, now: float | No
     now = now or time.time()
     out = {}
     for r in reg.list():
-        if r["status"] != "retired":
+        if r["status"] != "retired" or r["family"] == "hl_lead":     # factor-watch leads end for good
             continue
         t = reg.db.execute("select ts, actor, reason from transitions where name = ? and to_status = 'retired' "
                            "order by ts desc limit 1", (r["name"],)).fetchone()

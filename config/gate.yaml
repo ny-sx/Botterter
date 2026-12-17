@@ -53,6 +53,15 @@ sign_flip_max_p: 0.05
 # (BOTTERTER_RESEARCH_CUTOFF), and the stitched OOS over these last days must be positive.
 holdout_days: 45
 
+# market alpha (added 2026-12-17, human request: cross-domain adoption of the equity gate's alpha judgement): the
+# stitched OOS pnl minus beta x BTC's per-bar return (beta fitted on the OOS) must be > 0 with a Sharpe above
+# min_oos_sharpe. Catches a book that only rides the market (net long in a bull run); market-neutral books barely
+# change. benchmark: a coin, or "market" (equal-weight universe; also the fallback when the coin has no data).
+alpha_check:
+  enabled: true
+  required: true
+  benchmark: BTC
+
 # --- paper -> live promotion (Phase 4; tightened 2026-12-07 after review: 3 days was one rebalance) ---
 # Paper is the only truly out-of-sample test. The approval request is sent only when ALL hold:
 paper_min_days: 21          # calendar days of paper trading

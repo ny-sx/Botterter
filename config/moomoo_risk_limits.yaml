@@ -35,6 +35,12 @@ runtime:                     # see RUNTIME_DEFAULTS in src/botterter/equity/sett
   paper_min_rebalances: 4
   paper_min_z: -1.0
   paper_max_slippage_bps: 15
+  # sequential paper evidence (2026-12-17, as HL gate.yaml paper_seq_*): e-values of paper's daily alpha scaled by the
+  # backtest's. e(edge) >= 1/paper_seq_alpha after paper_seq_min_days / _rebalances replaces the two floors above;
+  # e(below the backtest) >= 1/paper_seq_alpha blocks the approval request and alerts the equity channel once
+  paper_seq_alpha: 0.05
+  paper_seq_min_days: 7
+  paper_seq_min_rebalances: 3
   pilot_min_days: 20
   # short-term lane: forward-watch alarms (equity/forward.py) trade on SIMULATE without the gate; live only when
   # lead_live_enabled is 1 AND you approve on Discord (then the same pilot -> full ladder)

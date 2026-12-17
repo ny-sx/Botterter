@@ -17,6 +17,8 @@ daily loss kill. Now, as for HL (ops/live_monitor.py, wiki/methods/live_safety_a
 - weekly re-validation: the signal worker re-runs the equity gate on the newest data for live strategies every
   `reval_days` (state/revalidation/eq/<name>.json, equity/gate.revalidate); the runtime reports a FAIL to the
   equity channel and keeps the size until the human decides.
+- sequential paper evidence (paper_sequential): before live, paper's daily alpha against the gate's (no haircut) as
+  e-values; e(edge) can replace the paper floors, e(below the backtest) blocks the approval and alerts once.
 Everything here is pure (state dicts in, actions out) so it can be tested without moomoo.
 """
 from __future__ import annotations
@@ -25,6 +27,8 @@ import json
 import math
 import time
 from pathlib import Path
+
+import numpy as np
 
 from ..config import PROJECT_ROOT
 from .live_monitor import cusum_update
@@ -94,6 +98,34 @@ def advance(s: dict, days: list, bench: dict[str, float], exp: dict, k: float) -
             done += 1
         prev = day
     return done
+
+
+def daily_alpha(days: list, bench: dict[str, float], beta: float) -> list[float]:
+    """Each ledger day's return minus beta x the benchmark's return between the same two snapshots (the raw return
+    when a benchmark mark is missing that day)."""
+    out, prev = [], None
+    for d in days:
+        if d["ret"] is not None:
+            br = bench_return(bench, prev, d["day"]) if beta else None
+            out.append(float(d["ret"]) - (beta * br if br is not None else 0.0))
+        prev = d["day"]
+    return out
+
+
+def paper_sequential(days: list, bench: dict[str, float], exp: dict | None) -> dict | None:
+    """Anytime-valid paper evidence (as HL ops/app.paper_sequential, 2026-12-17): each paper day's alpha, scaled by
+    the backtest's daily SD (exp from expected_daily with no haircut). e_edge against 'no edge' (mean <= 0), e_short
+    against 'as good as the backtest' (mean >= its daily alpha). E-processes: checking daily inflates nothing."""
+    from ..discovery.estats import batch_evidence
+
+    if exp is None or not exp.get("sd") or exp["sd"] <= 0:
+        return None
+    r = np.asarray(daily_alpha(days, bench, exp["beta"]), dtype=float)
+    if len(r) == 0:
+        return None
+    se, zero = np.full(len(r), exp["sd"]), np.zeros(len(r))
+    return {"days": len(r), "mean": float(r.mean()), "e_edge": batch_evidence(r, zero, se).e_follow,
+            "e_short": batch_evidence(exp["mu"] - r, zero, se).e_follow}
 
 
 def decide(s: dict, limits) -> str:

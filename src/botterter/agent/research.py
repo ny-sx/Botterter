@@ -276,6 +276,11 @@ def _revalidate(name: str, path: str) -> dict:
             "oos_return": rep.oos["total_return"], "dsr": rep.dsr["dsr"]}
 
 
+# forward-watch leads (equity/leads.py, discovery/hl_leads.py) enter paper without the gate by design: never
+# re-validated, reviewed or expected to have a wiki page by the run wrapper
+LEAD_FAMILIES = ("eq_lead", "hl_lead")
+
+
 def _eq_revalidate(name: str, path: str) -> dict:
     """The equity counterpart of _revalidate: the equity gate re-run on the newest data (equity/gate.revalidate)."""
     from ..equity.gate import revalidate
@@ -399,7 +404,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
                 rec.strategies.append({"name": name, "from": before.get(name), "to": status, "path": row["path"],
                                        "report": row["last_report"], "family": row["family"]})
         for s in rec.strategies:
-            if s["to"] != "paper" or s.get("family") == "eq_lead":
+            if s["to"] != "paper" or s.get("family") in LEAD_FAMILIES:
                 continue
             try:
                 rv = _eq_revalidate(s["name"], s["path"]) if eq else _revalidate(s["name"], s["path"])
@@ -417,7 +422,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             from .review import run_review
 
             for s in rec.strategies:
-                if s["to"] != "paper" or s.get("family") == "eq_lead":
+                if s["to"] != "paper" or s.get("family") in LEAD_FAMILIES:
                     continue
                 try:
                     rv = run_review(settings, s["name"], domain=domain)
@@ -436,6 +441,8 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             rec.warnings.append(f"strategies/{'eq/' if eq else ''}{f} was written but never recorded through the gate")
         for s in rec.strategies:
             sub = "edges" if s["to"] == "paper" else "failed"
+            if s.get("family") in LEAD_FAMILIES:          # auto-generated leads have no wiki page of their own
+                continue
             if not (PROJECT_ROOT / "wiki" / sub / f"{s['name']}.md").exists():
                 rec.warnings.append(f"wiki page missing: wiki/{sub}/{s['name']}.md")
 

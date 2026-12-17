@@ -171,6 +171,32 @@ def test_factor_sweep_finds_the_planted_reversal(root, monkeypatch):
     monkeypatch.setattr(F, "FACTORS", {k: F.FACTORS[k] for k in ("mom_1d", "low_vol")})
     led = HypothesisLedger(root / "h.sqlite")
     out = F.run(data_dir=root / "data", root=root, now_ms=NOW, ledger=led)
-    r = {(x["factor"], x["side"], x["horizon"]): x for x in out["rows"]}
+    r = {(x["factor"], x["side"], x["horizon"]): x for x in out["rows"] if x["kind"] == "single"}
     assert r[("mom_1d", "fade", 1440)]["t_day"] > 3 > r[("mom_1d", "follow", 1440)]["t_day"]
     assert (root / "reports" / "factors.md").exists() and led.explore_count("factor:mom_1d") == 1
+
+
+def test_factor_sweep_conditional_timing_and_bh(root, monkeypatch):
+    """Since 2026-12-17: conditional pairs and BTC timing cells join the sweep, BH q over every cell decides the
+    candidates, and conditional / timing cells are logged once per run, not per cell."""
+    from botterter.discovery import factors as F
+
+    monkeypatch.setattr(F, "MIN_COINS", 8)
+    monkeypatch.setattr(F, "FACTORS", {k: F.FACTORS[k] for k in ("mom_1d", "low_vol")})
+    led = HypothesisLedger(root / "h.sqlite")
+    out = F.run(data_dir=root / "data", root=root, now_ms=NOW, ledger=led)
+    kinds = {x["kind"] for x in out["rows"]}
+    assert kinds == {"single", "conditional", "timing"} and out["cells"] == len(out["rows"])
+    cond = [x for x in out["rows"] if x["kind"] == "conditional"]
+    assert {x["condition"] for x in cond} == {"calm high half", "calm low half"}      # low_vol is the "calm" split
+    assert all(x["factor"] == "mom_1d" for x in cond)                                 # never split by itself
+    assert all(x["asset"] == "BTC" for x in out["rows"] if x["kind"] == "timing")     # the fixture has no ETH
+    q = np.array([x["q"] for x in out["rows"]])
+    p = np.array([F.p_one_sided(x["t_day"]) for x in out["rows"]])
+    assert ((q >= p - 1e-12) & (q <= 1)).all()
+    assert out["rows"][[i for i, x in enumerate(out["rows"]) if (x["kind"], x["factor"], x["side"], x["horizon"])
+                        == ("single", "mom_1d", "fade", 1440)][0]]["q"] < 0.05
+    assert all(x["candidate"] == F.is_candidate(x) for x in out["rows"])
+    assert led.explore_count("factor:_conditional") == 1 and led.explore_count("factor:_timing") == 1
+    md = (root / "reports" / "factors.md").read_text(encoding="utf-8")
+    assert "## Conditional pairs" in md and "## BTC / ETH timing" in md and "Benjamini-Hochberg" in md

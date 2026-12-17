@@ -164,3 +164,20 @@ def naive_t(batch_means: np.ndarray | list[float]) -> float:
         return float("nan")
     sd = b.std(ddof=1)
     return float(b.mean() / (sd / math.sqrt(len(b)))) if sd > 0 else float("nan")
+
+
+def self_scaled_e(rets, lams: tuple[float, ...] = (0.1, 0.25, 0.5), burn_in: int = 5) -> float:
+    """E-value that daily returns have a positive mean: a mixture of bets (1 + lam x), x = the day's return over the
+    SD of the returns BEFORE it (predictable, clipped to +-1.9), after `burn_in` days. Used for paper books without a
+    backtest to compare with: equity runtime leads, HL factor-watch leads (moved here 2026-12-17)."""
+    r = [float(v) for v in rets if v is not None and math.isfinite(float(v))]
+    wealth = np.ones(len(lams))
+    for i, v in enumerate(r):
+        if i < burn_in:
+            continue
+        sd = float(np.std(r[:i], ddof=1))
+        if not sd > 0:
+            continue
+        x = float(np.clip(v / sd, -1.9, 1.9))
+        wealth *= np.maximum(1 + np.array(lams) * x, 0.0)
+    return float(wealth.mean())

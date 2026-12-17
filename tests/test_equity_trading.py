@@ -697,6 +697,98 @@ def test_eq_monitor_expectation_alpha_and_rule():
 
 
 
+def test_paper_sequential_evidence_early_approval_and_shortfall(tmp_path):
+    """Equity #3 (2026-12-17, as HL): paper is judged on daily ALPHA (return - beta x SPY between the snapshots) with
+    e-values scaled by the backtest. s1 earns 1 %/day over SPY: e(edge) replaces the 40-day floor. s3 only rides SPY
+    up and loses 1 %/day against it: its raw P&L is flat, its alpha is far below the backtest -> blocked, alerted
+    once. The benchmark mark is taken on SIMULATE snapshots too."""
+    reg = _reg(tmp_path, [("s1", "paper", "strategies/eq/s1.py"), ("s3", "paper", "strategies/eq/s3.py")])
+    oos = {"alpha_total": 0.504, "alpha_sharpe": 2.0, "evidence_years": 2.0, "beta": 1.0}   # 0.1 %/day, SD 0.79 %
+    _passed_run(reg, "s1", oos)
+    _passed_run(reg, "s3", oos)
+    lim = limits(rt={"paper_min_days": 40, "paper_min_rebalances": 30})
+    rt, q = _rt(tmp_path, reg, lim, {"SIMULATE": FakeBroker()}, lambda: 1000.0)
+    sim = rt.ledger("SIMULATE")
+    days = [f"2026-02-{i + 1:02d}" for i in range(20)]
+    for i, day in enumerate(days):
+        rt.state["bench"][day] = 100.0 * 1.01 ** i                     # SPY +1 % a day
+        sim.record_day("s1", day, 1000, 20.0 * i, 0, 1000, True)      # +2 %/day = beta 1 x SPY + 1 % alpha
+        sim.record_day("s3", day, 1000, 0.0, 0, 1000, True)           # 0 %/day = SPY - 1 %
+    exp, seq = rt.paper_seq("s1")
+    assert exp["kind"] == "alpha" and seq["days"] == 19 and seq["mean"] == pytest.approx(0.01, abs=1e-3)
+    assert seq["e_edge"] >= 20 and seq["e_short"] < 1
+    ok, why = rt.paper_verdict("s1", lim)
+    assert ok and "逐次検定で早期判定" in why and "alpha" in why
+    _, seq3 = rt.paper_seq("s3")
+    assert seq3["mean"] == pytest.approx(-0.01, abs=1e-3) and seq3["e_short"] >= 20
+    ok3, why3 = rt.paper_verdict("s3", lim)
+    assert not ok3 and "有意に下回って" in why3
+    run = rt.running(lim)
+    alerts = rt.paper_shortfall_alerts(run["SIMULATE"], lim)
+    assert [a["kind"] for a in alerts] == ["alert"] and "s3" in alerts[0]["text"]
+    assert rt.paper_shortfall_alerts(run["SIMULATE"], lim) == []               # once
+    reqs = rt.approval_requests(run["SIMULATE"], run["REAL"], lim)
+    assert [r["strategy"] for r in reqs] == ["s1"]
+    # too early for the sequential rule: the floors apply again
+    lim2 = limits(rt={"paper_min_days": 40, "paper_min_rebalances": 30, "paper_seq_min_days": 25})
+    assert not rt.paper_verdict("s1", lim2)[0]
+    # the benchmark is marked on a SIMULATE snapshot (paper alpha), kept for 400 days
+    rt.quotes = lambda codes: {c: {"last": 500.0} for c in codes}
+    rt.mark_bench("2026-03-02")
+    assert rt.state["bench"]["2026-03-02"] == 500.0
+    with pytest.raises(ValueError, match="paper_seq_alpha"):
+        (tmp_path / "cfg" / "config").mkdir(parents=True)
+        (tmp_path / "cfg" / "config" / "moomoo_risk_limits.yaml").write_text(
+            "capital_jpy: 1\nruntime:\n  paper_seq_alpha: 1.5\n", encoding="utf-8")
+        load_moomoo_limits(tmp_path / "cfg")
+
+
+def test_eq_tca_by_execution_point_and_stock(tmp_path):
+    """Equity #4 (2026-12-17): fills vs the arrival mid + commission, against the gate's model (commission + spread
+    tier by 20-day median dollar volume x the execution point's multiplier, the point read from the order time)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from botterter.equity.ledger import EqLedger
+    from botterter.ops import tca
+
+    root = tmp_path / "root"
+    (root / "config").mkdir(parents=True)
+    (root / "config" / "settings.yaml").write_text("data_dir: data\nlog_dir: logs\n", encoding="utf-8")
+    (root / "config" / "moomoo.yaml").write_text(
+        "costs:\n  commission_bps: 13.2\n  spread_tiers_bps: [[1000000000, 1], [0, 8]]\n"
+        "  session_spread_mult: {close: 1, open: 2, pre: 4, post: 4}\n", encoding="utf-8")
+    d = root / "data" / "eq_klines" / "ktype=1d" / "year=2026"
+    d.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([{"symbol": "US.A", "date": f"2026-01-{i:02d}", "turnover": 2e9}
+                                         for i in range(1, 25)]), d / "US.A.parquet")
+    led = EqLedger(root / "state" / "eq_paper.sqlite")
+    for oid, code, qty, px, mid, when in (("1", "US.A", 10, 100.05, 100.0, _ts("2026-01-05", 15, 45)),   # close
+                                          ("2", "US.A", -10, 99.90, 100.0, _ts("2026-01-05", 19, 5)),    # post
+                                          ("3", "US.B", 5, 50.10, 50.0, _ts("2026-01-06", 8, 10))):      # pre
+        led.add_order("s1", code, "BUY" if qty > 0 else "SELL", abs(qty), px, mid, oid, "2026-01-05")
+        led.db.execute("update orders set ts = ? where order_id = ?", (when, oid))
+        led.finish_order(oid, "DONE", qty, px, abs(qty) * px * 13.2e-4)
+    led.adjust("s1", "US.A", 10, "split")                         # a split adjustment is not a fill
+    led.db.commit()
+    assert [tca.eq_point(t) for t in (_ts("2026-01-05", 8, 10), _ts("2026-01-05", 9, 35), _ts("2026-01-05", 15, 45),
+                                      _ts("2026-01-05", 19, 5))] == ["pre", "open", "close", "post"]
+    f = tca.eq_fills_frame(root / "state" / "eq_paper.sqlite")
+    assert len(f) == 3 and f["order_ts"].notna().all()
+    spread = tca.eq_spread_bps(root / "data", ["US.A", "US.B"], [[1e9, 1], [0, 8]])
+    assert spread == {"US.A": 1}                                   # US.B has no daily bars: worst tier in the model
+    p, text = tca.run_eq(runtime_dir=tmp_path / "nolive", root=root)
+    assert p.exists() and "SIMULATE" in text and "（約定なし）" in text        # no live ledger yet: no fills
+    by_point, by_name = tca.eq_summarize(f, spread, {"commission_bps": 13.2, "spread_tiers_bps": [[1e9, 1], [0, 8]],
+                                                     "session_spread_mult": {"close": 1, "pre": 4, "post": 4}})
+    r = by_point.set_index("point")
+    assert r.loc["close", "slip_bps"] == pytest.approx(5.0) and r.loc["close", "model_one_way_bps"] == pytest.approx(14.2)
+    assert r.loc["post", "slip_bps"] == pytest.approx(10.0) and r.loc["post", "model_one_way_bps"] == pytest.approx(17.2)
+    assert r.loc["pre", "slip_bps"] == pytest.approx(20.0) and r.loc["pre", "model_one_way_bps"] == pytest.approx(45.2)
+    assert r.loc["close", "fee_bps"] == pytest.approx(13.2) and r.loc["close", "ratio"] == pytest.approx(18.2 / 14.2)
+    assert set(by_name["code"]) == {"US.A", "US.B"}
+
+
 def test_monitor_limits_validate(tmp_path):
     (tmp_path / "config").mkdir()
     f = tmp_path / "config" / "moomoo_risk_limits.yaml"

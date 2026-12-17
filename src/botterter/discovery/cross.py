@@ -291,6 +291,7 @@ def summarize(p: pd.DataFrame, tau: float = 0.5) -> pd.DataFrame:
                          "long_bps": float(sgn * g["long"].mean()), "short_bps": float(sgn * g["short"].mean()),
                          "ann_net_pct": float(net.mean() * per_year / 100),
                          "sharpe": float(net.mean() / sd * math.sqrt(per_year)) if sd and sd > 0 else float("nan"),
+                         "net_sd": sd,                 # per-period SD (scale of the HL factor watch, 2026-12-17)
                          "max_dd_pct": float((eq - eq.cummax()).min() / 100),
                          "t_day": estats.naive_t(daily.to_numpy()),
                          "e": ev.e_follow if side == "follow" else ev.e_fade,

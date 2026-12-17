@@ -50,7 +50,11 @@ RUNTIME_DEFAULTS: dict[str, float] = {
     "paper_min_rebalances": 4,         # days with at least one fill
     "paper_min_z": -1.0,               # paper daily mean vs backtest, z (not significantly worse)
     "paper_max_slippage_bps": 15.0,    # median fill vs arrival mid
-    "pilot_min_days": 20,              # trading days at pilot size before full size is asked
+    # sequential paper evidence (ops/eq_monitor.paper_sequential, 2026-12-17: the HL gate.yaml paper_seq_* rule)
+    "paper_seq_alpha": 0.05,           # e >= 1/alpha: e(edge) may replace the floors; e(below backtest) blocks + alerts
+    "paper_seq_min_days": 7,           # trading days of paper before e(edge) can replace paper_min_days
+    "paper_seq_min_rebalances": 3,     # days with fills before e(edge) can replace paper_min_rebalances
+    "pilot_min_days": 20,             # trading days at pilot size before full size is asked
     # short-term lane (equity/leads.py, forward-watch alarms traded without the gate; 2026-12-15)
     "max_paper_leads": 3,              # leads on SIMULATE at once (apart from max_strategies)
     "lead_live_enabled": 0,            # 1 = a lead that qualifies on paper may be proposed for live (human approval)
@@ -127,5 +131,7 @@ def load_moomoo_limits(root: Path | None = None) -> MoomooLimits:
         raise ValueError("runtime: the order deadline must come after the order time")
     if not (0 < rt["monitor_half_mult"] <= 1) or rt["monitor_expected_haircut"] > 1 or rt["reval_days"] < 1:
         raise ValueError("runtime: monitor_half_mult in (0, 1], monitor_expected_haircut <= 1, reval_days >= 1")
+    if not (0 < rt["paper_seq_alpha"] < 1):
+        raise ValueError("runtime: paper_seq_alpha in (0, 1)")
     return MoomooLimits(capital_jpy=float(cap), trading_enabled=enabled, trd_env=env, order_remark_prefix=prefix,
                         allow_short=short, jp_acc_type=jat, runtime=rt)

@@ -220,6 +220,22 @@ discovery:
     ann_krw_listing_fade: 10080
     upbit_warning_exit: 1440
     monitoring_tag_short: 10080      # human decision 2026-12-15
+  # factor watch (2026-12-17, cross-domain adoption of equity/forward.py; discovery/factor_watch.py): every factor-
+  # sweep test the live runtime can compute (factor x horizon x follow/fade) is watched FORWARD on HL-collected data
+  # after its registration day, with a Shiryaev-Roberts change detector; false_alarms_per_year is spread over all
+  # tests by prior weight. An alarm is a lead (HL daily channel, reports/factor_leads.md) and, with auto_paper, an
+  # auto-generated paper strategy strategies/lead_*.py (FAMILY hl_lead: paper only, never approvable for live and
+  # refused by the gate). When its paper qualifies (lead_min_days, e >= lead_min_e) the human is told; a strategy
+  # written for it then goes through the gate as gate-direct. Unqualified leads retire after lead_max_paper_days.
+  factor_watch:
+    enabled: true
+    horizons_minutes: [1440, 4320]
+    false_alarms_per_year: 6
+    auto_paper: true
+    max_active_leads: 3
+    lead_min_days: 14
+    lead_min_e: 20
+    lead_max_paper_days: 60
   tau: 0.5
   min_prior_batches: 5       # batches that only calibrate the scale
   scale_floor_bps: 2.0
