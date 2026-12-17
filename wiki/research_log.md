@@ -618,3 +618,25 @@ Dated notes per agent run. Newest at the bottom.
 - [eq] Learned: (1) attention lenses are not reliable in this universe: busy days (+68.6 gross / 21 d) and past-volume (+64.5 / 5 d) raised gross, but Friday, market-distraction and quiet-stock lenses gave −54 .. +22; the two earlier positives may be chance among ~8 attention cuts. (2) Two premia in one position do not add (E9 26-35 + read-through 23 -> 45 gross): they overlap. (3) Intraday after earnings gaps the regular session neither continues nor reverses (gross −4.8 bps): the opening print is efficient for large caps.
 - [eq] Not testable with the data (recorded so nobody re-plans it): leveraged-ETF rebalancing reversal (E4) happens close of t -> open of t+1, which no execution point can hold (entries are at t+1 close / open / pre, or post of t at x4 spread). Short VXX / UVXY (volatility premium) has the same borrow problem as eq_levetf_decay_short plus catastrophic spikes (Feb 2018): unsuitable for a USD 620 account.
 - [eq] Next: (a) the 21-d row of `eq_overnight_sentiment_earnings` (+70 gross, t 0.81) and `eq_distracted_pead` share one thing: 21-d holds after the release window; a new file must state why 21 d before exploring, not borrow it from these rows; (b) with ~55 large-cap anomaly files failed, the honest next steps are structural, not another anomaly: wait for the point-in-time `eq_universe` (since 2026-12) or a cheaper commission tier, and consider asking the human whether the equity research cadence (2 runs/day) still earns its cost; (c) if one more ML trial is spent, use horizon 21 with event / earnings / session features only (low turnover), once.
+
+## 2026-12-18 (run 20261217-190107)
+- **Leads / post-mortems**: no promoted leads (leads.md 19:01 UTC), no factor-watch alarms, no retired strategies; confirmation
+  queue 0 eligible of 137 (held / gated only) → no confirmation, no strategy. Event paper: `twap_fade_60m` 54 closed
+  (+4.2 bps), `twap_follow_15m` 56 closed (−13.3 bps); both now pass the cost half of the pre-registered rule (>= 30 closed,
+  realized 9.2-9.4 vs model 11.0 bps, ratio 0.85); the edge half still waits for the forward ledger. Fast lane P6: 0 events.
+- **K5 / K6 tested on the new Upbit traded-value data** (only new data since the last run). Counts first
+  (`research/chk_korea_share_dist.py`): 41 Upbit KRW coins in the explore window; median 24 h Korean share 5 % (BSV 32 %,
+  ZETA 26 %, XRP / ONDO 16 %); 645 first-in-7-day share spikes (>= 3x the 7 d median, >= 10 %) with |kimchi| < 1 % but only
+  **4 with kimchi >= +2 %**: the arbitrage keeps the price gap closed even when Korean volume triples, so K6's "chase" arm is
+  untestable and the premium is not a useful filter.
+  - `korea_volume_spike_fade` (fade the 24 h move at a Korean-volume spike, 1 d): **t −2.24, wrong sign**. The mirror follow
+    has mean +33 / excess +48 (t 1.94) but a negative median: a few continuations, not a tradeable drift.
+  - `xs_korea_abnormal_share_fade` (Korean share vs the coin's own 30 d baseline, cross 3 d): t −1.74, nothing in any cell.
+  - Learned: Korean retail by volume is not a contrarian signal at hours to days in these 41 coins, by level (sweep), change
+    (sweep) or abnormal share (this run). Together with K1-K4 the Korean family is closed (do-not-re-propose row updated).
+    korea_share stays useful as a descriptive field (who trades a coin), e.g. inside an announcement event.
+- **Not written (checked, no data)**: market-wide Korean activity as alt timing (K2 by volume): an event file sees one coin
+  only and a cross book is dollar-neutral, so it cannot be screened with the current tools; it would be ~20 episodes anyway.
+- **State of the search**: unchanged from the previous run: Binance-side families are mined out; the next real inputs are
+  HL trades (~2027-01-20) and `positions` (~2027-01-25) in research, the Q1 article (2026-12-22) and the
+  `xs_volume_shock_follow` re-gate on 2027-01-15.
