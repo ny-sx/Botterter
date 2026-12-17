@@ -41,6 +41,15 @@ before an ex-date on it). `md.close` returns are total returns (dividends added 
 - `md.market_cap()` = shares x unadjusted close.
 - `md.earnings()` = 1 on each earnings-release reaction day (8-K item 2.02; a release after the close reacts the next
   day). `md.days_since_earnings()` counts trading days since the last one.
+- (2026-12-17) **Any 8-K item as an event**: `md.filing_events(items="5.02")` (or a list; `forms=("8-K",)` by
+  prefix, so 8-K/A counts; `forms=None` = 10-K / 10-Q too) = 1 on each matching filing's reaction day, causal like
+  `md.earnings()`; `md.pending_filings(items)` = filed after the close of t and known before a post / pre / open
+  trade; `md.filings(items, forms)` = the raw table (ts = SEC acceptance) cut like everything else. Never read
+  `md._filings`. Items: 1.01 material agreement, 1.02 its termination, 2.01 acquisition / disposal completed,
+  2.02 earnings, 2.03 new debt, 2.05 restructuring, 2.06 impairment, 3.01 delisting notice, 3.02 unregistered
+  equity sale, 4.01 auditor change, 4.02 restatement, 5.02 officer / director change, 5.07 shareholder vote,
+  7.01 Reg FD, 8.01 other. Counts 2015-2026 on the ~180 SEC names: 2.02 10,080; 8.01 8,822; 5.02 6,302;
+  1.01 2,933; 2.03 1,630; 3.02 392; 2.01 328; 2.05 160.
 - Coverage: ~180 of the 250 names. ETFs and foreign issuers (TSM, ASML, BABA, ARM, SPOT, ...) are NaN. About 125
   names have TTM revenue in 2015, 170 today (IPOs start later).
 - `_sue` = the latest quarter's change vs the same quarter a year before, divided by the std of the previous 8 such
@@ -111,6 +120,16 @@ better than they were. ETF-only timing ideas (SPY, TLT, sector ETFs) do not have
   first walk-forward on explore data (close, 5 days, all features) had an out-of-sample rank IC of 0.045 (t 4.0,
   8 of 9 years positive) before costs: promising, not evidence. One file per idea (execution point, horizon,
   feature families); never re-tune after a gate run. A recorded gate run takes ~20-30 minutes.
+  (2026-12-17) **Whole shares at a small allotment**: the runtime buys whole shares from capital_jpy (~USD 620),
+  and the first live stage uses pilot_fraction (0.5) of it. `MLStrategy.AFFORDABLE` (default True) keeps only
+  stocks of which `MIN_SHARES` (1) whole shares fit one name's slice (`md.affordable(n_names)`), in training and
+  trading. Today: 2 + 2 names -> ~USD 77 per name, ~60 of 250 stocks; 3 + 3 -> ~USD 52, ~35; 5 + 5 -> ~USD 31,
+  ~15. The template uses 2 + 2. A hand-written strategy needs the same care: `md.affordable(n)` in its universe.
+- (2026-12-17) **Sparse cross books pay exit and re-entry**: a cross hypothesis whose scores exist only on some
+  days (calendar: month-end, pre-earnings windows) is flat between batches; the screen now charges each batch its
+  exit at its exit day and the next one a full entry (before, only the change versus the previous batch was
+  charged). Re-measured every explored cross hypothesis: only eq_stress_residual_reversal moved (cost +1.2 bps);
+  no eligibility or confirmation changed.
 
 ## Who pays in US stocks (start here, counterparty first)
 | # | counterparty / flow | why they pay | testable here? |

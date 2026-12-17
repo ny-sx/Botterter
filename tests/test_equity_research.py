@@ -290,3 +290,50 @@ def test_templates_are_valid(md, tmp_path):
     spec.loader.exec_module(m)
     w = m.EqTemplate().weights(md)
     assert w.shape == md.close.shape and (w.sum(axis=1) <= 1 + 1e-9).all()
+
+
+# --- review 2026-12-17: sparse cross books pay exit + re-entry; public filing accessors ----------------------------
+
+class _Fixed:
+    """Same names every time (column order); scores on every row or only every 21st."""
+    NAME, QUANTILE, BOOK = "fixed", 0.2, "long_short"
+
+    def __init__(self, every):
+        self.every = every
+
+    def scores(self, md):
+        s = pd.DataFrame(np.tile(np.arange(len(md.symbols), dtype=float), (len(md.index), 1)), index=md.index,
+                         columns=md.symbols)
+        keep = np.arange(len(md.index)) % self.every == 0
+        return s.where(pd.Series(keep, index=md.index), axis=0)
+
+
+def test_cross_sparse_book_pays_exit_and_reentry(md):
+    dense = screen.measure_cross(_Fixed(1), md, 1, MCFG)
+    sparse = screen.measure_cross(_Fixed(21), md, 1, MCFG)
+    brw = 0.5 * 0.015 * 1 / 360 * 1e4                                    # one weekday of borrow on the short half
+    entry = dense["follow_cost"].iloc[0]                                  # a full entry (+ borrow)
+    assert dense["follow_cost"].iloc[1:].max() < entry / 2                # a held book trades nothing new
+    mid = sparse["follow_cost"].iloc[1:-1]
+    assert len(mid) > 10
+    # flat between batches: every batch pays its entry and its exit (borrow over a weekend makes it a bit more)
+    assert (mid >= 2 * (entry - brw) - 1e-6).all() and (mid <= 2 * entry + 3 * brw).all()
+
+
+def test_filing_accessors_are_causal(md):
+    d = md.index[100]
+    t = lambda h: int((pd.Timestamp(d.date()) + pd.Timedelta(hours=h)).tz_localize("UTC").value // 10**6)
+    f = pd.DataFrame({"ts": [t(23), t(14)], "symbol": ["US.S00", "US.S01"], "cik": [1, 2], "accn": ["a", "b"],
+                      "form": ["8-K", "8-K/A"], "items": ["5.02,9.01", "2.02"], "report_date": ["", ""]})
+    m = md.for_execution("close")
+    m._filings = f
+    ev = m.filing_events(items="5.02")
+    assert ev["US.S00"].iloc[101] == 1.0 and ev.sum().sum() == 1.0        # after the close: reacts the next day
+    assert m.earnings()["US.S01"].iloc[100] == 1.0                        # 8-K/A counts as an 8-K, 2.02 = earnings
+    assert m.filing_events(items=["2.02", "5.02"]).sum().sum() == 2.0
+    assert len(m.filings(items="5.02")) == 1 and len(m.filings(forms=None)) == 2
+    assert len(m.window(None, d).filings()) == 1                          # the 23:00 UTC filing is after the cut
+    pre = m.for_execution("pre")
+    pre._filings = f
+    assert pre.pending_filings(items="5.02")["US.S00"].iloc[100] == 1.0   # known before the next pre-market
+    assert m.pending_filings(items="5.02").sum().sum() == 0               # close: nothing pending

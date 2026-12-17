@@ -187,6 +187,7 @@ def measure_cross(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
     lo = 0 if start is None else int(idx.searchsorted(pd.Timestamp(start), side="right"))
     hi = n_idx - 1 if end is None else int(idx.searchsorted(pd.Timestamp(end), side="right")) - 1
     rows, prev = [], {"follow": pd.Series(dtype=float), "fade": pd.Series(dtype=float)}
+    last_end = None                     # row of the previous batch's exit (a later entry = the book went flat)
     i = lo
     while i <= hi and fw.end(i, h) < n_idx:
         s = S.iloc[i].dropna()
@@ -205,6 +206,14 @@ def measure_cross(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
         c = ps.iloc[i + off].reindex(s.index).fillna(8.0 + 13.2)
         sig = vol.iloc[i].reindex(s.index).fillna(vol.iloc[i].median())
         days = fw.days(i, h)
+        if rows and not fw.rt and last_end is not None and i + off != last_end:
+            # The book was flat between the previous batch's exit and this entry (calendar or sparse scores): the
+            # previous batch pays its exit at its exit row, and this batch pays a full entry (prev is reset).
+            cx = ps.iloc[last_end]
+            for side in ("follow", "fade"):
+                p = prev[side]
+                rows[-1][f"{side}_cost"] += float((p.abs() * cx.reindex(p.index).fillna(21.2)).sum())
+                prev[side] = pd.Series(dtype=float)
         out = {"t": idx[i], "names": len(s)}
         for side in ("follow", "fade"):
             if book == "long_short":
@@ -225,6 +234,7 @@ def measure_cross(mod, md, h: int, mcfg: dict, start=None, end=None) -> pd.DataF
             out[f"{side}_se"] = float(math.sqrt(float(((w ** 2) * (sig ** 2)).sum() * h)) * 1e4)
             prev[side] = traded
         rows.append(out)
+        last_end = fw.end(i, h)
         i += h
     return pd.DataFrame(rows)
 

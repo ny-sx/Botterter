@@ -472,14 +472,37 @@ def align(pit: pd.DataFrame, field: str, index: pd.DatetimeIndex, symbols: list[
     return out
 
 
+EARNINGS_ITEM = "2.02"
+
+
+def select_filings(filings: pd.DataFrame | None, items=None, forms=("8-K",)) -> pd.DataFrame | None:
+    """Rows whose form starts with one of `forms` (so "8-K" includes "8-K/A"; None = every form) and, when `items` is
+    given, that list at least one of those 8-K item numbers (exact tokens such as "2.02", "5.02")."""
+    if filings is None or filings.empty:
+        return filings
+    m = pd.Series(True, index=filings.index)
+    if forms:
+        m &= filings["form"].astype(str).str.startswith(tuple(forms))
+    if items:
+        want = {str(i).strip() for i in ([items] if isinstance(items, str) else items)}
+        m &= filings["items"].astype(str).map(lambda s: bool(want & {t.strip() for t in s.split(",")}))
+    return filings[m]
+
+
 def earnings_frame(filings: pd.DataFrame | None, index: pd.DatetimeIndex, symbols: list[str]) -> pd.DataFrame:
     """1.0 on the first day whose close is at or after an earnings release (8-K item 2.02) was accepted (the reaction
     day: a release after the close reacts the next day), else 0."""
+    return filings_frame(filings, index, symbols, items=(EARNINGS_ITEM,))
+
+
+def filings_frame(filings: pd.DataFrame | None, index: pd.DatetimeIndex, symbols: list[str], items=None,
+                  forms=("8-K",)) -> pd.DataFrame:
+    """1.0 on the reaction day (first close at or after the SEC acceptance) of each matching filing, else 0."""
     out = pd.DataFrame(0.0, index=index, columns=symbols)
     if filings is None or filings.empty or len(index) == 0:
         return out
     cm = close_ms(index)
-    e = filings[filings["form"].str.startswith("8-K") & filings["items"].str.contains("2.02", regex=False)]
+    e = select_filings(filings, items, forms)
     for sym, g in e.groupby("symbol"):
         if sym not in out.columns:
             continue

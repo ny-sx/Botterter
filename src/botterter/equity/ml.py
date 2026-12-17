@@ -5,6 +5,11 @@ MLStrategy learns, walk-forward, how the feature library (equity/features.py) pr
 rank at the strategy's EXECUTION point over HORIZON days, and holds the top N_LONG names long and the bottom
 N_SHORT short (GROSS split evenly), rebalancing every HORIZON days.
 
+Affordability (2026-12-17): the runtime trades whole shares out of a small allotment (100,000 JPY ~ USD 620; the
+first live stage is pilot_fraction of it). With AFFORDABLE (default) the universe keeps only stocks of which
+MIN_SHARES whole shares fit into one name's slice at that size (md.affordable), in training and in trading, so the
+backtest does not hold names the account cannot buy. Fewer names = more stocks affordable.
+
 Causality: a label of row s (the fill-to-fill return from s to s + HORIZON) is known at the close of row
 s + HORIZON + 1 at every execution point, so a model used from row t trains on rows s <= t - HORIZON - 1 only.
 Features are causal by construction (equity/features.py). Models are cached by a hash of their exact training
@@ -63,6 +68,8 @@ class MLStrategy(Strategy):
     N_SHORT = 5
     GROSS = 1.0
     MIN_DOLLAR_VOLUME = 5e7                  # stocks the model may trade (20-day median)
+    AFFORDABLE = True                        # only stocks MIN_SHARES whole shares of fit a name's live slice
+    MIN_SHARES = 1
     ROUNDS = 200                             # boosting rounds
     MODEL = {"learning_rate": 0.05, "num_leaves": 15, "min_data_in_leaf": 300, "bagging_fraction": 0.8,
              "bagging_freq": 1, "feature_fraction": 0.7, "lambda_l2": 5.0}
@@ -77,6 +84,10 @@ class MLStrategy(Strategy):
         u = md.tradable(self.MIN_DOLLAR_VOLUME)
         etfs = [c for c in u.columns if c in FT.ETFS]
         u[etfs] = False
+        if self.AFFORDABLE and hasattr(md, "affordable"):
+            n = self.N_LONG + (self.N_SHORT if self.N_SHORT > 0 else 0)
+            u &= md.affordable(n, self.GROSS, self.MIN_SHARES).reindex(index=u.index, columns=u.columns,
+                                                                       fill_value=False)
         return u
 
     def _model(self, X: np.ndarray, y: np.ndarray):
