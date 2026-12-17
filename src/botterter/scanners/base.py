@@ -97,17 +97,33 @@ def sign_of(x: Any) -> int:
     return 0 if not np.isfinite(v) or v == 0 else (1 if v > 0 else -1)
 
 
+NOISE_REL = 1e-9   # a spread below this fraction of the values' magnitude is float noise, not variation
+
+
+def noise_floor(*values) -> float:
+    """Smallest spread that is not floating-point noise for numbers of this magnitude (0 if they are all 0)."""
+    vals = [abs(float(v)) for v in values if v is not None and np.isfinite(v)]
+    return NOISE_REL * max(vals, default=0.0)
+
+
 def robust_z(x: float, hist: pd.Series | np.ndarray) -> float:
-    """(x - median) / (1.4826 * MAD): outlier-robust z-score."""
-    h = pd.Series(hist).dropna()
-    if len(h) < 10:
+    """(x - median) / (1.4826 * MAD): outlier-robust z-score.
+
+    When more than half the history sits on one value (HL funding pinned at its baseline rate, flat OI), the MAD is 0:
+    fall back to the mean absolute deviation (x 1.2533, normal-consistent). If that is also at float-noise level the
+    history has no variation to judge against and the result is NaN (before 2026-12-17 the fallback was the standard
+    deviation, which float rounding leaves at ~1e-18 instead of 0: funding_extreme logged z = -3.2e18)."""
+    h = pd.Series(hist, dtype=float).dropna()
+    if len(h) < 10 or not np.isfinite(x):
         return float("nan")
     med = float(h.median())
-    mad = float((h - med).abs().median()) * 1.4826
-    if mad <= 0:
-        sd = float(h.std())
-        return float("nan") if not sd else (x - med) / sd
-    return (x - med) / mad
+    dev = (h - med).abs()
+    scale = float(dev.median()) * 1.4826
+    if scale <= 0:
+        scale = float(dev.mean()) * 1.2533
+    if not np.isfinite(scale) or scale <= noise_floor(x, med, float(h.abs().max())):
+        return float("nan")
+    return (x - med) / scale
 
 
 class Scanner:

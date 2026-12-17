@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import HOUR, Candidate, Scanner, ScanContext, sign_of
+from .base import HOUR, Candidate, Scanner, ScanContext, noise_floor, sign_of
 from ..data.query import range_sql
 
 
@@ -55,8 +55,8 @@ class WalletMarkout(Scanner):
         con.execute("drop table if exists _wm_cd; drop table if exists _wm_b")
         out = []
         for r in df.itertuples():
-            if not r.mo_sd or not np.isfinite(r.mo_sd) or r.mo_sd <= 0:
-                continue
+            if not r.mo_sd or not np.isfinite(r.mo_sd) or r.mo_sd <= noise_floor(r.mo_mean):
+                continue                          # identical markouts: float-noise sd would give an absurd t
             t = r.mo_mean / (r.mo_sd / np.sqrt(r.n))
             if t < c["min_t"]:
                 continue
