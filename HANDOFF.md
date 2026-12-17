@@ -1,0 +1,129 @@
+# 引き継ぎ: 株と HL の相互取り入れ（2026-12-17 作成）
+
+> **読み手**: 運用 PC で人間と対話している Claude Code。人間は「これを読んで実行して」とだけ伝えます。
+> このファイルの手順を上から順に進めてください。**STOP** と書いた所では、必ず人間に結果を見せて OK をもらってから先へ進みます。
+> 無人の研究エージェント（`botterter agent run`）はこのファイルを無視してください。
+
+## 0. 何が起きたか
+
+人間の依頼は「株と HL でお互い取り入れたほうがいい仕様」の提案を、**提案の順番どおりにすべて実装すること**でした。
+コードだけの clone の PC（`data/` なし）で実装し、ブランチ `feat/cross-domain-adoptions` に push してあります。
+- 実装のコミットは `4077c0f`（株 #1・#2）と `6799222`（残り）です。その後に、このファイルと小さな表示修正のコミットがあります。
+- 開発 PC ではテストが 429 件すべて通りました。
+- **実データではまだ一度も動かしていません。** それをこの PC で行います。
+
+| 順 | 項目 | 主な場所 |
+|---|---|---|
+| 1 | 株 #1 本番の成績監視。alpha（SPY 連動分を除いたリターン）の CUSUM で、半減→退役→休眠。週次の再 gate | `ops/eq_monitor.py`, `ops/eq_runtime.py`, `equity/signals.py`, `equity/gate.revalidate` |
+| 2 | 株 #2 独立レビュアー。`eqpilot` は、ファイルが変わった戦略と reject の戦略を拒否する | `agent/review.py`, `agents/prompts/reviewer_eq.md`, `ops/eq_discord.py` |
+| 3 | HL #1 ファクター探査の前向き監視。アラームが出ると paper 専用の `strategies/lead_*.py`（FAMILY `hl_lead`）を作る | `discovery/factor_watch.py`, `discovery/hl_leads.py`, `ops/app.py` |
+| 4 | HL #2 探査の拡張。約 35 ファクター、条件付きペア、BTC/ETH タイミング、BH の q による候補判定 | `discovery/factors.py` |
+| 5 | HL #3 gate の新チェック `market_alpha`（BTC 連動分を除いた OOS 損益） | `backtest/gate.py`, `config/gate.yaml` の `alpha_check` |
+| 6 | 株 #3 paper を alpha の逐次 e 値で判定 | `ops/eq_monitor.paper_sequential`, `config/moomoo_risk_limits.yaml` の `paper_seq_*` |
+| 7 | 株 #4 約定コスト分析 → `reports/eq_tca.md` | `ops/tca.run_eq` |
+
+詳しい説明は `wiki/methods/cross_domain_adoptions.md` にあります。CLAUDE.md にも追記しました。
+
+開発中に見つけて直した既存のバグ（運用に効くもの）:
+- 本番構成の株ランタイムが `sig_dir` 未指定のとき TypeError で落ちていました。
+- もう動いていない株戦略の評価で落ちていました。
+- HL の休眠の対象に、人間が Discord で止めた戦略も入っていました。
+- HL の休眠メッセージが、registry が拒否する再 gate を勧めていました。
+
+直していない既存の問題: レビュアーのサブプロセスに research cutoff の環境変数が渡っていません（HL・株とも）。直すかどうかは人間に聞いてください。
+
+## 1. 最初に読むもの
+
+1. `CLAUDE.md`（自動で読み込まれます）。今回の追記は 4 か所です: Factor sweep の段落、HL forward watch、gate の Market alpha、Runtime layout の Equity lifecycle。
+2. `wiki/methods/cross_domain_adoptions.md`。
+
+## 2. 手順
+
+### Step 0: 安全確認
+
+1. 状態を確認します: `git status`, `git branch --show-current`, `git log --oneline -5`。
+   - 未コミットの変更があれば、何かを人間に確認します。`git reset --hard`、`git checkout -- .`、`git clean`、`git stash drop` は使わないでください。
+2. 研究エージェントが動いていないことを確認します。
+   - `schtasks /Query /TN botterter-agent /FO LIST` と `schtasks /Query /TN botterter-agent-eq /FO LIST` を実行し、状態が `Running` でないことを見ます。
+   - 理由: 実行中のエージェントは、実行中に変わった保護ファイル（`src/` など）を元に戻します。
+   - HL の実行は 04:00 と 16:00、株は 10:00 と 22:00 です。Claude Code の使用中は、新しい実行は待機します。
+
+### Step 1: main にマージしてテストする
+
+```powershell
+git fetch origin
+git switch main
+git pull --ff-only origin main
+git merge origin/feat/cross-domain-adoptions
+.\.venv\Scripts\python.exe -m pytest -q
+```
+- 衝突したら次のように解決します。
+  - `wiki/index.md`: 両方の行を残します。
+  - それ以外: 内容を人間に見せて相談します。
+- この PC の `.venv` に lightgbm などが揃っていることは、テストで確かめられます。
+- 失敗するテストがあれば、全文を人間に見せます。Windows の一時ファイルのロック（`os.replace` の PermissionError）は既知の不安定さなので、そのテストだけ再実行してください。
+- **STOP**: テスト結果を見せ、main を push してよいか聞きます。OK が出たら `git push origin main` を実行します。
+
+### Step 2: サービスを再起動する（管理者の PowerShell）
+
+```powershell
+nssm restart botterter-signals
+nssm restart botterter-ops
+```
+- 数分待ってから、次のログに新しいエラーが出ていないかを見ます。
+  - `logs\ops_service.err.log`
+  - `logs\signals_service.err.log`
+  - `logs\` の ops のログ
+- ops の新しい処理は 3 つです。毎分の監視ループに `check_factor_watch` が入り、`check_tca` は日次で株の分も書きます。株ランタイムの引け後の処理には、`paper_shortfall_alerts` と `monitor_live` が入ります。
+- 管理者権限がなければ、人間にこの 2 行を実行してもらいます。
+
+### Step 3: 実データで確認する → **STOP**（結果をまとめて人間に見せる）
+
+1. **ファクター探査（HL #2）**: `.\.venv\Scripts\botterter.exe factors` を実行します。
+   - セル数は以前の約 120 から大きく増えます。種類は single、conditional（条件付きペア）、timing（BTC/ETH のタイミング）です。
+   - かかった秒数を記録します。毎日の bulk タスク（12:00）の所要時間が延びるためです。
+   - `reports/factors.md` の候補（q ≤ 0.10）と、各セクションの上位を要約します。
+2. **前向き監視（HL #1）**: `.\.venv\Scripts\botterter.exe factor-watch` を実行します。
+   - 初回は、テストを登録するだけでアラームは出ないのが正常です。監視するのは登録後のデータだけです。
+   - `state\discovery\factor_watch.json` の `tests` の件数と、`reports\factor_leads.md` を確認します。
+   - 以後は毎日の bulk 更新が `factors` のあとにこれを実行します。アラームが出ると、HL の日報チャンネルへの通知と `strategies\lead_*.py` の自動生成（最大 3 本、paper のみ）が起きます。
+3. **約定コスト分析（株 #4）**: `.\.venv\Scripts\botterter.exe tca` を実行します。
+   - `reports\tca.md`（HL）と `reports\eq_tca.md`（株）の内容を確認します。
+   - 通常アカウントからは live の台帳が読めないので、「読めません」と出ても正常です。本番用のファイルは ops サービスが毎日書きます。
+   - 株の paper 約定（SIMULATE）は moomoo のシミュレーションなので、実際より有利に出る可能性があります。
+4. **HL の gate（HL #3）**: `.\.venv\Scripts\botterter.exe registry` を実行し、paper / pilot / live の HL 戦略を一覧にします。
+   - `config/gate.yaml` を変えたので、ルールのハッシュが変わりました。それ以前に合格した戦略は「judged under older rules」となり、**再 gate するまでパイロットにも承認にも進めません**。
+   - 再 gate は `botterter backtest strategies/<name>.py` です。実行は記録に残り、不合格なら rejected になります。**人間の指示なしに実行しないでください。** 戦略ごとに再 gate するかを人間に聞きます。
+   - 例外があります。`xs_volume_shock_follow`（人間の paper-only 例外）は、事前登録どおり 2027-01-15 以降の最初の研究実行で一度だけ再 gate します。今回の変更で前倒ししないでください。
+   - live の HL ボットがあれば、週次の再検証に `market_alpha` が加わります。BTC の値動きに乗っているだけのボットは、不合格が Discord に届く可能性があります（自動では止まりません）。
+5. **株のランタイム（株 #1・#3）**: 次の米国営業日の引け後（16:20 ET 以降の評価）に確認します。
+   - 株チャンネルと `logs\` の ops のログに、エラーがないこと。特に「benchmark mark … failed」が出ていないこと。SPY の値は今は SIMULATE の評価でも記録され、paper の alpha に使われます。
+   - 株ランタイムの状態ファイルは `secrets\runtime\eq_runtime.json` にあり、SYSTEM 専用です。**開かないでください**（`secrets/` は禁止）。
+   - 株の paper 戦略があれば、承認の判定が alpha の e 値で出ること。例: 「逐次検定 e(エッジあり) …」。判定文は株チャンネルの承認依頼や停止の通知に出ます。paper の日数と建玉は `.\.venv\Scripts\botterter.exe eq paper` で見られます。
+6. **株のレビュアー（株 #2）**: 次の株の研究実行（10:00 / 22:00）で、paper に上がった株戦略にレビューが付くかを確認します。
+   - レポートは `eq-` で始まる名前で出ます。
+   - 上がる戦略がなければ、確認は次の機会に持ち越します。
+
+### Step 4: 後片付け
+
+- 結果を人間に日本語で報告します。うまくいかなかったことも正直に書いてください。
+- 人間の OK のあと、次を行います。
+  - このファイル（`HANDOFF.md`）を削除するコミットを作って push する。
+  - ブランチ `feat/cross-domain-adoptions` を削除する（ローカルとリモート）。
+
+## 3. 守ること
+
+- 実際の注文、API キー、ウォレット、`secrets/` には触れません（CLAUDE.md ルール 2）。
+- `config/risk_limits.yaml` と `config/moomoo_risk_limits.yaml` の値は人間が決めます。今回は新しいキーを足しただけです。
+- `screen --confirm` / `--confirm-next`、gate の本実行（`backtest`、`eq backtest`）は、人間の指示なしに実行しません。
+- append-only の記録（screens、confirmations、gate_calls、ledger events）を変えません。
+- 自動生成された `strategies/lead_*.py`（`hl_lead`）と `strategies/eq/lead_*.py`（`eq_lead`）は、編集も gate もしません。
+
+## 4. 完了の条件
+
+- [ ] main にマージしてテストがすべて通り、人間の OK のあと push した
+- [ ] signals と ops を再起動し、エラーがない
+- [ ] `factors`、`factor-watch`、`tca` を実データで実行し、結果を人間に見せた
+- [ ] paper 中の HL 戦略を再 gate するかどうか、人間が決めた
+- [ ] 株ランタイムの引け後の処理（bench、paper の判定）を確認した
+- [ ] `HANDOFF.md` を削除し、ブランチを片付けた

@@ -338,8 +338,10 @@ def cmd_factors(args) -> None:
     cands = [r for r in out["rows"] if r["candidate"]]
     print(f"\nfactors: {out['cells']} cells in {out['seconds']} s, candidates: {len(cands)} -> reports/factors.md")
     for r in cands:
-        print(f"  {r['factor']} {r['side']} @ {r['horizon'] // 1440}d: net {r['mean_net']:+.1f} bps, "
-              f"Sharpe {r['sharpe']:+.2f}, t {r['t_day']:+.2f}, years {r['years_pos']}")
+        where = r.get("condition") or r.get("asset") or ""
+        print(f"  [{r.get('kind', 'single')}] {r['factor']} {where} {r['side']} @ {r['horizon'] // 1440}d: net "
+              f"{r['mean_net']:+.1f} bps, Sharpe {r['sharpe']:+.2f}, t {r['t_day']:+.2f}, q {r.get('q', float('nan')):.3f}, "
+              f"years {r['years_pos']}")
 
 
 def cmd_factor_watch(args) -> None:
