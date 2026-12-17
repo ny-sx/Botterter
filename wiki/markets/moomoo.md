@@ -98,6 +98,11 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
   app on 2026-12-17 that **SQQQ, SOXS, TQQQ and SOXL show as shortable**. The borrow rate was not reported: it
   is still unknown, and the inverse ETFs often cost far more than the modelled 1.5 %/yr. A strategy that
   shorts them must state the borrow rate it assumes and survive a high-borrow case (e.g. 10 %/yr on SQQQ / SOXS).
+  moomoo's answer (relayed by the human, 2026-12-17): TQQQ and SOXL can be margin-shorted, but **shortability and
+  the borrow rate change daily with the lending inventory and regulation; there is no fixed rate to quote**. So:
+  (1) no historical borrow series exists to backtest with: use a stressed constant and say so; (2) a short can
+  become unavailable or recalled (forced cover) on any day, which a daily-rebalanced pair must survive (the runtime
+  then holds an unhedged leg); (3) the inverse ETFs (SQQQ, SOXS) are the usual hard-to-borrow side.
 - The 100,000 JPY allotment (~USD 620 at 161 JPY) limits the number of positions (fractional shares through the API
   are unverified).
 
