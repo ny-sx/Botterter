@@ -1,0 +1,314 @@
+"""`botterter fx <action>`: the MT5 domain (XM), stage 1 = data only plus order-path tests on DEMO accounts.
+
+bridge <name>   run the bridge of one terminal (blocking; scheduled task at logon, scripts/install_fx_tasks.ps1)
+collect         run the collector (blocking; same task set)
+backfill        history from the terminals (re-runnable)
+status          bridges, collector, lake
+check           terminal state, server clock vs config, instrument leverage, Dukascopy price scales
+symbols         reports/fx_symbols.md: instruments, leverage, swaps and measured spreads (Standard vs KIWAMI)
+demo-test       DEMO only: open the minimum volume with a stop loss, close it, report fill vs quote
+duka            Dukascopy history (resumable; daily task)
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+
+from ..config import PROJECT_ROOT, load_settings
+from ..logging_setup import setup_logging
+from .settings import load_fx_settings
+
+log = logging.getLogger("botterter.fx")
+STATE_DIR = PROJECT_ROOT / "state" / "fx"
+DEMO_MAGIC = 990001
+RETCODE_DONE = 10009
+
+
+def _ago(ms: int | None) -> str:
+    if not ms:
+        return "never"
+    s = max(0, time.time() - ms / 1000)
+    return f"{s:.0f} s ago" if s < 120 else f"{s / 60:.0f} min ago" if s < 7200 else f"{s / 3600:.1f} h ago"
+
+
+def _bridges(cfg: dict, only: str | None) -> list[str]:
+    names = list(cfg["bridges"])
+    if only:
+        if only not in names:
+            raise SystemExit(f"unknown bridge {only!r}; config/fx.yaml has {names}")
+        return [only]
+    return names
+
+
+def _health_line(br) -> str:
+    from .client import FxBridgeError
+    try:
+        h = br.health()
+    except FxBridgeError as e:
+        return f"{br.name} (port {br.port}): DOWN - {e}"
+    return (f"{br.name} (port {br.port}): {'DEMO' if h['demo'] else 'REAL'} account ...{h['login_tail']} on "
+            f"{h['server']} ({h['company']}), {h['currency']} 1:{h['leverage']}, terminal "
+            f"{'connected' if h['connected'] else 'NOT connected'}, algo trading "
+            f"{'on' if h['trade_allowed'] else 'OFF (Tools > Options > Expert Advisors)'}, build {h['build']}")
+
+
+def status_text(cfg: dict, data_dir: Path) -> str:
+    from .client import FxBridge
+    lines = ["# MT5 domain (fx) status"]
+    st = {}
+    p = STATE_DIR / "collect_status.json"
+    if p.exists():
+        st = json.loads(p.read_text(encoding="utf-8"))
+    for name in cfg["bridges"]:
+        lines.append(_health_line(FxBridge.from_cfg(cfg, name)))
+        b = (st.get("bridges") or {}).get(name)
+        if b:
+            clock = (f", server clock {b.get('offset_measured')} (config {b.get('offset_rule')}: "
+                     f"{'ok' if b.get('offset_ok') else 'MISMATCH, fix server_time'})" if b.get("offset_rule") else "")
+            lines.append(f"  collector: {'ok' if b.get('ok') else 'ERROR ' + str(b.get('error'))}, "
+                         f"{b.get('symbols', 0)} symbols, quotes {_ago(b.get('quotes_ms'))}, bars {_ago(b.get('bars_ms'))}, "
+                         f"specs {_ago(b.get('specs_ms'))}{clock}")
+    if st:
+        lines.append(f"collector status written {_ago(st.get('ts'))}; rows since its start: "
+                     f"{st.get('rows_written') or 'none'}")
+    else:
+        lines.append("collector: no status yet (`botterter fx collect` not started)")
+    lines += _lake_lines(data_dir)
+    return "\n".join(lines)
+
+
+def _lake_lines(data_dir: Path) -> list[str]:
+    from ..data.query import connect
+    con = connect(data_dir, respect_cutoff=False)
+    have = {r[0] for r in con.execute("select table_name from information_schema.tables").fetchall()}
+    out = []
+    for ds in ("fx_quotes", "fx_bars", "fx_symbols"):
+        if ds in have:
+            for ex, n, mx in con.execute(f"select exchange, count(*), max(ts) from {ds} group by 1 order by 1").fetchall():
+                out.append(f"lake {ds}/{ex}: {n:,} rows, newest {_ago(mx)}")
+    if "fx_duka" in have:
+        for tf, k, n in con.execute("select tf, count(distinct symbol), count(*) from fx_duka group by 1").fetchall():
+            out.append(f"lake fx_duka {tf}: {k} instruments, {n:,} rows")
+    return out or ["lake: no fx data yet"]
+
+
+def check_text(cfg: dict, data_dir: Path, only: str | None) -> str:
+    from .client import FxBridge, FxBridgeError
+    from .servertime import fmt_offset, measured_offset_s, offset_s
+    from .symbols import canonical
+    lines = []
+    for name in _bridges(cfg, only):
+        br = FxBridge.from_cfg(cfg, name)
+        lines.append(_health_line(br))
+        try:
+            syms = br.symbols()
+        except FxBridgeError:
+            continue
+        liquid = [s["name"] for s in syms if canonical(s["name"], cfg["symbols"]["suffixes"]) in
+                  ("EURUSD", "USDJPY", "GBPUSD", "GOLD", "XAUUSD", "BTCUSD")]
+        qs = br.quotes(liquid) if liquid else []
+        now = int(time.time() * 1000)
+        if qs:
+            meas = measured_offset_s(max(q["time_msc"] for q in qs), now)
+            rule = offset_s(cfg["server_time"], now)
+            lines.append(f"  {len(syms)} symbols; server clock from the newest tick of {liquid}: {fmt_offset(meas)}; "
+                         f"config server_time {cfg['server_time']} gives {fmt_offset(rule)} -> "
+                         f"{'ok' if meas == rule else 'MISMATCH (or the market is closed: check again on a weekday)'}")
+    lines += _leverage_lines(data_dir)
+    lines += _duka_scale_lines(cfg, data_dir)
+    return "\n".join(lines)
+
+
+def _leverage_lines(data_dir: Path) -> list[str]:
+    from ..data.query import connect
+    con = connect(data_dir, respect_cutoff=False)
+    have = {r[0] for r in con.execute("select table_name from information_schema.tables").fetchall()}
+    if "fx_symbols" not in have:
+        return ["  (no fx_symbols yet: instrument leverage appears after the collector's first specs refresh)"]
+    rows = con.execute("""
+        select exchange, asset_class, count(*), median(leverage), min(leverage), max(leverage),
+               median(spread_points * point / nullif(price, 0) * 1e4)
+        from fx_symbols qualify ts = max(ts) over (partition by exchange)
+        group by all order by 1, 2""").fetchall()
+    out = ["  instrument leverage (notional / margin of 1 lot) and quoted spread by class, latest specs:"]
+    for ex, cls, n, med, lo, hi, spr in rows:
+        out.append(f"    {ex:<16} {cls:<9} {n:>5} symbols  leverage median 1:{med or 0:,.0f} (1:{lo or 0:,.0f} .. "
+                   f"1:{hi or 0:,.0f})  spread median {spr or 0:.1f} bps")
+    return out
+
+
+def _duka_scale_lines(cfg: dict, data_dir: Path) -> list[str]:
+    """Dukascopy H1 bid close vs XM's H1 close at the same hours: the ratio must be ~1 (else the scale is wrong)."""
+    from ..data.query import connect
+    con = connect(data_dir, respect_cutoff=False)
+    have = {r[0] for r in con.execute("select table_name from information_schema.tables").fetchall()}
+    if not {"fx_duka", "fx_bars"} <= have:
+        return ["  (Dukascopy scale check needs both fx_duka and fx_bars H1)"]
+    m = {v: k for k, v in (cfg["dukascopy"].get("xm_map") or {}).items()}
+    out = ["  Dukascopy price scale vs XM (median ratio of H1 closes; ok = 0.98 .. 1.02):"]
+    for inst in cfg["dukascopy"]["instruments"]:
+        xm = m.get(inst, inst)
+        r = con.execute("""
+            select median(b.close / d.bid_close), count(*) from fx_duka d join fx_bars b
+              on b.ts = d.ts and b.tf = 'H1' and d.tf = 'H1' and b.symbol = ? and d.symbol = ?""", [xm, inst]).fetchone()
+        if r and r[1]:
+            ok = 0.98 <= r[0] <= 1.02
+            out.append(f"    {inst:<14} vs {xm:<12} ratio {r[0]:.4f} over {r[1]} hours"
+                       + ("" if ok else "  <- WRONG SCALE (or a different contract): fix dukascopy.instruments"))
+    return out
+
+
+def symbols_report(cfg: dict, data_dir: Path) -> Path:
+    from ..data.query import connect
+    con = connect(data_dir, respect_cutoff=False)
+    have = {r[0] for r in con.execute("select table_name from information_schema.tables").fetchall()}
+    if "fx_symbols" not in have:
+        raise SystemExit("no fx_symbols in the lake yet: start `botterter fx collect` first")
+    spec = con.execute("""
+        select exchange, symbol, asset_class, leverage, spread_points * point / nullif(price, 0) * 1e4 as spr_q,
+               swap_long, swap_short, swap_mode, swap_3day, volume_min, contract_size, account_currency
+        from fx_symbols qualify ts = max(ts) over (partition by exchange) order by asset_class, symbol, exchange
+    """).df()
+    spreads = None
+    if "fx_quotes" in have:
+        since = int(time.time() * 1000) - 7 * 86_400_000
+        spreads = con.execute(f"""
+            select exchange, symbol, median((ask - bid) / ((ask + bid) / 2) * 1e4) as med,
+                   quantile_cont((ask - bid) / ((ask + bid) / 2) * 1e4, 0.9) as p90, count(*) as n
+            from fx_quotes where ts >= {since} and ask > bid group by 1, 2""").df()
+    ex = sorted(spec["exchange"].unique())
+    lines = ["# MT5 instruments (fx)", "",
+             f"Written {time.strftime('%Y-%m-%d %H:%M')} by `botterter fx symbols` from the latest fx_symbols snapshot "
+             "of each account and 7 days of fx_quotes. Leverage = notional / margin of 1 lot (the account's maximum "
+             "for that instrument). Spreads in bps of the mid: measured = median of recorded quotes, quoted = the "
+             "spec snapshot's spread.", ""]
+    lines += ["## By asset class", "", "| account | class | symbols | median leverage | median measured spread bps |",
+              "|---|---|---:|---:|---:|"]
+    for e in ex:
+        s = spec[spec["exchange"] == e]
+        for cls, g in s.groupby("asset_class"):
+            med = None
+            if spreads is not None and len(spreads):
+                sp = spreads[(spreads["exchange"] == e) & spreads["symbol"].isin(g["symbol"])]
+                med = sp["med"].median() if len(sp) else None
+            lines.append(f"| {e} | {cls} | {len(g)} | 1:{g['leverage'].median():,.0f} | "
+                         f"{'' if med is None else f'{med:.2f}'} |")
+    if spreads is not None and len(ex) >= 2 and len(spreads):
+        piv = spreads.pivot_table(index="symbol", columns="exchange", values="med")
+        if len(piv.columns) >= 2:
+            a, b = piv.columns[:2]
+            piv = piv.dropna()
+            lines += ["", f"## Measured spread, {a} vs {b} (median bps, 7 days)", "",
+                      f"{b} is cheaper on {int((piv[b] < piv[a]).sum())} of {len(piv)} common symbols; median ratio "
+                      f"{(piv[b] / piv[a]).median():.2f}.", "", f"| symbol | {a} | {b} |", "|---|---:|---:|"]
+            for sym, r in piv.sort_index().iterrows():
+                lines.append(f"| {sym} | {r[a]:.2f} | {r[b]:.2f} |")
+    lines += ["", "## Instruments", "",
+              "| account | symbol | class | leverage | quoted spread bps | swap long | swap short | 3-day swap | min lot | contract |",
+              "|---|---|---|---:|---:|---:|---:|---|---:|---:|"]
+    days = {0: "Sun", 1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat"}
+    for _, r in spec.iterrows():
+        lev = f"1:{r['leverage']:,.0f}" if r["leverage"] == r["leverage"] and r["leverage"] else ""
+        spr = f"{r['spr_q']:.2f}" if r["spr_q"] == r["spr_q"] and r["spr_q"] is not None else ""
+        lines.append(f"| {r['exchange']} | {r['symbol']} | {r['asset_class']} | {lev} | {spr} | {r['swap_long']} | "
+                     f"{r['swap_short']} | {days.get(r['swap_3day'], '')} | {r['volume_min']} | {r['contract_size']} |")
+    out = PROJECT_ROOT / "reports" / "fx_symbols.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
+def demo_test(cfg: dict, bridge: str, symbol: str) -> str:
+    """Open the minimum volume with a 1 % stop loss on a DEMO account, close it 5 s later, report fills vs quotes."""
+    from .client import FxBridge
+    from .symbols import canonical
+    br = FxBridge.from_cfg(cfg, bridge)
+    h = br.health()
+    if not h["demo"]:
+        raise SystemExit(f"{bridge} is not a DEMO account: refusing (the bridge would refuse too)")
+    names = [s["name"] for s in br.symbols() if canonical(s["name"], cfg["symbols"]["suffixes"]) == symbol
+             or s["name"] == symbol]
+    if not names:
+        raise SystemExit(f"{symbol} not found on {bridge}")
+    name = names[0]
+    sp = br.specs([name])[0]
+    q = br.quotes([name])[0]
+    vol, digits, point = float(sp["volume_min"]), int(sp["digits"]), float(sp["point"])
+    comment = f"{cfg.get('comment_prefix', 'botterter')}:demotest"
+    t0 = time.monotonic()
+    r = br.order(symbol=name, side="buy", volume=vol, sl=round(q["bid"] * 0.99, digits), magic=DEMO_MAGIC,
+                 comment=comment, deviation=20)
+    ms_open = (time.monotonic() - t0) * 1000
+    res = r["result"]
+    lines = [f"{bridge} ({h['currency']} 1:{h['leverage']}): BUY {vol} {name} -> retcode {res.get('retcode')} "
+             f"{res.get('comment')!r}, filled {res.get('volume')} @ {res.get('price')} vs ask {r['quote']['ask']} "
+             f"({((res.get('price') or 0) - r['quote']['ask']) / point:+.1f} points), {ms_open:.0f} ms, filling "
+             f"{r['request'].get('type_filling')}"]
+    if res.get("retcode") != RETCODE_DONE:
+        return "\n".join(lines + ["not filled: nothing to close"])
+    time.sleep(5)
+    pos = [p for p in br.positions() if p["magic"] == DEMO_MAGIC and p["symbol"] == name]
+    if not pos:
+        return "\n".join(lines + ["position not found (closed by the stop?)"])
+    ticket = max(pos, key=lambda p: p["time_msc"])["ticket"]
+    t0 = time.monotonic()
+    c = br.order(close_ticket=ticket, magic=DEMO_MAGIC, comment=comment, deviation=20)
+    cr = c["result"]
+    lines.append(f"close ticket {ticket} -> retcode {cr.get('retcode')} {cr.get('comment')!r}, @ {cr.get('price')} vs "
+                 f"bid {c['quote']['bid']} ({(c['quote']['bid'] - (cr.get('price') or 0)) / point:+.1f} points worse), "
+                 f"{(time.monotonic() - t0) * 1000:.0f} ms")
+    left = [p for p in br.positions() if p["magic"] == DEMO_MAGIC]
+    lines.append(f"demo-test positions left: {len(left)}")
+    return "\n".join(lines)
+
+
+def run(args) -> None:
+    cfg = load_fx_settings()
+    s = load_settings()
+    data_dir = s.data_dir
+    a = args.action
+    if a == "bridge":
+        if not args.arg:
+            raise SystemExit("usage: botterter fx bridge <name>  (names in config/fx.yaml bridges)")
+        _bridges(cfg, args.arg)
+        setup_logging(s.log_dir, f"fx_bridge_{args.arg}")
+        from .bridge import run_bridge
+        run_bridge(args.arg, cfg)
+    elif a == "collect":
+        setup_logging(s.log_dir, "fx_collect")
+        from .collect import Collector
+        Collector(cfg, data_dir, STATE_DIR).run_forever()
+    elif a == "backfill":
+        from .client import FxBridge
+        from .collect import Collector
+        tfs = [t.strip() for t in args.tf.split(",")] if args.tf else list(cfg["bars"]["timeframes"])
+        syms = [t.strip() for t in args.symbols.split(",")] if args.symbols else None
+        for name in _bridges(cfg, args.bridge):
+            # own state dir: the running collector owns state/fx/collect_state.json (overlaps are deduplicated)
+            col = Collector(cfg, data_dir, STATE_DIR / "backfill", bridges={name: FxBridge.from_cfg(cfg, name)})
+            res = col.backfill(name, tfs, args.days, syms)
+            print(f"{name}: {res} bars written")
+    elif a == "status":
+        print(status_text(cfg, data_dir))
+    elif a == "check":
+        print(check_text(cfg, data_dir, args.bridge))
+    elif a == "symbols":
+        print(f"written {symbols_report(cfg, data_dir)}")
+    elif a == "demo-test":
+        print(demo_test(cfg, args.bridge or next(iter(cfg["bridges"])), args.arg or "EURUSD"))
+    elif a == "duka":
+        setup_logging(s.log_dir, "fx_duka")
+        from . import dukascopy
+        insts = [t.strip() for t in args.instruments.split(",")] if args.instruments else None
+        t0 = time.monotonic()
+        for tf in ([t.strip() for t in args.tf.split(",")] if args.tf else ["H1", "M1"]):
+            left = args.budget_min - (time.monotonic() - t0) / 60      # one budget for the whole run
+            if left <= 0:
+                break
+            res = dukascopy.update(data_dir, cfg, tf=tf, instruments=insts, start=args.start, budget_min=left)
+            log.info("dukascopy %s: %s", tf, res)
+            print(f"dukascopy {tf}: {res}")
+            if res.get("stopped"):
+                break

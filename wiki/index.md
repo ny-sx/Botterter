@@ -7,6 +7,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [Hyperliquid](markets/hyperliquid.md) — reference — fees, funding, limits, data quirks
 - [HL builder-code fills](markets/hl_builder_fills.md) — data (survey #4, 2026-12-16) — retail flow by front-end app; 4 builders since 2025-12; first test R10 fade dropped (t −1.33, 41 days: little overlap with explore prices); closed_pnl biased up (liquidations not builder-routed)
 - [moomoo証券 (US equities)](markets/moomoo.md) — stage 2-4 (research open, paper/live runtime built) — second domain, US stocks only, costs and data caveats
+- [MT5 / XM Trading (FX, CFDs)](markets/mt5.md) — stage 1 (data + demo order tests, 2026-12-18) — third domain, high-risk lane: bridges to MT5 terminals, Kelly leverage per instrument, demo lane, one account per live strategy
 
 ## Methods
 - [Backtesting & gate](methods/backtesting.md) — reference — timing, costs, WFO, DSR, known biases

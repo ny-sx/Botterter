@@ -109,6 +109,64 @@ SCHEMAS: dict[str, pa.Schema] = {
         ("only_isolated", pa.bool_()),
         ("is_delisted", pa.bool_()),
     ]),
+    # (2026-12-18, MT5 domain stage 1, src/botterter/fx) exchange = the bridge (one MT5 account, e.g. xm_std_demo);
+    # symbol = canonical name (account-type suffix dropped). Times converted from the MT5 server clock to UTC.
+    # bid / ask of every selected symbol, written only when its tick changed (ts = the tick's time)
+    "fx_quotes": pa.schema([
+        ("ts", pa.int64()),
+        ("symbol", pa.string()),
+        ("bid", pa.float64()),
+        ("ask", pa.float64()),
+    ]),
+    # the broker's bars (bid prices, MT5 convention); ts = bar open (D1 opens at the server's midnight = 21:00 /
+    # 22:00 UTC the evening before); spread = the bar's spread in points as MT5 reports it
+    "fx_bars": pa.schema([
+        ("ts", pa.int64()),
+        ("symbol", pa.string()),
+        ("tf", pa.string()),
+        ("open", pa.float64()),
+        ("high", pa.float64()),
+        ("low", pa.float64()),
+        ("close", pa.float64()),
+        ("tick_volume", pa.int64()),
+        ("spread", pa.int64()),
+        ("real_volume", pa.int64()),
+    ]),
+    # point-in-time contract specs per symbol: swaps change often, margin per lot gives the instrument's leverage
+    # (leverage = notional_1lot / margin_1lot, both in the account currency at `price`)
+    "fx_symbols": pa.schema([
+        ("ts", pa.int64()),
+        ("symbol", pa.string()),
+        ("mt5_symbol", pa.string()),
+        ("asset_class", pa.string()),
+        ("path", pa.string()),
+        ("description", pa.string()),
+        ("currency_base", pa.string()),
+        ("currency_profit", pa.string()),
+        ("currency_margin", pa.string()),
+        ("calc_mode", pa.int64()),
+        ("trade_mode", pa.int64()),
+        ("digits", pa.int64()),
+        ("point", pa.float64()),
+        ("contract_size", pa.float64()),
+        ("volume_min", pa.float64()),
+        ("volume_max", pa.float64()),
+        ("volume_step", pa.float64()),
+        ("swap_mode", pa.int64()),
+        ("swap_long", pa.float64()),
+        ("swap_short", pa.float64()),
+        ("swap_3day", pa.int64()),           # weekday of the triple swap (0 = Sunday ... 3 = Wednesday)
+        ("stops_level", pa.int64()),
+        ("filling_mode", pa.int64()),
+        ("spread_points", pa.int64()),       # current spread when the snapshot was taken
+        ("spread_float", pa.bool_()),
+        ("price", pa.float64()),
+        ("margin_1lot", pa.float64()),
+        ("notional_1lot", pa.float64()),
+        ("leverage", pa.float64()),
+        ("account_currency", pa.string()),
+        ("account_leverage", pa.float64()),
+    ]),
 }
 
 # columns that identify a unique row (used for dedup during compaction); None = no dedup
@@ -122,4 +180,7 @@ DEDUP_KEYS: dict[str, list[str] | None] = {
     "universe": ["symbol", "ts"],
     "positions": ["address", "symbol", "ts"],
     "venue_limits": ["symbol", "ts"],
+    "fx_quotes": ["symbol", "ts"],
+    "fx_bars": ["symbol", "tf", "ts"],
+    "fx_symbols": ["symbol", "ts"],
 }

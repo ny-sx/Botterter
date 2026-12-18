@@ -27,6 +27,8 @@ PROTECTED_GLOBS = [
     "config/settings.yaml",
     "config/moomoo.yaml",              # moomoo equity domain settings (2026-12-15)
     "config/moomoo_risk_limits.yaml",  # moomoo allotment: the human's money shares that account
+    "config/fx.yaml",                  # MT5 / XM domain settings: terminals, bridges, server clock (2026-12-18)
+    "config/fx_risk_limits.yaml",      # MT5 money limits (stage 3/4; protected before it exists)
     "CLAUDE.md",
     "pyproject.toml",
     ".gitignore",

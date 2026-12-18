@@ -848,6 +848,12 @@ def cmd_eq(args) -> None:
     run(args)
 
 
+def cmd_fx(args) -> None:
+    from .fx.cli import run
+
+    run(args)
+
+
 def main(argv: list[str] | None = None) -> None:
     _safe_stdio()
     p = argparse.ArgumentParser(prog="botterter")
@@ -990,6 +996,18 @@ def main(argv: list[str] | None = None) -> None:
     eq.add_argument("--ktype", help="update: comma-separated bar types (default: all in config/moomoo.yaml); "
                                     "probe: one bar type (default 60m)")
     eq.set_defaults(fn=cmd_eq)
+    fx = sub.add_parser("fx", help="MT5 domain (XM via local bridges, wiki/markets/mt5.md): data, demo order tests")
+    fx.add_argument("action", choices=["bridge", "collect", "backfill", "status", "check", "symbols", "demo-test",
+                                       "duka"])
+    fx.add_argument("arg", nargs="?", help="bridge: the bridge name; demo-test: the symbol (default EURUSD)")
+    fx.add_argument("--bridge", help="backfill / check / demo-test: one bridge (default: all; demo-test: the first)")
+    fx.add_argument("--tf", help="backfill: M1,H1,D1 (default config bars.timeframes); duka: H1,M1 (default both)")
+    fx.add_argument("--days", type=float, help="backfill: days of history (default config bars.backfill_days)")
+    fx.add_argument("--symbols", help="backfill: comma-separated symbols (default: all selected)")
+    fx.add_argument("--instruments", help="duka: comma-separated Dukascopy instruments (default: config)")
+    fx.add_argument("--start", help="duka: first month YYYY-MM-DD (default config dukascopy.start / m1_start)")
+    fx.add_argument("--budget-min", type=float, default=120, help="duka: stop starting months after this many minutes")
+    fx.set_defaults(fn=cmd_fx)
     args = p.parse_args(argv)
     args.fn(args)
 

@@ -33,6 +33,9 @@ EQ_DATASETS = {
     "usdjpy": ("usdjpy.parquet", False),
     "eq_fund": ("eq_fund/pit.parquet", False),          # point-in-time fundamentals (ts = known ms)
     "eq_filings": ("eq_fund/filings.parquet", False),   # SEC filings (ts = accepted ms; 8-K item 2.02 = earnings)
+    # MT5 domain (src/botterter/fx, 2026-12-18): Dukascopy bid / ask candles, the long history for explore / confirm
+    # (tf and symbol come from the folder names)
+    "fx_duka": ("fx_duka/tf=*/symbol=*/*.parquet", True),
 }
 
 

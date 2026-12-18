@@ -1,0 +1,71 @@
+"""Loading config/fx.yaml (the MT5 domain's settings; human-owned like config/moomoo.yaml)."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from ..config import PROJECT_ROOT
+from .servertime import check_rule
+from .symbols import CLASSES
+
+SETTINGS_FILE = "fx.yaml"
+TIMEFRAMES_S = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
+_NAME = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
+
+_DEFAULTS: dict[str, dict[str, Any]] = {
+    "symbols": {"include": ["*"], "exclude": [], "suffixes": [], "class_overrides": {}},
+    "quotes": {"interval_s": 10, "slow_interval_s": 60, "slow_classes": ["stock"], "flush_s": 300},
+    "bars": {"timeframes": ["M1", "H1", "D1"], "refresh_minutes": 15, "overlap_bars": 3,
+             "backfill_days": {"M1": 60, "H1": 1825, "D1": 7300}},
+    "specs": {"refresh_hours": 6},
+    "dukascopy": {"start": "2015-01-01", "m1_start": "2024-01-01", "sleep_s": 2.0, "instruments": {}, "m1": [],
+                  "xm_map": {}},
+}
+
+
+def load_fx_settings(root: Path | None = None) -> dict[str, Any]:
+    p = (root or PROJECT_ROOT) / "config" / SETTINGS_FILE
+    if not p.exists():
+        raise FileNotFoundError(f"{p} is missing (the MT5 domain is not set up on this machine)")
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    for k, d in _DEFAULTS.items():
+        sec = raw.get(k) or {}
+        if not isinstance(sec, dict):
+            raise ValueError(f"{k} must be a mapping")
+        raw[k] = {**d, **sec}
+    bridges = raw.get("bridges") or {}
+    if not isinstance(bridges, dict) or not bridges:
+        raise ValueError("bridges: at least one MT5 terminal is needed")
+    ports = set()
+    for name, b in bridges.items():
+        if not _NAME.match(str(name)):
+            raise ValueError(f"bridge name {name!r}: lower case letters, digits and _ only")
+        if not isinstance(b, dict) or not b.get("terminal"):
+            raise ValueError(f"bridges.{name}.terminal (path of terminal64.exe) is required")
+        port = b.get("port")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1024 < port < 65536 or port in ports:
+            raise ValueError(f"bridges.{name}.port must be a free port number, unique per bridge")
+        ports.add(port)
+        b.setdefault("account_type", "unknown")
+    raw["server_time"] = check_rule(str(raw.get("server_time", "ny_close")))
+    tfs = raw["bars"]["timeframes"]
+    if not tfs or any(t not in TIMEFRAMES_S for t in tfs):
+        raise ValueError(f"bars.timeframes must be among {sorted(TIMEFRAMES_S)}")
+    bad = [c for c in list(raw["quotes"]["slow_classes"]) + list(raw["symbols"]["class_overrides"].values())
+           if c not in CLASSES]
+    if bad:
+        raise ValueError(f"unknown asset classes {bad}; use {CLASSES}")
+    for k in ("interval_s", "slow_interval_s", "flush_s"):
+        if not float(raw["quotes"][k]) > 0:
+            raise ValueError(f"quotes.{k} must be > 0")
+    inst = raw["dukascopy"]["instruments"] or {}
+    for n, scale in inst.items():
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or scale <= 0:
+            raise ValueError(f"dukascopy.instruments.{n}: the price scale (raw integer / price) must be > 0")
+    missing = [n for n in raw["dukascopy"]["m1"] if n not in inst]
+    if missing:
+        raise ValueError(f"dukascopy.m1 names must also be in dukascopy.instruments: {missing}")
+    return raw
