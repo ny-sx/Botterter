@@ -30,3 +30,14 @@ strategy_loss_limit: 0.25
 # Equity at or below this share of the start: the engine closes everything and opens nothing until a human runs
 # `botterter fx engine --resume` (then the current equity is the new start).
 account_stop_frac: 0.2
+
+# Around economic releases (MT5's calendar, exported by mql5/BotterterCalendar.mq5; human decision 2026-12-18): from
+# event_before_min before to event_after_min after a release of importance >= event_min_importance (1 low,
+# 2 moderate, 3 high), every symbol with that currency as base or quote is held at most at event_scale x its target
+# and never increased (0 = flatten, 1 = keep but add nothing). Flattening costs a spread round trip on what it
+# closes: at 8x gross in USD pairs with 1.5-2 pip spreads about 0.1-0.2 % of equity per USD release (several high
+# ones a week). The FX gate charges the same rule, so its results include this cost.
+event_min_importance: 3
+event_before_min: 10
+event_after_min: 15
+event_scale: 0.0

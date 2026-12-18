@@ -900,8 +900,9 @@ def main(argv: list[str] | None = None) -> None:
     ag.add_argument("--skip-if-busy", action="store_true",
                     help="scheduled runs: wait (up to agent.busy_wait_minutes) while you use Claude Code, else skip")
     ag.add_argument("--limit", type=int, default=20)
-    ag.add_argument("--domain", choices=["hl", "eq"], default="hl",
-                    help="hl = crypto / Hyperliquid research; eq = moomoo US equities (own prompt, 日報, Discord channel)")
+    ag.add_argument("--domain", choices=["hl", "eq", "fx"], default="hl",
+                    help="hl = crypto / Hyperliquid research; eq = moomoo US equities; fx = MT5 / XM (each its own "
+                         "prompt, 日報, Discord channel)")
     ag.set_defaults(fn=cmd_agent)
     le = sub.add_parser("ledger", help="forward signal ledger: e-values of every scanner hypothesis")
     le.add_argument("--update", action="store_true", help="compute due markouts, re-evaluate, rewrite leads")
@@ -999,8 +1000,11 @@ def main(argv: list[str] | None = None) -> None:
     fx = sub.add_parser("fx", help="MT5 domain (XM via local bridges, wiki/markets/mt5.md): data, demo order tests, "
                                    "the multi-strategy engine (demo)")
     fx.add_argument("action", choices=["bridge", "collect", "backfill", "status", "check", "symbols", "demo-test",
-                                       "duka", "engine", "engine-status"])
-    fx.add_argument("arg", nargs="?", help="bridge: the bridge name; demo-test: the symbol (default EURUSD)")
+                                       "duka", "engine", "engine-status", "backtest", "sweep"])
+    fx.add_argument("arg", nargs="?", help="bridge: the bridge name; demo-test: the symbol (default EURUSD); "
+                                           "backtest: strategies/fx/<name>.py")
+    fx.add_argument("--dry-run", action="store_true",
+                    help="backtest: the development window only (no out-of-sample result is shown or recorded)")
     fx.add_argument("--bridge", help="backfill / check / demo-test: one bridge (default: all; demo-test: the first)")
     fx.add_argument("--once", action="store_true", help="engine: one cycle, then exit (a check)")
     fx.add_argument("--resume", action="store_true",

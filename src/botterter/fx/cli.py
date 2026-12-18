@@ -10,6 +10,10 @@ demo-test       DEMO only: open the minimum volume with a stop loss, close it, r
 duka            Dukascopy history (resumable; daily task)
 engine          the multi-strategy engine on one DEMO account (blocking; stage 3, fx/engine.py); --once, --resume
 engine-status   the engine's account, strategies, targets and recent errors (state/fx/engine_status.json)
+backtest <file> the FX gate (stage 2, fx/gate.py): walk-forward on Dukascopy history with XM-like costs; --dry-run
+                shows the development window only
+sweep           reports/fx_factors.md: technical rules, patterns, ranges, time of day and pairs x instruments x
+                horizons on history older than the gate's holdout (fx/sweep.py; leads, not evidence)
 """
 from __future__ import annotations
 
@@ -339,6 +343,18 @@ def run(args) -> None:
             raise SystemExit(f"engine: {e}") from None
     elif a == "engine-status":
         print(engine_status_text())
+    elif a == "backtest":
+        if not args.arg:
+            raise SystemExit("usage: botterter fx backtest strategies/fx/<name>.py [--dry-run]")
+        from .gate import run_backtest_cli
+        from .settings import load_fx_limits
+        print(run_backtest_cli(args.arg, bool(getattr(args, "dry_run", False)), cfg, load_fx_limits(), data_dir))
+    elif a == "sweep":
+        setup_logging(s.log_dir, "fx_sweep")
+        from .sweep import run_sweep
+        p, n, leads = run_sweep(cfg, data_dir)
+        log.info("fx sweep: %d tests, %d leads -> %s", n, leads, p)
+        print(f"{n} tests, {leads} leads -> {p}")
 
 
 def engine_status_text() -> str:
@@ -357,9 +373,12 @@ def engine_status_text() -> str:
              + ("  ** ACCOUNT STOP: flat until `botterter fx engine --resume` **" if st.get("stopped") else "")]
     lines.append("strategies:")
     for n, b in sorted((st.get("books") or {}).items()):
+        gate = ("FX gate PASS" if b.get("validated") else
+                "FX gate rejected: not traded" if b["status"] == "rejected" else "unvalidated: probe")
         lines.append(f"  {n} [{b['tf']}, v{b['version']}] {b['status']}: full Kelly x{b['f']:.2f} at vol "
                      f"{b['sigma'] * 100:.1f} %/yr, holding {b.get('conviction', 0):.0%} of it (Sharpe used "
-                     f"{b['sharpe_used']}), attributed P&L "
+                     f"{b['sharpe_used']:.2f}, {gate}), "
+                     "attributed P&L "
                      f"{b.get('cum_pnl') or 0:,.0f} {ccy}" + (f" - {b['reason']}" if b.get("reason") else ""))
     tn = st.get("target_notional") or {}
     if tn:
@@ -367,6 +386,18 @@ def engine_status_text() -> str:
                                              for k, v in sorted(tn.items(), key=lambda kv: -abs(kv[1]))))
     if st.get("paused_after_stop"):
         lines.append(f"paused after a stop-out (flat until the next decision): {sorted(st['paused_after_stop'])}")
+    cal = st.get("calendar") or {}
+    if cal:
+        if cal.get("state") != "on":
+            lines.append(f"economic calendar {cal.get('state')}: the event rule is OFF ({cal.get('file')})")
+        else:
+            lines.append(f"economic calendar on (written {_ago(cal.get('written_ms'))})")
+        if cal.get("hold"):
+            lines.append("  release window now, held toward flat: "
+                         + ", ".join(f"{s} ({'/'.join(c)})" for s, c in sorted(cal["hold"].items())))
+        for r in cal.get("next") or []:
+            lines.append(f"  next: {time.strftime('%a %m-%d %H:%M', time.gmtime(r['ts'] / 1000))} UTC {r['currency']} "
+                         f"{r['name']} (importance {r['importance']})")
     for e in (st.get("errors") or [])[-5:]:
         lines.append(f"  ! {_ago(e['ts'])}: {e['msg']}")
     return "\n".join(lines)

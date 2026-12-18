@@ -27,7 +27,12 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
     "engine": {"bridge": None, "strategies_dir": "strategies/fx", "magic": 77001, "poll_s": 5, "settle_s": 3,
                "decide_retry_s": 60, "cov_bars": 600, "cov_halflife_h": 120, "refresh_min": 60, "quote_stale_s": 120,
                "spread_guard_mult": 4.0, "spread_guard_min_samples": 30, "rollover_quiet_min": [5, 10],
-               "retry_after_s": 60, "deviation_points": 30, "max_strategy_errors": 3},
+               "retry_after_s": 60, "deviation_points": 30, "max_strategy_errors": 3,
+               # economic calendar (fx/calendar.py): the bridge's terminal MQL5/Files unless a file is named
+               "calendar_file": None, "calendar_refresh_min": 10, "calendar_stale_h": 36,
+               # a file version the FX gate failed (or its reviewer rejected) is not traded; never-gated files trade
+               # at the probe Sharpe (demo only)
+               "trade_rejected": False},
 }
 LIMITS_FILE = "fx_risk_limits.yaml"
 LIMIT_KEYS = {             # key: (lowest, highest) allowed
@@ -41,6 +46,11 @@ LIMIT_KEYS = {             # key: (lowest, highest) allowed
     "catastrophe_loss_frac": (0.01, 1.0),
     "strategy_loss_limit": (0.01, 1.0),
     "account_stop_frac": (0.0, 0.99),
+    # around economic releases (fx/calendar.py)
+    "event_min_importance": (1.0, 3.0),
+    "event_before_min": (0.0, 240.0),
+    "event_after_min": (0.0, 240.0),
+    "event_scale": (0.0, 1.0),
 }
 
 

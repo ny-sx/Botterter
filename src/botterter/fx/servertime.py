@@ -47,6 +47,25 @@ def utc_to_server_s(utc_ms: int, rule: str) -> int:
     return int(utc_ms // 1000) + offset_s(rule, utc_ms)
 
 
+def utc_to_server_ms(utc_ms, rule: str):
+    """UTC epoch ms (scalar or array-like) -> server-clock epoch ms (same shape, int64): the vector form of
+    utc_to_server_s, for history (bars resampled on the server clock, rollovers)."""
+    check_rule(rule)
+    scalar = np.ndim(utc_ms) == 0
+    arr = np.atleast_1d(np.asarray(utc_ms, dtype="int64"))
+    m = _FIXED.match(rule)
+    if m:
+        out = arr + int(round(float(m.group(1)) * 3600)) * 1000
+    else:
+        t = pd.to_datetime(arr, unit="ms", utc=True)
+        if rule == "ny_close":
+            wall = t.tz_convert("America/New_York").tz_localize(None) + pd.Timedelta(hours=7)
+        else:
+            wall = t.tz_convert("Europe/Athens").tz_localize(None)
+        out = wall.as_unit("ms").asi8.astype("int64")
+    return int(out[0]) if scalar else out
+
+
 def server_to_utc_ms(server_ms, rule: str):
     """Server-clock epoch ms (scalar or array-like) -> UTC epoch ms (same shape, int64).
 

@@ -29,6 +29,7 @@ PROTECTED_GLOBS = [
     "config/moomoo_risk_limits.yaml",  # moomoo allotment: the human's money shares that account
     "config/fx.yaml",                  # MT5 / XM domain settings: terminals, bridges, server clock (2026-12-18)
     "config/fx_risk_limits.yaml",      # MT5 money limits (stage 3/4; protected before it exists)
+    "mql5/**/*",                       # MQL5 code that runs inside the MT5 terminals (economic calendar export)
     "CLAUDE.md",
     "pyproject.toml",
     ".gitignore",
@@ -102,6 +103,8 @@ APPEND_ONLY = {
     "state/eq_hypotheses.sqlite": {"screens": "id", "confirmations": "seq"},
     "state/eq_registry.sqlite": {"gate_calls": "id"},
     "state/eq_paper.sqlite": {"fills": "id"},
+    # MT5 domain (2026-12-18): the FX gate's trial counts
+    "state/fx_registry.sqlite": {"gate_calls": "id"},
 }
 
 

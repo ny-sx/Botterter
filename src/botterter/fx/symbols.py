@@ -25,6 +25,16 @@ _PATH_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 ]
 _FOREX_CALC_MODES = (0, 5)          # SYMBOL_CALC_MODE_FOREX, SYMBOL_CALC_MODE_FOREX_NO_LEVERAGE
 _TRAILING = "#.+-_!"
+CURRENCIES = frozenset({"USD", "EUR", "JPY", "GBP", "CHF", "AUD", "CAD", "NZD", "MXN", "ZAR", "TRY", "SGD", "NOK", "SEK",
+                        "PLN", "HUF", "HKD", "CNH", "DKK", "CZK", "ILS", "THB", "RUB"})
+
+
+def fx_pair(name: str) -> tuple[str, str] | None:
+    """(base, quote) of a currency pair's canonical name (EURUSD -> EUR, USD); None for anything else."""
+    s = name.upper()
+    if len(s) == 6 and s[:3] in CURRENCIES and s[3:] in CURRENCIES:
+        return s[:3], s[3:]
+    return None
 
 
 def canonical(mt5_symbol: str, suffixes: tuple[str, ...] | list[str] = ()) -> str:

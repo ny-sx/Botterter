@@ -7,14 +7,21 @@ from swing (D1, H4) and day (H1 .. M5) now to scalping later, with portfolio Kel
    over its own bars, minus half the spread on every change) is booked: the evaluation series, independent of money.
    A bar that is not there yet is retried for `decide_retry_s` after the close (the terminal's history can lag).
 2. Hourly: the symbols' covariance (EWMA of H1 returns), lot specs and instrument leverage, and the strategy folder
-   (a changed file is a new version and starts afresh; a new file starts trading on the demo account).
+   (a changed file is a new version and starts afresh; a new file starts trading on the demo account), and the FX gate's
+   verdicts (state/fx_registry.sqlite): a version that passed trades the gate's params, one the gate failed or its
+   reviewer rejected is not traded (engine.trade_rejected).
 3. Allocation (fx/allocator.py): Kelly multiplier per strategy from its Sharpe (gate x haircut, or the probe Sharpe on
-   demo) and the current risk of what it holds, the account caps -> target notional -> target lots per symbol.
+   demo for a never-gated file) and the current risk of what it holds, the account caps -> target notional -> target
+   lots per symbol.
 4. Every cycle: the account's positions under the engine's magic number are reconciled with the target lots
    (fx/execution.py). A symbol waits when its quote is stale (market closed), its spread is abnormal, the clock is in
    the rollover window, or its last order failed less than retry_after_s ago. New tickets carry a server-side
    catastrophe stop; a ticket that disappears without the engine closing it (that stop, a broker stop-out) keeps its
    symbol flat until a strategy holding it decides again (no re-entry into the move that hit the stop).
+   Economic releases (fx/calendar.py, mql5/BotterterCalendar.mq5): from event_before_min before to event_after_min
+   after a release of importance >= event_min_importance, a symbol with that currency is held at most at event_scale x
+   its target and never increased; the targets come back after the window. A missing or stale calendar turns this
+   rule off and says so (status, log, events).
 5. Guards: a strategy whose attributed loss reaches strategy_loss_limit x the equity it started with is disabled; the
    account at account_stop_frac of its start equity is flattened and the engine stops opening (`fx engine --resume`).
 
@@ -40,8 +47,9 @@ import pandas as pd
 
 from ..fsutil import replace_atomic
 from .allocator import HOURS_PER_YEAR, Caps, SymInfo, combine, ewma_cov, multipliers
+from .calendar import ROLLING, affected, files_dir, freeze, load_rolling, upcoming, windows
 from .client import FxBridge, FxBridgeError
-from .execution import LotSpec, catastrophe_stop, plan, target_lots
+from .execution import LotSpec, catastrophe_stop, net_position, plan, target_lots
 from .servertime import server_to_utc_ms, utc_to_server_s
 from .settings import TIMEFRAMES_S
 from .strategy import FxBars, LoadedStrategy, StrategyError, bar_ms, discover, last_weights, load
@@ -92,7 +100,7 @@ class Ledger:
 class Book:
     """One strategy version in the engine."""
     ls: LoadedStrategy
-    status: str = "active"                      # active | disabled
+    status: str = "active"                      # active | disabled | rejected (by the FX gate; in memory only)
     w: pd.Series | None = None                  # unlevered targets after its last decision
     levw: pd.Series | None = None               # its levered share of the account after the last allocation
     last_bar: int = 0                           # open ts (UTC ms) of the last bar it decided on
@@ -103,6 +111,7 @@ class Book:
     conviction: float = 0.0                     # its sum |w|, capped at 1: the share of the full size it holds
     sigma: float = 0.0                          # volatility of its full book at leverage 1
     errors: int = 0
+    gate_sharpe: float | None = None            # the FX gate's out-of-sample Sharpe of this exact file (PASS only)
 
 
 class Engine:
@@ -133,6 +142,13 @@ class Engine:
         self.backoff: dict[str, float] = {}
         self.last_refresh: float | None = None
         self.errors: deque = deque(maxlen=20)
+        self.cal: pd.DataFrame | None = None        # the rolling economic calendar (fx/calendar.py)
+        self.cal_path: Path | None = None
+        self.cal_mtime: float | None = None
+        self.cal_loaded: float | None = None
+        self.cal_state = "not read"                 # on | missing | stale | unreadable
+        self.event_hold: dict[str, list[str]] = {}  # symbol -> currencies whose release window holds it now
+        self.windows_seen: set[int] = set()
 
     # ------------------------------------------------------------------ state
     def _load_state(self) -> dict:
@@ -171,6 +187,7 @@ class Engine:
         sc = self.cfg["symbols"]
         self.sym_map = {canonical(s["name"], sc["suffixes"]): s["name"] for s in self.br.symbols()}
         self._load_books(equity)
+        self._apply_gate()                           # before `used`: a rejected version needs no specs or covariance
         inv = {v: k for k, v in self.sym_map.items()}
         used = {s for b in self.books.values() if b.status == "active" for s in b.ls.symbols if s in self.sym_map}
         held = {inv[p["symbol"]] for p in positions if p["magic"] == self.magic and p["symbol"] in inv}
@@ -189,6 +206,37 @@ class Engine:
                                        float(d["notional_1lot"]) / float(d["margin_1lot"]))
         self.cov = self._covariance(sorted(used & set(self.specs)))
         self.last_refresh = self.clock()
+
+    def _apply_gate(self) -> None:
+        """A strategy whose exact file version passed the FX gate (state/fx_registry.sqlite) trades the gate's
+        params at the gate's out-of-sample Sharpe; a version the gate failed or its reviewer rejected is not traded
+        (status 'rejected', unless engine.trade_rejected); a never-gated version trades at the probe Sharpe with
+        its PARAMS."""
+        try:
+            from .gate import gate_verdicts
+            val = gate_verdicts(self.root)
+        except Exception as e:  # noqa: BLE001 - a broken registry must not stop trading; unvalidated then
+            self._error(f"fx registry: {e!r}")
+            val = {}
+        skip_rejected = not self.e.get("trade_rejected", False)
+        for n, b in self.books.items():
+            v = val.get(n)
+            mine = bool(v) and str(v["code_hash"]).startswith(b.ls.version)     # a verdict on THIS file version
+            ok = mine and v["validated"]
+            rejected = mine and not ok and skip_rejected
+            sharpe = float(v["sharpe"]) if ok else None
+            if rejected and b.status == "active":
+                b.status, b.w, b.levw = "rejected", None, None   # in memory only: a new version starts active
+                self._event("gate", None, f"{n} v{b.ls.version}: the FX gate rejected this version "
+                                          f"({v['status']}): not traded")
+            elif not rejected and b.status == "rejected":
+                b.status = "active"
+            if sharpe != b.gate_sharpe:
+                cls = type(b.ls.strategy)
+                b.ls.strategy = cls(**(v.get("params") or {})) if ok else cls()
+                self._event("gate", None, f"{n} v{b.ls.version}: " + (
+                    f"validated, Sharpe {sharpe:.2f}, params {v.get('params')}" if ok else "unvalidated (probe)"))
+                b.gate_sharpe = sharpe
 
     def _load_books(self, equity: float) -> None:
         seen = set()
@@ -244,12 +292,13 @@ class Engine:
 
     # ------------------------------------------------------------------ bars
     def _bars(self, sym: str, tf: str, n: int) -> pd.DataFrame:
-        """The last n closed bars of a symbol: ts (UTC ms, bar open), open, high, low, close, spread_price."""
+        """The last n closed bars of a symbol: ts (UTC ms, bar open), open, high, low, close, spread_price, volume
+        (MT5's tick volume)."""
         now = self.now_ms()
         span_s = min(int(n * TIMEFRAMES_S[tf] * 3) + 4 * DAY_S, 3 * 365 * DAY_S)
         to_s = utc_to_server_s(now, self.rule) + 60
         rows = self.br.rates(self.sym_map[sym], tf, to_s - span_s, to_s)
-        cols = ["ts", "open", "high", "low", "close", "spread_price"]
+        cols = ["ts", "open", "high", "low", "close", "spread_price", "volume"]
         if not rows:
             return pd.DataFrame(columns=cols)
         d = pd.DataFrame(rows)
@@ -257,6 +306,7 @@ class Engine:
         d = d[d["ts"] + bar_ms(tf) <= now].copy()
         point = self.specs[sym].point if sym in self.specs else 0.0
         d["spread_price"] = d["spread"].astype(float) * point
+        d["volume"] = d["tick_volume"].astype(float) if "tick_volume" in d.columns else np.nan
         return d[cols].tail(n).reset_index(drop=True)
 
     # ------------------------------------------------------------------ decisions
@@ -265,6 +315,11 @@ class Engine:
         ls = b.ls
         try:
             rows = {s: self._bars(s, ls.tf, ls.strategy.LOOKBACK) for s in ls.symbols}
+            bars = FxBars.from_rows(ls.tf, rows)
+            if bars.close.empty or int(bars.index[-1]) <= b.last_bar:
+                return NO_BAR
+            bars.extra = {tf: FxBars.from_rows(tf, {s: self._bars(s, tf, n) for s in ls.symbols})
+                          for tf, n in ls.extra_tfs.items()}
         except KeyError as e:                                # the broker no longer lists a symbol
             self._disable(b, f"symbol {e} is no longer listed")
             return FAILED
@@ -272,9 +327,6 @@ class Engine:
             if e.status is None or e.status == 503:          # the terminal is down: the whole cycle waits
                 raise
             self._error(f"{ls.name} bars: {e}")
-            return NO_BAR
-        bars = FxBars.from_rows(ls.tf, rows)
-        if bars.close.empty or int(bars.index[-1]) <= b.last_bar:
             return NO_BAR
         try:
             w = last_weights(ls, bars)
@@ -320,8 +372,10 @@ class Engine:
                              f"({self.lim['strategy_loss_limit']:.0%} of {row['start_equity']:,.0f})")
 
     def _sharpe(self, b: Book) -> float:
-        """Validated strategies will get the FX gate's out-of-sample Sharpe x sharpe_haircut (stage 2, not built
-        yet); until then every strategy is unvalidated and gets the probe Sharpe (demo only)."""
+        """A strategy that passed the FX gate: its out-of-sample Sharpe x sharpe_haircut; any other: the probe Sharpe
+        (demo only)."""
+        if b.gate_sharpe is not None:
+            return max(b.gate_sharpe, 0.0) * self.lim["sharpe_haircut"]
         return self.lim["probe_sharpe"]
 
     def _disable(self, b: Book, reason: str) -> None:
@@ -390,6 +444,45 @@ class Engine:
             return "retry later"
         return None
 
+    # ------------------------------------------------------------------ economic calendar
+    def _calendar(self) -> pd.DataFrame | None:
+        """The rolling calendar, re-read every calendar_refresh_min; None while it is missing, unreadable or older
+        than calendar_stale_h (the export stopped): the event rule is then off, which the status and the log say."""
+        if self.cal_loaded is None or self.clock() - self.cal_loaded >= float(self.e["calendar_refresh_min"]) * 60:
+            self.cal_loaded = self.clock()
+            try:
+                p = self.e.get("calendar_file")
+                self.cal_path = (Path(p) if Path(p).is_absolute() else self.root / p) if p else \
+                    files_dir(self.cfg, self.br.name) / ROLLING
+                self.cal, self.cal_mtime = load_rolling(self.cfg, self.br.name, self.cal_path)
+                state = "missing" if self.cal is None else "on"
+            except Exception as e:  # noqa: BLE001 - a bad file turns the rule off; trading goes on and says so
+                self.cal, self.cal_mtime, state = None, None, "unreadable"
+                log.warning("calendar %s: %r", self.cal_path, e)
+            if state == "on" and self.now_ms() / 1000 - self.cal_mtime > float(self.e["calendar_stale_h"]) * 3600:
+                state = "stale"
+            if state != self.cal_state:
+                if state != "on":
+                    self._error(f"economic calendar {state} ({self.cal_path}): the event rule is OFF until the "
+                                "MQL5 service BotterterCalendar writes it again")
+                self._event("calendar", None, f"{self.cal_state} -> {state}")
+                self.cal_state = state
+        return self.cal if self.cal_state == "on" else None
+
+    def _event_hold(self, now: int) -> dict[str, list[str]]:
+        """Symbols inside a release window -> the releases' currencies (config/fx_risk_limits.yaml event_*)."""
+        win = windows(self._calendar(), now, int(self.lim["event_min_importance"]),
+                      int(self.lim["event_before_min"] * 60_000), int(self.lim["event_after_min"] * 60_000))
+        for r in win.itertuples(index=False):
+            if int(r.value_id) not in self.windows_seen:
+                self.windows_seen.add(int(r.value_id))
+                self._event("event_window", r.currency,
+                            f"{r.name} ({r.country}, importance {r.importance}) at "
+                            f"{pd.Timestamp(int(r.ts), unit='ms'):%Y-%m-%d %H:%M} UTC")
+        cur = set(win["currency"])
+        return {s: sorted(c for c in cur if c == "ALL" or c in (self.info[s].base, self.info[s].quote))
+                for s in affected(cur, self.info)}
+
     def _watch_tickets(self, ours: list[dict], inv: dict[str, str]) -> None:
         """Tickets that disappeared without the engine closing them: the catastrophe stop or a stop-out."""
         now_t = {str(p["ticket"]): inv.get(p["symbol"], p["symbol"]) for p in ours}
@@ -416,12 +509,16 @@ class Engine:
         for s, q in quotes.items():
             if q["ask"] > q["bid"] > 0:
                 self.spreads[s].append(q["ask"] - q["bid"])
+        self.event_hold = self._event_hold(now)
         sent = 0
         for s in syms:
             spec = self.specs.get(s)
             if spec is None:
                 continue
-            orders = plan(self.targets.get(s, 0.0), by_sym.get(s, []), spec)
+            target = self.targets.get(s, 0.0)
+            if s in self.event_hold:          # a release window: only toward flat (event_scale), never more
+                target = freeze(target, net_position(by_sym.get(s, [])), float(self.lim["event_scale"]))
+            orders = plan(target, by_sym.get(s, []), spec)
             if not orders:
                 continue
             why = self._tradable(s, quotes.get(s), now)
@@ -486,15 +583,24 @@ class Engine:
             row = self.ledger.strategy_row(n, b.ls.version) or {}
             books[n] = {"version": b.ls.version, "tf": b.ls.tf, "status": b.status, "f": round(b.f, 3),
                         "conviction": round(b.conviction, 3),
-                        "sigma": round(b.sigma, 4), "sharpe_used": self._sharpe(b), "last_bar": b.last_bar,
+                        "sigma": round(b.sigma, 4), "sharpe_used": self._sharpe(b),
+                        "validated": b.gate_sharpe is not None, "last_bar": b.last_bar,
                         "cum_pnl": row.get("cum_pnl"), "start_equity": row.get("start_equity"),
                         "reason": row.get("reason"),
                         "weights": None if b.w is None else {k: round(v, 4) for k, v in b.w.items() if v}}
+        nxt = upcoming(self.cal if self.cal_state == "on" else None, self.now_ms(),
+                       int(self.lim["event_min_importance"]))
+        calendar = {"state": self.cal_state, "file": None if self.cal_path is None else str(self.cal_path),
+                    "written_ms": None if self.cal_mtime is None else int(self.cal_mtime * 1000),
+                    "hold": self.event_hold,
+                    "next": [{"ts": int(r.ts), "currency": r.currency, "name": r.name, "importance": int(r.importance)}
+                             for r in nxt.itertuples(index=False)]}
         self._write_json("engine_status.json", {
             "ts": self.now_ms(), "bridge": self.br.name, "account": acct, "stopped": bool(self.state.get("stopped")),
             "start_equity": self.state.get("start_equity"), "targets": {k: v for k, v in self.targets.items() if v},
             "target_notional": {k: round(v) for k, v in self.target_notional.items() if v},
-            "paused_after_stop": self.stopped_syms, "books": books, "errors": list(self.errors)})
+            "paused_after_stop": self.stopped_syms, "calendar": calendar, "books": books,
+            "errors": list(self.errors)})
 
     # ------------------------------------------------------------------ the cycle
     def cycle(self) -> dict:

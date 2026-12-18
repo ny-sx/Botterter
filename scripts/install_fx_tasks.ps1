@@ -1,5 +1,5 @@
 # Registers the MT5 (XM) domain's scheduled tasks for the CURRENT user (no admin): one bridge per terminal in
-# config/fx.yaml, the collector, and the daily Dukascopy download. The bridges and the collector start at logon and are
+# config/fx.yaml, the collector, and the daily Dukascopy download + rule sweep. The bridges and the collector start at logon and are
 # re-started within 5 minutes if they die (a 5-minute repetition with "ignore new instance"). They run in the
 # interactive session on purpose: the MT5 terminal is a desktop application the bridge starts and talks to.
 # Before: install the terminals (portable, one folder per account, paths in config/fx.yaml), log each one in by hand
@@ -46,10 +46,12 @@ if ($Engine) {
 }
 
 $da = New-ScheduledTaskAction -Execute $exe -Argument "fx duka --budget-min 180" -WorkingDirectory $root
+# then the rule sweep on the new history (stage 2, reports/fx_factors.md; the actions run one after the other)
+$sw = New-ScheduledTaskAction -Execute $exe -Argument "fx sweep" -WorkingDirectory $root
 $dt = New-ScheduledTaskTrigger -Daily -At $DukaAt
-$ds = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) `
+$ds = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 6) `
     -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
-Register-ScheduledTask -TaskName "botterter-fx-duka" -Action $da -Trigger $dt -Settings $ds `
-    -Description "botterter: Dukascopy history for the MT5 domain (resumable)" -Force | Out-Null
-Write-Host "registered botterter-fx-duka (daily at $DukaAt)"
+Register-ScheduledTask -TaskName "botterter-fx-duka" -Action @($da, $sw) -Trigger $dt -Settings $ds `
+    -Description "botterter: Dukascopy history for the MT5 domain (resumable), then the FX rule sweep" -Force | Out-Null
+Write-Host "registered botterter-fx-duka (daily at $DukaAt: Dukascopy download, then fx sweep)"
 Write-Host "Start now without logging off:  Get-ScheduledTask botterter-fx-* | Start-ScheduledTask ; then: botterter fx status"

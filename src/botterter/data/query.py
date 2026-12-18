@@ -36,6 +36,9 @@ EQ_DATASETS = {
     # MT5 domain (src/botterter/fx, 2026-12-18): Dukascopy bid / ask candles, the long history for explore / confirm
     # (tf and symbol come from the folder names)
     "fx_duka": ("fx_duka/tf=*/symbol=*/*.parquet", True),
+    # MT5's economic calendar (fx/calendar.py; ts = release time UTC): cut like fx_duka so research on the long
+    # history never sees the newest year's releases
+    "fx_calendar": ("fx_calendar/calendar.parquet", False),
 }
 
 

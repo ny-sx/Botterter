@@ -74,6 +74,15 @@ engine:
   retry_after_s: 60       # after a rejected order
   deviation_points: 30    # max slippage per market order, in points
   max_strategy_errors: 3  # a strategy whose weights() fails this often is disabled
+  # economic calendar: written by mql5/BotterterCalendar.mq5 (a service in the bridge's terminal) to
+  # <terminal>/MQL5/Files/botterter_calendar.tsv; set calendar_file to read another path
+  calendar_file: null
+  calendar_refresh_min: 10
+  calendar_stale_h: 36    # an older file = the export stopped: the event rule is off and engine-status says so
+  # FX gate (stage 2): a file version that passed trades the gate's params at its OOS Sharpe x sharpe_haircut; a
+  # version the gate failed (or its reviewer rejected) is not traded unless trade_rejected; a never-gated file trades
+  # at probe_sharpe (demo only)
+  trade_rejected: false
 
 # Long history from Dukascopy (`botterter fx duka`, fx/dukascopy.py). Prices are integers / scale; the scale differs
 # per instrument. "checked" = decoded and compared with the market price on 2026-12-18; the others follow the same

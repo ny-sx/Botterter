@@ -70,7 +70,7 @@ def _jst(iso: str | None) -> str:
 
 
 def _warning_ja(w: str) -> str:
-    """Plain Japanese for the runner's fixed warnings (equity 日報)."""
+    """Plain Japanese for the runner's fixed warnings (equity and FX 日報)."""
     import re
 
     m = re.match(r"agent exit=(\S+) subtype=(\S+) api_error=(\S+)", w)
@@ -114,31 +114,72 @@ def _eq_pipeline_lines() -> list[str]:
             f"- データ: 最終更新 {_jst(st.get('last_update'))}、エラー {st.get('last_error_count', 0)} 件"]
 
 
+FX_STATUS_JA = {"paper": "ゲート合格（デモ口座で取引）", "live_small": "少額で本番運用中", "live": "本番運用中",
+                "rejected": "不合格（取引しない）", "retired": "終了", "candidate": "検証待ち"}
+
+
+def _fx_pipeline_lines() -> list[str]:
+    """FX facts for the FX 日報 (never in the HL or equity one)."""
+    import re
+
+    from ..fx.gate import registry
+
+    by_status: dict[str, int] = {}
+    reg = registry()
+    try:
+        for r in reg.list():
+            by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+    finally:
+        reg.db.close()
+    strat = "、".join(f"{FX_STATUS_JA.get(k, k)} {v}本" for k, v in sorted(by_status.items())) or "まだありません"
+    out = [f"- 戦略（FX ゲート）: {strat}"]
+    fac = PROJECT_ROOT / "reports" / "fx_factors.md"
+    if fac.exists():
+        m = re.search(r"## Leads \((\d+)\)", fac.read_text(encoding="utf-8"))
+        when = datetime.fromtimestamp(fac.stat().st_mtime, tz=JST).strftime("%m/%d %H:%M")
+        out.append(f"- ルールの総当たり: リード {m.group(1) if m else '?'} 件（{when} 更新）")
+    else:
+        out.append("- ルールの総当たり: まだ実行されていません（`botterter fx sweep`）")
+    p = PROJECT_ROOT / "state" / "fx" / "engine_status.json"
+    if p.exists():
+        st = json.loads(p.read_text(encoding="utf-8"))
+        acct = st.get("account") or {}
+        age = (time.time() * 1000 - (st.get("ts") or 0)) / 60_000
+        out.append(f"- デモ口座のエンジン: 口座 {acct.get('equity') or 0:,.0f} {acct.get('currency') or ''}、"
+                   f"戦略 {len(st.get('books') or {})} 本、状態の更新 {age:.0f} 分前"
+                   + ("、**口座停止中**" if st.get("stopped") else ""))
+    else:
+        out.append("- デモ口座のエンジン: 状態ファイルなし（未起動）")
+    return out
+
+
 def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> Path:
     path = daily_report_path(rec.started, out_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     day = datetime.fromtimestamp(rec.started, tz=JST).strftime("%Y-%m-%d %H:%M")
     eq = domain == "eq"
-    title = "株（moomoo / 米国株）日報" if eq else "日報"
-    lines = [f"# {title} {day}（{'実行ID' if eq else 'agent run'} `{rec.run_id}`）", ""]
+    ja = domain in ("eq", "fx")                 # the equity and FX 日報 are written in plain Japanese
+    status_ja = FX_STATUS_JA if domain == "fx" else EQ_STATUS_JA
+    title = {"eq": "株（moomoo / 米国株）日報", "fx": "FX（MT5 / XM）日報"}.get(domain, "日報")
+    lines = [f"# {title} {day}（{'実行ID' if ja else 'agent run'} `{rec.run_id}`）", ""]
     if rec.warnings:
-        lines += ["## ⚠ 要確認", *[f"- {_warning_ja(w) if eq else w}" for w in rec.warnings], ""]
+        lines += ["## ⚠ 要確認", *[f"- {_warning_ja(w) if ja else w}" for w in rec.warnings], ""]
     summary = rec.summary.strip()
-    if eq and summary and len(summary) < 200 and ("limit" in summary.lower() and "hit" in summary.lower()):
+    if ja and summary and len(summary) < 200 and ("limit" in summary.lower() and "hit" in summary.lower()):
         summary = "_（Claude の利用上限に達したため、報告を書く前に終了しました）_"
     lines += ["## エージェントの報告", "", summary or "_（報告なし: 実行失敗またはタイムアウト）_", ""]
 
     lines += ["## 検証結果（自動集計）", ""]
-    if rec.strategies and eq:
+    if rec.strategies and ja:
         lines += ["| 戦略 | 結果 | 詳細レポート |", "|---|---|---|"]
-        lines += [f"| {s['name']} | {EQ_STATUS_JA.get(s['from'], s['from']) if s['from'] else '新規'} → "
-                  f"**{EQ_STATUS_JA.get(s['to'], s['to'])}** | `{Path(str(s.get('report'))).name}` |"
+        lines += [f"| {s['name']} | {status_ja.get(s['from'], s['from']) if s['from'] else '新規'} → "
+                  f"**{status_ja.get(s['to'], s['to'])}** | `{Path(str(s.get('report'))).name}` |"
                   for s in rec.strategies]
     elif rec.strategies:
         lines += ["| strategy | 遷移 | report |", "|---|---|---|"]
         lines += [f"| {s['name']} | {s['from'] or '(new)'} → **{s['to']}** | `{s.get('report')}` |" for s in rec.strategies]
     else:
-        lines.append("_ゲートで検証した戦略はありません_" if eq else "_検証された戦略なし_")
+        lines.append("_ゲートで検証した戦略はありません_" if ja else "_検証された戦略なし_")
     if rec.revalidation:
         lines += ["", "独立再検証: " + ", ".join(f"{r['name']}={'PASS' if r['passed'] else 'FAIL'}" for r in rec.revalidation)]
     for rv in getattr(rec, "reviews", []) or []:
@@ -146,11 +187,12 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
                       + (f"（`{rv['file']}`）" if rv.get("file") else "")]
     lines.append("")
 
-    if eq:
+    if ja:
+        head = "## 全体の状況（株）" if eq else "## 全体の状況（FX）"
         try:
-            lines += ["## 全体の状況（株）", "", *_eq_pipeline_lines(), ""]
+            lines += [head, "", *(_eq_pipeline_lines() if eq else _fx_pipeline_lines()), ""]
         except Exception as e:  # noqa: BLE001 - the report must still be written
-            lines += ["## 全体の状況（株）", "", f"_集計失敗: {e}_", ""]
+            lines += [head, "", f"_集計失敗: {e}_", ""]
     else:
         reg_rows = Registry().list()
         by_status: dict[str, int] = {}
@@ -164,11 +206,11 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
             lines.append("- 過去24hの候補: " + ", ".join(f"{s} {n}件(未処理{u})" for s, n, u in cc))
         lines.append("")
 
-    runs = _runs(30, "eq_agent_runs.jsonl" if eq else "agent_runs.jsonl")
+    runs = _runs(30, {"eq": "eq_agent_runs.jsonl", "fx": "fx_agent_runs.jsonl"}.get(domain, "agent_runs.jsonl"))
     cost = sum(r.get("cost_usd_equiv") or 0 for r in runs)
     tested = sum(len(r.get("strategies", [])) for r in runs)
     passed = sum(1 for r in runs for s in r.get("strategies", []) if s.get("to") == "paper")
-    if eq:
+    if ja:
         lines += ["## コスト（過去30日）", "",
                   f"- 今回: {rec.minutes:.0f}分、{rec.num_turns or 0}回のやり取り、API料金に換算して ${rec.cost_usd_equiv or 0:.2f}",
                   f"- 30日間の合計: 実行 {len(runs)} 回、ゲート検証 {tested} 本、合格 {passed} 本、API料金換算 ${cost:.2f}",

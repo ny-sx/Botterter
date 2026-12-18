@@ -4,8 +4,9 @@ not edit; a `reject` backed by evidence sends the strategy back to `rejected`. E
 (file hashes, registry changes, records) is deterministic.
 
 Since 2026-12-17 (cross-domain adoption #2) it also reviews equity gate passes (domain "eq"): prompt
-agents/prompts/reviewer_eq.md, strategies/eq/, the equity registry. Both domains share state/reviews.jsonl; equity
-records carry "domain": "eq" (records without it are HL)."""
+agents/prompts/reviewer_eq.md, strategies/eq/, the equity registry. Since 2026-12-18 FX gate passes too (domain "fx":
+reviewer_fx.md, strategies/fx/, state/fx_registry.sqlite). All domains share state/reviews.jsonl; equity and FX
+records carry "domain" (records without it are HL)."""
 from __future__ import annotations
 
 import hashlib
@@ -24,6 +25,12 @@ log = logging.getLogger(__name__)
 
 PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "reviewer.md"
 EQ_PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "reviewer_eq.md"
+FX_PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "reviewer_fx.md"     # MT5 / XM (2026-12-18)
+DOMAIN_JA = {"eq": "（株）", "fx": "（FX）"}
+
+
+def prompt_file(domain: str) -> Path:
+    return {"hl": PROMPT_FILE, "eq": EQ_PROMPT_FILE, "fx": FX_PROMPT_FILE}[domain]
 SETTINGS_FILE = PROJECT_ROOT / "agents" / "reviewer_settings.json"
 REVIEWS_LOG = PROJECT_ROOT / "state" / "reviews.jsonl"
 REVIEWS_DIR = PROJECT_ROOT / "reports" / "reviews"
@@ -66,6 +73,10 @@ def _domain_paths(domain: str) -> tuple[Registry, Path]:
         from ..equity.gate import registry
 
         return registry(), PROJECT_ROOT / "strategies" / "eq"
+    if domain == "fx":
+        from ..fx.gate import registry as fx_registry
+
+        return fx_registry(), PROJECT_ROOT / "strategies" / "fx"
     if domain != "hl":
         raise ValueError(f"unknown domain {domain!r}")
     return Registry(), PROJECT_ROOT / "strategies"
@@ -73,10 +84,10 @@ def _domain_paths(domain: str) -> tuple[Registry, Path]:
 
 def write_review_report(rec: dict) -> Path:
     REVIEWS_DIR.mkdir(parents=True, exist_ok=True)
-    eq = rec.get("domain") == "eq"
-    path = REVIEWS_DIR / f"{'eq-' if eq else ''}{rec['name']}_{rec['review_id']}.md"
+    dom = rec.get("domain", "hl")
+    path = REVIEWS_DIR / f"{'' if dom == 'hl' else dom + '-'}{rec['name']}_{rec['review_id']}.md"
     mark = {"ok": "✅ ok", "concern": "⚠ concern", "reject": "❌ reject"}.get(rec["verdict"], rec["verdict"])
-    lines = [f"# 独立レビュー{'（株）' if eq else ''}: {rec['name']} — **{mark}**", "",
+    lines = [f"# 独立レビュー{DOMAIN_JA.get(dom, '')}: {rec['name']} — **{mark}**", "",
              f"- review: `{rec['review_id']}` ({rec['minutes']:.1f}分, API換算 ${rec.get('cost_usd_equiv') or 0:.2f})",
              f"- 対象レポート: `{rec.get('report')}`", "", rec.get("summary", ""), ""]
     for i in rec.get("issues", []):
@@ -110,9 +121,9 @@ def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = Non
         raise ValueError(f"unknown {domain} strategy {name}")
     a = settings.get("agent", {}) or {}
     review_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    run_dir = PROJECT_ROOT / "state" / "agent_runs" / f"review-{'eq-' if domain == 'eq' else ''}{name}-{review_id}"
+    run_dir = PROJECT_ROOT / "state" / "agent_runs" / f"review-{'' if domain == 'hl' else domain + '-'}{name}-{review_id}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    prompt = ((EQ_PROMPT_FILE if domain == "eq" else PROMPT_FILE).read_text(encoding="utf-8")
+    prompt = (prompt_file(domain).read_text(encoding="utf-8")
               .replace("{review_id}", review_id).replace("{date}", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
               .replace("{name}", name).replace("{path}", _rel(row["path"]))
               .replace("{report}", _rel(row["last_report"])))

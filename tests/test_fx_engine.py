@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import sqlite3
 from datetime import datetime, timezone
@@ -20,7 +21,7 @@ from botterter.fx.engine import Engine
 from botterter.fx.execution import LotSpec, catastrophe_stop, net_position, plan, target_lots
 from botterter.fx.servertime import utc_to_server_s
 from botterter.fx.settings import load_fx_limits, load_fx_settings
-from botterter.fx.strategy import FxBars, discover, last_weights, load
+from botterter.fx.strategy import FxBars, StrategyError, discover, last_weights, load
 
 ROOT = Path(__file__).resolve().parents[1]
 H = 3_600_000
@@ -280,7 +281,8 @@ class Hold(FxStrategy):
 NOW = utc(2026, 12, 16, 10, 0, 30)          # Wednesday, server 12:00:30 (UTC+2)
 LIMITS = dict(kelly_fraction=1.0, sharpe_haircut=0.5, probe_sharpe=0.5, max_gross_leverage=50,
               max_symbol_leverage=30, max_currency_leverage=40, min_margin_level_pct=300,
-              catastrophe_loss_frac=0.3, strategy_loss_limit=0.25, account_stop_frac=0.2)
+              catastrophe_loss_frac=0.3, strategy_loss_limit=0.25, account_stop_frac=0.2,
+              event_min_importance=3, event_before_min=10, event_after_min=15, event_scale=0.0)
 
 
 def _root(tmp_path: Path) -> Path:
@@ -462,6 +464,164 @@ def test_a_strategy_that_breaks_later_loses_its_positions_at_once(tmp_path):
     clock.t += H
     eng.cycle()
     assert eng.books["later"].status == "disabled" and fake.net("GBPUSD") == 0 and fake.net("EURUSD") > 0
+
+
+# ------------------------------------------------------------------ economic calendar and the event rule
+CAL_HEADER = ("value_id\tevent_id\ttime_server\ttime_mode\tcurrency\tcountry\timportance\tsector\tevent_code\tname\t"
+              "actual\tforecast\tprev\trevised_prev\tunit\tmultiplier\n")
+
+
+def _cal_line(vid: int, utc_ms: int, currency: str, importance: int = 3, time_mode: int = 0, actual: str = "") -> str:
+    t = utc_to_server_s(utc_ms, "ny_close")
+    return (f"{vid}\t{vid + 100}\t{t}\t{time_mode}\t{currency}\tXX\t{importance}\t4\tcode-{vid}\trelease {vid}\t"
+            f"{actual}\t1500000\t\t\t0\t1\n")
+
+
+def _write_cal(path: Path, lines: list[str], mtime_ms: int) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(CAL_HEADER + "".join(lines), encoding="utf-8")
+    os.utime(path, (mtime_ms / 1000, mtime_ms / 1000))
+    return path
+
+
+def test_calendar_files_ingest_windows_affected_and_freeze(tmp_path):
+    from botterter.data.query import EQ_DATASETS
+    from botterter.fx.calendar import (HISTORY, LAKE_FILE, ROLLING, affected, files_dir, freeze, ingest,
+                                       read_tsv, upcoming, windows)
+
+    cfg = load_fx_settings(_root(tmp_path))
+    cfg["bridges"]["b1"]["terminal"] = str(tmp_path / "term" / "terminal64.exe")
+    d = files_dir(cfg, "b1")
+    assert d == tmp_path / "term" / "MQL5" / "Files" and ingest(cfg, tmp_path / "data") == 0     # nothing yet
+    nfp = utc(2026, 12, 4, 13, 30)                       # 15:30 server time in winter
+    _write_cal(d / HISTORY, [_cal_line(1, nfp, "USD"), _cal_line(2, nfp - 86_400_000, "EUR", 2)], NOW)
+    _write_cal(d / ROLLING, [_cal_line(1, nfp, "USD", actual="227000000"), _cal_line(3, NOW + H, "JPY")], NOW)
+    cal = read_tsv(d / HISTORY, "ny_close")
+    assert cal["ts"].tolist() == [nfp, nfp - 86_400_000] and cal["forecast"].iloc[0] == pytest.approx(1.5)
+    assert cal["actual"].isna().all() and read_tsv(d / "nope.tsv", "ny_close") is None
+    assert ingest(cfg, tmp_path / "data") == 3
+    lake = pd.read_parquet(tmp_path / "data" / LAKE_FILE).set_index("value_id")
+    assert lake.loc[1, "actual"] == pytest.approx(227.0) and set(lake.index) == {1, 2, 3}  # the rolling file wins
+    assert "fx_calendar" in EQ_DATASETS                                                    # research: bulk cut
+
+    rows = pd.concat([cal, read_tsv(d / ROLLING, "ny_close"),
+                      read_tsv(_write_cal(tmp_path / "x.tsv", [_cal_line(9, nfp, "GBP", time_mode=1)], NOW),
+                               "ny_close")])
+    w = windows(rows, nfp - 5 * 60_000, 3, 10 * 60_000, 15 * 60_000)
+    assert set(w["value_id"]) == {1}                     # not the all-day GBP release, not the moderate EUR one
+    assert windows(rows, nfp - 11 * 60_000, 3, 10 * 60_000, 15 * 60_000).empty
+    assert set(windows(rows, nfp + 15 * 60_000, 3, 10 * 60_000, 15 * 60_000)["value_id"]) == {1}
+    assert windows(None, nfp, 3, 1, 1).empty and upcoming(rows, NOW, 3)["value_id"].tolist() == [3]
+    info = {"EURUSD": SymInfo("forex", "EUR", "USD", 1000), "USDJPY": SymInfo("forex", "USD", "JPY", 1000),
+            "EURGBP": SymInfo("forex", "EUR", "GBP", 1000)}
+    assert affected({"USD"}, info) == {"EURUSD", "USDJPY"} and affected({"ALL"}, info) == set(info)
+    assert affected(set(), info) == set()
+    assert freeze(1.0, 0.5, 0.0) == 0.0                  # flatten
+    assert freeze(1.0, 0.5, 1.0) == 0.5                  # keep, never increase
+    assert freeze(0.2, 0.5, 1.0) == 0.2                  # reductions go through
+    assert freeze(-0.3, 0.5, 1.0) == 0.0                 # no flip
+    assert freeze(1.0, 0.0, 1.0) == 0.0                  # no new position
+    assert freeze(-1.0, -0.4, 0.5) == -0.4 and freeze(-1.0, -0.8, 0.5) == -0.5
+
+
+def test_engine_flattens_a_currency_around_its_release_and_comes_back(tmp_path, monkeypatch):
+    eng, fake, clock = _engine(tmp_path)
+    boj = NOW + 30 * 60_000
+    eng.e["calendar_file"] = str(_write_cal(tmp_path / "cal.tsv", [_cal_line(7, boj, "JPY")], NOW))
+    eng.cycle()
+    eu, uj = fake.net("EURUSD"), fake.net("USDJPY")
+    assert eu > 0 and uj < 0 and eng.cal_state == "on" and not eng.event_hold
+    clock.t = boj - 5 * 60_000                           # inside the window: JPY symbols to flat, EURUSD untouched
+    eng.cycle()
+    assert fake.net("USDJPY") == 0 and fake.net("EURUSD") == pytest.approx(eu) and eng.event_hold == {"USDJPY": ["JPY"]}
+    assert eng.targets["USDJPY"] < 0                     # the strategy's target is unchanged
+    n = len(fake.sent)
+    eng.cycle()
+    assert len(fake.sent) == n                           # nothing reopens inside the window
+    ev = _db(tmp_path).execute("select kind, symbol from events where kind = 'event_window'").fetchall()
+    assert ev == [("event_window", "JPY")]
+    st = json.loads((tmp_path / "state" / "fx" / "engine_status.json").read_text())
+    assert st["calendar"]["state"] == "on" and st["calendar"]["hold"] == {"USDJPY": ["JPY"]}
+    from botterter.fx import cli as fxcli
+    monkeypatch.setattr(fxcli, "STATE_DIR", tmp_path / "state" / "fx")
+    assert "USDJPY (JPY)" in fxcli.engine_status_text()
+    clock.t = boj + 16 * 60_000                          # after the window: back to the target
+    eng.cycle()
+    assert fake.net("USDJPY") == pytest.approx(eng.targets["USDJPY"]) and not eng.event_hold
+
+
+def test_a_stale_or_missing_calendar_turns_the_rule_off_and_says_so(tmp_path):
+    eng, fake, clock = _engine(tmp_path)
+    eng.e["calendar_file"] = str(_write_cal(tmp_path / "cal.tsv", [_cal_line(7, NOW + 5 * 60_000, "JPY")],
+                                            NOW - 40 * H))
+    eng.cycle()
+    assert eng.cal_state == "stale" and fake.net("USDJPY") < 0 and not eng.event_hold        # trades, rule off
+    assert any("event rule is OFF" in e["msg"] for e in eng.errors)
+    eng.e["calendar_file"] = str(tmp_path / "missing.tsv")
+    eng.cal_loaded = None
+    eng.cycle()
+    assert eng.cal_state == "missing"
+    st = json.loads((tmp_path / "state" / "fx" / "engine_status.json").read_text())
+    assert st["calendar"]["state"] == "missing" and st["calendar"]["next"] == []
+    os.utime(tmp_path / "cal.tsv", (NOW / 1000, NOW / 1000))                               # the export is back
+    eng.e["calendar_file"] = str(tmp_path / "cal.tsv")
+    eng.cal_loaded = None
+    eng.cycle()
+    assert eng.cal_state == "on" and fake.net("USDJPY") == 0
+
+
+# ------------------------------------------------------------------ several timeframes
+def test_align_uses_only_bars_closed_by_each_row():
+    idx = pd.Index(np.arange(8) * H, dtype="int64")                  # H1 bars 00:00 .. 07:00
+    close = pd.DataFrame({"A": np.arange(8.0)}, index=idx)
+    bars = FxBars("H1", close, close, close, close, close * 0)
+    h4 = pd.DataFrame({"A": [10.0, 14.0]}, index=pd.Index([0, 4 * H], dtype="int64"))
+    a = bars.align(h4, "H4")["A"]
+    assert a.iloc[:3].isna().all() and a.iloc[3:7].tolist() == [10.0] * 4 and a.iloc[7] == 14.0
+    m15 = pd.Series(np.arange(32.0), index=pd.Index(np.arange(32) * 900_000, dtype="int64"))
+    assert bars.align(m15, "M15").tolist() == [3.0 + 4 * i for i in range(8)]   # the last M15 bar of each hour
+    assert bars.align(h4.iloc[:0], "H4").isna().all().all()
+    with pytest.raises(ValueError, match="ascending"):
+        bars.align(h4.iloc[::-1], "H4")
+    with pytest.raises(KeyError, match="EXTRA_TIMEFRAMES"):
+        bars.tf_bars("D1")
+    assert bars.tf_bars("H1") is bars
+
+
+MTF = '''
+import pandas as pd
+from botterter.fx.strategy import FxStrategy
+
+
+class Mtf(FxStrategy):
+    SYMBOLS = ["EURUSD"]
+    TIMEFRAME = "H1"
+    LOOKBACK = 10
+    EXTRA_TIMEFRAMES = {"H4": 5, "D1": 3}
+
+    def weights(self, bars):
+        h4, d1 = bars.tf_bars("H4").close, bars.tf_bars("D1").close
+        assert len(h4) == 5 and len(d1) == 3 and len(bars.close) == 10
+        assert int(h4.index[-1]) + 4 * 3_600_000 <= int(bars.index[-1]) + 3_600_000     # closed bars only
+        trend = bars.align(d1["EURUSD"], "D1")
+        assert trend.notna().iloc[-1]
+        assert (bars.volume["EURUSD"] == 10).all() and (bars.tf_bars("H4").volume["EURUSD"] == 10).all()  # ticks
+        return pd.DataFrame({"EURUSD": 0.5}, index=bars.index)
+'''
+
+
+def test_engine_gives_a_strategy_its_extra_timeframes(tmp_path):
+    root = _root(tmp_path)
+    (root / "strategies" / "fx" / "mtf.py").write_text(MTF, encoding="utf-8")
+    eng, fake, clock = _engine(tmp_path)
+    eng.cycle()
+    b = eng.books["mtf"]
+    assert b.status == "active" and b.errors == 0 and b.w is not None and b.w["EURUSD"] == 0.5
+    for bad in ('{"H1": 5}', '{"W1": 5}', '{"H4": 1}', '{"H4": 5, "D1": 5, "M5": 5, "M15": 5}', '[("H4", 5)]'):
+        p = tmp_path / "bad_mtf.py"
+        p.write_text(MTF.replace('{"H4": 5, "D1": 3}', bad), encoding="utf-8")
+        with pytest.raises(StrategyError, match="EXTRA_TIMEFRAMES"):
+            load(p)
 
 
 # ------------------------------------------------------------------ config, limits, seed strategies

@@ -568,7 +568,8 @@ async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay
         log.warning(text)
         if events is not None:
             await events.put({"kind": "alert", "text": text,
-                              **({"domain": "moomoo"} if name.startswith("equity") else {})})
+                              **({"domain": "moomoo"} if name.startswith("equity") else
+                                 {"domain": "mt5"} if name.startswith("fx") else {})})
         await asyncio.sleep(delay)
         delay = min(max_delay, delay * 2)
 
@@ -598,9 +599,12 @@ async def run_ops(settings: Settings) -> None:
 
     equity_watch = EquityWatch(settings, events)          # moomoo: posts to the equity channel only
     eq_runtime = EqRuntime(settings, events)              # moomoo paper (SIMULATE) and approved live (REAL)
+    from .fx_watch import FxWatch
+
+    fx_watch = FxWatch(settings, events)                  # MT5 / XM: posts to the FX channels only (reads files)
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
              "live_monitor": live_monitor.run, "venue_watch": venue_watch.run, "event_paper": event_paper.run, "fast_lane": fast.run,
-             "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run}
+             "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run, "fx_watch": fx_watch.run}
     try:
         secrets = load_secrets()
         if not secrets.get("DISCORD_BOT_TOKEN"):

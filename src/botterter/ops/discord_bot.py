@@ -181,11 +181,17 @@ HL_ROUTES = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": 
 def route(ev: dict, ch_ids: dict) -> str | None:
     """Channel key for an event. Equity events (domain "moomoo") go to the equity channel and nowhere else: None
     (drop) when it is not configured, never an HL channel (human decision 2026-12-15). HL events never go there.
-    Strategy status reports (kind "strategy", 2026-12-16) go to each domain's strategy channel when it is set."""
+    Strategy status reports (kind "strategy", 2026-12-16) go to each domain's strategy channel when it is set.
+    MT5 / XM events (domain "mt5", 2026-12-18) the same way: the FX channel (DISCORD_CHANNEL_FX) and its strategy
+    channel (DISCORD_CHANNEL_FX_STRATEGY), dropped when not configured, never an HL or equity channel."""
     if ev.get("domain") == "moomoo":
         if ev.get("kind") == "strategy" and "eq_strategy" in ch_ids:
             return "eq_strategy"
         return "equity" if "equity" in ch_ids else None
+    if ev.get("domain") == "mt5":
+        if ev.get("kind") == "strategy" and "fx_strategy" in ch_ids:
+            return "fx_strategy"
+        return "fx" if "fx" in ch_ids else None
     return HL_ROUTES.get(ev["kind"], "alerts")
 
 
@@ -208,6 +214,11 @@ class OpsBot(discord.Client):
         self.ch_ids["strategy"] = int(secrets.get("DISCORD_CHANNEL_STRATEGY") or self.ch_ids["daily"])
         if secrets.get("DISCORD_CHANNEL_EQ_STRATEGY"):
             self.ch_ids["eq_strategy"] = int(secrets["DISCORD_CHANNEL_EQ_STRATEGY"])
+        # MT5 / XM (2026-12-18): its own channels; events with domain "mt5" are dropped (logged) without them
+        if secrets.get("DISCORD_CHANNEL_FX"):
+            self.ch_ids["fx"] = int(secrets["DISCORD_CHANNEL_FX"])
+        if secrets.get("DISCORD_CHANNEL_FX_STRATEGY"):
+            self.ch_ids["fx_strategy"] = int(secrets["DISCORD_CHANNEL_FX_STRATEGY"])
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
         self.eq = None            # set by run_ops (EqRuntime, moomoo)
@@ -338,12 +349,16 @@ class OpsBot(discord.Client):
             ev = await self.events.get()   # {"kind", "text", optional "strategy", optional "file"}
             channel = route(ev, self.ch_ids)
             if channel is None:
-                log.warning("equity event dropped (DISCORD_CHANNEL_EQUITY not set): %s", ev["text"][:200])
+                need = "DISCORD_CHANNEL_FX" if ev.get("domain") == "mt5" else "DISCORD_CHANNEL_EQUITY"
+                log.warning("%s event dropped (%s not set): %s", ev.get("domain"), need, ev["text"][:200])
                 continue
             kind = ev["kind"] if channel != "equity" else "info"   # no HL buttons on equity messages
             try:
                 from .eq_discord import BUTTONS as EQ_BUTTONS
 
+                if channel in ("fx", "fx_strategy"):                 # FX messages never carry buttons
+                    await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None)
+                    continue
                 if channel == "equity":
                     view = (EqView(self, ev["strategy"], ev["kind"]) if ev["kind"] in EQ_BUTTONS and ev.get("strategy")
                             else None)
