@@ -9,7 +9,7 @@
 #   - refuses to trade when the account holds positions its ledger does not know (reconciliation), when the account's
 #     buying power / short power is short, or when either kill switch (global /kill or /eq_kill) is engaged.
 # Raise the allotment by editing capital_jpy (e.g. 100000 -> 300000). It takes effect at the next execution.
-capital_jpy: 100000          # 10万円: the most the app may ever have at work in the moomoo account
+capital_jpy: 1000000         # 100万円 (human decision 2026-12-18; was 10万円): the most the app may ever have at work in the moomoo account
 trading_enabled: false       # master switch for REAL orders. While false, approved strategies do not trade for real
                              # (paper on SIMULATE continues). A human flips it after the first approval.
 trd_env: SIMULATE            # environment of approved (live) strategies: REAL for real money (needs trading_enabled)
