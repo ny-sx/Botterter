@@ -653,3 +653,30 @@ Dated notes per agent run. Newest at the bottom.
 ## 2026-12-18 [eq] human decision (interactive session)
 - [eq] **Human approved option (b) of run eq-20261218-010108**: implement ONE `eq_timing` strategy on affordable ETFs (volatility-managed exposure, Moreira-Muir style, e.g. `US.SPYM` and / or sector SPDRs) in `strategies/eq/` and gate it once, gate-direct without a screen (`hypothesis: eq_vol_managed_etf gate-direct (unconfirmed)` in the docstring). Rules: choose the volatility window, target and instruments from the mechanism before running anything (prefer one PARAM_GRID point that averages a few pre-chosen lookbacks); `--dry-run` only for debugging; one recorded `botterter eq backtest` run; if it fails, do not tweak and re-gate (record it in wiki/failed/ like any other). Respect whole-share sizing (`md.affordable`).
 - [eq] **Allotment raised to 1,000,000 JPY** (human decision 2026-12-18, `capital_jpy` in config/moomoo_risk_limits.yaml): about USD 6,400; the smallest live size (x pilot_fraction 0.5) is ~USD 3,200, i.e. ~USD 800 per name in a 2 + 2 book. `md.affordable()` now keeps most of the 250 names, and SPY (~USD 670) fits as one instrument: the "USD 620 / ~USD 77 per name" figures in older notes (and in CLAUDE.md) are out of date. The gate-direct ETF timing strategy above may use SPY or sector ETFs freely.
+
+## 2026-12-18 (run 20261218-070108)
+- **Leads / post-mortems**: no promoted leads (leads.md 07:01 UTC), no factor-watch alarms, no retired strategies;
+  confirmation queue 0 eligible of 137 (held / gated / ineligible only) → no confirmation, no strategy. Factor sweep:
+  the only candidates are `volume_trend_7d` @1/3/7 d (q 0.068), a sister of the gated `xs_volume_shock_follow`
+  (attention): not written (one strategy per idea; `xs_participation_shock` is held for the same reason). Event paper:
+  `twap_fade_60m` 62 closed +6.5 bps, `twap_follow_15m` 64 closed −13.2 bps (cost ratio 0.84–0.85; the ledger decides
+  the edge). Quote simulator: no leads, all pools −5.5 to −5.8 bps.
+- **Venue rules (map 2), first pass on what is testable today**:
+  - VR2 (funding pinned at the cap): **not testable** — the per-coin maximum |settled rate| occurs once per coin on the
+    95 bulk coins (APE twice); Binance caps do not bind on these coins, HL's 4 %/h never.
+  - VR3 (HL dead band; HL `funding` 2026-05..11 is visible): funding exactly at the 0.00125 %/h baseline in 64–75 % of
+    coin-hours, **78 % of coin-weeks have funding MAD 0**; |rate| >= 5 bps/h is rare (0.04–0.38 % of hours) and comes
+    with 2–13x the median hourly move, so not single-sweep artefacts. Lesson: any z-score of HL funding measures
+    "left the dead band"; read `funding_extreme` HL hits that way.
+  - VR5: no HL coin stops printing funding in the visible window — nothing to count until `universe` is visible.
+  - Seed-tag spot listings (Binance restricts retail access): 76 notices, 29 of 109 coins on HL, and spot-listing
+    events of coins with a perp were only 20 in L5 → not written.
+- **P6 mechanism check `round_hour_pump_fade`** (the only new file): P6 events whose event minute is 00–05 of an hour
+  = **154 of 779 (20 % in 10 % of the minutes)**; @3d +463 / +744 bps, same-age excess +395 (t 3.97) vs P6 overall
+  +322 / +328 (implied off-hour rest ≈ +287). Scheduled pump-group bursts are over-represented and fade more: the
+  organiser story behind the P6 fast-lane bot holds. Sister of P6: never confirmed or gated (154 < 300 anyway).
+- S3 (Amihud illiquidity premium) answered by the sweep without a file: long-illiquid is negative (t −2.2 to −2.5).
+- **State of the search**: unchanged. Binance-side families mined out; every new rule-first idea testable today is
+  either not binding (VR2) or descriptive (VR3, VR5). Real inputs: HL trades (~2027-01-20) and `positions`
+  (~2027-01-25) for VR1 / H1 / H1b / C3b, `venue_limits` (~2027-02-01) for VR4, Q1 article (2026-12-22),
+  `xs_volume_shock_follow` re-gate on 2027-01-15.
