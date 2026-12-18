@@ -368,11 +368,15 @@ def write_report(df: pd.DataFrame, end_ms: int, path: Path | None = None) -> Pat
     return path
 
 
-def run_sweep(cfg: dict, data_dir=None, now_ms: int | None = None, out: Path | None = None) -> tuple[Path, int, int]:
+def run_sweep(cfg: dict, data_dir=None, now_ms: int | None = None, out: Path | None = None,
+              on_cells=None) -> tuple[Path, int, int]:
+    """on_cells(df): called with the full table (`botterter fx sweep` passes the demo lab's sync, fx/lab.py)."""
     g = gate_config(cfg)
     now_ms = now_ms or int(time.time() * 1000)
     end = now_ms - int(float(g["holdout_days"]) * 86_400_000)
     hist = FxHistory.load(cfg, data_dir, respect_cutoff=True)
     df = sweep(cfg, hist, end)
     p = write_report(df, end, out)
+    if on_cells is not None:
+        on_cells(df)
     return p, int(len(df)), int(df["lead"].sum()) if len(df) else 0

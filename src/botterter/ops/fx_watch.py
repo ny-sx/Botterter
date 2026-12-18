@@ -7,6 +7,9 @@ reaches an HL or equity channel. Sources (read-only):
 - state/fx_registry.sqlite runs                     FX gate results (`botterter fx backtest`)
 - state/fx/engine_status.json                       the demo engine (`botterter fx engine`): account stop, calendar
                                                     off, strategies disabled, the engine not writing its status
+- state/fx/lab/engine_status.json, lab_eval.json    the demo lab (`botterter fx engine --lane lab`, fx/lab.py): the
+                                                    same engine alerts, labelled 実験室, and each lab alarm once per
+                                                    strategy version
 - reports/fx_factors.md                             the daily rule sweep (`botterter fx sweep`): its lead count
 """
 from __future__ import annotations
@@ -47,15 +50,28 @@ class FxWatch:
         self.state.setdefault("alerted", {})
         self.state.setdefault("calendar", None)
         self.state.setdefault("disabled", sorted(self._disabled(self._engine())))
+        self.state.setdefault("lab_disabled", sorted(self._disabled(self._engine("lab"))))
+        self.state.setdefault("lab_alarms", sorted(self._lab_alarms()))
+        self.state.setdefault("lab_calendar", None)
 
     def _save(self) -> None:
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
 
-    def _engine(self) -> dict:
+    def _engine(self, lane: str = "main") -> dict:
+        d = self.root / "state" / "fx" / ("lab" if lane == "lab" else "")
         try:
-            return json.loads((self.root / "state" / "fx" / "engine_status.json").read_text(encoding="utf-8"))
+            return json.loads((d / "engine_status.json").read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             return {}
+
+    def _lab_eval(self) -> dict:
+        try:
+            return json.loads((self.root / "state" / "fx" / "lab" / "lab_eval.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return {}
+
+    def _lab_alarms(self) -> set[str]:
+        return {f"{r['name']}@{r['version']}" for r in self._lab_eval().get("rows") or [] if r.get("alarm")}
 
     def _sweep_mtime(self) -> float | None:
         p = self.root / "reports" / "fx_factors.md"
@@ -134,33 +150,68 @@ class FxWatch:
         f = Path(p) if Path(p).is_absolute() else self.root / p
         return str(f) if f.exists() else None
 
-    async def check_engine(self) -> None:
-        st = self._engine()
+    async def check_engine(self, lane: str = "main") -> None:
+        lab = lane == "lab"
+        st = self._engine(lane)
         if not st:
             return                                  # never started: nothing to watch yet
+        who = "FX 実験室（デモ口座 2）" if lab else "FX デモ口座"
+        task = "botterter-fx-engine-lab" if lab else "botterter-fx-engine"
+        flag = " --lane lab" if lab else ""
+        pre = "lab_" if lab else ""
         age_min = (time.time() * 1000 - float(st.get("ts") or 0)) / 60_000
         if age_min > ENGINE_STALE_MIN:
-            await self._once("engine_stale", f"⚠ FX エンジンの状態が {age_min:.0f} 分更新されていません。"
-                                             "タスク botterter-fx-engine とブリッジ（MT5 端末）を確認してください"
-                                             "（logs/fx_engine.log）。")
+            await self._once(f"{pre}engine_stale",
+                             f"⚠ {who}のエンジンの状態が {age_min:.0f} 分更新されていません。タスク {task} とブリッジ"
+                             f"（MT5 端末）を確認してください（logs/fx_engine{'_lab' if lab else ''}.log）。")
         if st.get("stopped"):
-            await self._once("account_stop", "🛑 FX デモ口座が口座停止ラインに達し、全ポジションを閉じました。"
-                                             "新規の建玉は止まっています（再開は `botterter fx engine --resume`）。")
+            await self._once(f"{pre}account_stop",
+                             f"🛑 {who}が口座停止ラインに達し、全ポジションを閉じました。新規の建玉は止まっています"
+                             f"（再開は `botterter fx engine{flag} --resume`）。")
         cal = (st.get("calendar") or {}).get("state")
-        if cal != self.state.get("calendar"):
-            prev, self.state["calendar"] = self.state.get("calendar"), cal
+        if cal != self.state.get(f"{pre}calendar"):
+            prev, self.state[f"{pre}calendar"] = self.state.get(f"{pre}calendar"), cal
             if cal != "on" and cal is not None:
-                await self.emit(f"⚠ 経済指標カレンダーが「{cal}」です: 指標発表前のポジション整理が止まっています。"
-                                "MT5 端末のサービス BotterterCalendar を確認してください。", kind="alert")
+                await self.emit(f"⚠ {who}: 経済指標カレンダーが「{cal}」です: 指標発表前のポジション整理が止まって"
+                                "います。MT5 端末のサービス BotterterCalendar を確認してください。", kind="alert")
             elif cal == "on" and prev not in (None, "on"):
-                await self.emit("✅ 経済指標カレンダーが復旧しました（指標発表前のポジション整理が再開）。")
+                await self.emit(f"✅ {who}: 経済指標カレンダーが復旧しました（指標発表前のポジション整理が再開）。")
         dis = self._disabled(st)
-        for key in sorted(dis - set(self.state.get("disabled") or [])):
+        new = sorted(dis - set(self.state.get(f"{pre}disabled") or []))
+        books = st.get("books") or {}
+        if lab and new:                             # the lab runs many drafts: one message per check
+            await self.emit(f"⏸ {who}で停止した戦略 {len(new)} 本: " + "、".join(
+                f"`{k.split('@', 1)[0]}`（{(books.get(k.split('@', 1)[0]) or {}).get('reason') or '?'}）"
+                for k in new))
+        for key in ([] if lab else new):
             n = key.split("@", 1)[0]
-            b = (st.get("books") or {}).get(n) or {}
+            b = books.get(n) or {}
             await self.emit(f"⏸ FX 戦略 `{n}`（v{b.get('version')}）を停止しました: {b.get('reason') or '?'}",
                             kind="alert")
-        self.state["disabled"] = sorted(dis)
+        self.state[f"{pre}disabled"] = sorted(dis)
+
+    async def check_lab(self) -> None:
+        """The lab engine's alerts and the lab's alarms (fx/lab.py): each alarm once per strategy version; the human
+        decides what follows."""
+        await self.check_engine("lab")
+        seen = set(self.state.get("lab_alarms") or [])
+        for r in self._lab_eval().get("rows") or []:
+            key = f"{r['name']}@{r['version']}"
+            if not r.get("alarm") or key in seen:
+                continue
+            seen.add(key)
+            if r.get("lab_only"):
+                step = ("e-BH も通過: 本番想定の口座へ移すか（config/fx.yaml lab.promoted）をご判断ください"
+                        if r.get("survives_bh") else
+                        "e-BH は未通過: M5〜M30 の昇格には e-BH の通過が要るので、実験室で続けます")
+            else:
+                step = ("H1〜D1: FX ゲートにかけるかをご判断ください（lab/ のファイルは変更せずに strategies/fx/ へ移して"
+                        "からゲートへ）")
+            await self.emit(f"🔬 FX 実験室のアラーム: `{r['name']}`（v{r['version']}, {r.get('tf')}）"
+                            f" e = {r['e']:.1f}、{r['days']} 日、{r['trades']} 取引、累積 {r['cum_ret']:+.1%}"
+                            f"（レバレッジなし、スワップ除く）、最大DD {r['max_dd']:.1%}\n→ {step}",
+                            file=str(self.root / "reports" / "fx_lab.md"), kind="alert")
+        self.state["lab_alarms"] = sorted(seen)
 
     async def check_sweep(self) -> None:
         m = self._sweep_mtime()
@@ -175,7 +226,7 @@ class FxWatch:
 
     async def tick(self) -> None:
         for fn in (self.check_agent_runs, self.check_agent_skips, self.check_gate, self.check_engine,
-                   self.check_sweep):
+                   self.check_lab, self.check_sweep):
             try:
                 await fn()
             except Exception:

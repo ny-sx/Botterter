@@ -21,3 +21,6 @@ state/*
 
 # machine-specific settings overrides (config.load_settings merges this file)
 config/local.yaml
+
+# the demo lab's generated strategies (fx/lab.py sync_sweep, from state/fx/lab/sweep_manifest.json): machine-local
+strategies/fx/lab/sweep_*.py

@@ -47,6 +47,9 @@ def strategy_path(path: str | Path, root: Path | None = None) -> Path:
     base = ((root or PROJECT_ROOT) / "strategies" / "fx").resolve()
     p = Path(path)
     p = (p if p.is_absolute() else (root or PROJECT_ROOT) / p).resolve()
+    if p.parent == base / "lab":
+        raise ValueError(f"{path}: files of the demo lab are judged forward there, not by the gate (fx/lab.py). "
+                         "After a lab alarm a human may move the file unchanged to strategies/fx/ and gate it there")
     if p.parent != base or p.suffix != ".py" or p.name.startswith("_"):
         raise ValueError(f"FX strategies must be files strategies/fx/<name>.py, got {path}")
     return p
@@ -293,7 +296,8 @@ def gate_verdicts(root: Path | None = None) -> dict[str, dict]:
     """Each gated strategy's latest recorded run: name -> {code_hash, validated, sharpe, params, status}.
     validated = that run passed and the strategy is paper / live: the engine sizes exactly that file version at this
     Sharpe x sharpe_haircut (fx/engine.py `_sharpe`). Not validated = the gate failed it or its reviewer rejected
-    it: the engine does not trade that version (engine.trade_rejected)."""
+    it: that version trades in the demo lab (fx/lab.py lane_of); without a lab it is not traded
+    (engine.trade_rejected)."""
     p = (root or PROJECT_ROOT) / "state" / REGISTRY_FILE
     if not p.exists():
         return {}

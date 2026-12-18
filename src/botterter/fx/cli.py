@@ -8,12 +8,16 @@ check           terminal state, server clock vs config, instrument leverage, Duk
 symbols         reports/fx_symbols.md: instruments, leverage, swaps and measured spreads (Standard vs KIWAMI)
 demo-test       DEMO only: open the minimum volume with a stop loss, close it, report fill vs quote
 duka            Dukascopy history (resumable; daily task)
-engine          the multi-strategy engine on one DEMO account (blocking; stage 3, fx/engine.py); --once, --resume
-engine-status   the engine's account, strategies, targets and recent errors (state/fx/engine_status.json)
+engine          the multi-strategy engine on one DEMO account (blocking; stage 3, fx/engine.py); --once, --resume;
+                --lane lab = the demo lab's engine on its own account (fx/lab.py)
+engine-status   the engine's account, strategies, targets and recent errors (state/fx/engine_status.json; --lane lab)
 backtest <file> the FX gate (stage 2, fx/gate.py): walk-forward on Dukascopy history with XM-like costs; --dry-run
                 shows the development window only
 sweep           reports/fx_factors.md: technical rules, patterns, ranges, time of day and pairs x instruments x
-                horizons on history older than the gate's holdout (fx/sweep.py; leads, not evidence)
+                horizons on history older than the gate's holdout (fx/sweep.py; leads, not evidence); then the lab's
+                sweep_* strategies (fx/lab.py sync_sweep)
+lab             the demo lab's evaluation: every strategy version's forward record, e-value, alarms (research
+                sessions: counts and alarms only)
 """
 from __future__ import annotations
 
@@ -322,12 +326,15 @@ def run(args) -> None:
         from .client import FxBridge, FxBridgeError
         from .engine import Engine
         from .settings import load_fx_limits
-        name = cfg["engine"]["bridge"]
+        lane = args.lane
+        name = cfg["lab"]["bridge"] if lane == "lab" else cfg["engine"]["bridge"]
         if not name:
-            raise SystemExit("config/fx.yaml engine.bridge is not set: name the demo account the engine trades")
+            raise SystemExit("config/fx.yaml " + ("lab.bridge is not set: create the lab's demo account first"
+                                                  if lane == "lab" else
+                                                  "engine.bridge is not set: name the demo account the engine trades"))
         limits = load_fx_limits()
-        setup_logging(s.log_dir, "fx_engine")
-        eng = Engine(cfg, limits, FxBridge.from_cfg(cfg, name), PROJECT_ROOT)
+        setup_logging(s.log_dir, "fx_engine_lab" if lane == "lab" else "fx_engine")
+        eng = Engine(cfg, limits, FxBridge.from_cfg(cfg, name), PROJECT_ROOT, lane=lane)
         if args.resume:
             eng.resume()
             print("account stop cleared; the current equity becomes the new start")
@@ -336,13 +343,19 @@ def run(args) -> None:
                 if not eng.br.health().get("demo"):
                     raise SystemExit(f"{name} is not on a DEMO account: the engine runs on demo only (stage 3)")
                 print(json.dumps(eng.cycle(), default=float))
-                print(engine_status_text())
+                print(engine_status_text(lane))
             else:
                 eng.run_forever()
         except FxBridgeError as e:
             raise SystemExit(f"engine: {e}") from None
     elif a == "engine-status":
-        print(engine_status_text())
+        print(engine_status_text(args.lane))
+    elif a == "lab":
+        from ..data.query import research_cutoff_ms
+        from .lab import evaluate_file, lab_on, report_text
+        if not lab_on(cfg):
+            raise SystemExit("config/fx.yaml lab.bridge is not set: there is no demo lab")
+        print(report_text(evaluate_file(cfg, PROJECT_ROOT), full=research_cutoff_ms() is None), end="")
     elif a == "backtest":
         if not args.arg:
             raise SystemExit("usage: botterter fx backtest strategies/fx/<name>.py [--dry-run]")
@@ -351,35 +364,63 @@ def run(args) -> None:
         print(run_backtest_cli(args.arg, bool(getattr(args, "dry_run", False)), cfg, load_fx_limits(), data_dir))
     elif a == "sweep":
         setup_logging(s.log_dir, "fx_sweep")
+        from .lab import sync_sweep
         from .sweep import run_sweep
-        p, n, leads = run_sweep(cfg, data_dir)
-        log.info("fx sweep: %d tests, %d leads -> %s", n, leads, p)
+        lab = {}
+
+        def sync(df) -> None:
+            try:
+                lab.update(sync_sweep(df, cfg, PROJECT_ROOT))
+            except Exception as e:  # noqa: BLE001 - the sweep's report is written; the lab's files wait a day
+                log.exception("lab sync failed")
+                lab["error"] = repr(e)
+
+        p, n, leads = run_sweep(cfg, data_dir, on_cells=sync)
+        log.info("fx sweep: %d tests, %d leads -> %s; lab: %s", n, leads, p, lab)
         print(f"{n} tests, {leads} leads -> {p}")
+        if lab.get("live") is not None:
+            print(f"lab: {lab['live']} sweep strategies live, created {lab['created'] or 'none'}, retired "
+                  f"{lab['retired'] or 'none'}, rewritten {lab['rewritten']}")
+        elif lab.get("error"):
+            print(f"lab sync FAILED (logs/fx_sweep.log): {lab['error']}")
 
 
-def engine_status_text() -> str:
-    p = STATE_DIR / "engine_status.json"
+def engine_status_text(lane: str = "main") -> str:
+    from ..data.query import research_cutoff_ms
+    lab = lane == "lab"
+    hide = lab and research_cutoff_ms() is not None     # research sessions: no per-strategy lab results (fx/lab.py)
+    p = (STATE_DIR / "lab" if lab else STATE_DIR) / "engine_status.json"
     if not p.exists():
-        return "engine: no status yet (`botterter fx engine` not started)"
+        return f"{'lab ' if lab else ''}engine: no status yet (`botterter fx engine{' --lane lab' if lab else ''}` " \
+               "not started)"
     st = json.loads(p.read_text(encoding="utf-8"))
     a = st.get("account") or {}
     ccy = a.get("currency") or ""
     start = st.get("start_equity") or 0
-    lines = [f"# FX engine on {st.get('bridge')} (status {_ago(st.get('ts'))})",
+    lines = [f"# FX {'demo lab' if lab else 'engine'} on {st.get('bridge')} (status {_ago(st.get('ts'))})",
              f"equity {a.get('equity', 0):,.0f} {ccy} (start {start:,.0f}; "
              f"{(a.get('equity', 0) / start - 1) * 100 if start else 0:+.1f} %), margin level "
              f"{a.get('margin_level') or 0:,.0f} %, gross target "
              f"{sum(abs(v) for v in (st.get('target_notional') or {}).values()) / (a.get('equity') or 1):.1f}x"
-             + ("  ** ACCOUNT STOP: flat until `botterter fx engine --resume` **" if st.get("stopped") else "")]
+             + (f"  ** ACCOUNT STOP: flat until `botterter fx engine{' --lane lab' if lab else ''} --resume` **"
+                if st.get("stopped") else "")]
     lines.append("strategies:")
     for n, b in sorted((st.get("books") or {}).items()):
-        gate = ("FX gate PASS" if b.get("validated") else
-                "FX gate rejected: not traded" if b["status"] == "rejected" else "unvalidated: probe")
-        lines.append(f"  {n} [{b['tf']}, v{b['version']}] {b['status']}: full Kelly x{b['f']:.2f} at vol "
-                     f"{b['sigma'] * 100:.1f} %/yr, holding {b.get('conviction', 0):.0%} of it (Sharpe used "
-                     f"{b['sharpe_used']:.2f}, {gate}), "
-                     "attributed P&L "
-                     f"{b.get('cum_pnl') or 0:,.0f} {ccy}" + (f" - {b['reason']}" if b.get("reason") else ""))
+        if lab:
+            size = f"fixed x{b['f']:.2f}"
+        else:
+            gate = ("FX gate PASS" if b.get("validated") else
+                    "FX gate rejected: not traded" if b["status"] == "rejected" else "unvalidated: probe")
+            size = f"full Kelly x{b['f']:.2f}"
+        lines.append(f"  {n} [{b['tf']}, v{b['version']}] {b['status']}: {size} at vol "
+                     f"{b['sigma'] * 100:.1f} %/yr, holding {b.get('conviction', 0):.0%} of it"
+                     + ("" if lab else f" (Sharpe used {b['sharpe_used']:.2f}, {gate})")
+                     + ("" if hide else f", {b.get('trades') or 0} trades, attributed P&L "
+                        f"{b.get('cum_pnl') or 0:,.0f} {ccy}")
+                     + (f" - {b['reason']}" if b.get("reason") else ""))
+    if hide:
+        lines.append("  (research session: the lab's per-strategy results are hidden; reports/fx_lab.md has the "
+                     "alarms)")
     tn = st.get("target_notional") or {}
     if tn:
         lines.append("targets: " + ", ".join(f"{k} {st['targets'].get(k, 0):+g} lot ({v / (a.get('equity') or 1):+.1f}x)"

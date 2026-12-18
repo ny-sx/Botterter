@@ -24,6 +24,15 @@ bridges:
     port: 18802
     account_type: kiwami
     portable: true
+  # the demo lab's account (human decision 2026-12-18, see `lab:` below): created by the human with a large demo
+  # balance (~1,000,000 JPY), the same account type as engine.bridge. Trading only: the collector skips it, and
+  # scripts/install_fx_tasks.ps1 registers its bridge only once this terminal is installed.
+  xm_lab_demo:
+    terminal: "C:/MT5/xm_lab_demo/terminal64.exe"
+    port: 18803
+    account_type: standard
+    portable: true
+    collect: false
 comment_prefix: "botterter"     # every app order carries it (and a magic number); others are never touched
 
 # MT5 reports times in the trade server's clock as if it were UTC. XM's servers run at UTC+2 (winter) / UTC+3
@@ -79,10 +88,41 @@ engine:
   calendar_file: null
   calendar_refresh_min: 10
   calendar_stale_h: 36    # an older file = the export stopped: the event rule is off and engine-status says so
-  # FX gate (stage 2): a file version that passed trades the gate's params at its OOS Sharpe x sharpe_haircut; a
-  # version the gate failed (or its reviewer rejected) is not traded unless trade_rejected; a never-gated file trades
-  # at probe_sharpe (demo only)
+  # FX gate (stage 2): a file version that passed trades the gate's params at its OOS Sharpe x sharpe_haircut. Only
+  # without a lab (lab.bridge null): a version the gate failed (or its reviewer rejected) is not traded unless
+  # trade_rejected, and a never-gated file trades here at probe_sharpe (demo only)
   trade_rejected: false
+
+# The demo lab (fx/lab.py; human decision 2026-12-18, option A): demo accounts are free, so everything not proven yet
+# trades forward on its own DEMO account; this main engine keeps only what passed the FX gate, the plumbing seeds and
+# what a human promoted. `botterter fx engine --lane lab` (task from scripts/install_fx_tasks.ps1 -Lab).
+#   lab lane: strategies/fx/ files the gate has not passed (never gated, failed, reviewer-rejected) and every file of
+#   strategies/fx/lab/ (drafts, M5..M30, variants, the generated sweep_* files). Each strategy's full book (sum |w| =
+#   1) = strategy_leverage x the lab equity, times its conviction: no Kelly, the same size for all. Money rules
+#   (caps, stops, release rule) from config/fx_risk_limits.yaml as on main; strategy_loss_limit applies to each
+#   strategy's sleeve (strategy_leverage x equity).
+#   Judging (pre-registered): daily shadow returns -> sequential e-value; alarm = e >= eval_e_alarm with >= eval_min_days
+#   days and >= eval_min_trades trades -> Discord, once per version; e-BH at eval_fdr_alpha over every version ever run.
+#   A human decides: H1..D1 -> the FX gate; M5..M30 -> `promoted` only if it survives e-BH.
+lab:
+  bridge: xm_lab_demo       # null = no lab: the main engine trades every file as before
+  strategies_dir: strategies/fx/lab
+  magic: 77002
+  main_patterns: ["seed_*"] # strategies/fx/ files that trade on main while never gated (plumbing, no claimed edge)
+  promoted: {}              # name: "version" (12 hex in quotes, from `fx engine-status --lane lab`), human only
+  strategy_leverage: 0.5
+  max_strategies: 60        # active lab strategies; more files wait (logged in the lab's engine-status)
+  eval_min_days: 20
+  eval_min_trades: 30
+  eval_e_alarm: 20
+  eval_fdr_alpha: 0.10
+  # sweep_*.py from `botterter fx sweep`: the strongest single-instrument cells, at most top_n at a time and per_rule
+  # per rule; each runs >= min_days, leaves when out of the top after that or at max_days (kept after an alarm), and
+  # is never generated again
+  sweep_top_n: 20
+  sweep_per_rule: 3
+  sweep_min_days: 90
+  sweep_max_days: 180
 
 # Long history from Dukascopy (`botterter fx duka`, fx/dukascopy.py). Prices are integers / scale; the scale differs
 # per instrument. "checked" = decoded and compared with the market price on 2026-12-18; the others follow the same

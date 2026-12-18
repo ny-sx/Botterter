@@ -2,10 +2,11 @@
 
 Status (2026-12-18): **stage 1 built (data, order-path tests on DEMO accounts), the stage-3 engine built (one DEMO
 account, every strategy, portfolio Kelly) and stage 2 built (rule sweep, FX gate, research agent `--domain fx`).**
-No strategy has passed the FX gate yet: the engine trades two plumbing seeds with no claimed edge. Code:
+No strategy has passed the FX gate yet: the engine trades two plumbing seeds with no claimed edge. **Demo lab**
+(same day, option A): a second demo account trades every version not proven yet (see "Demo lab"). Code:
 `src/botterter/fx/`, settings `config/fx.yaml` (human-owned), money rules `config/fx_risk_limits.yaml` (human-only),
 tests `tests/test_fx.py`, `tests/test_fx_engine.py`, `tests/test_fx_gate.py`, `tests/test_fx_indicators.py`,
-`tests/test_fx_research.py`.
+`tests/test_fx_research.py`, `tests/test_fx_lab.py`.
 
 ## Human decisions (2026-12-18)
 - **Broker XM Trading** (overseas, not registered in Japan: no trust protection; profits are 雑所得 (総合課税), the same
@@ -144,14 +145,56 @@ A resident process on the operating PC, next to the bridges. Every `poll_s` (5 s
 - `seed_trend_h4` and `seed_revert_m15` are **plumbing seeds with no claimed edge**: they make the engine trade so
   orders, netting, sizing, stops and the ledger are tested with real demo fills. They are never gated, so they trade
   at `probe_sharpe`.
-- **The FX gate's verdict per file version** (state/fx_registry.sqlite, read hourly): passed -> the gate's params
-  at its out-of-sample Sharpe x `sharpe_haircut`; failed or rejected by the reviewer -> not traded (status
-  `rejected`; `engine.trade_rejected: true` would trade it at the probe Sharpe); never gated -> its PARAMS at
-  `probe_sharpe`. An edit is a new version: unvalidated again until it is gated.
+- **The FX gate's verdict per file version** (state/fx_registry.sqlite, read hourly): passed -> the main engine,
+  the gate's params at its out-of-sample Sharpe x `sharpe_haircut`; failed, rejected by the reviewer or never
+  gated -> the demo lab ("Demo lab" below; seeds stay on main at `probe_sharpe`). Without a lab: failed ->
+  not traded (`engine.trade_rejected: true` would trade it), never gated -> its PARAMS at `probe_sharpe`. An
+  edit is a new version: unvalidated again until it is gated.
 - Strategy code runs inside the engine process, which can reach the bridge. Acceptable while the bridge refuses every
   non-demo account; not for real money (stage 4).
 - Both demo accounts (Standard, KIWAMI) record spreads from day one: `botterter fx symbols` writes the comparison
   (reports/fx_symbols.md) that decides the account type the engine trades.
+
+## Demo lab (built 2026-12-18, human decision option A; `fx/lab.py`, `botterter fx engine --lane lab`)
+FX demo accounts are free, unlike HL or moomoo, so everything not proven yet trades forward on its own demo account
+instead of being argued about. Two lanes, two engines (the same `fx/engine.py`), two DEMO accounts:
+
+| | main (本番想定, `engine.bridge`) | lab (実験室, `lab.bridge` = xm_lab_demo) |
+|---|---|---|
+| trades | versions that passed the FX gate (its params), the plumbing seeds (`lab.main_patterns`), lab files a human promoted (`lab.promoted`) | every other file of `strategies/fx/` (never gated, failed, reviewer-rejected: their record goes on) and every file of `strategies/fx/lab/` |
+| balance | like the real plan (about 10,000 JPY) | large (about 1,000,000 JPY) |
+| sizing | portfolio Kelly (gate Sharpe x haircut; probe Sharpe for seeds / promoted) | every strategy's full book = `lab.strategy_leverage` (0.5) x equity, times its conviction; no Kelly, so results compare |
+| records | `state/fx/engine.sqlite`, `engine_status.json` | `state/fx/lab/engine.sqlite`, `engine_status.json`, `lab_eval.json` |
+
+- A version moves by itself: a gate PASS of that exact file takes it to main within the hour (the lab closes what it
+  held); an edit is a new version and starts over in the lab. A lab file with the name of a `strategies/fx/` file is
+  skipped. `lab.bridge: null` turns the lab off: then the main engine trades every `strategies/fx/` file as before
+  (never-gated at the probe Sharpe, failed versions not at all) and `strategies/fx/lab/` is not read.
+- Money rules: the same `config/fx_risk_limits.yaml` caps, catastrophe stop, account stop and release rule;
+  `strategy_loss_limit` applies to each lab strategy's sleeve (0.5 x equity), not the whole account. At most
+  `lab.max_strategies` (60) active; more files wait. The lab reads the economic calendar from the main terminal.
+- **Judging (pre-registered 2026-12-18)**: per version, the daily sums (server day = the FX day) of its shadow returns
+  (unlevered, half the spread per change; swaps NOT included) -> a sequential e-value that the mean is positive
+  (`self_scaled_e`, valid at any time it is looked at). **Alarm** = e >= 20 with >= 20 days and >= 30 trades (entries
+  and reversals) -> Discord once per version. e-BH at 0.10 over every version the lab ever ran says whether it also
+  survives the many-strategies correction. The human decides: H1 .. D1 -> the FX gate (a lab file is first moved
+  unchanged to `strategies/fx/`: the same name and content keep its lab record); M5 .. M30 (the gate cannot judge
+  them) -> `lab.promoted` only if it survives e-BH. For a strategy chosen by a lab alarm the gate's holdout overlaps
+  the lab period, so its holdout result is not independent (the reviewer is told).
+- **What research sees**: `reports/fx_lab.md` and the strategy status carry counts and alarms only; unalarmed results
+  cover the gate's holdout period and choosing what to gate from them would bias it. `botterter fx lab` shows every
+  version outside a research session. The research agent may add at most 3 lab files per run (every version raises
+  the e-BH bar).
+- **Sweep cells** (`sync_sweep`, after each daily `fx sweep`): the strongest single-instrument cells (leads first, then
+  |t|; net > 0, same sign in >= 2/3 of >= 3 years; one per rule x instrument x timeframe, at most 3 per rule; FX pairs
+  by name, other instruments through `dukascopy.xm_map`) become `strategies/fx/lab/sweep_*.py` (`SweepRule`: the rule
+  as tested, signal x side kept for h bars, the `htf` filter through EXTRA_TIMEFRAMES), at most 20 at a time. Each runs
+  >= 90 days, leaves when out of the top after that or at 180 days (kept after an alarm: a human decides), and a cell
+  that left is never generated again (one forward test per cell). The files embed a hash of `fx/sweep.py` +
+  `fx/indicators.py`: a change of the rules' code makes them new versions. They are machine-local (`.gitignore`);
+  `state/fx/lab/sweep_manifest.json` records every cell.
+- Discord (`ops/fx_watch.py`): the lab engine's alerts labelled 実験室 (silent, account stop, calendar off, disabled
+  strategies grouped in one message) and each alarm with what the human may do next.
 
 ## Economic calendar and the event rule (2026-12-18; `fx/calendar.py`, `mql5/BotterterCalendar.mq5`)
 - Why: around a high-importance release (NFP, CPI, rate decisions) spreads widen, prices gap and stops slip.
@@ -244,7 +287,8 @@ strategies offline; the engine runs only the code (no LLM trade decisions).
   version at the gate's params and its out-of-sample Sharpe x `sharpe_haircut`.
 - **Research agent** (`botterter agent run --domain fx`, prompt `agents/prompts/research_fx.md`, task
   `botterter-agent-fx` at 07:00 and 19:00): reads the sweep, writes strategies in `strategies/fx/`, gates them, writes
-  wiki pages and the FX 日報 (`reports/fx_daily/`). It never runs the bridge, collector, demo-test or engine.
+  wiki pages and the FX 日報 (`reports/fx_daily/`); M5 .. M30 ideas and variants go to `strategies/fx/lab/`
+  (forward only, at most 3 per run). It never runs the bridge, collector, demo-test or engine.
 - **Discord**: everything FX goes to `DISCORD_CHANNEL_FX` (research runs, gate results, the sweep, engine alerts:
   account stop, calendar off, a strategy disabled, the engine silent for 30 min) and the strategy status to
   `DISCORD_CHANNEL_FX_STRATEGY` (`ops/fx_watch.py`). Without them FX messages are logged and dropped, never posted to
@@ -299,6 +343,18 @@ strategies offline; the engine runs only the code (no LLM trade decisions).
    channels and put their ids in the ops service's secrets as `DISCORD_CHANNEL_FX` and `DISCORD_CHANNEL_FX_STRATEGY`
    (restart the ops service), and register the research agent:
    `powershell -ExecutionPolicy Bypass -File scripts\install_agent_task.ps1 -Domain fx`.
+9. The demo lab ("Demo lab" above):
+   - Check the main demo account's balance is about the real plan (about 10,000 JPY); if not, open a new XM demo
+     account with that deposit and put its terminal under `engine.bridge`.
+   - Open one more XM demo account (MT5, the same account type as the main one, JPY, the highest leverage, about
+     1,000,000 JPY) and install its terminal as in step 2 at `C:\MT5\xm_lab_demo\` (port 18803 in
+     `config/fx.yaml`, `collect: false`: the collector skips it). Log in with "save password", allow algorithmic
+     trading, Max bars in chart = Unlimited. No calendar service is needed there (the lab reads the main one).
+   - Re-run `install_fx_tasks.ps1 -Engine -Lab` (it registers the lab's bridge once the terminal exists, and
+     botterter-fx-engine-lab), after a check by hand on a weekday: `botterter fx engine --lane lab --once` and
+     `botterter fx engine-status --lane lab`.
+   - XM may close a demo account after a period without activity: the engines trade daily, but check XM's
+     current rule and the bridges' status if one stops logging in.
 
 ## Caveats and things to verify in stage 1
 - **Server clock rule**: `ny_close` (New York + 7 h) is the usual broker convention; XM's is not verified. `fx check`
@@ -322,5 +378,6 @@ strategies offline; the engine runs only the code (no LLM trade decisions).
 ## Commands
 `botterter fx bridge <name> | collect | backfill [--bridge B] [--tf M1,H1] [--days N] [--symbols ..] | status |
 check [--bridge B] | symbols | demo-test [SYMBOL] [--bridge B] | duka [--tf H1,M1] [--instruments ..] [--start ..] |
-engine [--once] [--resume] | engine-status | sweep | backtest strategies/fx/<name>.py [--dry-run]`;
+engine [--once] [--resume] [--lane lab] | engine-status [--lane lab] | lab | sweep |
+backtest strategies/fx/<name>.py [--dry-run]`;
 `botterter agent run|history|review --domain fx`

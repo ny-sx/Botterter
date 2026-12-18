@@ -62,7 +62,8 @@ class Collector:
         self.rule = cfg["server_time"]
         self.data_dir = data_dir
         self.state_dir = state_dir
-        self.bridges = bridges or {n: FxBridge.from_cfg(cfg, n) for n in cfg["bridges"]}
+        self.bridges = bridges or {n: FxBridge.from_cfg(cfg, n) for n, b in cfg["bridges"].items()
+                                   if b.get("collect", True)}           # the lab's account trades only
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))
         self.uni: dict[str, dict[str, dict]] = {}          # bridge -> mt5 symbol -> {"symbol", "class"}
         self.last_tick: dict[tuple[str, str], int] = {}

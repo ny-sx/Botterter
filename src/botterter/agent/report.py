@@ -150,6 +150,15 @@ def _fx_pipeline_lines() -> list[str]:
                    + ("、**口座停止中**" if st.get("stopped") else ""))
     else:
         out.append("- デモ口座のエンジン: 状態ファイルなし（未起動）")
+    lab = PROJECT_ROOT / "state" / "fx" / "lab" / "engine_status.json"
+    if lab.exists():               # counts and alarms only: unalarmed lab results cover the FX gate's holdout
+        st = json.loads(lab.read_text(encoding="utf-8"))
+        acct = st.get("account") or {}
+        ev_p = PROJECT_ROOT / "state" / "fx" / "lab" / "lab_eval.json"
+        ev = json.loads(ev_p.read_text(encoding="utf-8")) if ev_p.exists() else {}
+        out.append(f"- 実験室（デモ口座 2）: 口座 {acct.get('equity') or 0:,.0f} {acct.get('currency') or ''}、"
+                   f"戦略 {len(st.get('books') or {})} 本、アラーム {ev.get('alarms', 0)} 本（reports/fx_lab.md）"
+                   + ("、**口座停止中**" if st.get("stopped") else ""))
     return out
 
 

@@ -6,13 +6,15 @@ from swing (D1, H4) and day (H1 .. M5) now to scalping later, with portfolio Kel
    the bridge -> weights() -> new unlevered targets. Its shadow return since its previous decision (its own targets
    over its own bars, minus half the spread on every change) is booked: the evaluation series, independent of money.
    A bar that is not there yet is retried for `decide_retry_s` after the close (the terminal's history can lag).
-2. Hourly: the symbols' covariance (EWMA of H1 returns), lot specs and instrument leverage, and the strategy folder
-   (a changed file is a new version and starts afresh; a new file starts trading on the demo account), and the FX gate's
-   verdicts (state/fx_registry.sqlite): a version that passed trades the gate's params, one the gate failed or its
-   reviewer rejected is not traded (engine.trade_rejected).
-3. Allocation (fx/allocator.py): Kelly multiplier per strategy from its Sharpe (gate x haircut, or the probe Sharpe on
-   demo for a never-gated file) and the current risk of what it holds, the account caps -> target notional -> target
-   lots per symbol.
+2. Hourly: the symbols' covariance (EWMA of H1 returns), lot specs and instrument leverage, and the strategy folders
+   (a changed file is a new version and starts afresh) with the FX gate's verdicts (state/fx_registry.sqlite), which
+   decide each version's lane (fx/lab.py, human decision 2026-12-18): the main engine trades versions that passed
+   the gate (at the gate's params), the plumbing seeds and human-promoted lab files; the lab engine (`--lane lab`, a
+   second demo account, state/fx/lab/) trades everything else and writes the lab's evaluation. Without a lab
+   (lab.bridge null) the main engine trades every file and skips versions the gate failed (engine.trade_rejected).
+3. Allocation (fx/allocator.py): main = Kelly multiplier per strategy from its Sharpe (gate x haircut, or the probe
+   Sharpe on demo for a never-gated file) and the current risk of what it holds; lab = the same fixed leverage for
+   every strategy (lab.strategy_leverage); then the account caps -> target notional -> target lots per symbol.
 4. Every cycle: the account's positions under the engine's magic number are reconciled with the target lots
    (fx/execution.py). A symbol waits when its quote is stale (market closed), its spread is abnormal, the clock is in
    the rollover window, or its last order failed less than retry_after_s ago. New tickets carry a server-side
@@ -22,8 +24,9 @@ from swing (D1, H4) and day (H1 .. M5) now to scalping later, with portfolio Kel
    after a release of importance >= event_min_importance, a symbol with that currency is held at most at event_scale x
    its target and never increased; the targets come back after the window. A missing or stale calendar turns this
    rule off and says so (status, log, events).
-5. Guards: a strategy whose attributed loss reaches strategy_loss_limit x the equity it started with is disabled; the
-   account at account_stop_frac of its start equity is flattened and the engine stops opening (`fx engine --resume`).
+5. Guards: a strategy whose attributed loss reaches strategy_loss_limit x the equity it started with (lab: x its
+   sleeve, strategy_leverage x that equity) is disabled; the account at account_stop_frac of its start equity is
+   flattened and the engine stops opening (`fx engine --resume`, with `--lane lab` for the lab).
 
 Attribution is a model: a strategy's P&L = its levered share of each symbol (after the caps) x the symbol's return;
 fills, lot rounding and netting between strategies make the account differ (the account is in `marks`).
@@ -46,19 +49,27 @@ import numpy as np
 import pandas as pd
 
 from ..fsutil import replace_atomic
-from .allocator import HOURS_PER_YEAR, Caps, SymInfo, combine, ewma_cov, multipliers
+from .allocator import HOURS_PER_YEAR, Caps, SymInfo, combine, ewma_cov, fixed_multipliers, multipliers
 from .calendar import ROLLING, affected, files_dir, freeze, load_rolling, upcoming, windows
 from .client import FxBridge, FxBridgeError
 from .execution import LotSpec, catastrophe_stop, net_position, plan, target_lots
+from .lab import LAB, MAIN, candidates, evaluate, lab_on, lane_of, write_eval
 from .servertime import server_to_utc_ms, utc_to_server_s
 from .settings import TIMEFRAMES_S
-from .strategy import FxBars, LoadedStrategy, StrategyError, bar_ms, discover, last_weights, load
+from .strategy import FxBars, LoadedStrategy, StrategyError, bar_ms, last_weights, load
 from .symbols import asset_class, canonical
 
 log = logging.getLogger(__name__)
 RETCODE_DONE = 10009
 DAY_S = 86400
 DECIDED, NO_BAR, FAILED = "decided", "no_bar", "failed"
+
+
+def entries(old: pd.Series | None, new: pd.Series) -> int:
+    """Trades in a decision: symbols that go from flat to a position or reverse it (the lab counts them)."""
+    prev = (old if old is not None else pd.Series(dtype=float)).reindex(new.index).fillna(0.0)
+    o, n = np.sign(prev.to_numpy(dtype=float)), np.sign(new.to_numpy(dtype=float))
+    return int(((n != 0) & (n != o)).sum())
 
 
 class Ledger:
@@ -80,6 +91,9 @@ class Ledger:
                 margin_level real, gross real);
             create table if not exists events (ts integer, kind text, symbol text, detail text);
         """)
+        cols = {r[1] for r in self.con.execute("pragma table_info(strategies)")}
+        if "trades" not in cols:                 # entries and reversals (added 2026-12-18 for the lab's judging)
+            self.con.execute("alter table strategies add column trades integer default 0")
         self.con.commit()
 
     def x(self, sql: str, args=()) -> None:
@@ -87,10 +101,10 @@ class Ledger:
         self.con.commit()
 
     def strategy_row(self, name: str, version: str) -> dict | None:
-        r = self.con.execute("select status, started_ms, start_equity, cum_pnl, errors, reason from strategies "
-                             "where name = ? and version = ?", (name, version)).fetchone()
+        r = self.con.execute("select status, started_ms, start_equity, cum_pnl, errors, reason, trades from "
+                             "strategies where name = ? and version = ?", (name, version)).fetchone()
         return None if r is None else dict(zip(("status", "started_ms", "start_equity", "cum_pnl", "errors",
-                                                "reason"), r))
+                                                "reason", "trades"), r))
 
     def close(self) -> None:
         self.con.close()
@@ -116,15 +130,26 @@ class Book:
 
 class Engine:
     def __init__(self, cfg: dict, limits: dict, bridge: FxBridge, root: Path, now_ms=None, sleep=time.sleep,
-                 clock=time.monotonic):
+                 clock=time.monotonic, lane: str = MAIN):
+        if lane not in (MAIN, LAB):
+            raise ValueError(f"lane must be {MAIN} or {LAB}, got {lane!r}")
         self.cfg, self.lim, self.br, self.root = cfg, limits, bridge, Path(root)
-        self.e = cfg["engine"]
+        self.lane = lane
+        self.lab = cfg["lab"]
+        if lane == LAB:
+            if not lab_on(cfg):
+                raise ValueError("config/fx.yaml lab.bridge is not set: there is no lab account")
+            self.e = {**cfg["engine"], "bridge": self.lab["bridge"], "magic": self.lab["magic"]}
+            self.state_dir = self.root / "state" / "fx" / "lab"
+        else:
+            self.e = cfg["engine"]
+            self.state_dir = self.root / "state" / "fx"
+        self.cal_bridge = cfg["engine"]["bridge"] or bridge.name     # the lab reads the main terminal's calendar
         self.rule = cfg["server_time"]
-        self.prefix = f"{cfg.get('comment_prefix', 'botterter')}:eng"
+        self.prefix = f"{cfg.get('comment_prefix', 'botterter')}:{'lab' if lane == LAB else 'eng'}"
         self.magic = int(self.e["magic"])
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))
         self.sleep, self.clock = sleep, clock
-        self.state_dir = self.root / "state" / "fx"
         self.ledger = Ledger(self.state_dir / "engine.sqlite")
         self.state = self._load_state()
         self.books: dict[str, Book] = {}
@@ -149,6 +174,7 @@ class Engine:
         self.cal_state = "not read"                 # on | missing | stale | unreadable
         self.event_hold: dict[str, list[str]] = {}  # symbol -> currencies whose release window holds it now
         self.windows_seen: set[int] = set()
+        self.noted: set[str] = set()
 
     # ------------------------------------------------------------------ state
     def _load_state(self) -> dict:
@@ -186,8 +212,10 @@ class Engine:
         """Strategy files, symbol map, lot specs, instrument leverage and covariance (hourly)."""
         sc = self.cfg["symbols"]
         self.sym_map = {canonical(s["name"], sc["suffixes"]): s["name"] for s in self.br.symbols()}
-        self._load_books(equity)
-        self._apply_gate()                           # before `used`: a rejected version needs no specs or covariance
+        verdicts = self._verdicts()
+        self._load_books(equity, verdicts)
+        if self.lane == MAIN:
+            self._apply_gate(verdicts)               # before `used`: a rejected version needs no specs or covariance
         inv = {v: k for k, v in self.sym_map.items()}
         used = {s for b in self.books.values() if b.status == "active" for s in b.ls.symbols if s in self.sym_map}
         held = {inv[p["symbol"]] for p in positions if p["magic"] == self.magic and p["symbol"] in inv}
@@ -206,18 +234,31 @@ class Engine:
                                        float(d["notional_1lot"]) / float(d["margin_1lot"]))
         self.cov = self._covariance(sorted(used & set(self.specs)))
         self.last_refresh = self.clock()
+        if self.lane == LAB:
+            try:                                      # the lab's judging (fx/lab.py): state/fx/lab, reports/fx_lab.md
+                write_eval(evaluate(self.ledger.con, self.cfg, self.now_ms(),
+                                    {n: b.ls.version for n, b in self.books.items()}), self.root)
+            except Exception as e:  # noqa: BLE001 - the evaluation must not stop trading
+                self._error(f"lab evaluation: {e!r}")
 
-    def _apply_gate(self) -> None:
-        """A strategy whose exact file version passed the FX gate (state/fx_registry.sqlite) trades the gate's
-        params at the gate's out-of-sample Sharpe; a version the gate failed or its reviewer rejected is not traded
-        (status 'rejected', unless engine.trade_rejected); a never-gated version trades at the probe Sharpe with
-        its PARAMS."""
+    def _verdicts(self) -> dict:
         try:
             from .gate import gate_verdicts
-            val = gate_verdicts(self.root)
+            return gate_verdicts(self.root)
         except Exception as e:  # noqa: BLE001 - a broken registry must not stop trading; unvalidated then
             self._error(f"fx registry: {e!r}")
-            val = {}
+            return {}
+
+    def _note(self, msg: str) -> None:
+        if msg not in self.noted:
+            self.noted.add(msg)
+            self._error(msg)
+
+    def _apply_gate(self, val: dict) -> None:
+        """Main lane. A strategy whose exact file version passed the FX gate (state/fx_registry.sqlite) trades the
+        gate's params at the gate's out-of-sample Sharpe; a never-gated version (a seed, a promoted lab file) trades
+        at the probe Sharpe with its PARAMS. Without a lab, a version the gate failed or its reviewer rejected is not
+        traded (status 'rejected', unless engine.trade_rejected); with a lab it trades there instead."""
         skip_rejected = not self.e.get("trade_rejected", False)
         for n, b in self.books.items():
             v = val.get(n)
@@ -238,18 +279,31 @@ class Engine:
                     f"validated, Sharpe {sharpe:.2f}, params {v.get('params')}" if ok else "unvalidated (probe)"))
                 b.gate_sharpe = sharpe
 
-    def _load_books(self, equity: float) -> None:
+    def _load_books(self, equity: float, verdicts: dict) -> None:
+        """The strategy files of this lane (fx/lab.py lane_of): a changed file is a new version; a file that left
+        the lane (deleted, passed the gate, changed) loses its book and its exposure."""
         seen = set()
-        for p in discover(self.root / self.e["strategies_dir"]):
+        cands, notes = candidates(self.root, self.cfg)
+        for msg in notes:
+            self._note(msg)
+        cap = int(self.lab["max_strategies"]) if self.lane == LAB else None
+        active = sum(1 for b in self.books.values() if b.status == "active")
+        for c in cands:
+            if lane_of(c, self.cfg, verdicts) != self.lane:
+                continue
+            old = self.books.get(c.name)
+            if old is not None and old.ls.version == c.version:
+                seen.add(c.name)
+                continue
+            if cap is not None and old is None and active >= cap:
+                self._note(f"lab full ({cap} strategies, lab.max_strategies): {c.name} v{c.version} waits")
+                continue
             try:
-                ls = load(p)
+                ls = load(c.path)
             except StrategyError as e:
-                self._error(f"load {p.name}: {e}")
+                self._error(f"load {c.path.name}: {e}")
                 continue
             seen.add(ls.name)
-            old = self.books.get(ls.name)
-            if old is not None and old.ls.version == ls.version:
-                continue
             row = self.ledger.strategy_row(ls.name, ls.version)
             if row is None:
                 self.ledger.x("insert into strategies (name, version, status, started_ms, start_equity) values "
@@ -265,8 +319,10 @@ class Engine:
             missing = [s for s in ls.symbols if s not in self.sym_map]
             if missing and b.status == "active":
                 self._disable(b, f"symbols not at this broker: {missing}")
-            log.info("strategy %s version %s: %s (%s, %d symbols)", ls.name, ls.version, b.status, ls.tf,
-                     len(ls.symbols))
+            log.info("strategy %s version %s (%s lane): %s (%s, %d symbols)", ls.name, ls.version, self.lane,
+                     b.status, ls.tf, len(ls.symbols))
+            if b.status == "active" and (old is None or old.status != "active"):
+                active += 1
             self.books[ls.name] = b
         for n in [n for n in self.books if n not in seen]:           # file deleted: its exposure goes
             log.info("strategy %s removed", n)
@@ -343,6 +399,10 @@ class Engine:
             self._book_shadow(b, w, close, bars)
             if b.status != "active":                         # its loss limit was reached: the allocation drops it
                 return DECIDED
+        n = entries(b.w, w)
+        if n:
+            self.ledger.x("update strategies set trades = coalesce(trades, 0) + ? where name = ? and version = ?",
+                          (n, ls.name, ls.version))
         b.w, b.last_close, b.last_bar, b.equity_then = w, close, int(bars.index[-1]), equity
         self.ledger.x("insert into decisions values (?, ?, ?, ?, ?)",
                       (b.last_bar, ls.name, ls.version, ls.tf, json.dumps({k: round(v, 6) for k, v in w.items()})))
@@ -367,9 +427,13 @@ class Engine:
         self.ledger.x("update strategies set cum_pnl = cum_pnl + ? where name = ? and version = ?",
                       (pnl, b.ls.name, b.ls.version))
         row = self.ledger.strategy_row(b.ls.name, b.ls.version)
-        if row and row["start_equity"] and row["cum_pnl"] <= -self.lim["strategy_loss_limit"] * row["start_equity"]:
+        # main: of the equity it started with; lab: of its own sleeve (strategy_leverage x that equity)
+        base = (row or {}).get("start_equity") or 0.0
+        if self.lane == LAB:
+            base *= float(self.lab["strategy_leverage"])
+        if base and row["cum_pnl"] <= -self.lim["strategy_loss_limit"] * base:
             self._disable(b, f"attributed loss {row['cum_pnl']:,.0f} reached strategy_loss_limit "
-                             f"({self.lim['strategy_loss_limit']:.0%} of {row['start_equity']:,.0f})")
+                             f"({self.lim['strategy_loss_limit']:.0%} of {base:,.0f})")
 
     def _sharpe(self, b: Book) -> float:
         """A strategy that passed the FX gate: its out-of-sample Sharpe x sharpe_haircut; any other: the probe Sharpe
@@ -389,15 +453,19 @@ class Engine:
     def allocate(self, equity: float) -> None:
         live = {n: b for n, b in self.books.items() if b.status == "active" and b.w is not None}
         syms = sorted({s for b in live.values() for s in b.w.index if s in self.info})
-        if self.state.get("stopped") or not live or not syms or self.cov.empty or equity <= 0:
+        no_cov = self.cov.empty and self.lane == MAIN        # Kelly needs the covariance; the lab's fixed size not
+        if self.state.get("stopped") or not live or not syms or no_cov or equity <= 0:
             self.targets = {s: 0.0 for s in self.targets}
             self.target_notional = {}
             for b in self.books.values():
                 b.levw = None
             return
         W = pd.DataFrame({n: b.w.reindex(syms).fillna(0.0) for n, b in live.items()}).T
-        sr = pd.Series({n: self._sharpe(b) for n, b in live.items()})
-        m, f_full, conv = multipliers(W, sr, self.cov, k=self.lim["kelly_fraction"])
+        if self.lane == LAB:
+            m, f_full, conv = fixed_multipliers(W, float(self.lab["strategy_leverage"]))
+        else:
+            sr = pd.Series({n: self._sharpe(b) for n, b in live.items()})
+            m, f_full, conv = multipliers(W, sr, self.cov, k=self.lim["kelly_fraction"])
         caps = Caps(self.lim["max_gross_leverage"], self.lim["max_symbol_leverage"],
                     self.lim["max_currency_leverage"], self.lim["min_margin_level_pct"])
         x, scale = combine(W, m, equity, caps, self.info, self.account_ccy)
@@ -453,8 +521,8 @@ class Engine:
             try:
                 p = self.e.get("calendar_file")
                 self.cal_path = (Path(p) if Path(p).is_absolute() else self.root / p) if p else \
-                    files_dir(self.cfg, self.br.name) / ROLLING
-                self.cal, self.cal_mtime = load_rolling(self.cfg, self.br.name, self.cal_path)
+                    files_dir(self.cfg, self.cal_bridge) / ROLLING
+                self.cal, self.cal_mtime = load_rolling(self.cfg, self.cal_bridge, self.cal_path)
                 state = "missing" if self.cal is None else "on"
             except Exception as e:  # noqa: BLE001 - a bad file turns the rule off; trading goes on and says so
                 self.cal, self.cal_mtime, state = None, None, "unreadable"
@@ -583,10 +651,12 @@ class Engine:
             row = self.ledger.strategy_row(n, b.ls.version) or {}
             books[n] = {"version": b.ls.version, "tf": b.ls.tf, "status": b.status, "f": round(b.f, 3),
                         "conviction": round(b.conviction, 3),
-                        "sigma": round(b.sigma, 4), "sharpe_used": self._sharpe(b),
+                        "sigma": round(b.sigma, 4), "sharpe_used": None if self.lane == LAB else self._sharpe(b),
                         "validated": b.gate_sharpe is not None, "last_bar": b.last_bar,
                         "cum_pnl": row.get("cum_pnl"), "start_equity": row.get("start_equity"),
-                        "reason": row.get("reason"),
+                        "reason": row.get("reason"), "trades": row.get("trades") or 0,
+                        "file": str(b.ls.path.relative_to(self.root)).replace("\\", "/")
+                        if b.ls.path.is_relative_to(self.root) else str(b.ls.path),
                         "weights": None if b.w is None else {k: round(v, 4) for k, v in b.w.items() if v}}
         nxt = upcoming(self.cal if self.cal_state == "on" else None, self.now_ms(),
                        int(self.lim["event_min_importance"]))
@@ -596,7 +666,9 @@ class Engine:
                     "next": [{"ts": int(r.ts), "currency": r.currency, "name": r.name, "importance": int(r.importance)}
                              for r in nxt.itertuples(index=False)]}
         self._write_json("engine_status.json", {
-            "ts": self.now_ms(), "bridge": self.br.name, "account": acct, "stopped": bool(self.state.get("stopped")),
+            "ts": self.now_ms(), "lane": self.lane, "bridge": self.br.name,
+            "strategy_leverage": float(self.lab["strategy_leverage"]) if self.lane == LAB else None,
+            "account": acct, "stopped": bool(self.state.get("stopped")),
             "start_equity": self.state.get("start_equity"), "targets": {k: v for k, v in self.targets.items() if v},
             "target_notional": {k: round(v) for k, v in self.target_notional.items() if v},
             "paused_after_stop": self.stopped_syms, "calendar": calendar, "books": books,
@@ -642,8 +714,7 @@ class Engine:
         h = self.br.health()
         if not h.get("demo"):
             raise SystemExit(f"bridge {self.br.name} is not on a DEMO account: the engine runs on demo only (stage 3)")
-        log.info("engine on %s (%s 1:%s), strategies from %s", self.br.name, h.get("currency"), h.get("leverage"),
-                 self.e["strategies_dir"])
+        log.info("%s engine on %s (%s 1:%s)", self.lane, self.br.name, h.get("currency"), h.get("leverage"))
         while not stop():
             try:
                 self.cycle()

@@ -75,6 +75,16 @@ def multipliers(W: pd.DataFrame, sr: pd.Series, cov_ann: pd.DataFrame, k: float 
     return f_full * conviction / safe, f_full, conviction
 
 
+def fixed_multipliers(W: pd.DataFrame, leverage: float) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """The demo lab (fx/lab.py): every strategy's full book at the same leverage, times its conviction; no Kelly, so
+    the strategies' results compare. Same returns as multipliers()."""
+    gross = W.abs().sum(axis=1)
+    safe = gross.where(gross > 0, 1.0)
+    conviction = gross.clip(upper=1.0)
+    f_full = pd.Series(float(leverage), index=W.index)
+    return f_full * conviction / safe, f_full, conviction
+
+
 @dataclass(frozen=True)
 class Caps:
     max_gross: float              # sum |notional| / equity

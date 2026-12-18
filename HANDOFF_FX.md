@@ -17,9 +17,10 @@
 - （同じ日の追加決定）**1 つの口座で、複数の戦略をまとめて動かすエンジン**にします。常駐するエンジンがチャートを監視し、すべての戦略を 1 口座で売買し、資金はポートフォリオ・ケリーで配分します。戦略は**検証済みのコードだけ**（LLM は売買を決めない）、**本番も 1 口座**、**スイング・デイトレから先に**作り、スキャルピングは後です。
 
 - （同じ日の追加決定）指標発表の前後でポジションを整理する、複数の時間足を使えるようにする、**段階2（FX の研究ループとゲート）を作る**。
+- （同じ日の追加決定、案 A）**デモ口座を役割で 2 つに分けます**。本番想定の口座（約 1 万円）はゲート合格版と配線確認用の 2 本だけをポートフォリオ・ケリーで売買し、**実験室**の口座（約 100 万円）は、ゲート不合格の版、未検証の試作、総当たりの上位ルールから自動で作った戦略、M5〜M30 の短期戦略を、どれも同じ少額の固定サイズで売買します。実験室では新しいデータだけで戦略ごとに e 値を計算し、十分な証拠（e ≥ 20、20 日以上、30 取引以上）が出たら Discord で知らせ、その先は人間が決めます。
 
 コードだけの clone の PC で段階1（データ収集と、デモ口座での発注テスト、コミット `bd2b815`）、段階3のエンジン（デモ口座のみ）、段階2（ルールの総当たり、FX のゲート、FX の研究エージェント）を作り、**main に push 済み**です。
-- 開発 PC ではテストがすべて通りました（FX は `tests/test_fx.py`、`tests/test_fx_engine.py`、`tests/test_fx_gate.py`、`tests/test_fx_indicators.py`、`tests/test_fx_research.py`）。エンジンは偽の MetaTrader5 で、売買・再起動・損失上限・口座停止・ストップ後の扱い・指標発表の前後の決済まで確かめてあります。ゲートは合成データで、本物のエッジを合格させ、エッジなし・未来の参照・短すぎる LOOKBACK を不合格にすることを確かめてあります。
+- 開発 PC ではテストがすべて通りました（FX は `tests/test_fx.py`、`tests/test_fx_engine.py`、`tests/test_fx_gate.py`、`tests/test_fx_indicators.py`、`tests/test_fx_research.py`、`tests/test_fx_lab.py`）。エンジンは偽の MetaTrader5 で、売買・再起動・損失上限・口座停止・ストップ後の扱い・指標発表の前後の決済まで確かめてあります。ゲートは合成データで、本物のエッジを合格させ、エッジなし・未来の参照・短すぎる LOOKBACK を不合格にすることを確かめてあります。
 - 本物の MetaTrader5 パッケージで、使う定数がコードの想定と一致すること、ターミナルが無くても bridge が落ちずにエラーを返すことは確かめました。
 - **XM の実際のターミナルには一度もつないでいません。** それをこの PC で行います。XM の銘柄名、時刻の設定、約定方式（filling mode）は未確認です。
 
@@ -36,7 +37,8 @@
 | ルールの総当たり（段階2） | 約 36 の古典的なルールを、単独と「上位足の方向に限る」「値動きの大きい / 小さい局面に限る」の組み合わせで、時間帯・曜日・月末、相関ペア、通貨の強弱とともに × 銘柄 × 時間足で検定。銘柄を持っているだけの値上がりは差し引く。リードが少ないのが普通。候補であって証拠ではない | `fx/sweep.py`, `botterter fx sweep` → `reports/fx_factors.md` |
 | FX のゲート（段階2） | 戦略ファイル 1 版を約 12 年の過去データで判定（期間をずらした検証、XM 並みのスプレッドとスワップ、コスト 2 倍、直近 1 年は研究中に見えない）。合格した版だけがその Sharpe で配分され、不合格の版はエンジンが取引しない | `fx/gate.py`, `botterter fx backtest strategies/fx/<名前>.py` → `state/fx_registry.sqlite`, `reports/fx_backtests/` |
 | FX の研究エージェント（段階2） | 毎日 07:00 と 19:00 に無人で戦略を書いてゲートにかけ、日報を FX 用の Discord チャンネルへ | `botterter agent run --domain fx`, `agents/prompts/research_fx.md`, `ops/fx_watch.py` |
-| タスク登録 | bridge と収集はログオン時に起動し、止まっても 5 分以内に再起動。Dukascopy は毎日 09:30（続けてルールの総当たり）。`-Engine` でエンジンも | `scripts/install_fx_tasks.ps1` |
+| 実験室（デモ口座 2） | ゲートを通っていない版と `strategies/fx/lab/` の戦略を、2 つ目のデモ口座で同じ固定サイズで売買。日々の損益から e 値を計算し、アラームを Discord へ。総当たりの上位ルールは `strategies/fx/lab/sweep_*.py` として自動で作られ、期限が来ると消えます | `fx/lab.py`, `botterter fx engine --lane lab` / `engine-status --lane lab` / `fx lab` → `state/fx/lab/`, `reports/fx_lab.md` |
+| タスク登録 | bridge と収集はログオン時に起動し、止まっても 5 分以内に再起動。Dukascopy は毎日 09:30（続けてルールの総当たり）。`-Engine` でエンジンも、`-Lab` で実験室のエンジンも。ターミナルが未インストールの bridge は警告して飛ばします | `scripts/install_fx_tasks.ps1` |
 
 ## 1. 最初に読むもの
 
@@ -58,7 +60,7 @@
 ```powershell
 git pull --ff-only origin main
 .\.venv\Scripts\python.exe -m pip install -e .[mt5]
-.\.venv\Scripts\python.exe -m pytest -q tests/test_fx.py tests/test_fx_engine.py tests/test_fx_gate.py tests/test_fx_indicators.py tests/test_fx_research.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_fx.py tests/test_fx_engine.py tests/test_fx_gate.py tests/test_fx_indicators.py tests/test_fx_research.py tests/test_fx_lab.py
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 - 失敗するテストがあれば、全文を人間に見せます。
@@ -206,8 +208,28 @@ Dukascopy の H1 が主要銘柄で 4 年以上たまってから行います（
    powershell -ExecutionPolicy Bypass -File scripts\install_agent_task.ps1 -Domain fx
    ```
    - 毎日 07:00 と 19:00（HL の 04:00 / 16:00、株の 10:00 / 22:00 の間）。3 つの研究は 1 つのロックを共有し、重なりません。
-   - 研究エージェントが `strategies/fx/` に書いた戦略は、ゲートの前でも 1 時間以内にデモ口座で（試験用の小さな Sharpe で）取引されます。ゲートで不合格になった版は取引されません。
+   - 研究エージェントが `strategies/fx/` と `strategies/fx/lab/` に書いた戦略は、1 時間以内に実験室の口座で取引されます（Step 10b）。ゲートに合格した版だけが本番想定の口座へ移ります。
    - 最初の回のあと、`reports\fx_daily\` の日報と Discord への投稿を人間と確認します。
+
+### Step 10b: 実験室（デモ口座 2）を動かす → **STOP**
+
+`config/fx.yaml` の `lab:` は設定済み（`lab.bridge: xm_lab_demo`）です。これにより、本番想定のエンジンはゲート合格版と `seed_*` だけを売買し、それ以外は実験室の口座が動き出すまでどこでも取引されません。
+1. **人間の作業**: 本番想定の口座（`engine.bridge` = xm_std_demo）の残高が約 1 万円か確かめます。違えば、XM で約 1 万円のデモ口座を開き直してそのターミナルを `engine.bridge` に使います（どうするかは人間が決めます）。
+2. **人間の作業**: XM でもう 1 つデモ口座を開きます（MT5、本番想定と同じ口座タイプ、JPY、最大レバレッジ、残高は約 100 万円）。Step 2 と同じ手順で `C:\MT5\xm_lab_demo\` に portable のターミナルを入れ、パスワードを保存してログインし、アルゴ取引をオン、チャートの最大バー数を無制限にします。ログイン情報は Claude に伝えないでください。カレンダーのサービスは不要です（実験室は本番想定のターミナルのカレンダーを読みます）。`config/fx.yaml` では `collect: false` なので、収集はこの口座を読みません。
+3. タスクを登録し直し（ターミナルがあると bridge も登録されます）、平日に手で 1 回動かします:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\install_fx_tasks.ps1 -Engine -Lab
+   Get-ScheduledTask botterter-fx-bridge-xm_lab_demo | Start-ScheduledTask
+   .\.venv\Scripts\botterter.exe fx check --bridge xm_lab_demo
+   .\.venv\Scripts\botterter.exe fx engine --lane lab --once
+   .\.venv\Scripts\botterter.exe fx engine-status --lane lab
+   .\.venv\Scripts\botterter.exe fx engine-status
+   ```
+   - `fx check` で DEMO・接続・アルゴ取引オン。`engine-status --lane lab` に実験室の戦略（あれば）と「fixed x0.50」、本番想定の `engine-status` には `seed_*` とゲート合格版だけが出ること。
+   - `-Lab` は常駐タスク `botterter-fx-engine-lab` を登録します（ログは `logs\fx_engine_lab.log`）。
+4. 翌日の総当たりのあと、`strategies\fx\lab\sweep_*.py`（最大 20 本、git には入りません）ができて実験室で動いていることと、`.\.venv\Scripts\botterter.exe fx lab` の一覧を人間に見せます。
+5. **STOP**: 1〜4 の結果を人間に見せます。実験室の判定（e ≥ 20 かつ 20 日以上・30 取引以上でアラーム、昇格は人間が決める）もあらためて伝えます。
+   - 注意: XM はしばらく取引のないデモ口座を閉じることがあります。両エンジンは毎日取引しますが、bridge がログインできなくなったらまずそれを疑ってください。
 
 ### Step 11: 後片付け
 
@@ -238,6 +260,8 @@ Dukascopy の H1 が主要銘柄で 4 年以上たまってから行います（
 - [ ] エンジンを `--once` で 2 回動かし（2 回目は注文なし）、人間の OK のあと常駐させた
 - [ ] backfill を実行した
 - [ ] Dukascopy の取得が進み、価格の桁を確認した
+- [ ] 本番想定の口座が約 1 万円であることを人間が確かめた
+- [ ] 人間が実験室のデモ口座（約 100 万円）とターミナルを用意し、`fx engine --lane lab --once` と `engine-status --lane lab` を確認した
 - [ ] 1 週間のスプレッド比較で、人間が口座タイプを決めた。エンジンの 1 週間を報告した
 - [ ] `fx sweep` と `fx backtest --dry-run` が動き、結果を人間に見せた
 - [ ] 人間が FX 用の Discord チャンネルを作り、ops サービスを再起動した

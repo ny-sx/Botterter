@@ -10,7 +10,10 @@
 # Remove: Get-ScheduledTask botterter-fx-* | Unregister-ScheduledTask -Confirm:$false
 # -Engine also registers the multi-strategy engine (stage 3, DEMO only: `botterter fx engine`, config/fx.yaml engine).
 #   Test it first by hand: botterter fx engine --once ; botterter fx engine-status
-param([string]$DukaAt = "09:30", [switch]$Engine)
+# -Lab also registers the demo lab's engine (`botterter fx engine --lane lab`, config/fx.yaml lab; fx/lab.py) on its
+#   own demo account. Test it first: botterter fx engine --lane lab --once ; botterter fx engine-status --lane lab
+# A bridge whose terminal64.exe is not installed yet is skipped with a warning (run this script again afterwards).
+param([string]$DukaAt = "09:30", [switch]$Engine, [switch]$Lab)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root ".venv\Scripts\botterter.exe"
@@ -18,7 +21,9 @@ $py = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $exe)) { throw "not found: $exe" }
 & $py -c "import MetaTrader5" 2>$null
 if ($LASTEXITCODE -ne 0) { throw "MetaTrader5 is not installed: $py -m pip install -e .[mt5]" }
-$names = (& $py -c "from botterter.fx.settings import load_fx_settings; print(' '.join(load_fx_settings()['bridges']))").Trim().Split(" ")
+# one line per bridge: name|terminal path
+$bridges = & $py -c "from botterter.fx.settings import load_fx_settings; print('\n'.join(n + '|' + b['terminal'] for n, b in load_fx_settings()['bridges'].items()))"
+$labBridge = (& $py -c "from botterter.fx.settings import load_fx_settings; print(load_fx_settings()['lab']['bridge'] or '')").Trim()
 
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
@@ -36,13 +41,25 @@ function Register-Resident([string]$TaskName, [string]$Arguments, [string]$Descr
     Write-Host "registered $TaskName"
 }
 
-foreach ($n in $names) {
+$installed = @()
+foreach ($line in $bridges) {
+    $n, $term = $line.Trim().Split("|", 2)
+    if (-not (Test-Path $term)) {
+        Write-Warning "bridge $n skipped: $term is not installed yet (install and log in the terminal, then run this script again)"
+        continue
+    }
+    $installed += $n
     Register-Resident "botterter-fx-bridge-$n" "fx bridge $n" "botterter: MT5 bridge $n (127.0.0.1, see config/fx.yaml)"
 }
 Register-Resident "botterter-fx-collect" "fx collect" "botterter: MT5 quotes / bars / specs -> data lake"
 if ($Engine) {
     if (-not (Test-Path (Join-Path $root "config\fx_risk_limits.yaml"))) { throw "config/fx_risk_limits.yaml is missing" }
     Register-Resident "botterter-fx-engine" "fx engine" "botterter: FX multi-strategy engine on the DEMO account (config/fx.yaml engine)"
+}
+if ($Lab) {
+    if (-not $labBridge) { throw "config/fx.yaml lab.bridge is not set" }
+    if ($installed -notcontains $labBridge) { throw "the lab's terminal ($labBridge) is not installed yet: create the demo account, install and log in its terminal first" }
+    Register-Resident "botterter-fx-engine-lab" "fx engine --lane lab" "botterter: FX demo lab engine on its own DEMO account (config/fx.yaml lab)"
 }
 
 $da = New-ScheduledTaskAction -Execute $exe -Argument "fx duka --budget-min 180" -WorkingDirectory $root
