@@ -70,5 +70,5 @@ $ds = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLi
     -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
 Register-ScheduledTask -TaskName "botterter-fx-duka" -Action @($da, $sw) -Trigger $dt -Settings $ds `
     -Description "botterter: Dukascopy history for the MT5 domain (resumable), then the FX rule sweep" -Force | Out-Null
-Write-Host "registered botterter-fx-duka (daily at $DukaAt: Dukascopy download, then fx sweep)"
+Write-Host "registered botterter-fx-duka (daily at ${DukaAt}: Dukascopy download, then fx sweep)"
 Write-Host "Start now without logging off:  Get-ScheduledTask botterter-fx-* | Start-ScheduledTask ; then: botterter fx status"
