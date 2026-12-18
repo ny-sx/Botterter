@@ -55,6 +55,11 @@ before an ex-date on it). `md.close` returns are total returns (dividends added 
 - `_sue` = the latest quarter's change vs the same quarter a year before, divided by the std of the previous 8 such
   changes. It is a seasonal random walk surprise: no analyst consensus exists in the data.
 - A fiscal Q4 is derived as FY - 9M (approximate for EPS).
+- (2026-12-18) **The fundamental fields update at the 10-Q / 10-K, not at the earnings release.** In the data the 10-Q
+  follows the 8-K 2.02 release by a median 2 days (41 % the same day, 25 % >= 9 days, 10 % >= 18 days). A signal that
+  reads `_sue` / `_q` on the reaction day or the days right after often sees the PREVIOUS quarter (eq_sue_recent_ls
+  ranked on days 1-10 and was partly stale). Use the first close at which the field changes as the event (as in
+  eq_10q_surprise_agree_drift).
 - Recipes: P/E = `md.market_cap() / md.fund("net_income")`, book-to-market = `md.fund("equity") / md.market_cap()`,
   accruals = `(md.fund("net_income") - md.fund("ocf")) / md.fund("assets")`, asset growth =
   `md.fund("assets") / md.fund("assets_prev") - 1`, net payout = `(md.fund("dividends") + md.fund("buybacks")) /
