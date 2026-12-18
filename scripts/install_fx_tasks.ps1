@@ -8,7 +8,9 @@
 # The operating PC must log this user on automatically after a restart and never sleep (24/5).
 # Run:    powershell -ExecutionPolicy Bypass -File scripts\install_fx_tasks.ps1
 # Remove: Get-ScheduledTask botterter-fx-* | Unregister-ScheduledTask -Confirm:$false
-param([string]$DukaAt = "09:30")
+# -Engine also registers the multi-strategy engine (stage 3, DEMO only: `botterter fx engine`, config/fx.yaml engine).
+#   Test it first by hand: botterter fx engine --once ; botterter fx engine-status
+param([string]$DukaAt = "09:30", [switch]$Engine)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root ".venv\Scripts\botterter.exe"
@@ -38,6 +40,10 @@ foreach ($n in $names) {
     Register-Resident "botterter-fx-bridge-$n" "fx bridge $n" "botterter: MT5 bridge $n (127.0.0.1, see config/fx.yaml)"
 }
 Register-Resident "botterter-fx-collect" "fx collect" "botterter: MT5 quotes / bars / specs -> data lake"
+if ($Engine) {
+    if (-not (Test-Path (Join-Path $root "config\fx_risk_limits.yaml"))) { throw "config/fx_risk_limits.yaml is missing" }
+    Register-Resident "botterter-fx-engine" "fx engine" "botterter: FX multi-strategy engine on the DEMO account (config/fx.yaml engine)"
+}
 
 $da = New-ScheduledTaskAction -Execute $exe -Argument "fx duka --budget-min 180" -WorkingDirectory $root
 $dt = New-ScheduledTaskTrigger -Daily -At $DukaAt

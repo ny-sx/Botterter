@@ -8,6 +8,8 @@ check           terminal state, server clock vs config, instrument leverage, Duk
 symbols         reports/fx_symbols.md: instruments, leverage, swaps and measured spreads (Standard vs KIWAMI)
 demo-test       DEMO only: open the minimum volume with a stop loss, close it, report fill vs quote
 duka            Dukascopy history (resumable; daily task)
+engine          the multi-strategy engine on one DEMO account (blocking; stage 3, fx/engine.py); --once, --resume
+engine-status   the engine's account, strategies, targets and recent errors (state/fx/engine_status.json)
 """
 from __future__ import annotations
 
@@ -312,3 +314,59 @@ def run(args) -> None:
             print(f"dukascopy {tf}: {res}")
             if res.get("stopped"):
                 break
+    elif a == "engine":
+        from .client import FxBridge, FxBridgeError
+        from .engine import Engine
+        from .settings import load_fx_limits
+        name = cfg["engine"]["bridge"]
+        if not name:
+            raise SystemExit("config/fx.yaml engine.bridge is not set: name the demo account the engine trades")
+        limits = load_fx_limits()
+        setup_logging(s.log_dir, "fx_engine")
+        eng = Engine(cfg, limits, FxBridge.from_cfg(cfg, name), PROJECT_ROOT)
+        if args.resume:
+            eng.resume()
+            print("account stop cleared; the current equity becomes the new start")
+        try:
+            if args.once:
+                if not eng.br.health().get("demo"):
+                    raise SystemExit(f"{name} is not on a DEMO account: the engine runs on demo only (stage 3)")
+                print(json.dumps(eng.cycle(), default=float))
+                print(engine_status_text())
+            else:
+                eng.run_forever()
+        except FxBridgeError as e:
+            raise SystemExit(f"engine: {e}") from None
+    elif a == "engine-status":
+        print(engine_status_text())
+
+
+def engine_status_text() -> str:
+    p = STATE_DIR / "engine_status.json"
+    if not p.exists():
+        return "engine: no status yet (`botterter fx engine` not started)"
+    st = json.loads(p.read_text(encoding="utf-8"))
+    a = st.get("account") or {}
+    ccy = a.get("currency") or ""
+    start = st.get("start_equity") or 0
+    lines = [f"# FX engine on {st.get('bridge')} (status {_ago(st.get('ts'))})",
+             f"equity {a.get('equity', 0):,.0f} {ccy} (start {start:,.0f}; "
+             f"{(a.get('equity', 0) / start - 1) * 100 if start else 0:+.1f} %), margin level "
+             f"{a.get('margin_level') or 0:,.0f} %, gross target "
+             f"{sum(abs(v) for v in (st.get('target_notional') or {}).values()) / (a.get('equity') or 1):.1f}x"
+             + ("  ** ACCOUNT STOP: flat until `botterter fx engine --resume` **" if st.get("stopped") else "")]
+    lines.append("strategies:")
+    for n, b in sorted((st.get("books") or {}).items()):
+        lines.append(f"  {n} [{b['tf']}, v{b['version']}] {b['status']}: full Kelly x{b['f']:.2f} at vol "
+                     f"{b['sigma'] * 100:.1f} %/yr, holding {b.get('conviction', 0):.0%} of it (Sharpe used "
+                     f"{b['sharpe_used']}), attributed P&L "
+                     f"{b.get('cum_pnl') or 0:,.0f} {ccy}" + (f" - {b['reason']}" if b.get("reason") else ""))
+    tn = st.get("target_notional") or {}
+    if tn:
+        lines.append("targets: " + ", ".join(f"{k} {st['targets'].get(k, 0):+g} lot ({v / (a.get('equity') or 1):+.1f}x)"
+                                             for k, v in sorted(tn.items(), key=lambda kv: -abs(kv[1]))))
+    if st.get("paused_after_stop"):
+        lines.append(f"paused after a stop-out (flat until the next decision): {sorted(st['paused_after_stop'])}")
+    for e in (st.get("errors") or [])[-5:]:
+        lines.append(f"  ! {_ago(e['ts'])}: {e['msg']}")
+    return "\n".join(lines)

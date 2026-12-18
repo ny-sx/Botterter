@@ -53,6 +53,28 @@ bars:
 specs:
   refresh_hours: 6        # contract specs, swaps, margin per lot -> fx_symbols
 
+# The engine (stage 3, fx/engine.py; human decisions 2026-12-18): every strategy in strategies/fx/ trades on ONE
+# account with portfolio Kelly sizing; strategies are code (no LLM discretion); swing / day first, scalping later.
+# `botterter fx engine` (user session, task from scripts/install_fx_tasks.ps1 -Engine). DEMO only in stage 3: the
+# engine and the bridge both refuse a real account. Its money rules are in config/fx_risk_limits.yaml.
+engine:
+  bridge: xm_std_demo     # the account it trades (a name under bridges)
+  strategies_dir: strategies/fx
+  magic: 77001            # marks the engine's positions; it never touches others (demo-test uses 990001)
+  poll_s: 5               # reconcile every 5 s; decisions at each bar close of a strategy's timeframe
+  settle_s: 3             # wait after a bar boundary before reading the closed bar
+  decide_retry_s: 60      # a closed bar missing in the terminal is retried this long
+  cov_bars: 600           # H1 bars of the covariance (EWMA)
+  cov_halflife_h: 120     # ~1 trading week: leverage follows the current volatility
+  refresh_min: 60         # strategy files, specs, leverage, covariance
+  quote_stale_s: 120      # a quote older than this = market closed: the symbol waits
+  spread_guard_mult: 4.0  # spread above 4 x its recent median (news, thin hours): the symbol waits
+  spread_guard_min_samples: 30
+  rollover_quiet_min: [5, 10]   # no orders from 5 min before to 10 min after the server's midnight (rollover)
+  retry_after_s: 60       # after a rejected order
+  deviation_points: 30    # max slippage per market order, in points
+  max_strategy_errors: 3  # a strategy whose weights() fails this often is disabled
+
 # Long history from Dukascopy (`botterter fx duka`, fx/dukascopy.py). Prices are integers / scale; the scale differs
 # per instrument. "checked" = decoded and compared with the market price on 2026-12-18; the others follow the same
 # convention (10 / pip size) and `botterter fx check` compares every instrument XM also lists once both have data.

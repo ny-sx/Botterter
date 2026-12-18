@@ -13,7 +13,8 @@ Endpoints (JSON; times are the SERVER clock, converted to UTC by the caller thro
   GET  /rates      ?symbol=&tf=M1&from=<server s>&to=<server s>: bars, the forming one included
   POST /specs      {"symbols": [...]}: contract specs, swaps, and margin / notional of 1 lot in the account currency
   GET  /positions  open positions (ticket, magic, comment, ...)
-  POST /order      market order with server-side SL / TP, or {"close_ticket": n}: DEMO accounts only (stages 1-3)
+  POST /order      market order with server-side SL / TP, or {"close_ticket": n[, "volume": part]}: DEMO accounts
+                   only (stages 1-3)
 
 Safety: binds 127.0.0.1 only; POST needs `Content-Type: application/json` and the Host header must name the loopback
 (a web page in a browser can do neither without a CORS preflight, which the bridge never answers); orders are refused
@@ -45,6 +46,7 @@ _CONST = {"ACCOUNT_TRADE_MODE_DEMO": 0, "ORDER_TYPE_BUY": 0, "ORDER_TYPE_SELL": 
           "TRADE_RETCODE_INVALID_FILL": 10030, "POSITION_TYPE_BUY": 0}
 _SYMBOL_FILLING_FOK, _SYMBOL_FILLING_IOC = 1, 2      # bit flags of symbol_info().filling_mode
 COMMENT_MAX = 31                                     # MT5 truncates longer order comments
+MAX_BODY = 1_000_000                                 # bytes of a request body (a /quotes chunk is ~5 kB)
 
 
 class BridgeError(RuntimeError):
@@ -222,6 +224,8 @@ class MT5Terminal:
             if int(pos.magic) != magic:
                 raise OrderRefused(f"position {close} belongs to magic {pos.magic}, not {magic}")
             symbol, volume = pos.symbol, float(pos.volume)
+            if body.get("volume"):                      # partial close
+                volume = min(volume, float(body["volume"]))
             buy = pos.type != self.c("POSITION_TYPE_BUY")
             req["position"] = int(close)
         else:
@@ -290,6 +294,18 @@ def make_server(term: MT5Terminal, port: int) -> HTTPServer:
             self._route("POST")
 
         def _route(self, method: str) -> None:
+            raw = b""
+            if method == "POST":
+                # read the body before any answer: a refused request with its body unread makes Windows reset the
+                # connection, and the client sees an abort instead of the refusal
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    n = -1
+                if not 0 <= n <= MAX_BODY:
+                    self.close_connection = True
+                    return self._send(413, {"error": f"Content-Length must be 0 .. {MAX_BODY}"})
+                raw = self.rfile.read(n)
             if not self._host_ok():
                 return self._send(403, {"error": "loopback Host header required"})
             u = urlparse(self.path)
@@ -299,8 +315,7 @@ def make_server(term: MT5Terminal, port: int) -> HTTPServer:
                 if method == "POST":
                     if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
                         return self._send(415, {"error": "Content-Type: application/json required"})
-                    n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(n) or b"{}")
+                    body = json.loads(raw or b"{}")
                 route = (method, u.path)
                 if route == ("GET", "/health"):
                     out = term.health()

@@ -14,9 +14,10 @@
 - XM が扱う**すべての商品が対象**です（FX、金属、エネルギー、株価指数・個別株・暗号資産の CFD）。
 - **運用 PC は平日 24 時間動かします**。
 - テストは XM の無料デモ口座で、たくさん取引して行います。
+- （同じ日の追加決定）**1 つの口座で、複数の戦略をまとめて動かすエンジン**にします。常駐するエンジンがチャートを監視し、すべての戦略を 1 口座で売買し、資金はポートフォリオ・ケリーで配分します。戦略は**検証済みのコードだけ**（LLM は売買を決めない）、**本番も 1 口座**、**スイング・デイトレから先に**作り、スキャルピングは後です。
 
-コードだけの clone の PC で段階1（データ収集と、デモ口座での発注テスト）を作り、**main に push 済み**です（コミット `bd2b815`）。
-- 開発 PC ではテストが 468 件すべて通りました（うち FX の新しいテストが 14 件）。
+コードだけの clone の PC で段階1（データ収集と、デモ口座での発注テスト、コミット `bd2b815`）と段階3のエンジン（デモ口座のみ）を作り、**main に push 済み**です。
+- 開発 PC ではテストがすべて通りました（FX は `tests/test_fx.py` と `tests/test_fx_engine.py`）。エンジンは偽の MetaTrader5 で、売買・再起動・損失上限・口座停止・ストップ後の扱いまで確かめてあります。
 - 本物の MetaTrader5 パッケージで、使う定数がコードの想定と一致すること、ターミナルが無くても bridge が落ちずにエラーを返すことは確かめました。
 - **XM の実際のターミナルには一度もつないでいません。** それをこの PC で行います。XM の銘柄名、時刻の設定、約定方式（filling mode）は未確認です。
 
@@ -27,7 +28,8 @@
 | 時刻 | MT5 はサーバー時刻（XM は冬 UTC+2、夏 UTC+3）で返すので UTC に直す。ずれは自動で検知 | `fx/servertime.py`, `config/fx.yaml` の `server_time` |
 | 長期データ | Dukascopy の bid/ask の足（約 55 銘柄の H1 を 2015 年から、10 銘柄の M1 を 2024 年から）。2 秒間隔で取得し、止まっても続きから再開 | `fx/dukascopy.py`, `botterter fx duka` → `fx_duka` |
 | 確認 | `fx status`、`fx check`、`fx symbols`（→ `reports/fx_symbols.md`）、`fx demo-test` | `fx/cli.py` |
-| タスク登録 | bridge と収集はログオン時に起動し、止まっても 5 分以内に再起動。Dukascopy は毎日 09:30 | `scripts/install_fx_tasks.ps1` |
+| エンジン（段階3） | `strategies/fx/` の全戦略を 1 つのデモ口座で売買。ポートフォリオ・ケリーで配分し、上限・損失上限は `config/fx_risk_limits.yaml`（人間専用）。今ある戦略 2 つ（`seed_*`）は配線確認用で、エッジはありません | `fx/engine.py`, `botterter fx engine` / `engine-status` |
+| タスク登録 | bridge と収集はログオン時に起動し、止まっても 5 分以内に再起動。Dukascopy は毎日 09:30。`-Engine` でエンジンも | `scripts/install_fx_tasks.ps1` |
 
 ## 1. 最初に読むもの
 
@@ -49,7 +51,7 @@
 ```powershell
 git pull --ff-only origin main
 .\.venv\Scripts\python.exe -m pip install -e .[mt5]
-.\.venv\Scripts\python.exe -m pytest -q tests/test_fx.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_fx.py tests/test_fx_engine.py
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 - 失敗するテストがあれば、全文を人間に見せます。
@@ -123,7 +125,30 @@ Get-ScheduledTask botterter-fx-* | Start-ScheduledTask
 3. 2 つの口座で銘柄名が違うか（KIWAMI に接尾辞が付くなど）。違えば `symbols.suffixes` で揃えることを提案します（揃えないと、2 口座のスプレッド比較で同じ銘柄が結び付きません）。
 4. 1 日後に、`data\fx_quotes\` の 1 日分のフォルダのサイズを見ます。全銘柄を 10 秒ごとに記録するので、量の見込みがありません。ディスクの空きと合わせて人間に伝え、多すぎれば `quotes.slow_classes` を増やすか、`symbols.exclude` で絞ることを提案します。
 
-### Step 6: XM の過去データ（backfill）
+### Step 6: エンジンをデモ口座で動かす（段階3） → **STOP**
+
+平日（市場が開いている時間）に行います。エンジンは `config/fx.yaml` の `engine.bridge`（`xm_std_demo`）の**デモ口座だけ**で売買します。
+1. `reports\fx_symbols.md` で、配線確認用の戦略が使う銘柄が**この名前で**あるか確かめます: `EURUSD`、`USDJPY`、`GBPUSD`、`AUDUSD`、`EURGBP`。
+   - 名前が違う（接尾辞など）と、その戦略は `symbols not at this broker` で止まります。`symbols.suffixes` で揃えることを人間に提案します（戦略ファイルの銘柄名は変えない）。
+2. `config/fx_risk_limits.yaml` の値を人間に見せ、このままでよいか確認します（人間専用のファイルです。値の意味はファイル内のコメントにあります）。
+3. 1 回だけ動かします（bridge のタスクが動いていること）:
+   ```powershell
+   .\.venv\Scripts\botterter.exe fx engine --once
+   .\.venv\Scripts\botterter.exe fx engine-status
+   ```
+   - `seed_trend_h4` は 4 銘柄、`seed_revert_m15` は UTC 12〜16 時だけ EURUSD と EURGBP を持ちます。時間外なら後者は 0 で正常です。
+   - `engine-status` に、戦略ごとのケリー倍率、目標ロット、拒否された注文（`!` の行）が出ます。MT5 の画面でも、コメント `botterter:eng` のポジションにストップ（SL）が付いていることを確かめます。
+   - 注文が拒否されたら（retcode が 10009 以外）、全文を人間に見せます。
+4. もう一度 `fx engine --once` を実行し、**注文が増えない**（同じ足では何もしない）ことを確かめます。
+5. **STOP**: 結果を人間に見せ、OK なら常駐させます:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\install_fx_tasks.ps1 -Engine
+   Start-ScheduledTask botterter-fx-engine
+   ```
+   - ログ: `logs\fx_engine.log`。記録: `state\fx\engine.sqlite`（決定、影の収益、注文、口座の推移）。
+   - 口座が開始時の 20 % まで減ると、エンジンは全部を決済して止まります。再開は人間が決めたときだけ `botterter fx engine --resume` です。
+
+### Step 7: XM の過去データ（backfill）
 
 ```powershell
 .\.venv\Scripts\botterter.exe fx backfill --tf D1,H1
@@ -132,7 +157,7 @@ Get-ScheduledTask botterter-fx-* | Start-ScheduledTask
 - 銘柄が多いので時間がかかります。バックグラウンドで実行し、終わったら書いた本数を人間に伝えます。
 - ターミナルは過去データを要求されてからダウンロードするので、1 回目は少なく返ることがあります。翌日にもう一度実行すれば埋まります（重複は自動で除かれます）。
 
-### Step 7: 翌日: Dukascopy と価格の桁の確認 → **STOP**
+### Step 8: 翌日: Dukascopy と価格の桁の確認 → **STOP**
 
 1. `logs\fx_duka.log` と `fx status` の `lake fx_duka` 行を確認します。
    - 開発 PC では、短い間隔で取得すると HTTP 503（拒否）が返りました。`stopped: ... 503` で止まっていても、翌日に続きから再開するので正常です。最初の一巡（約 55 銘柄 × 12 年）は数日かかります。毎日少しも進まない場合だけ人間に伝えます。
@@ -140,16 +165,17 @@ Get-ScheduledTask botterter-fx-* | Start-ScheduledTask
    - `WRONG SCALE` が出た銘柄は、`config/fx.yaml` の `dukascopy.instruments` の桁が違います。表示された比率（10 倍、0.1 倍など）を人間に見せ、OK のうえで直し、その銘柄の `data\fx_duka\tf=*\symbol=<銘柄>\` を消して取り直します。
    - 名前が XM と違う指数・商品（例 `USA500IDXUSD` と XM の S&P 500 CFD）は、`dukascopy.xm_map` に対応を書くと比較できます。`fx symbols` の一覧を見て、人間の OK のうえで足します。
 
-### Step 8: 1 週間後: 口座タイプの判断材料 → **STOP**
+### Step 9: 1 週間後: 口座タイプの判断材料とエンジンの様子 → **STOP**
 
 - `botterter fx symbols` を実行し、`reports\fx_symbols.md` の「Measured spread, ... vs ...」の表を要約します。どちらの口座が何銘柄で安いか、中央値の比率、主要銘柄（USDJPY、EURUSD、GOLD、主要指数）のスプレッドです。
 - 人間に、選択肢を **A スタンダード / B KIWAMI極** で、スプレッドの差（取引 1 回あたりの円）、ボーナスの有無（KIWAMI は対象外のはず。人間に確認してもらう）、スワップの違いと合わせて示し、推奨を 1 つ添えます。人間が決めたら、`wiki/markets/mt5.md` の「Human decisions」に日付つきで書いて push します。
+- エンジンの 1 週間: `botterter fx engine-status` と `state\fx\engine.sqlite` の `orders`（気配との差 = 実際のコスト）、`events`（ストップ、停止）、`marks`（口座の推移）を要約して人間に見せます。拒否された注文やストップの発動が多ければ、原因を報告します。
 
-### Step 9: 後片付け
+### Step 10: 後片付け
 
 - 結果を人間に日本語で報告します。うまくいかなかったことも正直に書いてください。
 - 人間の OK のあと、このファイル（`HANDOFF_FX.md`）を削除し、`HANDOFF.md` の先頭にある `HANDOFF_FX.md` への 1 行も消して push します。
-- 次は段階2（FX の研究: 仮説、ゲート、研究エージェント）と段階3（デモで大量に売買する仕組み: 戦略ごとの仮想口座、ケリーのサイズ計算）です。設計は `wiki/markets/mt5.md` にあります。どちらから作るかは人間に聞きます。
+- 次は段階2（FX の研究: 仮説、ゲート、研究エージェント。検証済みの戦略だけが、実口座で検証済みの Sharpe に基づいて配分されます）です。設計は `wiki/markets/mt5.md` にあります。
 
 ## 3. 守ること
 
@@ -157,7 +183,8 @@ Get-ScheduledTask botterter-fx-* | Start-ScheduledTask
 - XM のログイン情報、パスワード、`secrets/` には触れません（CLAUDE.md ルール 2）。
 - `botterter fx demo-test` はデモ口座で、確認に必要な回数だけ実行します。
 - `config/fx.yaml` は人間のファイルです。直すときは人間の OK を取ります（無人の研究エージェントは編集できません）。
-- 無人の研究エージェントは FX を扱いません（`fx bridge`、`collect`、`demo-test` を実行しない）。
+- 無人の研究エージェントは FX を扱いません（`fx bridge`、`collect`、`demo-test`、`engine` を実行しない。`strategies/fx/` に書かない）。
+- `config/fx_risk_limits.yaml` は人間専用です。Claude は値を提案するだけで、編集は人間の明示の指示があるときだけです。`fx engine --resume` も人間が決めたときだけ実行します。
 - コードを直したら `tests/test_fx.py` と全テストを通し、人間の OK のあと main に push します。
 
 ## 4. 完了の条件
@@ -169,7 +196,8 @@ Get-ScheduledTask botterter-fx-* | Start-ScheduledTask
 - [ ] タスクを登録し、`fx status` で bridge 2 つと collector が ok、lake に行が増えている
 - [ ] 自動ログオンとスリープなしを、人間が決めて設定した（しない判断も可）
 - [ ] `fx symbols` の結果（クラス分け、レバレッジ、銘柄名の違い、1 日のデータ量）を人間に見せた
+- [ ] エンジンを `--once` で 2 回動かし（2 回目は注文なし）、人間の OK のあと常駐させた
 - [ ] backfill を実行した
 - [ ] Dukascopy の取得が進み、価格の桁を確認した
-- [ ] 1 週間のスプレッド比較で、人間が口座タイプを決めた
+- [ ] 1 週間のスプレッド比較で、人間が口座タイプを決めた。エンジンの 1 週間を報告した
 - [ ] `HANDOFF_FX.md` を削除した
