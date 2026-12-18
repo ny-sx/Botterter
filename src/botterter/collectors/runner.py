@@ -14,7 +14,8 @@ from ..data.query import connect
 from ..data.store import ParquetSink
 from .hip3 import Hip3Collector
 from .hl_stream import HLStream
-from .polling import CandleCollector, FundingCollector, L2SnapshotCollector, MarketCtxCollector, PositionsCollector
+from .polling import (CandleCollector, FundingCollector, L2SnapshotCollector, MarketCtxCollector, PositionsCollector,
+                      VenueLimitsCollector)
 from .status import Status
 from .universe import Universe, refresh_universe
 
@@ -166,6 +167,10 @@ class CollectorApp:
         if pc.get("enabled", True):
             tasks.append(PositionsCollector(self.hl, self.sink, self.status, self.s.data_dir,
                                             float(pc.get("interval_seconds", 900)), int(pc.get("top_n", 100))).run())
+        vc = c.get("venue_limits") or {}
+        if vc.get("enabled", True):               # OI caps / max leverage of every HL asset (VR4, 2026-12-18)
+            tasks.append(VenueLimitsCollector(self.hl, self.sink, self.status,
+                                              float(vc.get("interval_seconds", 60))).run())
         try:
             await asyncio.gather(*tasks)
         finally:

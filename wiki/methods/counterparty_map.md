@@ -61,5 +61,19 @@ Answer these before the five MECHANISM answers whenever the counterparty is a fo
 
 HL mechanics behind such flows are in the [constants ledger](../markets/hyperliquid.md). For example, liquidations above $100k go to the book in 20 % steps with a 30 s cooldown, and TWAP slices fire every 30 s.
 
+## Map 2: venue rules — rule-first entry (added 2026-12-18, human request)
+Counterparty-first starts from an actor. Some forced flows are easier to find from the **rule** that forces them: published venue mechanics (formulas, clamps, caps, step schedules, settlement methods, oracle composition) that create (a) price-insensitive flow at a known threshold or time, or (b) a mispricing that the rule itself stops others from arbitraging. The counterparty is whoever the rule constrains, so the five MECHANISM answers and the forced-flow checklist above still apply unchanged.
+
+Procedure, one rule at a time:
+1. **Rule**: quote the constant from the [constants ledger](../markets/hyperliquid.md) (or the Binance / Upbit rule) with its source. Add it to the ledger first if it is missing.
+2. **Threshold / clock**: where or when does the rule bind (a price level, a cap, a schedule, a deadline)?
+3. **Forced side**: who must trade, or who cannot trade, when it binds, and in which direction?
+4. **Footprint**: which data dates it in advance and which shows it after the fact? If neither exists in our lake, write "data needed" and stop: proposing a collector change is a human decision.
+5. **Already dead?** Check `hypotheses.md` and the dead list below before writing a file.
+
+Already checked, dead: HL mark vs oracle (O1), Binance funding-settlement flows (F3), premium dislocation (F4); Binance funding-interval switch (C12) is too rare to test. Candidates are VR1–VR7 in the [hypothesis library](hypothesis_library.md).
+
+**Boundary: published rules only, never defects.** In scope: behaviour that follows from a venue's documented rules and that any participant could compute. Out of scope, never researched, written up or traded: exploiting software bugs, API or matching-engine errors and erroneous fills; oracle manipulation or pushing a thin book to move a mark, funding or another account's liquidation; spoofing / fake walls, wash or self-trading for rebates, points or builder fees; draining or gaming vaults (HLP, liquidator). These are market manipulation or terms-of-service breaches, venues claw them back or refund them (HL refunded the 2025-07-29 API outage), and they fall under hard rules 2–3 in spirit. If a check reveals a real defect, record only "possible venue defect, not pursued" in `research_log.md` and tell the human; do not measure how to profit from it.
+
 ## How to add a row
 Write the five answers first (one line each), then one hypothesis file per row with `MECHANISM`, explore it, and record the result in `hypotheses.md` and in the status column here. Do not add a row whose counterparty you cannot name or date.

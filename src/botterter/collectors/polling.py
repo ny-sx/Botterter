@@ -145,6 +145,51 @@ class PositionsCollector:
             await asyncio.sleep(max(30.0, self.interval - elapsed))
 
 
+def venue_limit_rows(meta: dict, capped, ts: int) -> list[dict]:
+    """One `venue_limits` row per asset of `meta["universe"]`; `capped` = coins at their OI cap."""
+    cap = set(capped or [])
+    out = []
+    for a in meta.get("universe", []):
+        lev = a.get("maxLeverage")
+        out.append({"ts": ts, "symbol": a["name"],
+                    "max_leverage": float(lev) if lev is not None else None,
+                    "oi_capped": a["name"] in cap,
+                    "only_isolated": bool(a.get("onlyIsolated", False)),
+                    "is_delisted": bool(a.get("isDelisted", False))})
+    return out
+
+
+class VenueLimitsCollector:
+    """(2026-12-18, human decision) OI-cap membership and max leverage of every HL asset, for venue-rule research
+    (VR4 in wiki/methods/hypothesis_library.md). Two info calls per poll (`meta`, `perpsAtOpenInterestCap`)."""
+
+    def __init__(self, adapter, sink: ParquetSink, status: Status, interval_seconds: float = 60):
+        self.adapter = adapter
+        self.sink = sink
+        self.status = status
+        self.interval = interval_seconds
+        self.name = "venue_limits/hyperliquid"
+
+    async def cycle(self) -> int:
+        meta = await self.adapter.info({"type": "meta"})
+        capped = await self.adapter.info({"type": "perpsAtOpenInterestCap"})
+        rows = venue_limit_rows(meta, capped, now_ms())
+        self.sink.add("venue_limits", self.adapter.name, rows)
+        self.status.ok(self.name, rows=len(rows), capped=sum(r["oi_capped"] for r in rows))
+        return len(rows)
+
+    async def run(self) -> None:
+        while True:
+            t0 = asyncio.get_running_loop().time()
+            try:
+                await self.cycle()
+            except Exception as e:
+                self.status.error(self.name, e)
+                log.exception("%s cycle failed", self.name)
+            elapsed = asyncio.get_running_loop().time() - t0
+            await asyncio.sleep(max(10.0, self.interval - elapsed))
+
+
 class FundingCollector:
     """Incremental settled-funding history (hourly on HL; 4h or 8h per symbol on CEXs)."""
 

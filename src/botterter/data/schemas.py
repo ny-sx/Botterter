@@ -98,6 +98,17 @@ SCHEMAS: dict[str, pa.Schema] = {
         ("unrealized_pnl", pa.float64()),
         ("account_value", pa.float64()),
     ]),
+    # (2026-12-18, human decision: venue-rule research VR4) per-asset venue limits, one row per HL asset per poll:
+    # whether the asset is at its open-interest cap (info `perpsAtOpenInterestCap`: orders that raise OI are
+    # rejected) and its max leverage / margin mode from `meta` (a cut raises margin on the next modify)
+    "venue_limits": pa.schema([
+        ("ts", pa.int64()),
+        ("symbol", pa.string()),
+        ("max_leverage", pa.float64()),
+        ("oi_capped", pa.bool_()),
+        ("only_isolated", pa.bool_()),
+        ("is_delisted", pa.bool_()),
+    ]),
 }
 
 # columns that identify a unique row (used for dedup during compaction); None = no dedup
@@ -110,4 +121,5 @@ DEDUP_KEYS: dict[str, list[str] | None] = {
     "l2": None,
     "universe": ["symbol", "ts"],
     "positions": ["address", "symbol", "ts"],
+    "venue_limits": ["symbol", "ts"],
 }

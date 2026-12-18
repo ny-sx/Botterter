@@ -63,6 +63,10 @@ collect:
     enabled: true
     interval_seconds: 900
     top_n: 100
+  # (2026-12-18, human decision) OI-cap membership + max leverage of every HL asset (dataset venue_limits, VR4)
+  venue_limits:
+    enabled: true
+    interval_seconds: 60
   flush_seconds: 60
   status_seconds: 60
 

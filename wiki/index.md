@@ -13,7 +13,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [Scanners](methods/scanners.md) — reference — the 9 scanners, caveats, and the inbox workflow
 - [Discovery](methods/discovery.md) — reference — screen hypotheses on 3y Binance history (explore free, confirm once with online FDR), forward ledger on HL (e-values, e-BH), sequential paper, funnel
 - [Hypothesis library](methods/hypothesis_library.md) — reference — mechanisms (who loses) to draw hypotheses from, with test status
-- [Counterparty map](methods/counterparty_map.md) — reference — start from who pays (five questions, MECHANISM memo); map 1 = listing/delisting events (L1–L5)
+- [Counterparty map](methods/counterparty_map.md) — reference — start from who pays (five questions, MECHANISM memo); map 1 = listing/delisting events (L1–L5); map 2 (2026-12-18) = venue rules, rule-first entry + boundary (published rules only, never defects / manipulation), candidates VR1–VR7
 - [Fast lane](methods/fast_lane.md) — reference — live under a $25 lane loss budget before the gate (human decision 2026-12-15): rules, evidence rule, bots (P6)
 - [Live lifecycle & safety](methods/live_safety_and_lifecycle.md) — reference — survey #5-#9 (2026-12-16): 50 % haircut + CUSUM monitor, hibernation, portfolio layer, `botterter tca`, venue watch (API wallet expiry, delistings, OI caps), human-only actions
 - [Combination family](methods/ml_discovery.md) — reference — composite of weak cross hypotheses (fixed member rule) and LightGBM combiner with a pinned frozen model (human decision 2026-12-16): `botterter ml check|train`
