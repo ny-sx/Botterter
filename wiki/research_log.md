@@ -687,3 +687,27 @@ Dated notes per agent run. Newest at the bottom.
 - [eq] **Structural: volatility management cannot pass the equity gate in either form.** An always-invested managed book is ONE trade (sign run) since 2015 → min_trades_oos 30 fails (SPY-only overlay: 13 OOS episodes); the overlay form has many trades but bleeds raw return in a bull market (beta < 0), and the drawdown check uses raw P&L, not alpha. My mistake: I did not foresee the raw-DD effect before the recorded run. Re-test only if the human changes a rule (trade count for eq_timing, or DD on alpha for overlays); do not re-version the file.
 - [eq] **Data problem**: 70 % of 2015 daily bars in eq_klines have turnover 0 (SPY 195 days; 2016 208 bars, later ~0). The gate's tradable filter (20-d median dollar volume ≥ USD 20 M) zeroes those days in the full run but `check_causality` re-runs the strategy unmasked → a false "look-ahead" for any strategy holding a name on such days. Work-around: apply `md.tradable(2e7)` inside weights(). Human: refill 2015 turnover (or compute it from volume × close) and/or mask in the causality re-run.
 - [eq] Next: (a) nothing new is worth a trial until the point-in-time universe has history or the human answers the gate-rule question above; (b) the vol-managed alpha was positive in 5/6 windows (a weak but consistent sign): if the human changes the rule, the same file can be re-gated as a new decision, not tuned; (c) the open human question from eq-20261218-010108 (research cadence at 0.132 %/side commission) still stands.
+
+## 2026-12-19 (run 20261218-190108)
+- **Leads / post-mortems**: no promoted leads (leads.md 19:01 UTC), no factor-watch alarms, no retired strategies;
+  confirmation queue 0 eligible of 138 → no confirmation, no strategy, no gate run. Factor-sweep candidates unchanged
+  (`volume_trend_7d` @1/3/7 d, sister of the gated `xs_volume_shock_follow`: not written). Quote simulator: no leads.
+  HL-collected trades / market_ctx / candles are still not visible to research (view ends 2026-11-04, the collector
+  started later); only the HL funding backfill (2026-05-10..) and builder fills (2025-12-16..2026-11-03) are.
+- **VR8 (new benchmark rule): US spot-ETF fixing window 15:00–16:00 ET** — dead. No drift into the window and no
+  reversal after it on BTC / ETH / SOL (fade +0.1 bps @1h, +5 @4h, weekends alike). Quick check, no file: the event
+  screen hedges every markout with BTC, so BTC / ETH timing cannot be screened.
+- **T1, post hoc from the placebo hours: weekday 17:00–18:00 New York time is up** — BTC +8.2 bps (t 3.8), ETH +13.1
+  (t 4.0) per hour, the top of 96 clock cells (24 h x weekday / weekend x 2 coins; Bonferroni p ≈ 0.006–0.014). It follows
+  US daylight saving (21 UTC in summer, 22 UTC in winter), is flat on weekends and weak on Fridays (Mon–Thu 8–15 /
+  11–20 bps, Fri 1 / 7): the shape of the CME Globex daily halt (17:00–18:00 ET Mon–Thu, the weekend from Friday 17:00),
+  not of the Asia open. Both explore years positive but decaying (BTC 10 → 6, ETH 17 → 10). As the hourly runtime would
+  trade it (17:11 → 18:11 ET) BTC +8.5, ETH +13.5 gross vs ~9 bps HL taker round trip (maker-first ~3).
+  Not evidence: found by looking, mechanism unproven, and no tool confirms single-asset clock timing. Raised to the
+  human (one pre-registered cell on the unseen year: long BTC + ETH 17:11 → 18:11 ET Mon–Thu).
+- L9c (Binance stops lending a coin on margin → forced short buy-in): 66 coins, but all in 2022–2023 (1 coin row in
+  2024): nothing inside the 1m explore window. Not testable.
+- Lesson for the next run: hour-of-day structure tied to TradFi schedules (US close, CME halt) is the one family the
+  tools cannot test, because every screen hedges with BTC and removes the market move. Do not write event files for it.
+- **State of the search**: unchanged. Real inputs: HL trades (~2027-01-20), `positions` (~2027-01-25),
+  `venue_limits` (~2027-02-01), Q1 article (2026-12-22), `xs_volume_shock_follow` re-gate on 2027-01-15.
