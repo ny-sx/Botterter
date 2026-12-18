@@ -58,7 +58,7 @@ and they are hard to obtain, so JP is disabled in `config/moomoo.yaml` (the code
 is available only through US-listed proxies (EWJ) and `usdjpy`.
 
 ## Money
-`config/moomoo_risk_limits.yaml` (human-only): `capital_jpy` (100,000 JPY at the start) is the only money the app may
+`config/moomoo_risk_limits.yaml` (human-only): `capital_jpy` (100,000 JPY at the start; 1,000,000 JPY since 2026-12-18, human decision) is the only money the app may
 use. The account also holds the human's discretionary money and positions: the app will only touch positions it
 opened (orders tagged with `order_remark_prefix`), and app equity = allotment + the P&L of its own positions.
 
@@ -103,7 +103,7 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
   (1) no historical borrow series exists to backtest with: use a stressed constant and say so; (2) a short can
   become unavailable or recalled (forced cover) on any day, which a daily-rebalanced pair must survive (the runtime
   then holds an unhedged leg); (3) the inverse ETFs (SQQQ, SOXS) are the usual hard-to-borrow side.
-- The 100,000 JPY allotment (~USD 620 at 161 JPY) limits the number of positions (fractional shares through the API
+- The allotment (1,000,000 JPY ~ USD 6,200 since 2026-12-18; 100,000 JPY ~ USD 620 before) limits the number of positions (fractional shares through the API
   are unverified).
 
 ## Commands

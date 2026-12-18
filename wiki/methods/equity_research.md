@@ -125,11 +125,11 @@ better than they were. ETF-only timing ideas (SPY, TLT, sector ETFs) do not have
   first walk-forward on explore data (close, 5 days, all features) had an out-of-sample rank IC of 0.045 (t 4.0,
   8 of 9 years positive) before costs: promising, not evidence. One file per idea (execution point, horizon,
   feature families); never re-tune after a gate run. A recorded gate run takes ~20-30 minutes.
-  (2026-12-17) **Whole shares at a small allotment**: the runtime buys whole shares from capital_jpy (~USD 620),
+  (2026-12-17) **Whole shares at a small allotment**: the runtime buys whole shares from capital_jpy (1,000,000 JPY ~ USD 6,200 since 2026-12-18; 100,000 JPY before),
   and the first live stage uses pilot_fraction (0.5) of it. `MLStrategy.AFFORDABLE` (default True) keeps only
   stocks of which `MIN_SHARES` (1) whole shares fit one name's slice (`md.affordable(n_names)`), in training and
-  trading. Today: 2 + 2 names -> ~USD 77 per name, ~60 of 250 stocks; 3 + 3 -> ~USD 52, ~35; 5 + 5 -> ~USD 31,
-  ~15. The template uses 2 + 2. A hand-written strategy needs the same care: `md.affordable(n)` in its universe.
+  trading. Today (2026-12-18): 2 + 2 names -> ~USD 775 per name, ~237 of 250 stocks; 3 + 3 -> ~USD 515, ~220;
+  5 + 5 -> ~USD 310, ~185; 10 + 10 -> ~USD 155, ~120 (at 100,000 JPY it was ~USD 77 / ~60 stocks for 2 + 2). The template uses 2 + 2. A hand-written strategy needs the same care: `md.affordable(n)` in its universe.
 - (2026-12-17) **Sparse cross books pay exit and re-entry**: a cross hypothesis whose scores exist only on some
   days (calendar: month-end, pre-earnings windows) is flat between batches; the screen now charges each batch its
   exit at its exit day and the next one a full entry (before, only the change versus the previous batch was
