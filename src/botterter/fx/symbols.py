@@ -46,6 +46,31 @@ def canonical(mt5_symbol: str, suffixes: tuple[str, ...] | list[str] = ()) -> st
     return s.rstrip(_TRAILING) or mt5_symbol
 
 
+TRADE_MODE_DISABLED, TRADE_MODE_FULL = 0, 4     # SYMBOL_TRADE_MODE_DISABLED / _FULL
+
+
+def _trade_rank(trade_mode) -> int:
+    """0 = fully tradable (or unknown), 1 = restricted (long / short / close only), 2 = trading disabled."""
+    if trade_mode is None or trade_mode == TRADE_MODE_FULL:
+        return 0
+    return 2 if trade_mode == TRADE_MODE_DISABLED else 1
+
+
+def symbol_map(symbols: list[dict], suffixes: tuple[str, ...] | list[str] = ()) -> dict[str, str]:
+    """canonical name -> the one MT5 name to use in this account.
+
+    One account can list two names for one instrument: XM's KIWAMI account shows the Standard `EURUSD` with trading
+    disabled next to its own `EURUSD#` (found 2026-12-18: 18 USD pairs). The tradable one wins; among equals the
+    first listed (stable)."""
+    best: dict[str, tuple[int, int, str]] = {}
+    for i, s in enumerate(symbols):
+        key = canonical(s["name"], suffixes)
+        cand = (_trade_rank(s.get("trade_mode")), i, s["name"])
+        if key not in best or cand < best[key]:
+            best[key] = cand
+    return {k: v[2] for k, v in best.items()}
+
+
 def asset_class(name: str, path: str = "", calc_mode: int | None = None, currency_base: str = "",
                 overrides: dict[str, str] | None = None) -> str:
     if overrides and name in overrides:

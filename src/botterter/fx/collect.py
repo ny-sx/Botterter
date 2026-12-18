@@ -26,7 +26,7 @@ from ..fsutil import replace_atomic
 from .client import FxBridge, FxBridgeError
 from .servertime import fmt_offset, measured_offset_s, offset_s, server_to_utc_ms, utc_to_server_s
 from .settings import TIMEFRAMES_S
-from .symbols import asset_class, canonical, is_selected
+from .symbols import asset_class, canonical, is_selected, symbol_map
 
 log = logging.getLogger(__name__)
 
@@ -108,7 +108,8 @@ class Collector:
         br = self.bridges[name]
         sc = self.cfg["symbols"]
         acct = br.account()
-        chosen = [s["name"] for s in br.symbols() if is_selected(s["name"], sc["include"], sc["exclude"])]
+        chosen = list(symbol_map([s for s in br.symbols() if is_selected(s["name"], sc["include"], sc["exclude"])],
+                                 sc["suffixes"]).values())
         specs = br.specs(chosen)
         now = self.now_ms()
         uni, rows = {}, []

@@ -107,7 +107,7 @@ def _lake_lines(data_dir: Path) -> list[str]:
 def check_text(cfg: dict, data_dir: Path, only: str | None) -> str:
     from .client import FxBridge, FxBridgeError
     from .servertime import fmt_offset, measured_offset_s, offset_s
-    from .symbols import canonical
+    from .symbols import symbol_map
     lines = []
     for name in _bridges(cfg, only):
         br = FxBridge.from_cfg(cfg, name)
@@ -116,8 +116,8 @@ def check_text(cfg: dict, data_dir: Path, only: str | None) -> str:
             syms = br.symbols()
         except FxBridgeError:
             continue
-        liquid = [s["name"] for s in syms if canonical(s["name"], cfg["symbols"]["suffixes"]) in
-                  ("EURUSD", "USDJPY", "GBPUSD", "GOLD", "XAUUSD", "BTCUSD")]
+        smap = symbol_map(syms, cfg["symbols"]["suffixes"])
+        liquid = [smap[k] for k in ("EURUSD", "USDJPY", "GBPUSD", "GOLD", "XAUUSD", "BTCUSD") if k in smap]
         qs = br.quotes(liquid) if liquid else []
         now = int(time.time() * 1000)
         if qs:
@@ -233,16 +233,16 @@ def symbols_report(cfg: dict, data_dir: Path) -> Path:
 def demo_test(cfg: dict, bridge: str, symbol: str) -> str:
     """Open the minimum volume with a 1 % stop loss on a DEMO account, close it 5 s later, report fills vs quotes."""
     from .client import FxBridge
-    from .symbols import canonical
+    from .symbols import canonical, symbol_map
     br = FxBridge.from_cfg(cfg, bridge)
     h = br.health()
     if not h["demo"]:
         raise SystemExit(f"{bridge} is not a DEMO account: refusing (the bridge would refuse too)")
-    names = [s["name"] for s in br.symbols() if canonical(s["name"], cfg["symbols"]["suffixes"]) == symbol
-             or s["name"] == symbol]
-    if not names:
+    smap = symbol_map(br.symbols(), cfg["symbols"]["suffixes"])
+    # either name resolves to the account's tradable one (EURUSD or EURUSD# -> EURUSD# on KIWAMI)
+    name = smap.get(canonical(symbol, cfg["symbols"]["suffixes"]))
+    if not name:
         raise SystemExit(f"{symbol} not found on {bridge}")
-    name = names[0]
     sp = br.specs([name])[0]
     q = br.quotes([name])[0]
     vol, digits, point = float(sp["volume_min"]), int(sp["digits"]), float(sp["point"])

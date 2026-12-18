@@ -22,7 +22,7 @@ from botterter.fx.client import FxBridge, FxBridgeError
 from botterter.fx.collect import Collector, fx_market_open
 from botterter.fx.servertime import (fmt_offset, measured_offset_s, offset_s, server_to_utc_ms, utc_to_server_s)
 from botterter.fx.settings import load_fx_settings
-from botterter.fx.symbols import asset_class, canonical, is_selected
+from botterter.fx.symbols import asset_class, canonical, is_selected, symbol_map
 
 ROOT = Path(__file__).resolve().parents[1]
 H = 3_600_000
@@ -74,6 +74,17 @@ def test_symbol_names_and_classes():
     assert asset_class("FOO", "", 2, overrides={"FOO": "energy"}) == "energy"
     assert asset_class("GOLDMAN", "Stocks\\US\\GOLDMAN", 32) == "stock"
     assert is_selected("EURUSD", ["*"], []) and not is_selected("EURUSD", ["*"], ["EUR*"])
+
+
+def test_symbol_map_prefers_the_tradable_twin():
+    # XM KIWAMI (seen 2026-12-18): the Standard EURUSD is listed with trading disabled next to EURUSD#
+    syms = [{"name": "EURUSD", "trade_mode": 0}, {"name": "EURUSD#", "trade_mode": 4},
+            {"name": "USDJPY#", "trade_mode": 4}, {"name": "USDJPY", "trade_mode": 0},
+            {"name": "GBPUSD#", "trade_mode": 3}, {"name": "GBPUSD", "trade_mode": 0},
+            {"name": "AUDUSD", "trade_mode": 4}, {"name": "AUDUSD#", "trade_mode": 4},
+            {"name": "GOLD"}]
+    m = symbol_map(syms)
+    assert m == {"EURUSD": "EURUSD#", "USDJPY": "USDJPY#", "GBPUSD": "GBPUSD#", "AUDUSD": "AUDUSD", "GOLD": "GOLD"}
 
 
 def _cfg_root(tmp_path: Path, extra: str = "") -> Path:
@@ -302,6 +313,21 @@ class InProcClient:
 
     def __getattr__(self, k):
         return getattr(self.t, k)
+
+
+def test_collector_and_demo_test_use_the_tradable_twin(tmp_path, bridge):
+    fake, br = bridge
+    g = fake.syms["GOLD#"]
+    fake.syms = {"GOLD": NT(**{**g._asdict(), "name": "GOLD", "trade_mode": 0}), **fake.syms}   # disabled, listed first
+    fake.px["GOLD"], fake.lev["GOLD"], fake.tick_ms["GOLD"] = fake.px["GOLD#"], 400, fake.tick_ms["GOLD#"]
+    cfg = load_fx_settings(_cfg_root(tmp_path))
+    col = Collector(cfg, tmp_path / "data", tmp_path / "state", bridges={"b1": InProcClient(fake)}, now_ms=lambda: NOW)
+    col.refresh_specs("b1")
+    assert sorted(col.uni["b1"]) == ["AAPL", "EURUSD", "GOLD#"]
+    from botterter.fx.cli import demo_test
+    cfg["bridges"]["b1"]["port"] = br.port
+    demo_test(cfg, "b1", "GOLD")
+    assert {s["symbol"] for s in fake.sent} == {"GOLD#"}
 
 
 def test_collector_specs_quotes_bars(tmp_path):

@@ -57,7 +57,7 @@ from .lab import LAB, MAIN, candidates, evaluate, lab_on, lane_of, write_eval
 from .servertime import server_to_utc_ms, utc_to_server_s
 from .settings import TIMEFRAMES_S
 from .strategy import FxBars, LoadedStrategy, StrategyError, bar_ms, last_weights, load
-from .symbols import asset_class, canonical
+from .symbols import asset_class, canonical, symbol_map
 
 log = logging.getLogger(__name__)
 RETCODE_DONE = 10009
@@ -211,7 +211,7 @@ class Engine:
     def refresh(self, equity: float, positions: list[dict]) -> None:
         """Strategy files, symbol map, lot specs, instrument leverage and covariance (hourly)."""
         sc = self.cfg["symbols"]
-        self.sym_map = {canonical(s["name"], sc["suffixes"]): s["name"] for s in self.br.symbols()}
+        self.sym_map = symbol_map(self.br.symbols(), sc["suffixes"])
         verdicts = self._verdicts()
         self._load_books(equity, verdicts)
         if self.lane == MAIN:
