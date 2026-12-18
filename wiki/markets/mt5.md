@@ -1,7 +1,12 @@
 # MT5 / XM Trading: FX and CFDs (third domain)
 
-Status (2026-12-18): **stage 1 built: data only, plus order-path tests on DEMO accounts.** No research, no strategies,
-no runtime yet. Code: `src/botterter/fx/`, settings `config/fx.yaml` (human-owned), tests `tests/test_fx.py`.
+Status (2026-12-18): **stage 1 built (data, order-path tests on DEMO accounts), the stage-3 engine built (one DEMO
+account, every strategy, portfolio Kelly) and stage 2 built (rule sweep, FX gate, research agent `--domain fx`).**
+No strategy has passed the FX gate yet: the engine trades two plumbing seeds with no claimed edge. **Demo lab**
+(same day, option A): a second demo account trades every version not proven yet (see "Demo lab"). Code:
+`src/botterter/fx/`, settings `config/fx.yaml` (human-owned), money rules `config/fx_risk_limits.yaml` (human-only),
+tests `tests/test_fx.py`, `tests/test_fx_engine.py`, `tests/test_fx_gate.py`, `tests/test_fx_indicators.py`,
+`tests/test_fx_research.py`, `tests/test_fx_lab.py`.
 
 ## Human decisions (2026-12-18)
 - **Broker XM Trading** (overseas, not registered in Japan: no trust protection; profits are 雑所得 (総合課税), the same
@@ -14,15 +19,27 @@ no runtime yet. Code: `src/botterter/fx/`, settings `config/fx.yaml` (human-owne
 - **Every instrument XM offers is in scope** (FX, metals, energy, index, stock and crypto CFDs).
 - **The operating PC runs 24/5** (weekdays around the clock).
 - **Testing on demo accounts, a lot**: XM demo accounts are free; strategies trade there before any real money.
+- (later the same day, "設計の根本に戻ります") **One engine, one account, many strategies**: a resident engine watches the
+  charts in real time and runs every strategy, from scalping to swing, with the money managed on ONE account:
+  1. strategies are **validated code only**; no LLM decides trades (an LLM writes and improves strategies offline);
+  2. **one account for all strategies, in production too** (replaces "one real account per strategy");
+  3. **swing / day first** (D1 .. M5 bars), scalping later (it needs tick data, a tick backtester and the cheapest
+     account type first).
+- (the same day) **FX research builds on long-used technical methods, with the AI's strengths on top**, not on
+  crypto-style edge hunting: trend following, ranges, chart patterns, candlesticks, support / resistance, sessions;
+  the AI combines them (higher-timeframe direction, volatility regime, confirmations, conviction, many instruments)
+  and tests them honestly. **Few leads is acceptable.** Hence the indicator library `fx/indicators.py` and the widened
+  sweep below.
 
 ## Architecture
 ```
 [operating PC, the user's logged-in session]                    [existing services]
  MT5 terminal per account (portable install, saved login)
    ^ MetaTrader5 package (same machine only, one terminal per process)
- botterter fx bridge <name>  -- 127.0.0.1:<port> JSON -->  collector now; the runtime later (stage 3)
+ botterter fx bridge <name>  -- 127.0.0.1:<port> JSON -->  collector, engine
  botterter fx collect: quotes / bars / specs -> data/fx_*         research / gate / Discord as in the other domains
  botterter fx duka: Dukascopy candles -> data/fx_duka (long history)
+ botterter fx engine: strategies/fx/*.py -> portfolio Kelly -> orders on ONE account (state/fx/engine.sqlite)
 ```
 - **Python decides, MT5 only executes and serves data.** No MQL5 expert advisors: the gate, the causality checks and
   the research loop work only on Python strategies, and nothing could validate LLM-written MQL5. (MetaQuotes' VPS runs
@@ -37,10 +54,13 @@ no runtime yet. Code: `src/botterter/fx/`, settings `config/fx.yaml` (human-owne
 
 ## Stages
 1. **Data (built 2026-12-18).** Bridges, collector, Dukascopy download, `fx check`, `fx symbols`, `fx demo-test`.
-2. **Research**: `hypotheses/fx/`, an FX gate (walk-forward on Dukascopy history with XM's measured costs, own trial
-   counts in `state/fx_registry.sqlite`), a `--domain fx` research agent, own Discord channel. Not built.
-3. **Demo lane and runtime**: below. Not built.
-4. **Real money**: below. Not built; needs `config/fx_risk_limits.yaml` (human-only) and Discord approval.
+2. **Research (built 2026-12-18)**: the rule sweep, the FX gate (walk-forward on Dukascopy history with XM-like
+   costs, own trial counts in `state/fx_registry.sqlite`), a `--domain fx` research agent with its own Discord
+   channels. Section "Research and the FX gate" below.
+3. **Engine on a demo account (built 2026-12-18)**: below. A file version that passed the FX gate trades at its gate
+   Sharpe; a never-gated file at the probe Sharpe; a version the gate failed not at all.
+4. **Real money**: below. Not built; needs the code split, a separate Windows user for the real terminal and Discord
+   approval.
 
 ## Data (views; HL-collected cut for fx_quotes / fx_bars / fx_symbols, bulk cut for fx_duka)
 - `fx_quotes(ts, symbol, bid, ask, exchange, date)`: every selected symbol every 10 s (stocks 60 s), a row only when
@@ -56,53 +76,244 @@ no runtime yet. Code: `src/botterter/fx/`, settings `config/fx.yaml` (human-owne
   instruments) and M1 since 2024 (10 instruments). Dukascopy's prices, not XM's: signals and return shapes, never
   costs. The newest year is hidden from research sessions (for confirmations), like the Binance bulk data.
 - US stock CFDs: their long history is the equity domain's `eq_klines` (moomoo), not Dukascopy.
+- `fx_calendar(ts, value_id, event_id, time_mode, currency, country, importance, sector, event_code, name, actual,
+  forecast, prev, revised_prev, unit, multiplier)`: MT5's economic calendar (below) since 2015, importance >=
+  moderate; ts = release time UTC. Bulk cut. It is the latest snapshot: `actual` is known only from `ts`, and
+  `forecast` is the last one before the release (earlier revisions are not kept).
 
-## Leverage (decision 2026-12-18; implemented with the runtime, stage 3)
+## Leverage: portfolio Kelly (decisions 2026-12-18; `fx/allocator.py`)
 Leverage multiplies edge and cost alike; it only scales the variance. Beyond about twice the Kelly leverage the
 expected growth turns negative even with a real edge. So the size is the growth-optimal (Kelly) leverage, computed
-per strategy x instrument and updated with the instrument's current volatility:
+from what each strategy holds and the current volatility and correlation of those instruments:
 
-  L(t) = k x mu / sigma(t)^2, capped by the instrument's leverage in fx_symbols, the margin rule and the lot step
+  sigma_s = sqrt(w_s' Sigma w_s)    the strategy's volatility at leverage 1 (w_s = its unlevered weights)
+  mu_s    = SR_s x sigma_s          SR_s = the FX gate's out-of-sample Sharpe x `sharpe_haircut` (0.5), or
+                                    `probe_sharpe` for strategies not validated yet (demo only)
+  f       = k x C^-1 mu, f >= 0     C = W' Sigma W: the strategies' covariance; k = `kelly_fraction`
 
-- mu = the gate's out-of-sample mean return per unit of notional x 0.5 (live earns about half the backtest, the
-  haircut the HL / equity monitors use); sigma(t) = the instrument's current realized volatility (EWMA).
-- k = 1 (full Kelly) by default, set by the human in `config/fx_risk_limits.yaml`. Under full Kelly the account
-  halves at some point with probability 1/2 (half Kelly: 1/8).
+- Sigma = EWMA covariance of H1 returns (half-life ~1 trading week), refreshed hourly: when an instrument's volatility
+  rises, the leverage of the strategies holding it falls ("扱う商品によって動的に").
+- Uncorrelated strategies each get their own Kelly leverage SR / sigma, and the account's growth is the sum of their
+  growths (g = 1/2 x sum SR^2): many weak, unrelated strategies on one account beat one strong one. Two strategies
+  making the same bet share one budget instead of stacking; a dominated twin gets 0.
+- **Conviction** (fixed 2026-12-18, before the first commit): Kelly is computed on each strategy's full book (its
+  weights scaled to sum |w| = 1) and the strategy's own sum |w| (capped at 1) scales it. Without this the position
+  did not depend on the weights' size at all (f = SR / sigma(w)): a weak signal, a first entry or an averaging-down
+  add traded at full size. Now 0.3 = 30 % of the full Kelly size.
+- Caps after Kelly (`config/fx_risk_limits.yaml`, human-only): per symbol, per currency (net over all forex pairs;
+  the account currency is exempt), gross, and the margin level after the trade.
 - Example (Sharpe 1.5 after costs, USDJPY vol 10 %/yr): 7.5x -> median x2.3 a year, 15x (Kelly) -> x3.1, 30x ->
-  flat, 150x (0.1 lot on 10,000 JPY) -> ruin. With 10,000 JPY the minimum lot (0.01 = 1,000 units ~ 150,000 JPY of
-  USDJPY) is already ~15x: lot granularity binds before Kelly does on small accounts.
+  flat, 150x (0.1 lot on 10,000 JPY) -> ruin. The minimum lot (0.01 = 1,000 units ~ 150,000 JPY of USDJPY) is ~15x
+  on 10,000 JPY: on small accounts lot granularity binds before Kelly does (a target under half the minimum lot is
+  not traded; between half and one minimum lot it trades the minimum).
 - XM lowers the maximum leverage as the account grows and grants less on metals, indices and stocks: sizing reads the
-  live margin per lot (`order_calc_margin`) every time, never an assumed 1:1000.
+  live margin and notional per lot (`order_calc_margin`, `order_calc_profit`) every hour, never an assumed 1:1000.
 
-## Demo lane (stage 3 design)
-- Every FX strategy file the research agent writes trades on a demo account automatically, before the gate (like HL
-  leads and the equity SIMULATE book). The runtime places the orders from signal files; agents never place orders,
-  not even on demo.
-- **One demo account, many virtual sub-accounts**: each strategy gets a virtual 10,000 JPY account in the app's
-  ledger, sized from it; XM's margin call / stop-out (the account's `margin_so_call` / `margin_so_so`, expected 50 % /
-  20 % margin level) is replayed per sub-account. A busted
-  sub-account counts one lost "bullet" and restarts. One terminal then carries dozens of strategies (an MT5 terminal
-  holds one account, so one demo account per strategy would not scale).
-- Measured per strategy: return per bullet, ruin rate, growth by leverage, fills (slippage vs the quote, rejects,
-  requotes, filling mode).
+## Engine (stage 3, built 2026-12-18; `fx/engine.py`, `botterter fx engine`)
+A resident process on the operating PC, next to the bridges. Every `poll_s` (5 s):
+1. **Decisions**: when a bar of a strategy's timeframe closes (server clock, + `settle_s`), the engine reads the
+   strategy's closed bars from the bridge and calls its `weights()`; a bar the terminal does not have yet is retried
+   for `decide_retry_s`. The strategy's **shadow return** (its own unlevered targets over its own bars, minus half the
+   spread on every change) is booked at each decision: its evaluation series, independent of the money it got.
+2. **Hourly**: the strategy folder (a changed file = a new version, which starts afresh: new loss limit, new
+   evaluation), the FX gate's verdicts, symbols, lot specs, instrument leverage, covariance.
+3. **Allocation** (portfolio Kelly above) -> target notional per symbol, netted over strategies -> target lots.
+4. **Reconcile** the account's positions under the engine's magic number (77001) with the targets: an increase opens
+   a ticket, a decrease closes tickets oldest first (partly if needed), a flip closes and opens. A symbol waits when
+   its quote is stale (market closed), its spread is above 4 x its recent median, the clock is within 5 min before /
+   10 min after the server's midnight (rollover), or its last order failed less than a minute ago. Idempotent: it
+   compares positions with targets, so a restart neither doubles nor forgets positions. Around **economic releases**
+   (next section) a symbol is only taken toward flat.
+5. **Guards**: every new ticket carries a server-side **catastrophe stop** where the symbol's position would lose
+   `catastrophe_loss_frac` of equity (it protects the account while the engine or the PC is down); a ticket that
+   disappears without the engine closing it keeps its symbol flat until a strategy holding it decides again. A
+   strategy whose attributed loss reaches `strategy_loss_limit` x the equity it started with is **disabled**; a
+   strategy whose `weights()` fails `max_strategy_errors` times is disabled. Equity at `account_stop_frac` of the
+   start: everything is closed and nothing opens until a human runs `botterter fx engine --resume`.
+
+- Records: `state/fx/engine.sqlite` (strategy versions and status, decisions, shadow returns, orders with the quote
+  at sending, account marks every cycle, stop / disable events), `state/fx/engine_status.json`
+  (`botterter fx engine-status`), restart state `state/fx/engine_state.json`.
+- Attribution is a model: a strategy's P&L = its levered share of each symbol x the symbol's return. Fills, lot
+  rounding and netting make the account differ; the account's own marks are the truth.
+- **Strategies** (`strategies/fx/<name>.py`, template `strategies/fx/_template.py`): one `FxStrategy` subclass with
+  SYMBOLS, TIMEFRAME (M5 .. D1), LOOKBACK and `weights(bars)` = signed unlevered weights per symbol (sum |w| <= 1);
+  they say what to hold, never how much money. **Several timeframes** (2026-12-18): `EXTRA_TIMEFRAMES = {"D1": 200}`
+  (at most 3, each M5 .. D1, not TIMEFRAME) gives the strategy those closed bars too: `bars.tf_bars("D1")`, and
+  `bars.align(x, "D1")` puts a D1 value on the strategy's rows using only D1 bars closed by each row's close (the
+  trend on D1, the entry on H1). The strategy still decides at each close of TIMEFRAME.
+- `seed_trend_h4` and `seed_revert_m15` are **plumbing seeds with no claimed edge**: they make the engine trade so
+  orders, netting, sizing, stops and the ledger are tested with real demo fills. They are never gated, so they trade
+  at `probe_sharpe`.
+- **The FX gate's verdict per file version** (state/fx_registry.sqlite, read hourly): passed -> the main engine,
+  the gate's params at its out-of-sample Sharpe x `sharpe_haircut`; failed, rejected by the reviewer or never
+  gated -> the demo lab ("Demo lab" below; seeds stay on main at `probe_sharpe`). Without a lab: failed ->
+  not traded (`engine.trade_rejected: true` would trade it), never gated -> its PARAMS at `probe_sharpe`. An
+  edit is a new version: unvalidated again until it is gated.
+- Strategy code runs inside the engine process, which can reach the bridge. Acceptable while the bridge refuses every
+  non-demo account; not for real money (stage 4).
 - Both demo accounts (Standard, KIWAMI) record spreads from day one: `botterter fx symbols` writes the comparison
-  (reports/fx_symbols.md) that decides the account type.
-- **Promotion is pre-registered**: many strategies on demo means some look good by luck, so a strategy is proposed for
-  real money only by a fixed rule (e.g. >= 30 closed trades, e-value >= 20 on its own returns, realized cost <= 1.5 x
-  the cost model), then a Discord question to the human. Demo fills can be kinder than real ones: the first real
-  bullet also measures that gap.
+  (reports/fx_symbols.md) that decides the account type the engine trades.
 
-## Real money (stage 4 design)
-- **One strategy = one real XM account = one bullet.** Zero-cut works per account, so a busted strategy cannot take
-  others with it; the deposit is that strategy's maximum loss. Refilling an account is a human decision (the app
-  never moves money). One terminal and one bridge per real account.
-- Every order carries a server-side stop loss; positions of weekend-trading instruments are closed before the weekend
-  or protected by their stop, because the PC runs 24/5.
-- **Before the first real account**: the real terminals must not be reachable by the research agent, which runs as
-  the same Windows user as the bridges (it could import MetaTrader5 and use a logged-in terminal directly). Planned:
-  a dedicated Windows user (or VM) for the real terminals and their bridges, and order requests authenticated with a
-  token only the ops service holds (the bridge keeps only its hash). The demo bridges of stage 1-3 need neither.
+## Demo lab (built 2026-12-18, human decision option A; `fx/lab.py`, `botterter fx engine --lane lab`)
+FX demo accounts are free, unlike HL or moomoo, so everything not proven yet trades forward on its own demo account
+instead of being argued about. Two lanes, two engines (the same `fx/engine.py`), two DEMO accounts:
+
+| | main (本番想定, `engine.bridge`) | lab (実験室, `lab.bridge` = xm_lab_demo) |
+|---|---|---|
+| trades | versions that passed the FX gate (its params), the plumbing seeds (`lab.main_patterns`), lab files a human promoted (`lab.promoted`) | every other file of `strategies/fx/` (never gated, failed, reviewer-rejected: their record goes on) and every file of `strategies/fx/lab/` |
+| balance | like the real plan (about 10,000 JPY) | large (about 1,000,000 JPY) |
+| sizing | portfolio Kelly (gate Sharpe x haircut; probe Sharpe for seeds / promoted) | every strategy's full book = `lab.strategy_leverage` (0.5) x equity, times its conviction; no Kelly, so results compare |
+| records | `state/fx/engine.sqlite`, `engine_status.json` | `state/fx/lab/engine.sqlite`, `engine_status.json`, `lab_eval.json` |
+
+- A version moves by itself: a gate PASS of that exact file takes it to main within the hour (the lab closes what it
+  held); an edit is a new version and starts over in the lab. A lab file with the name of a `strategies/fx/` file is
+  skipped. `lab.bridge: null` turns the lab off: then the main engine trades every `strategies/fx/` file as before
+  (never-gated at the probe Sharpe, failed versions not at all) and `strategies/fx/lab/` is not read.
+- Money rules: the same `config/fx_risk_limits.yaml` caps, catastrophe stop, account stop and release rule;
+  `strategy_loss_limit` applies to each lab strategy's sleeve (0.5 x equity), not the whole account. At most
+  `lab.max_strategies` (60) active; more files wait. The lab reads the economic calendar from the main terminal.
+- **Judging (pre-registered 2026-12-18)**: per version, the daily sums (server day = the FX day) of its shadow returns
+  (unlevered, half the spread per change; swaps NOT included) -> a sequential e-value that the mean is positive
+  (`self_scaled_e`, valid at any time it is looked at). **Alarm** = e >= 20 with >= 20 days and >= 30 trades (entries
+  and reversals) -> Discord once per version. e-BH at 0.10 over every version the lab ever ran says whether it also
+  survives the many-strategies correction. The human decides: H1 .. D1 -> the FX gate (a lab file is first moved
+  unchanged to `strategies/fx/`: the same name and content keep its lab record); M5 .. M30 (the gate cannot judge
+  them) -> `lab.promoted` only if it survives e-BH. For a strategy chosen by a lab alarm the gate's holdout overlaps
+  the lab period, so its holdout result is not independent (the reviewer is told).
+- **What research sees**: `reports/fx_lab.md` and the strategy status carry counts and alarms only; unalarmed results
+  cover the gate's holdout period and choosing what to gate from them would bias it. `botterter fx lab` shows every
+  version outside a research session. The research agent may add at most 3 lab files per run (every version raises
+  the e-BH bar).
+- **Sweep cells** (`sync_sweep`, after each daily `fx sweep`): the strongest single-instrument cells (leads first, then
+  |t|; net > 0, same sign in >= 2/3 of >= 3 years; one per rule x instrument x timeframe, at most 3 per rule; FX pairs
+  by name, other instruments through `dukascopy.xm_map`) become `strategies/fx/lab/sweep_*.py` (`SweepRule`: the rule
+  as tested, signal x side kept for h bars, the `htf` filter through EXTRA_TIMEFRAMES), at most 20 at a time. Each runs
+  >= 90 days, leaves when out of the top after that or at 180 days (kept after an alarm: a human decides), and a cell
+  that left is never generated again (one forward test per cell). The files embed a hash of `fx/sweep.py` +
+  `fx/indicators.py`: a change of the rules' code makes them new versions. They are machine-local (`.gitignore`);
+  `state/fx/lab/sweep_manifest.json` records every cell.
+- Discord (`ops/fx_watch.py`): the lab engine's alerts labelled 実験室 (silent, account stop, calendar off, disabled
+  strategies grouped in one message) and each alarm with what the human may do next.
+
+## Economic calendar and the event rule (2026-12-18; `fx/calendar.py`, `mql5/BotterterCalendar.mq5`)
+- Why: around a high-importance release (NFP, CPI, rate decisions) spreads widen, prices gap and stops slip.
+  Positions are cleared before the release and come back after it.
+- Source: MT5's built-in calendar. The MetaTrader5 Python package has no calendar functions (checked on 5.0.6231), so
+  a read-only **MQL5 service** in the bridge's terminal writes it to `<terminal>\MQL5\Files` every 10 minutes:
+  - `botterter_calendar.tsv`: the last 3 and the next 14 days, importance >= low. The engine reads this one.
+  - `botterter_calendar_history.tsv`: since 2015, importance >= moderate, once a day.
+  The collector copies both into `fx_calendar` every 10 minutes. Times in the files are the server clock; Python
+  converts them to UTC.
+- **Rule** (`config/fx_risk_limits.yaml`, human-only):
+  - When: from `event_before_min` (10) before to `event_after_min` (15) after a release with an exact time and
+    importance >= `event_min_importance` (3 = high).
+  - Which symbols: every symbol whose base or quote currency is the release's currency. Index, metal and crypto CFDs
+    count by their MT5 base / profit currency, so US releases also cover US500, GOLD and BTCUSD. Currency "ALL"
+    covers every symbol.
+  - What happens: the position is held at most at `event_scale` x the target and never increased, opened or flipped.
+    0 = flatten; 1 = keep but add nothing.
+  - The strategies' targets are unchanged: after the window the engine trades back to them.
+  - Every window is an `event_window` row in the engine's events; `engine-status` shows the symbols held now and the
+    next high releases.
+- Cost: the engine pays a round trip of the spread on whatever it closes. At 8x gross in USD pairs with 1.5-2 pip
+  spreads that is about 0.1-0.2 % of equity per USD release (more when the spread has already widened), and there are
+  several high USD releases a week. The FX gate (stage 2) charges the same rule on history, so a strategy is judged
+  with this cost included. A strategy that trades the release itself would need its own rule (not built).
+- **Fail-open**: a calendar file that is missing, unreadable or older than `engine.calendar_stale_h` (36 h) turns the
+  rule OFF. Trading goes on, and the status, the log and an event say so. This is deliberate for the demo stage;
+  stage 4 may need fail-closed (no new positions without a calendar).
+- Install (human, once per terminal the engine uses): see the setup step 7 below.
+
+## Research and the FX gate (stage 2, built 2026-12-18; `fx/sweep.py`, `fx/gate.py`, `fx/backtest.py`)
+The loop: **sweep -> leads -> a strategy file -> the FX gate -> the demo engine**. An LLM writes and improves
+strategies offline; the engine runs only the code (no LLM trade decisions).
+- **Indicator library** (`fx/indicators.py`, `from botterter.fx import indicators as ta`): ~60 classic indicators
+  and signals for strategies and the sweep: averages (SMA, EMA, WMA, Hull), MACD, RSI, stochastic, Williams %R, CCI,
+  ADX, Aroon, Ichimoku, parabolic SAR, supertrend, Heikin-ashi, ATR, Bollinger, Keltner, Donchian, squeeze, realized
+  volatility, tick-volume tools (volume ratio, OBV, MFI, VWAP), swings, trendlines, triangle / trendline / swing
+  breaks, head-and-shoulders and double tops, pivot points, Fibonacci, round numbers, candlesticks, divergence,
+  sessions / session ranges / fixes / weekday / month end, currency strength, pair z-scores, crossover / hold.
+  - Every one is **causal** (tests/test_fx_indicators.py: equal rows on a series cut at any point) and works per
+    symbol on wide frames (rows where a symbol has no bar stay NaN).
+  - Ichimoku is made causal: the cloud at bar t is the one charted at t; the lagging span becomes close - close 26
+    bars ago. Swings and patterns are known only k bars after the swing.
+  - Recursive ones (EMA, RSI, ATR, ADX, MACD, SAR, supertrend, Heikin-ashi) depend slightly on where the data starts:
+    the gate's LOOKBACK check needs LOOKBACK >= ~10x their period; bounded holds (`ta.hold`) keep a strategy's state
+    inside LOOKBACK.
+  - **Tick volume** (`bars.volume`): XM's tick count live, Dukascopy's volume in history; the scales differ, so only
+    relative use (volume vs its own average).
+- **Rule sweep** (`botterter fx sweep`, daily after the Dukascopy download -> `reports/fx_factors.md`): every
+  classic rule x filter x instrument x timeframe (H1, H4, D1) x horizon on Dukascopy history older than the gate's
+  holdout.
+  - Trend: momentum, MA cross, MACD, Donchian / turtle breakout, ADX direction, Ichimoku, SAR, supertrend,
+    Heikin-ashi, Aroon. Reversion: Bollinger z, RSI 2 / 14, stochastic, CCI (contrarian).
+  - Ranges (持ち合い): a breakout after the range contracted, the Bollinger-in-Keltner squeeze breakout, the Tokyo
+    range broken during London (H1).
+  - Patterns on confirmed swings: head-and-shoulders, double top / bottom, triangle / wedge, trendline, swing break,
+    RSI divergence. Candlesticks: engulfing, pin bar, stars, three soldiers / crows, inside-bar break. Tick volume:
+    breakout on 1.5x volume, OBV.
+  - **Filters** (each a separate test): `htf` = only with the higher timeframe's trend (H4 for H1, D1 for H4, the
+    200-day SMA for D1), `high_vol` / `low_vol` = by ATR(14) / ATR(100).
+  - Time: hour of day (H1), weekday and the month's last trading day (D1). Across instruments: pairs whose daily
+    returns correlated >= 0.6 in the first 40 % of the window (spread z-score, contrarian, tested on the later 60 %),
+    currency strength (base minus quote, H4 / D1).
+  - Test: the rule's return **beyond holding the instrument** (the mean return over the window is subtracted, so a
+    long-only rule on a rising market scores nothing), non-overlapping samples (events spaced by the horizon),
+    t-statistic, Benjamini-Hochberg over every cell (~60,000). A **lead** = q <= 0.10, positive after a spread round
+    trip, the same sign in >= 2/3 of the years: about |t| >= 5. Few leads is the expected result. Leads, not
+    evidence.
+- **The FX gate** (`botterter fx backtest strategies/fx/<name>.py [--dry-run]`; the same principles as the HL and
+  equity gates, `gate:` in config/fx.yaml overrides `fx/backtest.py` GATE_DEFAULTS):
+  - Walk-forward over PARAM_GRID (at most 24 combinations): 6 test windows, each trading the params with the best
+    Sharpe on everything before it.
+  - Deflated Sharpe with N = the grid + earlier FX trials of the FAMILY + earlier versions of the file
+    (`state/fx_registry.sqlite`; FX trials never mix with HL or equity trials). FAMILY is one of fx_trend,
+    fx_reversion, fx_carry, fx_session, fx_pattern, fx_pairs, fx_event, fx_ml, fx_other.
+  - Costs: half the spread on every change = max(Dukascopy spread x 1.5, a floor per asset class, XM's median spread
+    from `fx_quotes` once >= 1000 quotes exist) / 2, plus 0.2 bps slippage; swaps from the newest `fx_symbols` per
+    server-midnight rollover (x3 on the triple day; credits are not counted); the release rule of the engine on
+    `fx_calendar`, with a round trip x 2 for each window.
+  - Pass: out-of-sample return > 0, still > 0 with costs x 2, >= 67 % of windows positive, a random-direction test
+    (p <= 0.05), DSR >= 0.5, >= 30 out-of-sample trades, >= 3 years of out-of-sample history, the holdout (the newest
+    365 days: research sessions never see them) positive.
+  - Causality: weights recomputed on history cut at decision rows equal the full run's, and the engine's view (only
+    LOOKBACK bars, each EXTRA_TIMEFRAMES lookback) gives the same last row.
+  - Returns are unlevered: the engine's Kelly leverage scales return and cost alike.
+  - `--dry-run` shows only the development window (the first fold's training data) and the causality checks.
+  - Timeframes M5 .. M30 have minute history since 2024 only: too short for the gate's 3 years. Use H1, H4, D1.
+- **After a PASS** the strategy is `paper` in the FX registry. The research run re-validates it and the independent
+  reviewer (`agents/prompts/reviewer_fx.md`) may reject it with evidence. The demo engine trades that exact file
+  version at the gate's params and its out-of-sample Sharpe x `sharpe_haircut`.
+- **Research agent** (`botterter agent run --domain fx`, prompt `agents/prompts/research_fx.md`, task
+  `botterter-agent-fx` at 07:00 and 19:00): reads the sweep, writes strategies in `strategies/fx/`, gates them, writes
+  wiki pages and the FX 日報 (`reports/fx_daily/`); M5 .. M30 ideas and variants go to `strategies/fx/lab/`
+  (forward only, at most 3 per run). It never runs the bridge, collector, demo-test or engine.
+- **Discord**: everything FX goes to `DISCORD_CHANNEL_FX` (research runs, gate results, the sweep, engine alerts:
+  account stop, calendar off, a strategy disabled, the engine silent for 30 min) and the strategy status to
+  `DISCORD_CHANNEL_FX_STRATEGY` (`ops/fx_watch.py`). Without them FX messages are logged and dropped, never posted to
+  an HL or equity channel.
+- Not built: hypothesis files with a one-time confirmation for FX (the sweep plus the gate's holdout play that role),
+  real-money promotion (stage 4).
+
+## Real money (stage 4 design; decision 2026-12-18: one account for every strategy)
+- **One real account, every validated strategy, portfolio Kelly**: the engine above, unchanged in its money logic.
+  Zero-cut bounds the loss to the deposit; `account_stop_frac`, `strategy_loss_limit` and the catastrophe stops bound
+  it earlier. Adding money to the account is a human decision (the app never moves money).
+- Only strategies that passed the FX gate (stage 2) trade there, at their gate Sharpe x the haircut; unvalidated
+  ones stay on the demo account. Promotion is pre-registered (many strategies on demo means some look good by luck):
+  a fixed rule on the demo shadow returns (e.g. >= 30 decisions, e-value >= 20 against zero, realized cost <= 1.5 x
+  the cost model), then a Discord question to the human. Demo fills can be kinder than real ones: the first weeks of
+  real trading also measure that gap.
+- **Code split before real money** (like the HL runtime): strategy code runs in a low-privilege signal worker that
+  writes weights; the engine reads numbers only. The real terminal and its bridge run under a dedicated Windows user
+  (or VM) the research agent cannot reach (it runs as the same user as the demo bridges and could import MetaTrader5),
+  and order requests carry a token only the engine holds (the bridge keeps its hash).
+- Every order carries a server-side stop; instruments that trade at weekends keep their stop over the weekend, when
+  the PC may not be watching.
 - The bridge's demo-only rule is code, not config: real orders need new, reviewed code in stage 4.
+- Scalping (later): tick data from `fx_quotes` at 10 s is too coarse; it needs a tick recorder, a tick backtester,
+  and the account type with the lowest all-in cost (KIWAMI or the measured winner).
 
 ## Setup on the operating PC (human)
 1. Open the demo accounts at XM (MT5; Standard and KIWAMI), JPY, the highest leverage.
@@ -115,6 +326,35 @@ per strategy x instrument and updated with the instrument's current volatility:
 5. `botterter fx check` (terminal, algo trading, server clock), `botterter fx demo-test --bridge xm_std_demo`
    (order path), after a day `botterter fx symbols` (instrument list, leverage by class, spreads) and
    `botterter fx backfill`.
+6. The engine: check that the seeds' symbols exist under these names (`reports/fx_symbols.md`; a missing symbol
+   disables the strategy), then `botterter fx engine --once` on a weekday (one cycle: it opens the seeds' positions on
+   the demo account) and `botterter fx engine-status`; then `install_fx_tasks.ps1 -Engine` keeps it running.
+7. The economic calendar service, in the engine's terminal (`engine.bridge`, xm_std_demo). Also install it in the
+   other terminal so the history does not depend on one terminal.
+   - Copy `mql5\BotterterCalendar.mq5` to `<terminal folder>\MQL5\Services\`.
+   - Open it in MetaEditor (F4 in the terminal) and Compile (F7): 0 errors.
+   - In the terminal's Navigator > Services, right-click BotterterCalendar > Add service > OK. It restarts with the
+     terminal.
+   - Within a minute `<terminal folder>\MQL5\Files\botterter_calendar.tsv` exists, and `engine-status` shows
+     "economic calendar on" and the next high releases.
+   - Check the time conversion once: in winter, US NFP (first Friday of the month) shows as 13:30 UTC, i.e. 15:30 on
+     the server clock.
+8. Stage 2: re-run `install_fx_tasks.ps1` (the daily task then runs `fx sweep` after the download), create two Discord
+   channels and put their ids in the ops service's secrets as `DISCORD_CHANNEL_FX` and `DISCORD_CHANNEL_FX_STRATEGY`
+   (restart the ops service), and register the research agent:
+   `powershell -ExecutionPolicy Bypass -File scripts\install_agent_task.ps1 -Domain fx`.
+9. The demo lab ("Demo lab" above):
+   - Check the main demo account's balance is about the real plan (about 10,000 JPY); if not, open a new XM demo
+     account with that deposit and put its terminal under `engine.bridge`.
+   - Open one more XM demo account (MT5, the same account type as the main one, JPY, the highest leverage, about
+     1,000,000 JPY) and install its terminal as in step 2 at `C:\MT5\xm_lab_demo\` (port 18803 in
+     `config/fx.yaml`, `collect: false`: the collector skips it). Log in with "save password", allow algorithmic
+     trading, Max bars in chart = Unlimited. No calendar service is needed there (the lab reads the main one).
+   - Re-run `install_fx_tasks.ps1 -Engine -Lab` (it registers the lab's bridge once the terminal exists, and
+     botterter-fx-engine-lab), after a check by hand on a weekday: `botterter fx engine --lane lab --once` and
+     `botterter fx engine-status --lane lab`.
+   - XM may close a demo account after a period without activity: the engines trade daily, but check XM's
+     current rule and the bridges' status if one stops logging in.
 
 ## Caveats and things to verify in stage 1
 - **Server clock rule**: `ny_close` (New York + 7 h) is the usual broker convention; XM's is not verified. `fx check`
@@ -128,7 +368,16 @@ per strategy x instrument and updated with the instrument's current volatility:
   differ per instrument (BTC 1e1, natural gas 1e4); `fx check` compares each with XM's price once both exist.
 - MT5 bar `spread` is a single number per bar; the cost model uses `fx_quotes`.
 - Demo accounts may be closed by XM after inactivity; the collector's status shows a bridge that cannot log in.
+- Engine: XM's real symbol names (suffixes on KIWAMI?), the position ticket = opening order ticket rule (used to tell
+  the engine's own closes from stops), and the server-side stop distances (`trade_stops_level`) are checked on the
+  first demo days; `engine-status` shows every refused order.
+- Calendar: the MQL5 service was written without a compiler on the development PC. The first compile on the
+  operating PC is its first test. Check also that MT5's calendar times are the server clock, as MQL5's documentation
+  says (the NFP check in setup step 7).
 
 ## Commands
 `botterter fx bridge <name> | collect | backfill [--bridge B] [--tf M1,H1] [--days N] [--symbols ..] | status |
-check [--bridge B] | symbols | demo-test [SYMBOL] [--bridge B] | duka [--tf H1,M1] [--instruments ..] [--start ..]`
+check [--bridge B] | symbols | demo-test [SYMBOL] [--bridge B] | duka [--tf H1,M1] [--instruments ..] [--start ..] |
+engine [--once] [--resume] [--lane lab] | engine-status [--lane lab] | lab | sweep |
+backtest strategies/fx/<name>.py [--dry-run]`;
+`botterter agent run|history|review --domain fx`

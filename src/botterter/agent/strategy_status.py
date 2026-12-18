@@ -227,11 +227,85 @@ def eq_lines(root: Path = PROJECT_ROOT) -> list[str]:
     return out
 
 
+# ---- FX (MT5 / XM) ----------------------------------------------------------------------------------------------
+def fx_lines(root: Path = PROJECT_ROOT) -> list[str]:
+    """The engine's books (every strategies/fx file trades on the DEMO account) and the FX gate's verdicts."""
+    st = _json(root / "state" / "fx" / "engine_status.json")
+    books = st.get("books") or {}
+    acct = st.get("account") or {}
+    regp = root / "state" / "fx_registry.sqlite"
+    gate: dict[str, str] = {}
+    if regp.exists():
+        con = sqlite3.connect(f"file:{regp.as_posix()}?mode=ro", uri=True, timeout=30)
+        try:
+            gate = {n: s for n, s in con.execute("select name, status from strategies")}
+        except sqlite3.OperationalError:
+            gate = {}
+        finally:
+            con.close()
+    label = {"paper": "ゲート合格", "rejected": "ゲート不合格", "live_small": "実弾（少額）", "live": "実弾"}
+    out = ["**■ 実弾で運用中**", "- なし（実口座は段階4: まだ作っていません）", "",
+           "**■ デモ口座のエンジン（本番想定: ゲート合格版と配線確認用）**"]
+    if not st:
+        out.append("- エンジンの状態ファイルなし（`botterter fx engine` が未起動）")
+    else:
+        start = st.get("start_equity") or 0
+        eq = acct.get("equity") or 0
+        out.append(f"- 口座 {eq:,.0f} {acct.get('currency') or ''}（開始比 {(eq / start - 1) if start else 0:+.1%}）"
+                   + ("、**口座停止中**" if st.get("stopped") else "")
+                   + f"、経済指標カレンダー {(st.get('calendar') or {}).get('state', '?')}")
+        state = {"active": "取引中", "disabled": "停止（損失上限かエラー）", "rejected": "取引しない（ゲート不合格）"}
+        for n, b in sorted(books.items()):
+            how = "ゲート合格の Sharpe" if b.get("validated") else "未検証（試験用の Sharpe）"
+            out.append(f"- `{n}` [{b.get('tf')}]：{state.get(b.get('status'), b.get('status'))}、{how} "
+                       f"{b.get('sharpe_used', 0):.2f}、帰属損益 {b.get('cum_pnl') or 0:,.0f}、"
+                       f"ゲート {label.get(gate.get(n), '未実施')}")
+    out += fx_lab_lines(root)
+    fac = root / "reports" / "fx_factors.md"
+    if fac.exists():
+        m = re.search(r"## Leads \((\d+)\)", fac.read_text(encoding="utf-8"))
+        out += ["", "**■ ルールの総当たり（reports/fx_factors.md）**",
+                f"- リード {m.group(1) if m else '?'} 件（候補であって証拠ではない。戦略にしてゲートで判定）"]
+    return out
+
+
+def fx_lab_lines(root: Path = PROJECT_ROOT) -> list[str]:
+    """The demo lab (fx/lab.py): its account, counts and alarms only. These lines reach the research agent's
+    reports/ too, so the forward results of unalarmed strategies stay out (they cover the FX gate's holdout)."""
+    st = _json(root / "state" / "fx" / "lab" / "engine_status.json")
+    ev = _json(root / "state" / "fx" / "lab" / "lab_eval.json")
+    if not st and not ev:
+        return []
+    out = ["", "**■ 実験室（デモ口座 2: 未検証・ゲート不合格・試作・総当たりの上位ルール）**"]
+    if st:
+        acct = st.get("account") or {}
+        start = st.get("start_equity") or 0
+        eq = acct.get("equity") or 0
+        books = st.get("books") or {}
+        active = sum(1 for b in books.values() if b.get("status") == "active")
+        out.append(f"- 口座 {eq:,.0f} {acct.get('currency') or ''}（開始比 {(eq / start - 1) if start else 0:+.1%}）"
+                   + ("、**口座停止中**" if st.get("stopped") else "")
+                   + f"、取引中 {active} 本 / 読み込み {len(books)} 本（各戦略 {st.get('strategy_leverage') or '?'} 倍の"
+                   "固定サイズ）")
+    if ev:
+        out.append(f"- これまでに試した版 {ev.get('versions', 0)} 本、結果あり {ev.get('tested', 0)} 本、"
+                   f"アラーム {ev.get('alarms', 0)} 本（e ≥ {(ev.get('rules') or {}).get('eval_e_alarm', '?')}）")
+        for r in [r for r in ev.get("rows") or [] if r.get("alarm")]:
+            out.append(f"  - `{r['name']}` [{r.get('tf')}] e {r['e']:.1f}、{r['days']} 日、{r['trades']} 取引、"
+                       f"累積 {r['cum_ret']:+.1%}、e-BH {'通過' if r.get('survives_bh') else '未通過'}")
+        out.append("- アラームの出ていない戦略の成績は載せません（ゲートの holdout 期間と重なるため。"
+                   "人間は `botterter fx lab` で全件を見られます）")
+    return out
+
+
 # ---- entry point --------------------------------------------------------------------------------------------------
+TITLES = {"hl": "HL（暗号資産）", "eq": "株（moomoo・米国株）", "fx": "FX（MT5・XM）"}
+
+
 def build(domain: str, root: Path = PROJECT_ROOT, now: float | None = None) -> str:
     when = datetime.fromtimestamp(now, tz=JST) if now else datetime.now(JST)
-    title = "HL（暗号資産）" if domain == "hl" else "株（moomoo・米国株）"
-    body = hl_lines(root) if domain == "hl" else eq_lines(root)
+    title = TITLES[domain]
+    body = hl_lines(root) if domain == "hl" else eq_lines(root) if domain == "eq" else fx_lines(root)
     return "\n".join([f"📋 **戦略の現状：{title}**（{when:%m/%d %H:%M}）", "", *body]) + "\n"
 
 

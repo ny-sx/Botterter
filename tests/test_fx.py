@@ -104,9 +104,10 @@ def test_repo_config_loads_and_is_protected():
 
     cfg = load_fx_settings(ROOT)
     assert cfg["bridges"] and all(n in cfg["dukascopy"]["instruments"] for n in cfg["dukascopy"]["m1"])
-    assert "fx.yaml" in {p.name for p in protected_files(ROOT)}
+    assert {"fx.yaml", "BotterterCalendar.mq5"} <= {p.name for p in protected_files(ROOT)}
     deny = json.loads((ROOT / "agents" / "agent_settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
-    assert {"Write(**/config/fx.yaml)", "Edit(**/config/fx_risk_limits.yaml)"} <= set(deny)
+    assert {"Write(**/config/fx.yaml)", "Edit(**/config/fx_risk_limits.yaml)", "Write(**/mql5/**)",
+            "Write(**/state/fx/**)"} <= set(deny)
 
 
 # ------------------------------------------------------------------ a fake MetaTrader5 module

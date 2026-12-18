@@ -1,0 +1,43 @@
+# HUMAN-ONLY (agents never edit this file; integrity-checked like config/risk_limits.yaml).
+# Money rules of the FX engine (fx/engine.py, fx/allocator.py; wiki/markets/mt5.md "Engine"). Human decisions
+# 2026-12-18: high risk / high return; leverage per instrument and over time from Kelly; one account for every
+# strategy. Every key is required: a missing or misspelled key stops the engine instead of falling back to a default.
+# Leverages are notional / account equity. XM's own maximum (up to 1:1000) is only headroom.
+
+# Kelly multiplier per strategy = kelly_fraction x C^-1 mu (portfolio Kelly across strategies). 1.0 = full Kelly
+# (fastest median growth; ~50 % drawdowns are normal). Above 1 grows slower AND riskier; 2 = zero growth.
+kelly_fraction: 1.0
+# Sharpe used for a validated strategy = its FX gate out-of-sample Sharpe x this haircut (stage 2). Live Sharpes
+# usually come in at about half the backtest's.
+sharpe_haircut: 0.5
+# Sharpe assumed for strategies NOT validated yet (all of them until the FX gate exists): they trade on demo at this
+# assumed edge, so the plumbing, sizing and costs are exercised at realistic leverage.
+probe_sharpe: 0.5
+
+# Account caps, applied after Kelly in this order: symbol, currency, gross, margin level.
+max_gross_leverage: 50          # sum of |notional| / equity
+max_symbol_leverage: 30         # |notional of one symbol| / equity
+max_currency_leverage: 40       # |net exposure to one currency over all forex pairs| / equity (account currency exempt)
+min_margin_level_pct: 300       # equity / used margin after the trade, in %; XM's stop-out is at 20 %
+
+# Server-side stop on every new ticket: where that symbol's position would lose this share of equity at its current
+# leverage. Protects the account while the engine or the PC is down; after it fires, the symbol stays flat until a
+# strategy holding it decides again.
+catastrophe_loss_frac: 0.3
+# A strategy whose attributed loss reaches this share of the equity it started with is disabled (a human re-enables
+# it by changing its file = a new version).
+strategy_loss_limit: 0.25
+# Equity at or below this share of the start: the engine closes everything and opens nothing until a human runs
+# `botterter fx engine --resume` (then the current equity is the new start).
+account_stop_frac: 0.2
+
+# Around economic releases (MT5's calendar, exported by mql5/BotterterCalendar.mq5; human decision 2026-12-18): from
+# event_before_min before to event_after_min after a release of importance >= event_min_importance (1 low,
+# 2 moderate, 3 high), every symbol with that currency as base or quote is held at most at event_scale x its target
+# and never increased (0 = flatten, 1 = keep but add nothing). Flattening costs a spread round trip on what it
+# closes: at 8x gross in USD pairs with 1.5-2 pip spreads about 0.1-0.2 % of equity per USD release (several high
+# ones a week). The FX gate charges the same rule, so its results include this cost.
+event_min_importance: 3
+event_before_min: 10
+event_after_min: 15
+event_scale: 0.0

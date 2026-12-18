@@ -62,7 +62,8 @@ class Collector:
         self.rule = cfg["server_time"]
         self.data_dir = data_dir
         self.state_dir = state_dir
-        self.bridges = bridges or {n: FxBridge.from_cfg(cfg, n) for n in cfg["bridges"]}
+        self.bridges = bridges or {n: FxBridge.from_cfg(cfg, n) for n, b in cfg["bridges"].items()
+                                   if b.get("collect", True)}           # the lab's account trades only
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))
         self.uni: dict[str, dict[str, dict]] = {}          # bridge -> mt5 symbol -> {"symbol", "class"}
         self.last_tick: dict[tuple[str, str], int] = {}
@@ -71,6 +72,7 @@ class Collector:
         self.state.setdefault("bars", {})
         self.state.setdefault("specs", {})
         self.status: dict[str, dict] = {n: {} for n in self.bridges}
+        self.status_extra: dict = {}
         self.written: dict[str, int] = defaultdict(int)
         self._last_flush = time.monotonic()
 
@@ -98,7 +100,8 @@ class Collector:
 
     def write_status(self) -> None:
         _write_json(self.state_dir / "collect_status.json",
-                    {"ts": self.now_ms(), "bridges": self.status, "rows_written": dict(self.written)})
+                    {"ts": self.now_ms(), "bridges": self.status, "rows_written": dict(self.written),
+                     **self.status_extra})
 
     # --- specs and the symbol universe of a bridge
     def refresh_specs(self, name: str) -> int:
@@ -257,8 +260,17 @@ class Collector:
         bars_s = float(self.cfg["bars"]["refresh_minutes"]) * 60
         specs_ms = float(self.cfg["specs"]["refresh_hours"]) * 3_600_000
         due = {n: {"fast": 0.0, "slow": 0.0, "bars": 0.0} for n in self.bridges}
+        cal_due = 0.0
         try:
             while not stop():
+                if time.monotonic() >= cal_due:          # the terminal's calendar export -> fx_calendar (fx/calendar.py)
+                    cal_due = time.monotonic() + 600
+                    try:
+                        from .calendar import ingest
+                        self.status_extra["calendar_rows"] = ingest(self.cfg, self.data_dir, list(self.bridges))
+                        self.status_extra["calendar_ms"] = self.now_ms()
+                    except Exception as e:  # noqa: BLE001 - a bad export must not stop the collector
+                        log.warning("calendar ingest failed: %r", e)
                 for name in self.bridges:
                     mono, d = time.monotonic(), due[name]
                     try:

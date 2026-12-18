@@ -135,7 +135,7 @@ def test_equity_daily_report_is_separate(tmp_path, monkeypatch):
 
 def test_agent_cli_and_task_take_a_domain():
     cli = (ROOT / "src" / "botterter" / "cli.py").read_text(encoding="utf-8")
-    assert '"--domain", choices=["hl", "eq"], default="hl"' in cli
+    assert '"--domain", choices=["hl", "eq", "fx"], default="hl"' in cli
     ps = (ROOT / "scripts" / "install_agent_task.ps1").read_text(encoding="utf-8")
     assert "--domain $Domain" in ps and "botterter-agent-eq" in ps
 

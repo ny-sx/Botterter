@@ -37,12 +37,18 @@ DOMAINS = {
            "report_file": PROJECT_ROOT / "research" / "eq_daily_report.md",
            "report_dir": PROJECT_ROOT / "reports" / "eq_daily",
            "skips_log": PROJECT_ROOT / "state" / "eq_agent_skips.jsonl"},
+    # MT5 / XM (2026-12-18, stage 2): strategies/fx/, the FX gate (state/fx_registry.sqlite), its own 日報 and channel
+    "fx": {"prompt": PROJECT_ROOT / "agents" / "prompts" / "research_fx.md",
+           "runs_log": PROJECT_ROOT / "state" / "fx_agent_runs.jsonl",
+           "report_file": PROJECT_ROOT / "research" / "fx_daily_report.md",
+           "report_dir": PROJECT_ROOT / "reports" / "fx_daily",
+           "skips_log": PROJECT_ROOT / "state" / "fx_agent_skips.jsonl"},
 }
 
 
 def domain_cfg(domain: str) -> dict:
     if domain not in DOMAINS:
-        raise ValueError(f"unknown research domain {domain!r} (hl | eq)")
+        raise ValueError(f"unknown research domain {domain!r} (hl | eq | fx)")
     return DOMAINS[domain]
 
 
@@ -296,18 +302,43 @@ def _eq_registry() -> Registry:
     return registry()
 
 
+def _fx_registry() -> Registry:
+    from ..fx.gate import registry
+
+    return registry()
+
+
+def _fx_revalidate(name: str, path: str) -> dict:
+    """The FX gate re-run on all history outside the agent's control (mode 'revalidate': the same code hash adds no
+    trial)."""
+    from ..fx.gate import evaluate_fx, load_fx, registry
+    from ..fx.history import FxHistory
+    from ..fx.settings import load_fx_limits, load_fx_settings
+
+    ls, h = load_fx(path)
+    cfg = load_fx_settings()
+    rep = evaluate_fx(ls, FxHistory.load(cfg, respect_cutoff=False), cfg, load_fx_limits(), registry(), code_hash=h,
+                      mode="revalidate")
+    return {"name": name, "passed": rep.passed, "failed_checks": rep.failed_checks(),
+            "oos_return": rep.oos["total_return"], "dsr": rep.dsr["dsr"]}
+
+
 def run_research(settings: Settings, max_strategies: int | None = None, dry_run: bool = False,
                  claude_cmd: list[str] | None = None, domain: str = "hl") -> RunRecord | None:
     """domain 'hl': the HL / crypto research cycle. domain 'eq': the moomoo US-equity cycle (agents/prompts/
     research_eq.md): no scanner inbox, the equity registry (state/eq_registry.sqlite), strategies/eq/, its own run log
-    and 日報 (reports/eq_daily/), posted to the equity Discord channel only."""
+    and 日報 (reports/eq_daily/), posted to the equity Discord channel only. domain 'fx' (2026-12-18): the MT5 / XM
+    cycle (research_fx.md), the same shape with strategies/fx/, the FX gate (state/fx_registry.sqlite), reports/fx_daily/
+    and the FX Discord channel."""
     from ..scanners.runner import scan_and_store
     from ..scanners.store import CandidateStore
 
     dc = domain_cfg(domain)
-    eq = domain == "eq"
-    make_reg = _eq_registry if eq else Registry
-    strat_dir = PROJECT_ROOT / "strategies" / ("eq" if eq else "")
+    hl = domain == "hl"
+    make_reg = {"hl": Registry, "eq": _eq_registry, "fx": _fx_registry}[domain]
+    revalidate = {"hl": _revalidate, "eq": _eq_revalidate, "fx": _fx_revalidate}[domain]
+    sub_dir = "" if hl else domain
+    strat_dir = PROJECT_ROOT / "strategies" / sub_dir
     a = settings.get("agent", {}) or {}
     max_strategies = max_strategies or int(a.get("max_strategies_per_run", 2))
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -320,11 +351,11 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         log.warning("another agent run holds %s; skipping", LOCK)
         return None
     rec = RunRecord(run_id=run_id, started=time.time())
-    run_dir = RUNS_DIR / (f"eq-{run_id}" if eq else run_id)
+    run_dir = RUNS_DIR / (run_id if hl else f"{domain}-{run_id}")
     run_dir.mkdir(parents=True, exist_ok=True)
     try:
         # 1. fresh inbox (HL only: the scanners watch HL)
-        if not eq:
+        if hl:
             try:
                 scan_and_store()
             except Exception as e:
@@ -332,7 +363,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         cstore = CandidateStore()
         reg = make_reg()
         before = _registry_snapshot(reg)
-        new_before = {r["id"] for r in cstore.list("new", 10_000)} if not eq else set()
+        new_before = {r["id"] for r in cstore.list("new", 10_000)} if hl else set()
         strategies_before = {p.name for p in strat_dir.glob("*.py")}
 
         # 2. snapshot protected files
@@ -348,7 +379,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         if not claude_cmd and a.get("model"):
             cmd += ["--model", str(a["model"])]
         (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
-        log.info("%sagent run %s starting", "eq " if eq else "", run_id)
+        log.info("%sagent run %s starting", "" if hl else f"{domain} ", run_id)
         code, timed_out, data = _run_claude(cmd, prompt, float(a.get("timeout_minutes", 90)) * 60, run_dir,
                                             env=research_env())
         rec.exit_code, rec.timed_out = code, timed_out
@@ -386,7 +417,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         tampered = guard.verify_and_restore()
         if tampered:
             rec.warnings.append(f"APPEND-ONLY RECORDS CHANGED (restored: {'; '.join(tampered)})")
-        if not eq:
+        if hl:
             try:
                 from ..discovery.funnel import write_funnel
 
@@ -407,7 +438,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             if s["to"] != "paper" or s.get("family") in LEAD_FAMILIES:
                 continue
             try:
-                rv = _eq_revalidate(s["name"], s["path"]) if eq else _revalidate(s["name"], s["path"])
+                rv = revalidate(s["name"], s["path"])
             except Exception as e:
                 rv = {"name": s["name"], "passed": False, "failed_checks": [f"revalidation error: {e}"]}
             rec.revalidation.append(rv)
@@ -438,7 +469,8 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         new_files = {p.name for p in strat_dir.glob("*.py")} - strategies_before
         gated = {Path(s["path"]).name for s in rec.strategies if s.get("path")}
         for f in sorted(new_files - gated):
-            rec.warnings.append(f"strategies/{'eq/' if eq else ''}{f} was written but never recorded through the gate")
+            rec.warnings.append(f"strategies/{sub_dir + '/' if sub_dir else ''}{f} was written but never recorded "
+                                "through the gate")
         for s in rec.strategies:
             sub = "edges" if s["to"] == "paper" else "failed"
             if s.get("family") in LEAD_FAMILIES:          # auto-generated leads have no wiki page of their own
@@ -472,7 +504,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         from .gitlog import commit_all
 
         strat = ", ".join(f"{s['name']}->{s['to']}" for s in rec.strategies) or "no strategies"
-        h = commit_all(f"{'eq ' if eq else ''}agent run {run_id}: {strat}")
+        h = commit_all(f"{'' if hl else domain + ' '}agent run {run_id}: {strat}")
         if h:
             log.info("committed %s", h)
         LOCK.unlink(missing_ok=True)
