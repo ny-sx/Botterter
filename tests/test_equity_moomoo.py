@@ -264,8 +264,10 @@ def test_status_text_shows_allotment_and_coverage(tmp_path):
     df = klines.normalize(bars(["2025-01-06 00:00:00"]), "JP.7203", "1d")
     klines.write(tmp_path, "1d", df)
     cfg = load_moomoo_settings(ROOT)
-    txt = update.status_text(tmp_path, cfg, load_moomoo_limits(ROOT), FakeClient())
-    assert "100,000 JPY" in txt and "trading_enabled=False" in txt and "remaining 100" in txt
+    limits = load_moomoo_limits(ROOT)
+    txt = update.status_text(tmp_path, cfg, limits, FakeClient())
+    # the allotment is a human setting (capital_jpy): check the text shows whatever it is, not a fixed amount
+    assert f"{limits.capital_jpy:,.0f} JPY" in txt and "trading_enabled=False" in txt and "remaining 100" in txt
     assert "JP" in txt and "2025-01-06" in txt
 
 
