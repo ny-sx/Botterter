@@ -453,3 +453,39 @@ def test_rules_hash_ignores_paper_keys_and_comments(tmp_path):
     assert rules_hash(tmp_path) == h0
     g.write_text("min_dsr: 0.6\npaper_min_days: 21\n", encoding="utf-8")
     assert rules_hash(tmp_path) != h0
+
+
+@pytest.mark.parametrize("dry_run, expect_respect", [(False, False), (True, True)])
+def test_recorded_gate_run_reads_past_the_research_cutoff(monkeypatch, dry_run, expect_respect):
+    """The recorded `botterter backtest` run must see the holdout days the research agent's view hides
+    (inverted 2026-12-07 .. 2026-12-19: the agent's recorded runs ended holdout_days before now)."""
+    import argparse
+
+    import botterter.backtest.data as bdata
+    import botterter.cli as cli
+    import botterter.strategy as bstrategy
+
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    class FakeMD:
+        def __init__(self, *a, **kw):
+            seen.update(kw)
+            raise Stop
+
+    class Dummy:
+        NAME, TIMEFRAME = "dummy", "1h"
+
+        @staticmethod
+        def grid():
+            return [{}]
+
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
+    monkeypatch.setattr(bdata, "MarketData", FakeMD)
+    monkeypatch.setattr(bstrategy, "load_strategy", lambda p: Dummy)
+    monkeypatch.setattr(cli, "setup_logging", lambda *a, **k: None)
+    with pytest.raises(Stop):
+        cli.cmd_backtest(argparse.Namespace(path="x.py", days=200, dry_run=dry_run, verbose=False))
+    assert seen["respect_cutoff"] is expect_respect

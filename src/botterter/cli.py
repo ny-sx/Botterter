@@ -453,7 +453,9 @@ def cmd_backtest(args) -> None:
     cls = load_strategy(args.path)
     end = int(time.time() * 1000)
     # the recorded run is the gate: it sees the holdout days that the research agent's data view hides
-    md = MarketData(cls.TIMEFRAME, end - int(args.days * 86_400_000), end, respect_cutoff=not args.dry_run)
+    # (respect_cutoff=False); a dry run stays inside that view. Inverted from 2026-12-07 to 2026-12-19: the agent's
+    # recorded runs ended `holdout_days` before now, so their "holdout" was data the agent had already seen.
+    md = MarketData(cls.TIMEFRAME, end - int(args.days * 86_400_000), end, respect_cutoff=bool(args.dry_run))
     print(f"{cls.NAME}: {len(cls.grid())} param sets, {cls.TIMEFRAME} bars, {args.days}d ...")
     if args.dry_run:
         # debugging view only: the development window (training data of every fold) + causality.
