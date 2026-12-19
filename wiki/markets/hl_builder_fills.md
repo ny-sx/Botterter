@@ -10,6 +10,9 @@
   nothing). So `screen --confirm` cannot test a builder-flow hypothesis on unseen data: judge it by the gate holdout,
   the forward ledger and paper. Backfilled (2026-12-16): bb841 and b557 from 2025-12-16 (31M fills), b2a2b from
   2026-06-05, b9598 from 2026-09-25 (the builders started then).
+- **How to test** (human decision 2026-12-19, option (a)): no exploration on the HL period. Write one strategy per idea
+  from its mechanism alone (parameters fixed in the docstring), gate it once as the first test (gate-direct,
+  unconfirmed), then judge it by the gate holdout, the forward ledger and paper. See wiki/research_log.md 2026-12-19.
 - Status (2026-12-16): 4 builders configured (human-approved), backfilled 365 days. Found by sampling 300 random
   small traders from `trades` (median fill < $5k, last 3 days) and counting `info approvedBuilders`: 201/300 had
   approved a builder; the top 7 all serve daily files (probe 2026-12-14: 13k-64k fills/day). Taken: 0x557e (33 of 300),
