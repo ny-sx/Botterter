@@ -1,4 +1,4 @@
-# Equity short-term leads (2026-12-18)
+# Equity short-term leads (2026-12-19)
 
 Forward watch of 3510 sweep tests (equity/forward.py): each is judged only on data after its registration. False-alarm budget 12 per year across all tests. Only alarms are listed (other tests' forward results stay hidden from research).
 
