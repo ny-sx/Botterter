@@ -103,8 +103,8 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
   (1) no historical borrow series exists to backtest with: use a stressed constant and say so; (2) a short can
   become unavailable or recalled (forced cover) on any day, which a daily-rebalanced pair must survive (the runtime
   then holds an unhedged leg); (3) the inverse ETFs (SQQQ, SOXS) are the usual hard-to-borrow side.
-- moomoo's published schedule (read 2026-12-19, https://www.moomoo.com/jp/pricing and support topic7_282; human
-  decision: the borrow question is closed, do not ask again): 売建貸借料 is **"1.5 % ~" per year, per stock, changing
+- moomoo's published schedule (read 2026-12-19, https://www.moomoo.com/jp/pricing and support topic7_282; this is
+  as far as public data goes: ask the human for one stock's rate only when a strategy depends on it): 売建貸借料 is **"1.5 % ~" per year, per stock, changing
   daily** (no upper figure, no per-ETF rates published; the order screen shows the current rate). The modelled
   1.5 %/yr is the **floor**, i.e. optimistic for any short. Margin interest on longs 4.5 %/yr (FAQ dated 2024-10);
   same-day margin trades pay neither. Margin call when the maintenance ratio < 30 % or the deposit < USD 2,500.
