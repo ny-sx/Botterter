@@ -76,6 +76,19 @@ tests `tests/test_fx.py`, `tests/test_fx_engine.py`, `tests/test_fx_gate.py`, `t
   instruments) and M1 since 2024 (10 instruments). Dukascopy's prices, not XM's: signals and return shapes, never
   costs. The newest year is hidden from research sessions (for confirmations), like the Binance bulk data.
 - US stock CFDs: their long history is the equity domain's `eq_klines` (moomoo), not Dukascopy.
+- (2026-12-19, human decision: design review C) **XM's own bars as history** where Dukascopy has none: the Dukascopy
+  download stopped with HTTP 503 after two months of EURUSD (2026-12-18/19). `fx/xm_history.py` (`botterter fx
+  xm-history`, also after every `fx duka`) reads `fx_bars` (~130,000 small files) once into
+  `data/fx_xm_hist/exchange=xm_std_demo/tf=<H1|D1>/symbol=<sym>.parquet` and incrementally after that. `FxHistory`
+  uses it when Dukascopy has no candles for a symbol or starts more than a year after XM's H1: H1 / H4 from XM H1
+  (since 2021-12-20, ~5 years), D1 from XM D1 (forex since ~2007, indices ~2011, Brent / gas 2017). Spread = the
+  bar's spread in points x point; volume = tick volume; cut at the bulk cutoff in research sessions. Caveats: XM's
+  prices (the engine's own) but no delisted CFDs, and H1 strategies get ~4 years before the gate's holdout. The gate
+  report lists every substituted symbol. Dukascopy names map to XM's CFDs in code (`XM_FOR_DUKA`: XAUUSD -> GOLD,
+  XAGUSD -> SILVER, USA500IDXUSD -> US500Cash, USATECHIDXUSD -> US100Cash, USA30IDXUSD -> US30Cash, JPNIDXJPY ->
+  JP225Cash, DEUIDXEUR -> GER40Cash, GBRIDXGBP -> UK100Cash, FRAIDXEUR -> FRA40Cash, EUSIDXEUR -> EU50Cash,
+  HKGIDXHKD -> HK50Cash, AUSIDXAUD -> AUS200Cash, BRENTCMDUSD -> BRENTCash, LIGHTCMDUSD -> OILCash, GASCMDUSD ->
+  NGASCash).
 - `fx_calendar(ts, value_id, event_id, time_mode, currency, country, importance, sector, event_code, name, actual,
   forecast, prev, revised_prev, unit, multiplier)`: MT5's economic calendar (below) since 2015, importance >=
   moderate; ts = release time UTC. Bulk cut. It is the latest snapshot: `actual` is known only from `ts`, and
@@ -187,7 +200,8 @@ instead of being argued about. Two lanes, two engines (the same `fx/engine.py`),
   the e-BH bar).
 - **Sweep cells** (`sync_sweep`, after each daily `fx sweep`): the strongest single-instrument cells (leads first, then
   |t|; net > 0, same sign in >= 2/3 of >= 3 years; one per rule x instrument x timeframe, at most 3 per rule; FX pairs
-  by name, other instruments through `dukascopy.xm_map`) become `strategies/fx/lab/sweep_*.py` (`SweepRule`: the rule
+  by name, other instruments through `dukascopy.xm_map` or `XM_FOR_DUKA`; since 2026-12-19 also the sweep's portfolio
+  cells, as `BasketRule` files: the rule on every member, inverse-volatility sized, gross 1) become `strategies/fx/lab/sweep_*.py` (`SweepRule`: the rule
   as tested, signal x side kept for h bars, the `htf` filter through EXTRA_TIMEFRAMES), at most 20 at a time. Each runs
   >= 90 days, leaves when out of the top after that or at 180 days (kept after an alarm: a human decides), and a cell
   that left is never generated again (one forward test per cell). The files embed a hash of `fx/sweep.py` +
@@ -213,6 +227,14 @@ instead of being argued about. Two lanes, two engines (the same `fx/engine.py`),
     covers every symbol.
   - What happens: the position is held at most at `event_scale` x the target and never increased, opened or flipped.
     0 = flatten; 1 = keep but add nothing.
+  - (2026-12-19, human decision: design review C) **By timeframe**: H1 and faster strategies flatten, H4 / D1 keep
+    their position and add nothing. Optional keys `event_scale_slow` (the scale for strategies on bars of at least
+    `event_slow_min_tf_hours` hours) in config/fx_risk_limits.yaml (human-only; absent = `event_scale` for every
+    timeframe). The engine splits each symbol's target into the part H4 / D1 books hold and the rest and scales each
+    before the sum; the gate charges by the strategy's timeframe (scale 1 = nothing lost, nothing charged; the
+    engine's "add nothing inside a window" is not modelled). Measured 2026-12-19: flattening an always-held book
+    costs ~11-20 % a year (22-39 % at the gate's costs x 2); ~300 high-importance USD windows a year. Holding H4 / D1
+    books through releases means the catastrophe stop can slip on the release gap.
   - The strategies' targets are unchanged: after the window the engine trades back to them.
   - Every window is an `event_window` row in the engine's events; `engine-status` shows the symbols held now and the
     next high releases.

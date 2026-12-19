@@ -750,3 +750,12 @@ Dated notes per agent run. Newest at the bottom.
   although builder fills start 2025-12-16 (the strategy is "active" before HL history from 2026-01, so the n/a rule
   does not trigger). Pass/fail was unaffected (reference only), but data confidence / live sizing would be overstated
   for a builder strategy that passes.
+
+## 2026-12-19 (design review of the three domains, HANDOFF_REVIEW.md; interactive session, measurement only)
+- Measured first (`research/design_review_check.md`): the recorded HL gate run ignored the 45-day holdout since 2026-12-07 (`respect_cutoff` inverted in `cmd_backtest`) -> fixed and pushed (915034a, human decision 2026-12-19). The gate's `--days 200` gave 160 OOS days (required annual SR 2.87 at N = 20).
+- **human decision 2026-12-19 (B1)**: the HL gate window is all HL 1h history (`history_days: 0`; 178 days today, 365 in 2027-08). B2 (Binance after the explore window as evidence) not built: research sessions see Binance `candles_1h` / `funding` up to 45 days ago and HL data overlaps the confirm year, so that year is only half hidden (also for `--confirm`). Queued in reports/decisions.md (`confirm-year-visible-to-research`).
+- **human decision 2026-12-19 (A)**: equity guidance read from earnings press releases by the Claude Code CLI (Haiku; no API key), pilot 200 then the full history between research runs. Pilot: action agreement 133 / 134 with blind hand labels. `md.guidance()`, features `guid_*`, daily step in `eq update` / `eq fundamentals`.
+- **human decision 2026-12-19 (C, data)**: Dukascopy stalled (HTTP 503) -> XM's own bars stand in (`data/fx_xm_hist`: D1 since ~2007, H1 since 2021-12).
+- **human decision 2026-12-19 (C, sweep)**: portfolio tests (one rule as a basket per asset class and over all instruments, vol-sized, + time-series momentum), own BH family; the lab trades basket cells.
+- **human decision 2026-12-19 (C, release rule)**: H1 and faster flatten at high-importance releases; H4 / D1 keep their position and add nothing (engine and gate by the strategy's timeframe). Measured cost of flattening an always-held book: ~11-20 % a year. Takes effect when config/fx_risk_limits.yaml (human-only) gets `event_scale_slow` / `event_slow_min_tf_hours`.
+- **human decision 2026-12-19 (D)**: research prompts and CLAUDE.md follow A-C; the research frequency (twice a day) is unchanged.
