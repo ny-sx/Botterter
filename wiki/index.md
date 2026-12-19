@@ -28,6 +28,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - (none)
 
 ## Failed / rejected ideas
+- [bf_attention_herding_fade](failed/bf_attention_herding_fade.md) — rejected 2026-12-19 — HL ビルダー約定（アプリ個人）の注意集中（ユーザーシェアの急増）をショート、5日保有、gate-direct（option a）。OOS −9.5 %, SR −1.94, DSR 0.13, 4窓中1窓, コスト2倍 −13.3 %, 対BTCアルファ −0.08。注意が集まった銘柄はむしろ上がった
 - [eq_accruals_ls](failed/eq_accruals_ls.md) — rejected 2026-12-16 — 米国株 E10 アクルーアル long-short（未確認: confirm e 0.89）。alpha +25 %/10年, alpha SR 0.21, DSR 0.76, holdout +21 %; sign-flip p 0.14, 4/6 windows で FAIL
 - [eq_ml_shortflow_21d](failed/eq_ml_shortflow_21d.md) — rejected 2026-12-16 — 米国株 ML（LightGBM、生存者バイアス系の特徴量を除外した短期フロー・決算・ピア特徴量のみ、21日 5/5 long-short）。alpha −0.25, alpha SR −0.15, DSR 0.32, max DD −54 %, 3/6 windows で FAIL（holdout +0.40 のみプラス）
 - [eq_announcement_volume_premium](failed/eq_announcement_volume_premium.md) — rejected 2026-12-17 — 米国株 E9 決算前プレミアム（過去の決算日に出来高が膨らんだ銘柄、5日買い、未確認: 探索 t 1.42）。SPY 超過 +0.50, 安定度 0.26, 合格確率 0.80 だが、最大下落 −33 %、コスト2倍で −0.10、4/6 期間、直近1年 −4.9 % で FAIL

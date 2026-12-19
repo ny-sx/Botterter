@@ -724,3 +724,29 @@ Dated notes per agent run. Newest at the bottom.
 - [hl] **T1 (weekday 17:00-18:00 ET drift in BTC / ETH) dropped** (human decision): no confirmation, no gate-direct strategy, no clock-hour cells in the factor sweep. Do not re-propose it without new evidence from outside the explore window.
 - [hl] **Builder-flow hypotheses: option (a)** of HL run 20261217 (human decision): do not explore builder fills on the HL period; write ONE strategy per idea from its mechanism alone (pre-registered in the docstring: signal, lookback, horizon, side, universe), gate it once as the first test (`hypothesis: <name> gate-direct (unconfirmed)`), then judge it by the gate holdout, the forward ledger and paper. The usual rules apply: no tweaking after the recorded run, small PARAM_GRID (prefer one point averaging pre-chosen lookbacks).
 - [eq] **eq_timing trade-count rule unchanged** (human decision): `min_trades_oos` keeps counting sign runs for timing books too, and the drawdown check stays on raw P&L. `eq_vol_managed_etf` failed on sign flip (p 0.134) and raw DD anyway, so no rule change would have passed it; do not re-gate it and do not raise the rule question again.
+
+## 2026-12-19 (run 20261219-070108)
+- **Leads / post-mortems**: no promoted leads (leads.md 07:01 UTC), no factor-watch alarms, no retired strategies
+  (registry: all 7 HL strategies rejected); confirmation queue 0 eligible of 139 → no confirmation. Factor sweep
+  candidates unchanged (`volume_trend_7d` / `volume_shock`, sisters of the gated `xs_volume_shock_follow`: not written).
+- **Builder flow, first strategy under the human's option (a)**: `bf_attention_herding_fade` (Barber et al. 2022
+  herding on HL builder fills: share of distinct app users per coin, 1 d + 3 d spike vs 30 d mean, short top 20 % /
+  long bottom 20 %, 5-day tranches, data of day d used from d+2 06:00 UTC). Written from the mechanism only, gated once:
+  **FAIL** — OOS −9.54 %, SR −1.94, DSR 0.13, 1/4 windows, costs x2 −13.3 %, alpha vs BTC −0.08 (beta −0.05),
+  holdout +1.3 %. Coins that drew the app crowd went UP over the next 5 days, the opposite of Robinhood herding.
+  Do not flip the side (that would be tuning to the gate). Consistent with the descriptive note that app retail buys
+  dips (a herding day is often a dip-buying day before a rebound).
+- Builder ideas NOT written after this result, on purpose: Kaniel-style "retail provides liquidity" (follow the app
+  net imbalance) and "app clientele level" (short coins with a high app share). Their side would now be chosen with
+  correlated information (this gate result and the R10 Dec–Apr check, fade t −1.33). If a later run writes one, it
+  must say so in the docstring; better to wait for a forward / paper record of something pre-registered.
+- **C17 funding-volatility disagreement** (`xs_funding_disagreement`, new trigger in the dead funding family): follow
+  @7d −32 bps, t −1.11, years 0/3 — dead. Funding volatility adds nothing to the funding family.
+- Search state: the Binance announcement catalogue is fully mined (re-counted today: leverage-tier updates 30 titles /
+  12 coins, seed-tag removals 2, pre-market perps 29, auto-invest 3 — all below the event floors). Real new inputs
+  remain HL trades (~2027-01-20), `positions` (~2027-01-25), `venue_limits` (~2027-02-01), the Q1 article
+  (2026-12-22), and the `xs_volume_shock_follow` re-gate on 2027-01-15.
+- Gate note (reported to the human): the long-history re-run of a builder-flow strategy counts 2.5 evidence years
+  although builder fills start 2025-12-16 (the strategy is "active" before HL history from 2026-01, so the n/a rule
+  does not trigger). Pass/fail was unaffected (reference only), but data confidence / live sizing would be overstated
+  for a builder strategy that passes.
