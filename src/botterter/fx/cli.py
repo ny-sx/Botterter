@@ -140,7 +140,7 @@ def _leverage_lines(data_dir: Path) -> list[str]:
     rows = con.execute("""
         select exchange, asset_class, count(*), median(leverage), min(leverage), max(leverage),
                median(spread_points * point / nullif(price, 0) * 1e4)
-        from fx_symbols qualify ts = max(ts) over (partition by exchange)
+        from (select * from fx_symbols qualify ts = max(ts) over (partition by exchange))
         group by all order by 1, 2""").fetchall()
     out = ["  instrument leverage (notional / margin of 1 lot) and quoted spread by class, latest specs:"]
     for ex, cls, n, med, lo, hi, spr in rows:
