@@ -349,7 +349,12 @@ def sweep(cfg: dict, hist: FxHistory, end_ms: int, instruments: list[str] | None
     rows, port = [], []
     for s in insts:
         floor = float(g["spread_floor_bps"].get(guess_class(s, s)[0], g["spread_floor_bps"]["other"])) * 1e-4
-        cost[s] = floor + 2 * float(g["slippage_bps"]) * 1e-4              # one round trip
+        # the instrument's own median spread when wider than its class floor (XM bars: USDTRY, quiet crosses, CFDs
+        # are several floors wide; 2026-12-19, the gate charges the wider of the two the same way)
+        h1 = hist.symbol_bars(s, "H1")
+        h1 = h1[h1["ts"] < end_ms]
+        frac = (h1["spread_price"] / h1["close"]).where(lambda x: x > 0).median() if len(h1) else float("nan")
+        cost[s] = max(floor, float(frac) if frac == frac else 0.0) + 2 * float(g["slippage_bps"]) * 1e-4  # round trip
     classes = {s: guess_class(s, s)[0] for s in insts}
     for tf, horizons in TFS.items():
         bars = {}
