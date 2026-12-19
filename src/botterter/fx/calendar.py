@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from ..fsutil import replace_atomic
-from .servertime import server_to_utc_ms
+from .servertime import offset_s
 
 ROLLING = "botterter_calendar.tsv"
 HISTORY = "botterter_calendar_history.tsv"
@@ -37,11 +37,18 @@ def files_dir(cfg: dict, bridge: str) -> Path:
     return Path(cfg["bridges"][bridge]["terminal"]).parent / "MQL5" / "Files"
 
 
-def read_tsv(path: Path, rule: str) -> pd.DataFrame | None:
-    """One exported file -> DataFrame(COLUMNS), or None if it does not exist."""
+def read_tsv(path: Path, rule: str, export_ms: int | None = None) -> pd.DataFrame | None:
+    """One exported file -> DataFrame(COLUMNS), or None if it does not exist.
+
+    MT5's calendar gives every time at the server's offset AT EXPORT, not at the release (seen on XM 2026-12-19, in
+    winter: summer NFPs at 14:30, winter ones at 15:30 server time; ECB and FOMC alike). So one offset, that of the
+    export (`export_ms`, default the file's modification time), converts the whole file; converting by each
+    release's own date put every summer release an hour early. To re-check in summer (does the file then use +3?)."""
     path = Path(path)
     if not path.exists():
         return None
+    if export_ms is None:
+        export_ms = int(path.stat().st_mtime * 1000)
     d = pd.read_csv(path, sep="\t", encoding="utf-8-sig", dtype=str, keep_default_na=False)
     if d.empty:
         return pd.DataFrame(columns=COLUMNS)
@@ -49,7 +56,7 @@ def read_tsv(path: Path, rule: str) -> pd.DataFrame | None:
         d[c] = pd.to_numeric(d[c], errors="coerce").fillna(-1).astype("int64")
     for c in _VAL:
         d[c] = pd.to_numeric(d[c], errors="coerce") / 1e6
-    d["ts"] = server_to_utc_ms(d["time_server"].to_numpy(dtype="int64") * 1000, rule)
+    d["ts"] = (d["time_server"] - offset_s(rule, export_ms)) * 1000
     return d[COLUMNS].reset_index(drop=True)
 
 

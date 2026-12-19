@@ -484,6 +484,19 @@ def _write_cal(path: Path, lines: list[str], mtime_ms: int) -> Path:
     return path
 
 
+def test_calendar_times_use_the_offset_at_export(tmp_path):
+    # XM 2026-12-19 (winter, UTC+2): the summer NFP (12:30 UTC) reads 14:30, the winter one (13:30 UTC) 15:30
+    from botterter.fx.calendar import read_tsv
+    summer, winter = utc(2026, 7, 2, 12, 30), utc(2026, 12, 4, 13, 30)
+    export = utc(2026, 12, 19, 2)
+    lines = [_cal_line(1, summer, "USD").replace(f"\t{utc_to_server_s(summer, 'ny_close')}\t",
+                                                 f"\t{summer // 1000 + 7200}\t"),
+             _cal_line(2, winter, "USD")]
+    p = _write_cal(tmp_path / "h.tsv", lines, export)
+    assert read_tsv(p, "ny_close")["ts"].tolist() == [summer, winter]            # export time from the file's mtime
+    assert read_tsv(p, "ny_close", export_ms=utc(2026, 7, 1))["ts"].tolist() == [summer - H, winter - H]
+
+
 def test_calendar_files_ingest_windows_affected_and_freeze(tmp_path):
     from botterter.data.query import EQ_DATASETS
     from botterter.fx.calendar import (HISTORY, LAKE_FILE, ROLLING, affected, files_dir, freeze, ingest,
