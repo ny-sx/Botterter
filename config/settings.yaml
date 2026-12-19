@@ -164,6 +164,16 @@ agent:
   max_hypotheses_per_run: 20 # new hypotheses/<name>.py explored per run (exploration is free and logged; 8 -> 20 on 2026-12-09)
   max_confirms_per_run: 2    # one-shot confirmations per run: each raises the bar for every later one
   busy_wait_minutes: 120     # scheduled runs wait this long while you use Claude Code, then skip
+  # 2026-12-19 (human decision): after every research run (HL / eq / fx) the 日報's 懸念 go to a fixer
+  # (agent/fixer.py, agents/prompts/fixer.md): code / data bugs -> a tested branch autofix/<domain>-<run> that the
+  # human merges with the Merge button on Discord (never merged automatically; gates, money / order paths, config
+  # and prompts are proposal-only); human decisions -> one shared queue (reports/decisions.md).
+  autofix:
+    enabled: true
+    max_fixes_per_run: 2
+    timeout_minutes: 45        # the fixer's Claude session
+    test_timeout_minutes: 25   # the full pytest suite on the branch
+    model: ""                  # empty = agent.model
 
 # forward signal ledger (botterter.discovery.ledger, runs inside `botterter scan`). Every directional scanner hit is
 # recorded when it fires; BTC-hedged mid-price markouts after taker costs are measured once each horizon elapses;

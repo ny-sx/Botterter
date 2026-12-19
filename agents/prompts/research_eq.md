@@ -36,7 +36,7 @@ Your final message is the human's **株の日報** (in Japanese). **Also write t
 - 有望な仮説: the strongest explorations with their numbers, and what you decided.
 - 学び: 1–3 points about US stocks or the data.
 - 次の候補: up to 3 mechanisms for the next run.
-- 懸念: data problems or anything the human should look at.
+- 懸念: data problems or anything the human should look at. Each concern is handed to an automatic fixer after the run (`agents/prompts/fixer.md`): for a code or data defect give the file or command, the symptom with numbers and how to reproduce it, so it can be fixed on a branch the human merges; phrase a question for the human as one question with its options. Read `reports/decisions.md` (open questions already waiting for the human) and `reports/autofix/` (fix branches already proposed) first: do not repeat those; mention one only with new evidence.
 
 **Write it in plain, natural Japanese for a reader who is not a quant** (human request 2026-12-17: the reports had too
 much English). Full sentences, not English fragments. Rules:

@@ -501,6 +501,18 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             log.info("daily report: %s", path)
         except Exception:
             log.exception("daily report failed")
+        # 2026-12-19 (human decision): the 日報's 懸念 go to the fixer: bugs -> a tested branch the human merges on
+        # Discord, human decisions -> the shared queue (reports/decisions.md). Still under the lock, before the
+        # commit so reports/autofix/ and reports/decisions.md are committed with the run.
+        if rec.summary and not rec.timed_out and not any("利用上限" in w for w in rec.warnings):
+            try:
+                from .fixer import run_fixer
+
+                fx_rec = run_fixer(settings, domain, run_id, rec.summary)
+                if fx_rec:
+                    log.info("autofix %s: %s", fx_rec["id"], fx_rec["status"])
+            except Exception:
+                log.exception("autofix failed")
         from .gitlog import commit_all
 
         strat = ", ".join(f"{s['name']}->{s['to']}" for s in rec.strategies) or "no strategies"

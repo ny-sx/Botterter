@@ -1,0 +1,41 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(//c/claude/botterter/**)", "Write(//c/claude/botterter/**)",
+      "Edit(**/backtest/gate.py)", "Write(**/backtest/gate.py)",
+      "Edit(**/backtest/metrics.py)", "Write(**/backtest/metrics.py)",
+      "Edit(**/equity/gate.py)", "Write(**/equity/gate.py)",
+      "Edit(**/fx/gate.py)", "Write(**/fx/gate.py)",
+      "Edit(**/discovery/queue.py)", "Write(**/discovery/queue.py)",
+      "Edit(**/discovery/estats.py)", "Write(**/discovery/estats.py)",
+      "Edit(**/discovery/ledger.py)", "Write(**/discovery/ledger.py)",
+      "Edit(**/src/botterter/agent/**)", "Write(**/src/botterter/agent/**)",
+      "Edit(**/src/botterter/adapters/**)", "Write(**/src/botterter/adapters/**)",
+      "Edit(**/ops/live.py)", "Write(**/ops/live.py)",
+      "Edit(**/ops/live_monitor.py)", "Write(**/ops/live_monitor.py)",
+      "Edit(**/ops/fastlane.py)", "Write(**/ops/fastlane.py)",
+      "Edit(**/ops/protected.py)", "Write(**/ops/protected.py)",
+      "Edit(**/ops/discord_bot.py)", "Write(**/ops/discord_bot.py)",
+      "Edit(**/ops/eq_discord.py)", "Write(**/ops/eq_discord.py)",
+      "Edit(**/ops/eq_runtime.py)", "Write(**/ops/eq_runtime.py)",
+      "Edit(**/ops/autofix_watch.py)", "Write(**/ops/autofix_watch.py)",
+      "Edit(**/equity/broker.py)", "Write(**/equity/broker.py)",
+      "Edit(**/equity/execution.py)", "Write(**/equity/execution.py)",
+      "Edit(**/fx/bridge.py)", "Write(**/fx/bridge.py)",
+      "Edit(**/fx/engine.py)", "Write(**/fx/engine.py)",
+      "Edit(**/fx/execution.py)", "Write(**/fx/execution.py)",
+      "Edit(**/fx/allocator.py)", "Write(**/fx/allocator.py)",
+      "Edit(**/config/**)", "Write(**/config/**)",
+      "Edit(**/agents/**)", "Write(**/agents/**)",
+      "Edit(**/scripts/**)", "Write(**/scripts/**)",
+      "Edit(**/mql5/**)", "Write(**/mql5/**)",
+      "Edit(**/CLAUDE.md)", "Write(**/CLAUDE.md)",
+      "Edit(**/pyproject.toml)", "Write(**/pyproject.toml)",
+      "Edit(**/.claude/**)", "Write(**/.claude/**)",
+      "Edit(**/.gitignore)", "Write(**/.gitignore)", "Edit(**/.git/**)", "Write(**/.git/**)",
+      "Edit(**/data/**)", "Write(**/data/**)",
+      "Edit(**/state/**)", "Write(**/state/**)",
+      "Read(**/secrets/**)", "Edit(**/secrets/**)", "Write(**/secrets/**)"
+    ]
+  }
+}

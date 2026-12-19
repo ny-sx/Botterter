@@ -1,0 +1,257 @@
+"""Auto-fix proposals and the decision queue on Discord (2026-12-19, human decision).
+
+The research wrapper's fixer (agent/fixer.py) records each run in state/autofix/proposals.jsonl. This watch, inside
+the ops service, posts it to the domain's channel (HL: approvals, equity / FX: their own channel):
+
+- a tested branch: its diff (computed here from the commit, not taken from the agent) with Merge / Discard buttons.
+  The commit is pinned when it is posted (secrets/runtime/autofix_pins.json, which the agent cannot write), so a
+  later change to the branch cannot slip into the merge. Merge runs `git merge --no-ff <pinned sha>` in the main
+  checkout only when no research run holds the lock, after checking the file policy again. Nothing merges unasked.
+- a failed branch (tests, policy, error): a notice, no buttons.
+- new questions for the human (decision queue): one message each with Resolved / Not needed buttons.
+
+Outcomes go to state/autofix/outcomes.jsonl, which the next fixer reads (pending / merged / discarded, closed
+questions).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import subprocess
+import time
+from pathlib import Path
+
+from ..agent import fixer
+from ..config import PROJECT_ROOT, Settings
+
+log = logging.getLogger(__name__)
+
+DOMAIN_TAG = {"hl": None, "eq": "moomoo", "fx": "mt5"}
+DOMAIN_JA = {"hl": "HL", "eq": "株", "fx": "FX"}
+LOCK = PROJECT_ROOT / "state" / "agent.lock"
+LOCK_MAX_AGE_H = 6
+
+
+def _runtime_dir() -> Path:
+    from .protected import RUNTIME_DIR
+
+    try:
+        RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+        probe = RUNTIME_DIR / ".autofix_probe"
+        probe.write_text("x", encoding="utf-8")
+        probe.unlink()
+        return RUNTIME_DIR
+    except OSError:                       # not the service (tests, a normal shell): state/ instead
+        d = PROJECT_ROOT / "state" / "autofix" / "ops"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+
+def _git(args: list[str], timeout: float = 120) -> subprocess.CompletedProcess:
+    from ..agent.gitlog import git_exe
+
+    git = git_exe()
+    if not git:
+        raise RuntimeError("git not found")
+    # the ops service runs as LocalSystem: the checkout belongs to the user, so name it safe explicitly
+    base = [git, "-c", f"safe.directory={PROJECT_ROOT.as_posix()}", "-c", "user.name=botterter-ops",
+            "-c", "user.email=ops@botterter.local"]
+    return subprocess.run(base + args, cwd=PROJECT_ROOT, capture_output=True, timeout=timeout)
+
+
+def _out(r: subprocess.CompletedProcess) -> str:
+    return (r.stdout + r.stderr).decode("utf-8", "replace").strip()
+
+
+def restart_hints(files: list[str]) -> list[str]:
+    hints = set()
+    for f in files:
+        if f.startswith("src/botterter/collectors/") or f.startswith("src/botterter/adapters/"):
+            hints.add("collector")
+        if f.startswith("src/botterter/ops/"):
+            hints.add("ops")
+        if any(f.startswith(f"src/botterter/{d}/") for d in ("scanners", "backtest", "discovery", "equity", "fx",
+                                                              "data")) or f == "src/botterter/strategy.py":
+            hints.add("signals")
+        if f.startswith("src/botterter/fx/"):
+            hints.add("fx engine")
+    return sorted(hints)
+
+
+def _lock_held() -> bool:
+    return LOCK.exists() and time.time() - LOCK.stat().st_mtime < LOCK_MAX_AGE_H * 3600
+
+
+def _append_outcome(rec: dict) -> None:
+    fixer.AUTOFIX_DIR.mkdir(parents=True, exist_ok=True)
+    with fixer.OUTCOMES.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": time.time(), **rec}, ensure_ascii=False) + "\n")
+
+
+class AutofixStore:
+    """Pins (what the human is shown and may merge) live where the research agent cannot write."""
+
+    def __init__(self, root: Path | None = None):
+        self.dir = root or _runtime_dir()
+        self.path = self.dir / "autofix_pins.json"
+
+    def load(self) -> dict:
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {"pins": {}, "proposals_seen": None, "decisions_posted": []}
+
+    def save(self, d: dict) -> None:
+        self.path.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def pending(self) -> list[str]:
+        return [k for k, v in self.load()["pins"].items() if v.get("status") == "pending"]
+
+
+def merge(fix_id: str, user_id: int, store: AutofixStore | None = None) -> str:
+    store = store or AutofixStore()
+    d = store.load()
+    pin = d["pins"].get(fix_id)
+    if pin is None:
+        return f"自動修正 {fix_id} は見つかりません"
+    if pin.get("status") != "pending":
+        return f"自動修正 {fix_id} は既に {pin.get('status')} です"
+    if _lock_held():
+        return "研究エージェントの実行中です。終わってから（通常 10〜90 分）もう一度押してください。"
+    r = _git(["diff", "--name-only", f"{pin['base']}..{pin['sha']}"])
+    files = [x for x in _out(r).splitlines() if x] if r.returncode == 0 else None
+    if files is None:
+        return f"コミット {pin['sha'][:12]} を読めません: {_out(r)[:300]}"
+    bad = fixer.policy_violations(files)
+    if bad or sorted(files) != sorted(pin["files"]):
+        return f"マージを中止しました: 変更ファイルが投稿時と違うか、人間所有のファイルを含みます（{bad or files}）"
+    r = _git(["merge", "--no-ff", "--no-edit", "-m", f"auto-fix {fix_id} (merged on Discord by {user_id})",
+              pin["sha"]], timeout=300)
+    if r.returncode != 0:
+        _git(["merge", "--abort"])
+        return (f"マージできませんでした（main と衝突、または未コミットの変更があります）。main は元のままです。\n"
+                f"```{_out(r)[:800]}```")
+    head = _out(_git(["rev-parse", "--short", "HEAD"]))
+    _git(["branch", "-D", f"autofix/{fix_id}"])
+    pin.update(status="merged", merged_by=user_id, merged_at=time.time(), merge_commit=head)
+    store.save(d)
+    _append_outcome({"type": "fix", "id": fix_id, "status": "merged", "user": user_id, "commit": head})
+    hints = restart_hints(files)
+    tail = (f"反映には再起動が必要です: {', '.join(hints)}（`scripts/` の再起動手順）。" if hints
+            else "次の実行から反映されます（再起動不要）。")
+    return f"✅ 自動修正 `{fix_id}` を main にマージしました（`{head}`）。{tail}"
+
+
+def discard(fix_id: str, user_id: int, store: AutofixStore | None = None) -> str:
+    store = store or AutofixStore()
+    d = store.load()
+    pin = d["pins"].get(fix_id)
+    if pin is None or pin.get("status") != "pending":
+        return f"自動修正 {fix_id} は保留中ではありません"
+    _git(["branch", "-D", f"autofix/{fix_id}"])
+    pin.update(status="discarded", discarded_by=user_id, discarded_at=time.time())
+    store.save(d)
+    _append_outcome({"type": "fix", "id": fix_id, "status": "discarded", "user": user_id})
+    return f"🗑 自動修正 `{fix_id}` を破棄しました（次の修正エージェントは同じ修正をしません）。"
+
+
+def close_decision(key: str, status: str, user_id: int) -> str:
+    dec = fixer.load_decisions()
+    item = dec["items"].get(key)
+    if item is None:
+        return f"判断項目 {key} は見つかりません"
+    item.update(status=status, closed_by=user_id, closed_at=time.time())
+    fixer.DECISIONS.write_text(json.dumps(dec, ensure_ascii=False, indent=1), encoding="utf-8")
+    fixer.render_decisions_md()
+    _append_outcome({"type": "decision", "key": key, "status": status, "user": user_id})
+    return f"☑ 判断項目 `{key}` を「{'解決済み' if status == 'resolved' else '不要'}」で閉じました。"
+
+
+class AutofixWatch:
+    def __init__(self, settings: Settings, events: asyncio.Queue, store: AutofixStore | None = None):
+        self.s = settings
+        self.events = events
+        self.store = store or AutofixStore()
+        d = self.store.load()
+        if d.get("proposals_seen") is None:          # first start: everything recorded so far is new (the feature
+            d["proposals_seen"] = 0                   # started 2026-12-19, so there is no backlog to flood with)
+            d["decisions_posted"] = []
+            self.store.save(d)
+
+    async def _emit(self, domain: str, kind: str, text: str, key: str | None = None, file: str | None = None):
+        ev = {"kind": kind, "text": text}
+        if DOMAIN_TAG.get(domain):
+            ev["domain"] = DOMAIN_TAG[domain]
+        if key:
+            ev["strategy"] = key
+        if file:
+            ev["file"] = file
+        await self.events.put(ev)
+
+    async def check(self) -> None:
+        d = self.store.load()
+        recs = fixer._read_jsonl(fixer.PROPOSALS)
+        for rec in recs[d["proposals_seen"]:]:
+            await self._post_proposal(rec, d)
+        d["proposals_seen"] = len(recs)
+        posted = set(d.get("decisions_posted", []))
+        for k, v in fixer.open_decisions().items():
+            if k in posted:
+                continue
+            dom = (v.get("domains") or ["hl"])[0]
+            text = f"❓ 人間の判断待ち `{k}` [{'/'.join(DOMAIN_JA.get(x, x) for x in v.get('domains', []))}]\n{v['question']}"
+            if v.get("detail"):
+                text += f"\n{v['detail']}"
+            await self._emit(dom, "decision", text, key=k)
+            posted.add(k)
+        d["decisions_posted"] = sorted(posted)
+        self.store.save(d)
+
+    async def _post_proposal(self, rec: dict, d: dict) -> None:
+        dom, fid = rec.get("domain", "hl"), rec["id"]
+        label = DOMAIN_JA.get(dom, dom)
+        bugs = [i for i in rec.get("items", []) if i.get("kind") == "bug"]
+        prot = [i for i in rec.get("items", []) if i.get("kind") == "protected"]
+        lines = [f"🔧 {label} の日報の懸念の自動修正 `{fid}`"]
+        lines += [f"・{'直した' if i.get('fixed') else '未対応'}: **{i.get('title', '')}** — {i.get('summary', '')}"
+                  for i in bugs]
+        lines += [f"・提案のみ（人間所有のコード）: **{i.get('title', '')}** — {i.get('summary', '')}" for i in prot]
+        lines += [f"⚠ {w}" for w in rec.get("warnings", [])]
+        status = rec.get("status")
+        if status != "proposed":
+            if status in ("tests_failed", "rejected_policy", "error"):
+                lines.append(f"結果: **{status}**（マージ候補なし）")
+                if rec.get("tests", {}).get("tail"):
+                    lines.append(f"```{rec['tests']['tail'][-800:]}```")
+            if len(lines) > 1:
+                await self._emit(dom, "daily" if dom != "hl" else "alert", "\n".join(lines))
+            return
+        # verify here, from git, what the human is about to approve
+        r = _git(["diff", "--name-only", f"{rec['base']}..{rec['sha']}"])
+        files = [x for x in _out(r).splitlines() if x] if r.returncode == 0 else []
+        bad = fixer.policy_violations(files)
+        if r.returncode != 0 or bad or not files:
+            lines.append(f"結果: **検証失敗**（{bad or _out(r)[:200] or '変更なし'}）。マージ候補にしません。")
+            return await self._emit(dom, "alert" if dom == "hl" else "daily", "\n".join(lines))
+        diff = _out(_git(["diff", f"{rec['base']}..{rec['sha']}"], timeout=300))
+        stat = _out(_git(["diff", "--stat", f"{rec['base']}..{rec['sha']}"]))
+        dpath = self.store.dir / "autofix_diffs" / f"{fid}.diff"
+        dpath.parent.mkdir(parents=True, exist_ok=True)
+        dpath.write_text(diff, encoding="utf-8")
+        d["pins"][fid] = {"sha": rec["sha"], "base": rec["base"], "files": files, "domain": dom,
+                          "status": "pending", "posted_at": time.time()}
+        hints = restart_hints(files)
+        lines += [f"テスト: 全件合格。変更: ```{stat[-900:]}```",
+                  f"コミット `{rec['sha'][:12]}`（差分は添付）。"
+                  + (f" マージ後に再起動: {', '.join(hints)}。" if hints else "")
+                  + " 内容を確認して Merge / Discard を押してください。"]
+        await self._emit(dom, "autofix", "\n".join(lines), key=fid, file=str(dpath))
+
+    async def run(self) -> None:
+        while True:
+            try:
+                await self.check()
+            except Exception:
+                log.exception("autofix watch failed")
+            await asyncio.sleep(60)

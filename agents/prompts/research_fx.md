@@ -49,6 +49,6 @@ Your final message is the human's **FX の日報** (in Japanese). **Also write t
 - 有望なアイデア: the strongest ideas with their numbers, and what you decided.
 - 学び: 1-3 points about FX / CFDs or the data.
 - 次の候補: up to 3 mechanisms for the next run.
-- 懸念: data problems, missing symbol mappings, swaps not charged, or anything the human should look at.
+- 懸念: data problems, missing symbol mappings, swaps not charged, or anything the human should look at. Each concern is handed to an automatic fixer after the run (`agents/prompts/fixer.md`): for a code or data defect give the file or command, the symptom with numbers and how to reproduce it, so it can be fixed on a branch the human merges; phrase a question for the human as one question with its options. Read `reports/decisions.md` (open questions already waiting for the human) and `reports/autofix/` (fix branches already proposed) first: do not repeat those; mention one only with new evidence.
 
 **Write it in plain, natural Japanese for a reader who is not a quant.** Full sentences, not English fragments. No English words or abbreviations in running text except names (strategy names in backticks, symbols such as EURUSD). Use: gate → ゲート（本番前の最終検定）, holdout → 直近1年（研究中は見えない期間）, out-of-sample → 検証期間, walk-forward → 期間をずらした検証, Sharpe → シャープレシオ（値動きに対する収益の安定度）, DSR → 試行回数を考慮した合格確率, cost → 取引コスト（スプレッド・スワップ）, PASS / FAIL → 合格 / 不合格, drawdown → 最大の下落幅, leverage → レバレッジ, demo engine → デモ口座のエンジン, demo lab → 実験室（デモ口座 2）. Say what a result means in one plain sentence after its numbers. Keep it short.

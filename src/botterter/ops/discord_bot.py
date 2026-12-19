@@ -174,8 +174,27 @@ class EqView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
+class AutofixView(discord.ui.View):
+    """Merge / Discard for an auto-fix branch, or Resolved / Not needed for a decision-queue item (2026-12-19)."""
+
+    def __init__(self, bot: OpsBot, key: str, kind: str):
+        super().__init__(timeout=None)
+        self.bot = bot
+        buttons = ([("Merge", "afmerge", "success"), ("Discard", "afdrop", "secondary")] if kind == "autofix"
+                   else [("解決済み", "decdone", "success"), ("不要", "decdrop", "secondary")])
+        for label, action, style in buttons:
+            b = discord.ui.Button(label=label, style=getattr(discord.ButtonStyle, style),
+                                  custom_id=f"{action}:{key}"[:100])
+            b.callback = self._cb
+            self.add_item(b)
+
+    async def _cb(self, interaction: discord.Interaction) -> None:
+        await self.bot.handle_button(interaction)
+
+
 HL_ROUTES = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
-             "review": "approvals", "pilot": "approvals", "fast": "approvals", "strategy": "strategy"}
+             "review": "approvals", "pilot": "approvals", "fast": "approvals", "strategy": "strategy",
+             "autofix": "approvals", "decision": "approvals"}
 
 
 def route(ev: dict, ch_ids: dict) -> str | None:
@@ -316,6 +335,16 @@ class OpsBot(discord.Client):
         for name in event_bots(load_settings(), "fast"):
             self.add_view(FastLaneView(self, name))
             self.add_view(FastStopView(self, name))
+        try:                                        # auto-fix / decision buttons survive restarts too
+            from ..agent.fixer import open_decisions
+            from .autofix_watch import AutofixStore
+
+            for fid in AutofixStore().pending():
+                self.add_view(AutofixView(self, fid, "autofix"))
+            for k in open_decisions():
+                self.add_view(AutofixView(self, k, "decision"))
+        except Exception:
+            log.exception("autofix views not attached")
         try:                                        # equity buttons survive restarts too
             from ..equity.gate import registry as eq_registry
 
@@ -356,6 +385,11 @@ class OpsBot(discord.Client):
             try:
                 from .eq_discord import BUTTONS as EQ_BUTTONS
 
+                if ev["kind"] in ("autofix", "decision") and ev.get("strategy"):   # every domain's channel
+                    await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None,
+                                    view=AutofixView(self, ev["strategy"], ev["kind"]))
+                    continue
+
                 if channel in ("fx", "fx_strategy"):                 # FX messages never carry buttons
                     await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None)
                     continue
@@ -379,6 +413,8 @@ class OpsBot(discord.Client):
             return await interaction.response.send_message("権限がありません", ephemeral=True)
         if action in ("fastgo", "fastno", "faststop"):
             return await self._fast_button(interaction, action, strategy)
+        if action in ("afmerge", "afdrop", "decdone", "decdrop"):
+            return await self._autofix_button(interaction, action, strategy)
         from .eq_discord import EQ_ACTIONS
 
         if action in EQ_ACTIONS:
@@ -454,6 +490,22 @@ class OpsBot(discord.Client):
             f"🧪 <@{uid}> が **{strategy}** のパイロットを開始しました。次の毎時の実行から、小さいサイズで本番に出します"
             f"（損失予算 ${L.pilot_budget_usd():,.2f}）。止めるときは下のボタンを押してください。",
             view=PilotStopView(self, strategy))
+
+    async def _autofix_button(self, interaction: discord.Interaction, action: str, key: str) -> None:
+        from . import autofix_watch as af
+
+        await interaction.response.defer(thinking=True)
+        try:
+            if action == "afmerge":
+                text = await asyncio.to_thread(af.merge, key, interaction.user.id)
+            elif action == "afdrop":
+                text = await asyncio.to_thread(af.discard, key, interaction.user.id)
+            else:
+                text = af.close_decision(key, "resolved" if action == "decdone" else "dismissed", interaction.user.id)
+        except Exception as e:
+            log.exception("autofix button %s failed", action)
+            text = f"失敗しました: {type(e).__name__}: {e}"
+        await interaction.followup.send(text[:MAX_MSG])
 
     async def _eq_button(self, interaction: discord.Interaction, action: str, name: str) -> None:
         from ..equity.gate import registry as eq_registry

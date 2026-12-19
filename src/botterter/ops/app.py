@@ -602,9 +602,13 @@ async def run_ops(settings: Settings) -> None:
     from .fx_watch import FxWatch
 
     fx_watch = FxWatch(settings, events)                  # MT5 / XM: posts to the FX channels only (reads files)
+    from .autofix_watch import AutofixWatch
+
+    autofix_watch = AutofixWatch(settings, events)        # 2026-12-19: 日報の懸念 -> fix branches (Merge on Discord)
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
              "live_monitor": live_monitor.run, "venue_watch": venue_watch.run, "event_paper": event_paper.run, "fast_lane": fast.run,
-             "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run, "fx_watch": fx_watch.run}
+             "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run, "fx_watch": fx_watch.run,
+             "autofix_watch": autofix_watch.run}
     try:
         secrets = load_secrets()
         if not secrets.get("DISCORD_BOT_TOKEN"):
