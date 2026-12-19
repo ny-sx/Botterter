@@ -16,6 +16,7 @@ tests `tests/test_fx.py`, `tests/test_fx_engine.py`, `tests/test_fx_gate.py`, `t
 - **Leverage is decided per instrument and over time** ("扱う商品によって動的に"): see Leverage below. XM's maximum
   (up to 1:1000) is headroom, not the size.
 - **Account type** (Standard vs KIWAMI極): run both as demo accounts side by side, measure the spreads, then decide.
+- (2026-12-19, human decision) **Standard only from now on**: the PC's 16 GB of RAM could not keep two terminals that both load every instrument's M1 (both stopped responding while paging, and quotes were missing). `xm_kiwami_demo` has `collect: false`; its terminal is closed and its bridge task `botterter-fx-bridge-xm_kiwami_demo` is disabled (scripts/install_fx_tasks.ps1 would register it again). KIWAMI spreads recorded 2026-12-18 .. 12-19 stay in the lake. Move to KIWAMI later if swap-based strategies stop mattering.
 - **Every instrument XM offers is in scope** (FX, metals, energy, index, stock and crypto CFDs).
 - **The operating PC runs 24/5** (weekdays around the clock).
 - **Testing on demo accounts, a lot**: XM demo accounts are free; strategies trade there before any real money.

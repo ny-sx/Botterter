@@ -24,6 +24,10 @@ bridges:
     port: 18802
     account_type: kiwami
     portable: true
+    # human decision 2026-12-19: collect on Standard only (the PC's 16 GB RAM cannot hold two terminals that load
+    # every instrument's M1). Standard is the account; move to KIWAMI if swap-based strategies stop mattering.
+    # Its terminal and bridge task are stopped; spreads recorded 2026-12-18 .. 12-19 stay in the lake.
+    collect: false
   # the demo lab's account (human decision 2026-12-18, see `lab:` below): created by the human with a large demo
   # balance (~1,000,000 JPY), the same account type as engine.bridge. Trading only: the collector skips it, and
   # scripts/install_fx_tasks.ps1 registers its bridge only once this terminal is installed.
