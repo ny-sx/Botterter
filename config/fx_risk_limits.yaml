@@ -41,3 +41,9 @@ event_min_importance: 3
 event_before_min: 10
 event_after_min: 15
 event_scale: 0.0
+# By timeframe (human decision 2026-12-19, design review C; values set by Claude on the human's explicit instruction
+# the same day): strategies on bars of at least event_slow_min_tf_hours hours (H4, D1) keep event_scale_slow x their
+# target inside a release window instead of event_scale: 1 = keep the position, add nothing. H1 and faster still
+# flatten (event_scale 0). Holding through a release means the catastrophe stop can slip on the release gap.
+event_scale_slow: 1.0
+event_slow_min_tf_hours: 4
