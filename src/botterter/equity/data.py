@@ -10,6 +10,10 @@ Fundamentals (SEC EDGAR, point in time, equity/fundamentals.py): fund(field) for
 quarter, yoy, SUE, balance sheet), market_cap(), earnings() (1 on each earnings-release reaction day),
 days_since_earnings(). A value appears from the first close at or after the filing's acceptance time. ETFs and
 foreign issuers have none (NaN).
+Guidance (2026-12-19, design review A: earnings press releases read by an LLM, equity/guidance.py): guidance(field)
+for every name in guidance_fields() - eps / rev / opm direction (raised +1, lowered or withdrawn -1, maintained or
+initiated 0), change % of the midpoint, initiated flag - on the reaction day of the release (held `hold_days`), and
+pending_guidance(field) for releases after the close of t known before a post / pre / open trade.
 
 Execution point (equity/sessions.py): md.execution is the strategy's EXECUTION (close / post / pre / open), set by
 for_execution(). For post / pre / open, pending_earnings() marks earnings releases accepted after the close of t and
@@ -114,6 +118,9 @@ class EqMarketData:
             x = pd.read_parquet(p)
             fx = pd.Series(x["rate"].to_numpy(), index=pd.to_datetime(x["ts"], unit="ms", utc=True)).sort_index()
         pit, fl = fundm.load(data_dir, int(min(ends)) if ends else None)
+        from . import guidance as guidm
+
+        fl = guidm.attach(fl, data_dir, int(min(ends)) if ends else None)
         half = set()
         cal = data_dir / refdata.CALENDAR_FILE
         if cal.exists():
@@ -228,7 +235,9 @@ class EqMarketData:
         ts yourself, a filing may act only on the first row whose close (fundamentals.close_ms) is >= ts."""
         f = fundm.select_filings(self._filings, items, forms)
         cols = ["ts", "symbol", "cik", "accn", "form", "items", "report_date"]
-        return pd.DataFrame(columns=cols) if f is None else f.reset_index(drop=True).copy()
+        if f is None:
+            return pd.DataFrame(columns=cols)
+        return f.drop(columns=[c for c in f.columns if str(c).startswith("guid_")]).reset_index(drop=True).copy()
 
     def filing_events(self, items=None, forms=("8-K",)) -> pd.DataFrame:
         """1.0 on the reaction day of each matching filing (first close at or after its SEC acceptance: one filed
@@ -263,6 +272,69 @@ class EqMarketData:
                     pos = pos[ts <= cut[pos]]
                     col = out[sym].to_numpy().copy()
                     col[np.unique(pos)] = 1.0
+                    out[sym] = col
+            self._fcache[key] = out
+        return self._fcache[key].copy()
+
+    @staticmethod
+    def guidance_fields() -> list[str]:
+        from . import guidance as guidm
+
+        return list(guidm.FIELDS)
+
+    def _guid_rows(self, field: str) -> pd.DataFrame:
+        if field not in self.guidance_fields():
+            raise KeyError(f"unknown guidance field {field!r}; one of {self.guidance_fields()}")
+        col = f"guid_{field}"
+        f = self._filings
+        if f is None or f.empty or col not in f.columns:
+            return pd.DataFrame(columns=["ts", "symbol", "v"])
+        g = f.loc[f[col].notna(), ["ts", "symbol", col]].rename(columns={col: "v"})
+        return g.sort_values("ts", kind="stable")
+
+    def guidance(self, field: str, hold_days: int = 0) -> pd.DataFrame:
+        """Guidance `field` (guidance_fields()) of each earnings release on its reaction day (the first close at or
+        after the SEC acceptance), held for `hold_days` more trading days (or until the next release); NaN elsewhere
+        and for releases without that guidance. Releases the LLM has not read yet are absent."""
+        key = f"_guid:{field}:{hold_days}"
+        if key not in self._fcache:
+            out = pd.DataFrame(np.nan, index=self.index, columns=self.symbols)
+            g = self._guid_rows(field)
+            if len(g) and len(self.index):
+                cm = fundm.close_ms(self.index)
+                for sym, s in g.groupby("symbol"):
+                    if sym not in out.columns:
+                        continue
+                    pos = np.searchsorted(cm, s["ts"].to_numpy(), side="left")
+                    ok = pos < len(cm)
+                    col = np.full(len(cm), np.nan)
+                    col[pos[ok]] = s["v"].to_numpy(dtype=float)[ok]          # the later release of a day wins
+                    out[sym] = col
+                if hold_days > 0:
+                    out = out.ffill(limit=int(hold_days))
+            self._fcache[key] = out
+        return self._fcache[key].copy()
+
+    def pending_guidance(self, field: str) -> pd.DataFrame:
+        """Guidance `field` on row t of a release accepted after the close of t and before the information cut of
+        md.execution (post: 17:00 ET t; pre / open: 06:30 ET t+1): known before the trade. All NaN for close."""
+        key = f"_pguid:{self.execution}:{field}"
+        if key not in self._fcache:
+            out = pd.DataFrame(np.nan, index=self.index, columns=self.symbols)
+            g = self._guid_rows(field)
+            if self.execution != "close" and len(g) and len(self.index):
+                cm = fundm.close_ms(self.index)
+                cut = sessions.cut_ms(self.index, self.execution)
+                for sym, s in g.groupby("symbol"):
+                    if sym not in out.columns:
+                        continue
+                    ts, v = s["ts"].to_numpy(), s["v"].to_numpy(dtype=float)
+                    pos = np.searchsorted(cm, ts, side="left") - 1          # last close before the release
+                    ok = (pos >= 0) & (pos < len(cm))
+                    pos, ts, v = pos[ok], ts[ok], v[ok]
+                    keep = ts <= cut[pos]
+                    col = np.full(len(cm), np.nan)
+                    col[pos[keep]] = v[keep]
                     out[sym] = col
             self._fcache[key] = out
         return self._fcache[key].copy()

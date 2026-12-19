@@ -7,7 +7,8 @@ the raw material of the factor sweep (equity/sweep.py, `botterter eq factors`) a
 A strategy may call build(md, [names]) itself.
 
 Categories: tech (price / volume), session (pre / post / overnight, ~2019+), fund (SEC fundamentals, ~180 names),
-cross (sector ETF and correlated-peer relations, recomputed monthly from trailing returns), event (earnings days).
+cross (sector ETF and correlated-peer relations, recomputed monthly from trailing returns), event (earnings days),
+text (2026-12-19: guidance read from the earnings press release by an LLM, md.guidance(); NaN where not read yet).
 """
 from __future__ import annotations
 
@@ -281,6 +282,21 @@ FEATURES: dict[str, tuple[str, str, Callable[[Ctx], pd.DataFrame], tuple | None]
                           lambda x: x.md.for_execution("post").pending_earnings(), ("post",)),
     "pending_earn_pre": ("event", "earnings released after the close of t, before 06:30 ET of t+1",
                          lambda x: x.md.for_execution("pre").pending_earnings(), ("pre", "open")),
+    # ---- text: guidance in the earnings press release, read by an LLM (equity/guidance.py, design review A)
+    "guid_dir_63": ("text", "guidance direction of the last earnings release (EPS + revenue: +1 raised, -1 lowered / "
+                    "withdrawn, 0 kept / initiated), held 63 trading days", lambda x: x.md.guidance("dir", 63), None),
+    "guid_eps_dir_63": ("text", "EPS guidance direction of the last release, held 63 days",
+                        lambda x: x.md.guidance("eps_dir", 63), None),
+    "guid_rev_dir_63": ("text", "revenue guidance direction of the last release, held 63 days",
+                        lambda x: x.md.guidance("rev_dir", 63), None),
+    "guid_eps_chg_63": ("text", "EPS guidance midpoint change % (old and new both stated), held 63 days",
+                        lambda x: x.md.guidance("eps_chg", 63), None),
+    "guid_rev_chg_63": ("text", "revenue guidance midpoint change % (level units only), held 63 days",
+                        lambda x: x.md.guidance("rev_chg", 63), None),
+    "pending_guid_post": ("text", "guidance direction of a release after the close of t, before 17:00 ET",
+                          lambda x: x.md.for_execution("post").pending_guidance("dir"), ("post",)),
+    "pending_guid_pre": ("text", "guidance direction of a release after the close of t, before 06:30 ET of t+1",
+                         lambda x: x.md.for_execution("pre").pending_guidance("dir"), ("pre", "open")),
     # ---- cross: sector ETF and correlated peers (monthly assignment from trailing 126-day returns)
     "sector_resid_1": ("cross", "1-day return minus its sector ETF's", lambda x: x.ret(1) - x.sector_of(x.ret(1), "r1"), None),
     "sector_resid_5": ("cross", "5-day return minus its sector ETF's", lambda x: x.ret(5) - x.sector_of(x.ret(5), "r5"), None),

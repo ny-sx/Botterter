@@ -70,6 +70,11 @@ def run(args) -> None:
                   f"{len(res['errors'])} errors")
             for e in res["errors"][:10]:
                 print("  ", e)
+            from . import guidance
+            try:
+                print(f"guidance: {guidance.daily(data_dir, mcfg.get('guidance') or {})}")
+            except Exception as e:  # noqa: BLE001 - text data must not fail the fundamentals task
+                print(f"guidance: failed: {e!r}")
         elif args.action == "broker-check":          # read-only: accounts, balances, max quantities; no orders
             from .broker import MoomooBroker
             code = args.code or "US.SPY"
