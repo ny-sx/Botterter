@@ -9,6 +9,7 @@ from botterter.equity import costs, klines
 from botterter.equity import gate as eqgate
 from botterter.equity import screen
 from botterter.equity.data import EqMarketData
+from botterter.backtest.gate import check_causality_all
 from botterter.equity.settings import MoomooLimits
 from botterter.pipeline.registry import Registry
 from botterter.strategy import Strategy
@@ -27,7 +28,7 @@ MCFG = {
 LONG_ONLY = MoomooLimits(100000, False, "SIMULATE", "botterter", allow_short=False)
 
 
-def synth(tmp_path, reversal=0.5, seed=0):
+def synth(tmp_path, reversal=0.5, seed=0, thin=None):
     """Business days from 2019; each stock = beta x market + eps_t - reversal x eps_{t-2} (a lag-2 reversal that a
     one-day-delayed trade can capture). US.SPY = the market."""
     rng = np.random.default_rng(seed)
@@ -45,6 +46,8 @@ def synth(tmp_path, reversal=0.5, seed=0):
         d = pd.DataFrame({"date": dates.strftime("%Y-%m-%d"), "symbol": sym, "market": "US",
                           "open": px, "high": px, "low": px, "close": px, "volume": 1e6, "turnover": 5e8,
                           "adj_factor": 1.0})
+        if thin and sym in thin:                       # no trading at all on the first thin[sym] days
+            d.loc[: thin[sym] - 1, ["volume", "turnover"]] = 0.0
         d["ts"] = (pd.to_datetime(d["date"], utc=True) + pd.Timedelta(hours=14, minutes=30)).dt.as_unit("ms").astype("int64")
         d["ts_close"] = d["ts"] + 6 * 3_600_000 + 1_800_000
         rows.append(d)
@@ -81,6 +84,17 @@ def test_load_respects_research_cutoff(md, tmp_path, monkeypatch):
     m = EqMarketData.load(tmp_path)
     assert m.index[-1] < pd.Timestamp("2020-01-01", tz="UTC")
     assert EqMarketData.load(tmp_path, respect_cutoff=False).index[-1] > pd.Timestamp("2024-01-01", tz="UTC")
+
+
+def test_zero_turnover_filled_from_volume(tmp_path):
+    """moomoo's 2015 bars carry turnover 0 with real volume: dollar volume = volume x unadjusted close there."""
+    d = pd.DataFrame({"date": ["2025-01-06", "2025-01-07", "2025-01-08"], "symbol": "US.X", "market": "US",
+                      "open": 10.0, "high": 10.0, "low": 10.0, "close": [10.0, 5.0, 5.0], "volume": [1e6, 2e6, 0.0],
+                      "turnover": [0.0, 0.0, 0.0], "adj_factor": [1.0, 2.0, 2.0], "ts": [1, 2, 3],
+                      "ts_close": [1, 2, 3]})
+    klines.write(tmp_path, "1d", d[klines.COLS])
+    m = EqMarketData.load(tmp_path, respect_cutoff=False)
+    assert m.dollar_volume["US.X"].tolist() == [1e7, 1e7, 0.0]        # raw close, not the adjusted one; no volume -> 0
 
 
 def test_truncated_and_fx_shift(md):
@@ -165,6 +179,26 @@ def test_gate_refuses_shorts_while_not_allowed(md, tmp_path):
 def test_gate_detects_look_ahead(md, tmp_path):
     rep = eqgate.evaluate_equity(Peeker, md, MCFG, LONG_ONLY, Registry(tmp_path / "r.sqlite"), "h")
     assert not rep.checks["causality"][0]
+
+
+class HoldFirst(Reversal):
+    NAME = "eq_test_hold"
+
+    def weights(self, md):
+        return pd.DataFrame(0.0, index=md.index, columns=md.symbols).assign(**{"US.S00": 1.0})
+
+
+def test_causality_rerun_uses_the_tradable_mask(tmp_path):
+    """A name the gate cannot trade yet (no volume) is zeroed in the gate's weights; the causality re-run must apply
+    the same mask, or a strategy that simply holds it shows a false look-ahead (2015 bars, found 2026-12-18)."""
+    m = synth(tmp_path, thin={"US.S00": 100})
+    assert not m.tradable(2e7)["US.S00"].iloc[50] and m.tradable(2e7)["US.S00"].iloc[150]
+    out = eqgate.dev_check(HoldFirst, m, MCFG)
+    assert out["causality"][0], out["causality"]
+    dev = m.truncated(m.index[200])
+    w = eqgate._weights(HoldFirst(k=5), dev, dev.tradable(2e7))
+    assert not check_causality_all(HoldFirst, dev, [({"k": 5}, w)])[0]  # unmasked re-run: the old false alarm
+    assert eqgate.dev_check(Peeker, m, MCFG)["causality"][0] is False   # the mask does not hide real look-ahead
 
 
 def test_gate_rejects_wrong_family(md, tmp_path):

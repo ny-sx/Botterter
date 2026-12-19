@@ -92,7 +92,12 @@ class EqMarketData:
             raise ValueError("no daily bars in the requested window")
         f = df["adj_factor"].where(df["adj_factor"] > 0)
         f = f.fillna(df.groupby("symbol")["adj_factor"].transform(lambda s: s.ffill().bfill())).fillna(1.0)
-        df = df.assign(raw_close=df["close"], dollar_volume=df["turnover"],
+        # moomoo's 1d turnover is 0 on most 2015 bars (2015-01-02 .. 10-09, 191 of 209 names; 2016-02-02 too) although
+        # volume is there: such a day looked untradable to the gate / screens and got the worst spread tier. Fill it
+        # with volume x unadjusted close (2017+ bars: turnover / (volume x close) median 0.9998). Found 2026-12-18.
+        tv = df["turnover"]
+        dv = tv.where(tv > 0, df["volume"] * df["close"])
+        df = df.assign(raw_close=df["close"], dollar_volume=dv,
                        open=df["open"] * f, high=df["high"] * f, low=df["low"] * f, close=df["close"] * f)
         df["t"] = pd.to_datetime(df["date"], utc=True)
         panel = {c: df.pivot_table(index="t", columns="symbol", values=c, aggfunc="last").sort_index()

@@ -100,9 +100,24 @@ def market_returns(md, bench: str) -> pd.Series:
     return fills[bench].ffill(limit=2).pct_change(fill_method=None)
 
 
-def _weights(strat: Strategy, md, tradable: pd.DataFrame) -> pd.DataFrame:
-    w = strat.weights(md).reindex(index=md.index, columns=md.symbols).astype(float).fillna(0.0)
+def _weights(strat: Strategy | pd.DataFrame, md, tradable: pd.DataFrame) -> pd.DataFrame:
+    w = strat if isinstance(strat, pd.DataFrame) else strat.weights(md)
+    w = w.reindex(index=md.index, columns=md.symbols).astype(float).fillna(0.0)
     return w.where(tradable, 0.0)
+
+
+def _masked(strategy_cls: type[Strategy], min_usd: float) -> type[Strategy]:
+    """The strategy as the gate trades it: weights zeroed where the name is not tradable. The causality re-run must
+    see the same mask (the mask itself is causal: a trailing median), otherwise a strategy holding a name on an
+    untradable day showed a false look-ahead (found 2026-12-18 on 2015 bars without turnover)."""
+
+    class Masked(strategy_cls):
+        def weights(self, md):
+            return _weights(strategy_cls.weights(self, md), md, md.tradable(min_usd))
+
+    Masked.__name__, Masked.__qualname__, Masked.__module__ = (strategy_cls.__name__, strategy_cls.__qualname__,
+                                                               strategy_cls.__module__)
+    return Masked
 
 
 def _alpha(pnl: pd.Series, mkt: pd.Series) -> tuple[pd.Series, float]:
@@ -156,7 +171,7 @@ def dev_check(strategy_cls: type[Strategy], md, mcfg: dict) -> dict:
                             "alpha": summarize(a, None, dev.bars_per_year()), "beta": beta,
                             "shorts": bool((w < 0).any().any())})
         ws.append((params, w))
-    out["causality"] = check_causality_all(strategy_cls, dev, ws)
+    out["causality"] = check_causality_all(_masked(strategy_cls, float(gcfg.get("min_day_dollar_volume", 2e7))), dev, ws)
     return out
 
 
@@ -199,7 +214,8 @@ def evaluate_equity(strategy_cls: type[Strategy], md, mcfg: dict, limits, reg=No
     p_flip, _ = sign_flip_pvalue(alpha, costs_oos, int(gcfg.get("sign_flip_n", 1000)))
 
     traded = sorted({int(np.argmax(is_srs)), *(f["best"] for f in folds)})
-    causal = check_causality_all(strategy_cls, md, [(runs[i][0], runs[i][1]) for i in traded])
+    causal = check_causality_all(_masked(strategy_cls, float(gcfg.get("min_day_dollar_volume", 2e7))), md,
+                                 [(runs[i][0], runs[i][1]) for i in traded])
     shorts = any(bool((runs[i][1] < 0).any().any()) for i in traded)
 
     a_folds = [{**f, "test_alpha": float(alpha.loc[pd.Timestamp(f["test_start"]):pd.Timestamp(f["test_end"])].sum())}
