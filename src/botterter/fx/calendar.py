@@ -113,6 +113,28 @@ def affected(currencies: set[str], info: dict) -> set[str]:
     return {s for s, i in info.items() if i.base in currencies or i.quote in currencies}
 
 
+def event_scale_for(limits: dict, tf: str) -> float:
+    """The release-window scale of a strategy on timeframe tf (human decision 2026-12-19, design review C: H1 and
+    faster flatten, H4 / D1 keep their position and add nothing). Limits without the by-timeframe keys (older
+    configs, tests) use event_scale for every timeframe."""
+    from .settings import TIMEFRAMES_S
+
+    slow = limits.get("event_scale_slow")
+    min_h = limits.get("event_slow_min_tf_hours")
+    if slow is None or min_h is None or TIMEFRAMES_S[tf] < float(min_h) * 3600:
+        return float(limits["event_scale"])
+    return float(slow)
+
+
+def window_target(fast: float, slow: float, current: float, limits: dict) -> float:
+    """The target allowed inside a release window when a symbol's target is the sum of `fast` (strategies faster
+    than event_slow_min_tf_hours) and `slow` lots: each part scaled by its timeframe's scale, the sum only toward
+    zero from the current position (no new position, no increase, no flip)."""
+    fs = float(limits["event_scale"])
+    ss = float(limits.get("event_scale_slow", fs))
+    return freeze(fs * fast + ss * slow, current, 1.0)
+
+
 def freeze(target: float, current: float, scale: float) -> float:
     """The target allowed inside a window: scale x target, and only toward zero from the current position (no new
     position, no increase, no flip)."""

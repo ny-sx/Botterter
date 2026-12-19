@@ -1,0 +1,84 @@
+"""XM's own bars as the FX history where Dukascopy has none (fx/xm_history.py; design review C, human decision
+2026-12-19): the per-symbol cache from fx_bars, its incremental refresh, and FxHistory's fallback and research cut."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from botterter.fx import xm_history as X
+from botterter.fx.history import FxHistory
+from test_fx_gate import H, _cfg, _duka, utc
+
+
+def _write(data_dir: Path, date: str, name: str, rows: list[tuple]) -> None:
+    d = data_dir / "fx_bars" / "exchange=xm_std_demo" / f"date={date}"
+    d.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows, columns=["ts", "symbol", "tf", "open", "high", "low", "close", "tick_volume", "spread"]
+                 ).assign(real_volume=0).to_parquet(d / name, index=False)
+
+
+def _bars(data_dir: Path, start: str, days: int, sym="USDJPY", px=150.0) -> None:
+    for i, day in enumerate(pd.date_range(start, periods=days, freq="D")):
+        ms = int(day.value // 1_000_000)
+        h1 = [(ms + h * H, sym, "H1", px + i, px + i + 1, px + i - 1, px + i + h / 100, 10, 12) for h in range(24)]
+        d1 = [(ms - 2 * H, sym, "D1", px + i, px + i + 1, px + i - 1, px + i + 0.23, 240, 12)]
+        other = [(ms, "EURUSD", "H1", 1.1, 1.1, 1.1, 1.1, 1, 1), (ms, sym, "M1", 1, 1, 1, 1, 1, 1)]
+        _write(data_dir, day.strftime("%Y-%m-%d"), "part-1.parquet", h1 + d1 + other)
+
+
+def test_build_keeps_wanted_rows_newest_file_wins_and_refreshes_incrementally(tmp_path):
+    data = tmp_path / "data"
+    _bars(data, "2026-03-02", 10)
+    _write(data, "2026-03-04", "part-2.parquet", [(utc(2026, 3, 4, 5), "USDJPY", "H1", 1, 1, 1, 999.0, 1, 1)])
+    r = X.build(data, "xm_std_demo", ["USDJPY"])
+    assert r["date_folders"] == 10 and r["files_written"] == 2
+    h1 = X.load(data, "xm_std_demo", "H1", "USDJPY")
+    assert len(h1) == 240 and h1["ts"].is_monotonic_increasing
+    assert h1.loc[h1["ts"] == utc(2026, 3, 4, 5), "close"].item() == 999.0           # the later file wins
+    assert len(X.load(data, "xm_std_demo", "D1", "USDJPY")) == 10
+    assert not X.path(data, "xm_std_demo", "H1", "EURUSD").exists()                  # not asked for
+    _bars(data, "2026-03-12", 2)
+    r2 = X.build(data, "xm_std_demo", ["USDJPY"])
+    assert r2["date_folders"] == X.OVERLAP_DAYS + 3                 # since the last date - 3 days: 03-08 .. 03-13
+    assert len(X.load(data, "xm_std_demo", "H1", "USDJPY")) == 288
+    r3 = X.build(data, "xm_std_demo", ["USDJPY", "EURUSD"])                           # a new symbol: full read
+    assert r3["date_folders"] == 12 and len(X.load(data, "xm_std_demo", "H1", "EURUSD")) == 12
+    assert X.xm_name("XAUUSD") == "GOLD" and X.xm_name("EURUSD") == "EURUSD"
+    assert "GOLD" in X.default_symbols({"dukascopy": {"instruments": {"XAUUSD": 1000}}})
+
+
+def test_history_falls_back_to_xm_and_says_so(tmp_path):
+    cfg = _cfg(tmp_path)
+    data = tmp_path / "data"
+    _duka(data, "EURUSD", "2026-03-02", "2026-03-14", seed=1)
+    _bars(data, "2026-03-02", 12)
+    X.build(data, "xm_std_demo", ["USDJPY"])
+    hist = FxHistory.load(cfg, data, respect_cutoff=False)
+    hist._point = {"USDJPY": 0.001}
+    h1 = hist.symbol_bars("USDJPY", "H1")
+    assert len(h1) == 288 and h1["spread_price"].iloc[0] == pytest.approx(0.012)
+    assert hist.sources[("USDJPY", "H1")] == "xm:xm_std_demo:USDJPY"
+    assert len(hist.symbol_bars("EURUSD", "H1")) and hist.sources[("EURUSD", "H1")] == "dukascopy"
+    d1 = hist.symbol_bars("USDJPY", "D1")                                             # XM's own D1, not resampled
+    assert len(d1) == 12 and d1["close"].iloc[0] == pytest.approx(150.23)
+    assert hist.missing(["USDJPY", "GBPUSD"], "H4") == ["GBPUSD"]
+    cut = FxHistory(cfg, hist.con, data_dir=data, end_ms=utc(2026, 3, 6))             # research sessions' cut
+    assert cut.symbol_bars("USDJPY", "H1")["ts"].max() == utc(2026, 3, 6)         # ts <= cut, like the views
+    assert FxHistory(cfg, hist.con).missing(["USDJPY"], "H1") == ["USDJPY"]           # no data_dir: no fallback
+
+
+def test_a_stalled_dukascopy_download_gives_way_to_longer_xm_history(tmp_path):
+    cfg = _cfg(tmp_path)
+    data = tmp_path / "data"
+    _bars(data, "2024-01-01", 500, sym="EURUSD", px=1.0)         # XM: 500 days
+    _duka(data, "EURUSD", "2025-04-01", "2025-05-01", seed=1)      # Dukascopy: one month, > 1 year later
+    X.build(data, "xm_std_demo", ["EURUSD"])
+    hist = FxHistory.load(cfg, data, respect_cutoff=False)
+    assert len(hist.symbol_bars("EURUSD", "H1")) == 500 * 24
+    assert hist.sources[("EURUSD", "H1")] == "xm:xm_std_demo:EURUSD"
+    _duka(data, "EURUSD", "2023-12-01", "2024-03-01", seed=2)      # Dukascopy earlier than XM: Dukascopy stays
+    hist = FxHistory.load(cfg, data, respect_cutoff=False)
+    hist.symbol_bars("EURUSD", "H1")
+    assert hist.sources[("EURUSD", "H1")] == "dukascopy"

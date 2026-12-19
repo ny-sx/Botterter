@@ -309,7 +309,7 @@ ROWS = [("rsi_2_contra", "-", "EURUSD", "H1", 4, 6.0, 1.0, "as signed", False),
         ("momentum_20", "htf", "USDJPY", "H1", 24, -5.0, 2.0, "reversed", False),
         ("pair_spread_contra", "-", "EURUSD/GBPUSD", "D1", 1, 9.0, 3.0, "as signed", True),
         ("currency_strength_20", "-", "EURUSD", "D1", 1, 8.0, 3.0, "as signed", True),
-        ("donchian_20", "-", "USA500IDXUSD", "D1", 1, 7.0, 3.0, "as signed", False),    # not mapped to XM
+        ("donchian_20", "-", "NOSUCHIDXUSD", "D1", 1, 7.0, 3.0, "as signed", False),    # not mapped to XM
         ("hour_13_long", "-", "GBPUSD", "H1", 1, 4.0, 0.5, "as signed", True),
         ("engulfing", "-", "AUDUSD", "H4", 6, 4.5, -0.5, "as signed", False)]          # net <= 0
 

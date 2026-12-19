@@ -669,3 +669,31 @@ def test_seed_strategies_and_template_produce_valid_weights(tmp_path):
         bars = FxBars(ls.tf, close, close * 1.001, close * 0.999, close, close * 0 + 1e-4)
         w = last_weights(ls, bars)
         assert w.abs().sum() <= 1 + 1e-9 and list(w.index) == ls.symbols
+
+
+def test_release_scale_by_timeframe():
+    """Human decision 2026-12-19 (design review C): H1 and faster flatten at releases, H4 / D1 keep and add nothing."""
+    from botterter.fx.calendar import event_scale_for, window_target
+
+    lim = dict(LIMITS, event_scale_slow=1.0, event_slow_min_tf_hours=4)
+    assert [event_scale_for(lim, tf) for tf in ("M5", "H1", "H4", "D1")] == [0.0, 0.0, 1.0, 1.0]
+    assert event_scale_for(LIMITS, "D1") == 0.0                      # without the keys: one scale for all
+    # 3 lots held = 1 from H1 books + 2 from D1 books: the window keeps the D1 part only
+    assert window_target(1.0, 2.0, 3.0, lim) == 2.0
+    assert window_target(1.0, 2.0, 1.5, lim) == 1.5                  # never increases
+    assert window_target(1.0, -2.0, 0.5, lim) == 0.0                 # no flip
+
+
+def test_engine_keeps_slow_books_through_a_release(tmp_path):
+    root = _root(tmp_path)
+    p = root / "strategies" / "fx" / "hold.py"
+    p.write_text(p.read_text(encoding="utf-8").replace('TIMEFRAME = "H1"', 'TIMEFRAME = "H4"'), encoding="utf-8")
+    eng, fake, clock = _engine(root, limits=dict(LIMITS, event_scale_slow=1.0, event_slow_min_tf_hours=4))
+    boj = NOW + 30 * 60_000
+    eng.e["calendar_file"] = str(_write_cal(tmp_path / "cal.tsv", [_cal_line(7, boj, "JPY")], NOW))
+    eng.cycle()
+    uj = fake.net("USDJPY")
+    assert uj < 0 and eng.targets_slow["USDJPY"] == pytest.approx(eng.targets["USDJPY"])
+    clock.t = boj - 5 * 60_000
+    eng.cycle()
+    assert eng.event_hold == {"USDJPY": ["JPY"]} and fake.net("USDJPY") == pytest.approx(uj)   # kept, H4 book

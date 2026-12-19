@@ -1009,7 +1009,7 @@ def main(argv: list[str] | None = None) -> None:
     fx = sub.add_parser("fx", help="MT5 domain (XM via local bridges, wiki/markets/mt5.md): data, demo order tests, "
                                    "the multi-strategy engine (demo)")
     fx.add_argument("action", choices=["bridge", "collect", "backfill", "status", "check", "symbols", "demo-test",
-                                       "duka", "engine", "engine-status", "backtest", "sweep", "lab"])
+                                       "duka", "xm-history", "engine", "engine-status", "backtest", "sweep", "lab"])
     fx.add_argument("arg", nargs="?", help="bridge: the bridge name; demo-test: the symbol (default EURUSD); "
                                            "backtest: strategies/fx/<name>.py")
     fx.add_argument("--dry-run", action="store_true",
@@ -1022,7 +1022,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="engine: clear the account stop (human only); the current equity becomes the new start")
     fx.add_argument("--tf", help="backfill: M1,H1,D1 (default config bars.timeframes); duka: H1,M1 (default both)")
     fx.add_argument("--days", type=float, help="backfill: days of history (default config bars.backfill_days)")
-    fx.add_argument("--symbols", help="backfill: comma-separated symbols (default: all selected)")
+    fx.add_argument("--symbols", help="backfill / xm-history: comma-separated symbols (default: all selected / the "
+                                      "Dukascopy instrument list)")
     fx.add_argument("--instruments", help="duka: comma-separated Dukascopy instruments (default: config)")
     fx.add_argument("--start", help="duka: first month YYYY-MM-DD (default config dukascopy.start / m1_start)")
     fx.add_argument("--budget-min", type=float, default=120, help="duka: stop starting months after this many minutes")

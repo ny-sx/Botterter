@@ -13,6 +13,8 @@ engine          the multi-strategy engine on one DEMO account (blocking; stage 3
 engine-status   the engine's account, strategies, targets and recent errors (state/fx/engine_status.json; --lane lab)
 backtest <file> the FX gate (stage 2, fx/gate.py): walk-forward on Dukascopy history with XM-like costs; --dry-run
                 shows the development window only
+xm-history      data/fx_xm_hist: XM's H1 / D1 bars per symbol, the history where Dukascopy has none (also after
+                every `duka`; --symbols adds symbols)
 sweep           reports/fx_factors.md: technical rules, patterns, ranges, time of day and pairs x instruments x
                 horizons on history older than the gate's holdout (fx/sweep.py; leads, not evidence); then the lab's
                 sweep_* strategies (fx/lab.py sync_sweep)
@@ -147,6 +149,18 @@ def _leverage_lines(data_dir: Path) -> list[str]:
         out.append(f"    {ex:<16} {cls:<9} {n:>5} symbols  leverage median 1:{med or 0:,.0f} (1:{lo or 0:,.0f} .. "
                    f"1:{hi or 0:,.0f})  spread median {spr or 0:.1f} bps")
     return out
+
+
+def _xm_history(cfg: dict, data_dir: Path, symbols: list[str] | None) -> None:
+    from . import xm_history
+    bridge = str(cfg["dukascopy"].get("xm_bridge") or "xm_std_demo")
+    try:
+        res = xm_history.build(data_dir, bridge, symbols or xm_history.default_symbols(cfg))
+    except Exception as e:  # noqa: BLE001 - the Dukascopy step's result stands
+        log.exception("fx_xm_hist failed")
+        res = {"error": repr(e)}
+    log.info("fx_xm_hist: %s", res)
+    print(f"fx_xm_hist: {res}")
 
 
 def _duka_scale_lines(cfg: dict, data_dir: Path) -> list[str]:
@@ -322,6 +336,11 @@ def run(args) -> None:
             print(f"dukascopy {tf}: {res}")
             if res.get("stopped"):
                 break
+        _xm_history(cfg, data_dir, None)              # XM bars where Dukascopy has none (design review C)
+    elif a == "xm-history":
+        setup_logging(s.log_dir, "fx_duka")
+        syms = [t.strip() for t in args.symbols.split(",")] if getattr(args, "symbols", None) else None
+        _xm_history(cfg, data_dir, syms)
     elif a == "engine":
         from .client import FxBridge, FxBridgeError
         from .engine import Engine

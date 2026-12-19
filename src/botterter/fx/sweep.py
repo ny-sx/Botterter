@@ -26,6 +26,15 @@ starts only after the previous one's h bars ended), t-statistic, two-sided p; Be
 trip > 0 and the same sign in >= 2/3 of the calendar years. With this many cells a lead needs |t| of about 5: few
 leads is the expected result. Leads, not evidence: a lead becomes a strategy file in strategies/fx/ and only the FX
 gate (walk-forward, costs x2, holdout) judges it.
+
+Portfolio tests (design review C, human decision 2026-12-19; a separate Benjamini-Hochberg family): on H4 and D1
+every rule x filter x horizon is also tested as ONE basket per asset class (forex, metal, index, energy, crypto) and
+over all instruments: each instrument's signal sized to 1 % volatility over the horizon (100-bar realised volatility,
+known at the close), the basket = the mean over the instruments with a signal at that close, its return beyond
+holding the same instruments (each one's mean return subtracted), sampled every h-th close. Plus the classic CTA
+trend: daily time-series momentum (sign of the 1 / 3 / 6 / 12-month return) volatility-scaled across the instruments,
+held 1, 5 and 21 days. A rule weak on each instrument but consistent across many shows up only here. Basket cells
+need >= 3 instruments (>= 5 for `all`) at a close. Leads are traded by the demo lab as multi-symbol BasketRule files.
 """
 from __future__ import annotations
 
@@ -48,6 +57,12 @@ HTF = {"H1": ("H4", 50), "H4": ("D1", 50), "D1": ("D1", 200)}     # the trend fi
 FILTERS = ("-", "htf", "high_vol", "low_vol")
 Q_MAX = 0.10
 MIN_SAMPLES = 60
+PORT_TFS = {"H4": (1, 6), "D1": (1, 5)}
+TSMOM = (21, 63, 126, 252)                 # daily time-series momentum lookbacks (1, 3, 6, 12 months)
+TSMOM_H = (1, 5, 21)
+VOL_N = 100
+TARGET_VOL = 0.01
+MIN_MEMBERS = {"all": 5}                   # other baskets: 3
 H_MS = 3_600_000
 
 
@@ -276,24 +291,86 @@ def _strength(hist: FxHistory, insts: list[str], end_ms: int, cost: dict) -> lis
     return rows
 
 
+class _Baskets:
+    """Accumulates vol-scaled signal x excess return per (rule, filter, tf, h, basket) on one timeframe's grid."""
+
+    def __init__(self, grid: np.ndarray, classes: dict[str, str]):
+        self.grid, self.classes = grid, classes
+        self.members: dict[str, set] = {}
+        self.acc: dict[tuple, list[np.ndarray]] = {}
+
+    def baskets(self, s: str) -> list[str]:
+        c = self.classes[s]
+        return [c, "all"] if c != "other" else ["all"]
+
+    def add(self, key: tuple, s: str, pos: np.ndarray, sig: np.ndarray, fwd: np.ndarray, inv_vol: np.ndarray,
+            cost: float) -> None:
+        with np.errstate(invalid="ignore"):
+            m = np.isfinite(sig) & np.isfinite(fwd) & np.isfinite(inv_vol) & (sig != 0)
+        if not m.any():
+            return
+        w = sig[m] * inv_vol[m] * TARGET_VOL
+        for bk in self.baskets(s):
+            a = self.acc.get(key + (bk,))
+            if a is None:
+                n = len(self.grid)
+                a = self.acc[key + (bk,)] = [np.zeros(n, np.float32), np.zeros(n, np.int16), np.zeros(n, np.float32)]
+            np.add.at(a[0], pos[m], (w * fwd[m]).astype(np.float32))
+            np.add.at(a[1], pos[m], 1)
+            np.add.at(a[2], pos[m], (np.abs(w) * cost).astype(np.float32))
+            self.members.setdefault(bk, set()).add(s)
+
+    def cells(self) -> list[dict]:
+        years = _years(self.grid)
+        rows = []
+        for (rule, filt, tf, h, bk), (num, cnt, cst) in self.acc.items():
+            m = cnt >= MIN_MEMBERS.get(bk, 3)
+            if m.sum() < MIN_SAMPLES:
+                continue
+            with np.errstate(invalid="ignore", divide="ignore"):
+                ret = np.where(m, num / np.maximum(cnt, 1), np.nan).astype(float)
+                cost = float(np.nanmean(np.where(m, cst / np.maximum(cnt, 1), np.nan)))
+            r = _cell(m.astype(float), ret, h, years, cost)
+            if r:
+                rows.append({"kind": "portfolio", "rule": rule, "filter": filt, "symbol": f"basket:{bk}", "tf": tf,
+                             "h": h, "members": ",".join(sorted(self.members.get(bk, ()))), **r})
+        return rows
+
+
+def _inv_vol(close: pd.Series, h: int) -> np.ndarray:
+    v = close.pct_change(fill_method=None).rolling(VOL_N, min_periods=VOL_N // 2).std() * math.sqrt(h)
+    return (1.0 / v.where(v > 0)).to_numpy(dtype=float)
+
+
 def sweep(cfg: dict, hist: FxHistory, end_ms: int, instruments: list[str] | None = None) -> pd.DataFrame:
     g = gate_config(cfg)
     insts = instruments or [s for s in cfg["dukascopy"]["instruments"] if not hist.symbol_bars(s, "H1").empty]
     cost = {}
-    rows = []
+    rows, port = [], []
     for s in insts:
         floor = float(g["spread_floor_bps"].get(guess_class(s, s)[0], g["spread_floor_bps"]["other"])) * 1e-4
         cost[s] = floor + 2 * float(g["slippage_bps"]) * 1e-4              # one round trip
-        for tf, horizons in TFS.items():
+    classes = {s: guess_class(s, s)[0] for s in insts}
+    for tf, horizons in TFS.items():
+        bars = {}
+        for s in insts:
             b = hist.symbol_bars(s, tf)
             b = b[b["ts"] < end_ms].set_index("ts")
-            if len(b) < 300:
-                continue
+            if len(b) >= 300:
+                bars[s] = b
+        bk = None
+        if tf in PORT_TFS and bars:
+            bk = _Baskets(np.unique(np.concatenate([b.index.to_numpy(dtype="int64") for b in bars.values()])),
+                          classes)
+        for s, b in bars.items():
             years = _years(b.index)
             close = b["close"].astype(float)
             fwd = {h: _excess(close.shift(-h) / close - 1) for h in horizons}
             trend = htf_trend(hist, s, tf, b.index, end_ms)
             vr = ta.vol_ratio(b["high"], b["low"], close, 14, 100).to_numpy(dtype=float)
+            if bk is not None:
+                pos = np.searchsorted(bk.grid, b.index.to_numpy(dtype="int64"))
+                iv = {h: _inv_vol(close, h) for h in PORT_TFS[tf]}
             for name, sig in rules(b, tf).items():
                 sv = sig.to_numpy(dtype=float)
                 for f in FILTERS:
@@ -302,20 +379,42 @@ def sweep(cfg: dict, hist: FxHistory, end_ms: int, instruments: list[str] | None
                         r = _cell(x, fwd[h], h, years, cost[s])
                         if r:
                             rows.append({"rule": name, "filter": f, "symbol": s, "tf": tf, "h": h, **r})
+                        if bk is not None and h in PORT_TFS[tf]:
+                            bk.add((name, f, tf, h), s, pos, x, fwd[h], iv[h], cost[s])
             for name, sig in time_rules(b, tf).items():
+                sv = sig.to_numpy(dtype=float)
                 for h in horizons:
-                    r = _cell(sig.to_numpy(dtype=float), fwd[h], h, years, cost[s])
+                    r = _cell(sv, fwd[h], h, years, cost[s])
                     if r:
                         rows.append({"rule": name, "filter": "-", "symbol": s, "tf": tf, "h": h, **r})
+                    if bk is not None and h in PORT_TFS[tf]:
+                        bk.add((name, "-", tf, h), s, pos, sv, fwd[h], iv[h], cost[s])
+            if tf == "D1" and bk is not None:                 # CTA trend: time-series momentum, vol-scaled
+                lr = np.log(close)
+                for n in TSMOM:
+                    sig = np.sign(lr - lr.shift(n)).to_numpy(dtype=float)
+                    for h in TSMOM_H:
+                        f_h = fwd[h] if h in fwd else _excess(close.shift(-h) / close - 1)
+                        bk.add((f"tsmom_{n}", "-", tf, h), s, pos, sig, f_h, _inv_vol(close, h), cost[s])
+        if bk is not None:
+            port += bk.cells()
+            del bk
     rows += _pairs(hist, insts, end_ms, cost)
     rows += _strength(hist, insts, end_ms, cost)
     df = pd.DataFrame(rows)
-    if df.empty:
+    if df.empty and not port:
         return df
     from ..discovery.factors import bh
 
-    df["q"] = bh(df["p"].tolist())
-    df["lead"] = (df["q"] <= Q_MAX) & (df["net_bps"] > 0) & (df["years_same_sign"] >= 2 / 3) & (df["n_years"] >= 3)
+    parts = []
+    for d in (df.assign(kind="single") if len(df) else df, pd.DataFrame(port)):
+        if d.empty:
+            continue
+        d = d.copy()
+        d["q"] = bh(d["p"].tolist())                    # single and portfolio cells: separate BH families
+        d["lead"] = (d["q"] <= Q_MAX) & (d["net_bps"] > 0) & (d["years_same_sign"] >= 2 / 3) & (d["n_years"] >= 3)
+        parts.append(d)
+    df = pd.concat(parts, ignore_index=True)
     return df.sort_values(["lead", "q", "t"], ascending=[False, True, False]).reset_index(drop=True)
 
 
@@ -342,6 +441,9 @@ def write_report(df: pd.DataFrame, end_ms: int, path: Path | None = None) -> Pat
         return path
     if "filter" not in df.columns:
         df = df.assign(filter="-")
+    if "kind" not in df.columns:
+        df = df.assign(kind="single")
+    port, df = df[df["kind"] == "portfolio"], df[df["kind"] != "portfolio"]
     cols = ["rule", "filter", "symbol", "tf", "h", "side", "n", "mean_bps", "net_bps", "t", "q", "years_same_sign"]
 
     def table(d: pd.DataFrame) -> list[str]:
@@ -353,6 +455,17 @@ def write_report(df: pd.DataFrame, end_ms: int, path: Path | None = None) -> Pat
 
     leads = df[df["lead"]]
     lines += [f"## Leads ({len(leads)})", ""] + (table(leads.head(60)) if len(leads) else ["none"])
+    if len(port):
+        pl = port[port["lead"]]
+        sig = port[port["q"] <= Q_MAX]
+        t_need = f"{sig['t'].abs().min():.2f}" if len(sig) else f"> {port['t'].abs().max():.2f} (none reached q)"
+        lines += ["", f"## Portfolio tests ({len(port)} cells, their own BH; |t| needed for q <= {Q_MAX}: {t_need})",
+                  "", "One basket per asset class and over all instruments, each signal sized to 1 % volatility over "
+                  "the horizon, beyond holding the same instruments; mean / net in bps of the basket per sample "
+                  "(module docstring). `tsmom_<n>` = daily time-series momentum over n days (CTA trend).", "",
+                  f"### Portfolio leads ({len(pl)})", ""] + (table(pl.head(40)) if len(pl) else ["none"])
+        lines += ["", "### Strongest 20 portfolio cells by |t|", ""]
+        lines += table(port.reindex(port["t"].abs().sort_values(ascending=False).index).head(20))
     lines += ["", "## Strongest 40 by |t| (incl. non-leads)", ""]
     lines += table(df.reindex(df["t"].abs().sort_values(ascending=False).index).head(40))
     tests = pd.crosstab(df["rule"], df["filter"]).reindex(columns=list(FILTERS), fill_value=0)

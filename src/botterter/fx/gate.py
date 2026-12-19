@@ -125,9 +125,14 @@ def prepare(ls: LoadedStrategy, hist: FxHistory, cfg: dict, limits: dict) -> tup
     for tf in ls.extra_tfs:
         missing += [f"{s} ({tf})" for s in hist.missing(ls.symbols, tf)]
     if missing:
-        raise StrategyError(f"{ls.name}: no Dukascopy history for {missing} (fx_duka; dukascopy.xm_map maps XM names)")
+        raise StrategyError(f"{ls.name}: no history for {missing} (fx_duka, or XM bars in fx_xm_hist: "
+                            "`botterter fx xm-history --symbols ...`; dukascopy.xm_map maps XM names)")
     bars = hist.bars(ls.tf, ls.symbols, ls.extra_tfs)
-    return bars, build_cost_model(hist, bars, cfg, limits)
+    cm = build_cost_model(hist, bars, cfg, limits)
+    xm = sorted(f"{s} {tf} <- {v.split(':', 1)[1]}" for (s, tf), v in hist.sources.items() if v.startswith("xm:"))
+    if xm:
+        cm.info["notes"].append("XM bars stand in for Dukascopy (no delisted CFDs, H1 ~2021-12+): " + ", ".join(xm))
+    return bars, cm
 
 
 def dev_check(ls: LoadedStrategy, hist: FxHistory, cfg: dict, limits: dict) -> dict:

@@ -50,7 +50,7 @@ import pandas as pd
 
 from ..fsutil import replace_atomic
 from .allocator import HOURS_PER_YEAR, Caps, SymInfo, combine, ewma_cov, fixed_multipliers, multipliers
-from .calendar import ROLLING, affected, files_dir, freeze, load_rolling, upcoming, windows
+from .calendar import ROLLING, affected, event_scale_for, files_dir, load_rolling, upcoming, window_target, windows
 from .client import FxBridge, FxBridgeError
 from .execution import LotSpec, catastrophe_stop, net_position, plan, target_lots
 from .lab import LAB, MAIN, candidates, evaluate, lab_on, lane_of, write_eval
@@ -160,6 +160,7 @@ class Engine:
         self.account_ccy = "JPY"
         self.targets: dict[str, float] = {k: float(v) for k, v in (self.state.get("targets") or {}).items()}
         self.target_notional: dict[str, float] = {}
+        self.targets_slow: dict[str, float] = {}   # lots of the targets that come from H4 / D1 books (release rule)
         self.tickets: dict[str, str] = dict(self.state.get("tickets") or {})     # ticket -> canonical symbol
         self.closed_by_us: set[int] = set()
         self.stopped_syms: dict[str, int] = dict(self.state.get("stopped_syms") or {})
@@ -457,6 +458,7 @@ class Engine:
         if self.state.get("stopped") or not live or not syms or no_cov or equity <= 0:
             self.targets = {s: 0.0 for s in self.targets}
             self.target_notional = {}
+            self.targets_slow = {}
             for b in self.books.values():
                 b.levw = None
             return
@@ -480,13 +482,27 @@ class Engine:
             if s in x.index:
                 x[s] = 0.0
         self.target_notional = {s: float(v) for s, v in x.items()}
+        # the part of each target that H4 / D1 books hold: kept through release windows (event_scale_slow)
+        slow_books = [b for b in live.values() if event_scale_for(self.lim, b.ls.tf) != float(self.lim["event_scale"])]
+        x_slow = pd.Series(0.0, index=x.index)
+        for b in slow_books:
+            if b.levw is not None:
+                x_slow = x_slow.add(b.levw.reindex(x.index).fillna(0.0) * equity, fill_value=0.0)
+        for s in self.stopped_syms:
+            if s in x_slow.index:
+                x_slow[s] = 0.0
         quotes = self._quotes(list(x.index))
         tl = {s: 0.0 for s in self.targets}
+        ts = {}
         for s, v in x.items():
             q = quotes.get(s)
             if s in self.specs and q and q["bid"] > 0 and q["ask"] > 0:
-                tl[s] = target_lots(v, self.specs[s], (q["bid"] + q["ask"]) / 2)
+                mid = (q["bid"] + q["ask"]) / 2
+                tl[s] = target_lots(v, self.specs[s], mid)
+                if x_slow.get(s, 0.0):
+                    ts[s] = target_lots(float(x_slow[s]), self.specs[s], mid)
         self.targets = tl
+        self.targets_slow = ts
 
     # ------------------------------------------------------------------ execution
     def _quotes(self, syms: list[str]) -> dict[str, dict]:
@@ -584,8 +600,9 @@ class Engine:
             if spec is None:
                 continue
             target = self.targets.get(s, 0.0)
-            if s in self.event_hold:          # a release window: only toward flat (event_scale), never more
-                target = freeze(target, net_position(by_sym.get(s, [])), float(self.lim["event_scale"]))
+            if s in self.event_hold:          # a release window: only toward flat (scale by timeframe), never more
+                slow = self.targets_slow.get(s, 0.0)
+                target = window_target(target - slow, slow, net_position(by_sym.get(s, [])), self.lim)
             orders = plan(target, by_sym.get(s, []), spec)
             if not orders:
                 continue

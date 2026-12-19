@@ -57,7 +57,12 @@ LIMIT_KEYS = {             # key: (lowest, highest) allowed
     "event_before_min": (0.0, 240.0),
     "event_after_min": (0.0, 240.0),
     "event_scale": (0.0, 1.0),
+    # by timeframe (human decision 2026-12-19, design review C): strategies on bars of at least
+    # event_slow_min_tf_hours hours keep event_scale_slow x their target inside a window instead (1 = keep, add nothing)
+    "event_scale_slow": (0.0, 1.0),
+    "event_slow_min_tf_hours": (1.0, 24.0),
 }
+OPTIONAL_LIMIT_KEYS = {"event_scale_slow", "event_slow_min_tf_hours"}   # absent = event_scale for every timeframe
 
 
 def load_fx_limits(root: Path | None = None) -> dict[str, float]:
@@ -68,11 +73,13 @@ def load_fx_limits(root: Path | None = None) -> dict[str, float]:
         raise FileNotFoundError(f"{p} is missing: the FX money rules must be set by a human")
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     unknown = set(raw) - set(LIMIT_KEYS)
-    missing = set(LIMIT_KEYS) - set(raw)
+    missing = set(LIMIT_KEYS) - set(raw) - OPTIONAL_LIMIT_KEYS
     if unknown or missing:
         raise ValueError(f"{LIMITS_FILE}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}")
     out = {}
     for k, (lo, hi) in LIMIT_KEYS.items():
+        if k not in raw:
+            continue
         v = raw[k]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not (lo <= v <= hi):
             raise ValueError(f"{LIMITS_FILE}: {k} must be a number in [{lo}, {hi}], got {v!r}")

@@ -16,7 +16,9 @@ Costs, per unit of turnover (fraction of notional):
 - the engine's release rule (config/fx_risk_limits.yaml event_*, fx/calendar.py) on fx_calendar: inside a window
   the position is taken to event_scale x itself, which loses the return of the source candles (H1, or M1 for M5 ..
   M30 strategies) that overlap the window and pays a round trip of the spread x `event_cost_mult` (spreads widen at
-  releases) per window. Hour granularity removes the whole hour around a release: an approximation.
+  releases) per window. Hour granularity removes the whole hour around a release: an approximation. The scale is
+  the strategy's timeframe's (fx/calendar.event_scale_for, human decision 2026-12-19: H4 / D1 keep their position,
+  event_scale_slow = 1, and pay nothing here; the engine's "add nothing inside a window" is not modelled).
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from .calendar import EXACT
+from .calendar import EXACT, event_scale_for
 from .history import SOURCE, FxHistory
 from .servertime import server_to_utc_ms, utc_to_server_ms
 from .settings import TIMEFRAMES_S
@@ -153,7 +155,7 @@ def _event_frames(hist: FxHistory, bars: FxBars, cls_ccy: dict, limits: dict) ->
         ev_n.loc[g.index, s] = g["n"].to_numpy()
     return ev_r, ev_n, f"release rule charged: importance >= {limits['event_min_importance']:g}, " \
                        f"-{limits['event_before_min']:g} / +{limits['event_after_min']:g} min, scale " \
-                       f"{limits['event_scale']:g}, on {src} candles"
+                       f"{event_scale_for(limits, bars.tf):g} ({bars.tf}), on {src} candles"
 
 
 def build_cost_model(hist: FxHistory, bars: FxBars, cfg: dict, limits: dict) -> FxCostModel:
@@ -207,7 +209,7 @@ def build_cost_model(hist: FxHistory, bars: FxBars, cfg: dict, limits: dict) -> 
     ev_r, ev_n, note = _event_frames(hist, bars, cls_ccy, limits)
     notes.append(note)
     return FxCostModel(half.fillna(0.0), swap_l.fillna(0.0), swap_s.fillna(0.0), roll, ev_r, ev_n,
-                       float(limits["event_scale"]), float(g["event_cost_mult"]),
+                       event_scale_for(limits, bars.tf), float(g["event_cost_mult"]),
                        {"classes": {s: c[0] for s, c in cls_ccy.items()}, "notes": notes})
 
 

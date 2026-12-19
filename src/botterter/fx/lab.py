@@ -32,6 +32,9 @@ most sweep_per_rule per rule) become `strategies/fx/lab/sweep_*.py` (SweepRule: 
 most sweep_top_n at a time. A file stays at least sweep_min_days, leaves when it is out of the top after that or at
 sweep_max_days (unless it raised an alarm: then a human decides), and a cell that left is never generated again (one
 forward test per cell). state/fx/lab/sweep_manifest.json records every cell.
+Portfolio cells of the sweep (one rule on a basket of instruments, design review C 2026-12-19) are picked the same
+way (ranked with the single cells, the same per-rule cap) and generated as BasketRule files: every member's signal
+sized by its inverse 100-bar volatility, the book's gross = 1.
 """
 from __future__ import annotations
 
@@ -56,6 +59,7 @@ from .servertime import utc_to_server_ms
 from .strategy import FxBars, FxStrategy, StrategyError, align_to, discover
 from .symbols import fx_pair
 from .sweep import HTF, apply_filter, rules, time_rules
+from .xm_history import XM_FOR_DUKA
 
 MAIN, LAB = "main", "lab"
 DAY_MS = 86_400_000
@@ -152,19 +156,29 @@ class SweepRule(FxStrategy):
 
     def weights(self, bars: FxBars) -> pd.DataFrame:
         sym = self.SYMBOLS[0]
+        return pd.DataFrame({sym: self._signal(bars, sym)})
+
+    def _signal(self, bars: FxBars, sym: str) -> pd.Series:
+        """The rule's held position on one symbol, as SweepRule trades it (reindexed to bars.index, 0 when absent)."""
         if sym not in bars.close.columns:
-            return pd.DataFrame({sym: 0.0}, index=bars.index)
+            return pd.Series(0.0, index=bars.index)
         d = pd.DataFrame({k: getattr(bars, k)[sym] for k in ("open", "high", "low", "close")}).dropna()
+        if d.empty:
+            return pd.Series(0.0, index=bars.index)
         if not bars.volume.empty and sym in bars.volume.columns:
             d["volume"] = bars.volume[sym].reindex(d.index)
-        sig = rule_signal(d, self.TIMEFRAME, self.RULE).to_numpy(dtype=float)
+        if self.RULE.startswith("tsmom_"):
+            n = int(self.RULE.split("_")[1])
+            lr = np.log(d["close"])
+            sig = np.sign(lr - lr.shift(n)).to_numpy(dtype=float)
+        else:
+            sig = rule_signal(d, self.TIMEFRAME, self.RULE).to_numpy(dtype=float)
         n = len(d)
         trend = self._trend(bars, sym, d.index) if self.FILTER == "htf" else np.full(n, np.nan)
         vr = (ta.vol_ratio(d["high"], d["low"], d["close"], 14, 100).to_numpy(dtype=float)
               if self.FILTER in ("high_vol", "low_vol") else np.full(n, np.nan))
         x = np.nan_to_num(apply_filter(sig, self.FILTER, trend, vr)) * float(self.SIDE)
-        pos = ta.hold(pd.Series(x, index=d.index), int(self.params["hold"]))
-        return pd.DataFrame({sym: pos}).reindex(bars.index).fillna(0.0)
+        return ta.hold(pd.Series(x, index=d.index), int(self.params["hold"])).reindex(bars.index).fillna(0.0)
 
     def _trend(self, bars: FxBars, sym: str, index: pd.Index) -> np.ndarray:
         htf, n = HTF[self.TIMEFRAME]
@@ -175,7 +189,25 @@ class SweepRule(FxStrategy):
         return align_to(np.sign(c - ta.sma(c, n)), htf, index, self.TIMEFRAME).to_numpy(dtype=float)
 
 
+class BasketRule(SweepRule):
+    """One portfolio cell of the rule sweep (fx/sweep.py `_Baskets`): the rule on every member, each position sized
+    by the inverse of its 100-bar volatility, gross 1 over the members with a position. Generated files only set the
+    class attributes (SYMBOLS = the members on XM)."""
+    VOL_N = 100
+
+    def weights(self, bars: FxBars) -> pd.DataFrame:
+        pos = pd.DataFrame({s: self._signal(bars, s) for s in self.SYMBOLS})
+        inv = pd.DataFrame({s: (1.0 / bars.close[s].pct_change(fill_method=None)
+                                .rolling(self.VOL_N, min_periods=self.VOL_N // 2).std()).reindex(bars.index)
+                            if s in bars.close.columns else pd.Series(np.nan, index=bars.index) for s in self.SYMBOLS})
+        raw = (pos * inv.replace([np.inf, -np.inf], np.nan)).fillna(0.0)
+        gross = raw.abs().sum(axis=1)
+        return raw.div(gross.where(gross > 0), axis=0).fillna(0.0)
+
+
 def family_of(rule: str) -> str:
+    if rule.startswith("tsmom_"):
+        return "fx_trend"
     if rule.endswith("_contra"):
         return "fx_reversion"
     if rule.startswith(TIME_PREFIXES) or rule.startswith("tokyo"):
@@ -200,8 +232,12 @@ def pick_cells(df: pd.DataFrame, cfg: dict) -> list[dict]:
     dukascopy.xm_map)."""
     if df is None or df.empty:
         return []
-    d = df[~df["symbol"].astype(str).str.contains("/") & ~df["rule"].isin(MULTI_SYMBOL) & df["tf"].isin(list(HTF))]
+    d = df[~df["symbol"].astype(str).str.contains("/") & ~df["symbol"].astype(str).str.startswith("basket:")
+           & ~df["rule"].isin(MULTI_SYMBOL) & df["tf"].isin(list(HTF))]
     d = d[(d["net_bps"] > 0) & (d["years_same_sign"] >= 2 / 3) & (d["n_years"] >= 3)]
+    if "kind" in df.columns:                          # portfolio cells (one rule on a basket) join the ranking
+        b = df[(df["kind"] == "portfolio") & df["tf"].isin(list(HTF))]
+        d = pd.concat([d, b[(b["net_bps"] > 0) & (b["years_same_sign"] >= 2 / 3) & (b["n_years"] >= 3)]])
     lead = d["lead"].astype(bool) if "lead" in d.columns else pd.Series(False, index=d.index)
     d = d.assign(is_lead=lead, abs_t=d["t"].abs()).sort_values(["is_lead", "abs_t"], ascending=[False, False],
                                                                 kind="stable")
@@ -209,14 +245,20 @@ def pick_cells(df: pd.DataFrame, cfg: dict) -> list[dict]:
     per_rule: Counter = Counter()
     seen, out = set(), []
     for r in d.itertuples(index=False):
-        xm = to_xm.get(r.symbol) or (r.symbol if fx_pair(r.symbol) else None)
+        if str(r.symbol).startswith("basket:"):
+            members = sorted({to_xm.get(m) or (m if fx_pair(m) else XM_FOR_DUKA.get(m))
+                              for m in str(getattr(r, "members", "") or "").split(",") if m} - {None})
+            xm = ",".join(members) if len(members) >= 3 else None
+        else:
+            xm = to_xm.get(r.symbol) or (r.symbol if fx_pair(r.symbol) else XM_FOR_DUKA.get(r.symbol))
         if xm is None or (r.rule, r.symbol, r.tf) in seen or per_rule[r.rule] >= int(cfg["lab"]["sweep_per_rule"]):
             continue
         seen.add((r.rule, r.symbol, r.tf))
         per_rule[r.rule] += 1
         side = 1 if r.side == "as signed" else -1
         out.append({"key": f"{r.rule}|{r.filter}|{r.symbol}|{r.tf}|{int(r.h)}|{side}",
-                    "name": cell_name(r.rule, r.filter, xm, r.tf, int(r.h), side),
+                    "name": cell_name(r.rule, r.filter, xm if "," not in xm else r.symbol.replace(":", "_"),
+                                      r.tf, int(r.h), side),
                     "rule": r.rule, "filter": r.filter, "source": r.symbol, "xm": xm, "tf": r.tf, "h": int(r.h),
                     "side": side, "t": round(float(r.t), 2), "q": round(float(r.q), 4),
                     "net_bps": round(float(r.net_bps), 2), "n": int(r.n), "lead": bool(r.is_lead)})
@@ -245,10 +287,18 @@ class {cls}(SweepRule):
 '''
 
 
+GENERATED_BASKET = GENERATED.replace("from botterter.fx.lab import SweepRule", "from botterter.fx.lab import BasketRule") \
+    .replace("({cls}(SweepRule)", "({cls}(BasketRule)").replace("class {cls}(SweepRule):", "class {cls}(BasketRule):") \
+    .replace('SYMBOLS = ["{xm}"]', "SYMBOLS = {members}") \
+    .replace("on {xm} {tf} at each close", "on each member of {source} {tf} at each close (inverse-volatility sized)")
+
+
 def render(cell: dict, code: str, created_ms: int) -> str:
     htf = HTF[cell["tf"]][0]
     extra = {htf: 300} if cell["filter"] == "htf" and htf != cell["tf"] else {}
-    return GENERATED.format(**{
+    basket = str(cell.get("source", "")).startswith("basket:")
+    return (GENERATED_BASKET if basket else GENERATED).format(**{
+        "members": repr(cell["xm"].split(",")),
         **cell, "code": code, "day": time.strftime("%Y-%m-%d", time.gmtime(created_ms / 1000)),
         "cls": "".join(p.capitalize() for p in cell["name"].split("_")),
         "lead": ", a sweep lead" if cell.get("lead") else "",

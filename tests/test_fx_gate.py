@@ -149,6 +149,11 @@ def test_cost_model_from_history_floors_spreads_and_masks_releases(tmp_path):
     h4 = hist.bars("H4", ["EURUSD"])
     cm4 = build_cost_model(hist, h4, cfg, LIMITS)
     assert (cm4.event_runs["EURUSD"] > 0).sum() == 1                               # the H4 bar holding 13:00
+    assert cm4.event_scale == 0.0
+    # human decision 2026-12-19: H4 / D1 keep their position through releases -> nothing lost, nothing charged
+    slow = dict(LIMITS, event_scale_slow=1.0, event_slow_min_tf_hours=4)
+    assert build_cost_model(hist, h4, cfg, slow).event_scale == 1.0
+    assert build_cost_model(hist, bars, cfg, slow).event_scale == 0.0              # H1 still flattens
 
 
 # ------------------------------------------------------------------ the gate end to end
