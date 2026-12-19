@@ -82,3 +82,17 @@ def test_a_stalled_dukascopy_download_gives_way_to_longer_xm_history(tmp_path):
     hist = FxHistory.load(cfg, data, respect_cutoff=False)
     hist.symbol_bars("EURUSD", "H1")
     assert hist.sources[("EURUSD", "H1")] == "dukascopy"
+
+
+def test_an_early_dukascopy_fragment_gives_way_to_longer_xm_history(tmp_path):
+    """auto-fix 2026-12-20: a Dukascopy fragment that starts BEFORE XM but covers two months (EURUSD 2015-01 ..
+    2015-02) kept the history at 41 D1 bars; the covered span decides, not the start."""
+    cfg = _cfg(tmp_path)
+    data = tmp_path / "data"
+    _bars(data, "2024-01-01", 500, sym="EURUSD", px=1.0)         # XM: 500 days
+    _duka(data, "EURUSD", "2023-10-01", "2023-11-01", seed=1)      # Dukascopy: one month, before XM
+    X.build(data, "xm_std_demo", ["EURUSD"])
+    hist = FxHistory.load(cfg, data, respect_cutoff=False)
+    assert len(hist.symbol_bars("EURUSD", "H1")) == 500 * 24
+    assert hist.sources[("EURUSD", "H1")] == "xm:xm_std_demo:EURUSD"
+    assert len(hist.symbol_bars("EURUSD", "D1")) == 500                               # XM's own D1
