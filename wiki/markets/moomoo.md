@@ -103,6 +103,18 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
   (1) no historical borrow series exists to backtest with: use a stressed constant and say so; (2) a short can
   become unavailable or recalled (forced cover) on any day, which a daily-rebalanced pair must survive (the runtime
   then holds an unhedged leg); (3) the inverse ETFs (SQQQ, SOXS) are the usual hard-to-borrow side.
+- moomoo's published schedule (read 2026-12-19, https://www.moomoo.com/jp/pricing and support topic7_282; human
+  decision: the borrow question is closed, do not ask again): 売建貸借料 is **"1.5 % ~" per year, per stock, changing
+  daily** (no upper figure, no per-ETF rates published; the order screen shows the current rate). The modelled
+  1.5 %/yr is the **floor**, i.e. optimistic for any short. Margin interest on longs 4.5 %/yr (FAQ dated 2024-10);
+  same-day margin trades pay neither. Margin call when the maintenance ratio < 30 % or the deposit < USD 2,500.
+  FX: manual real-time conversion free + ~3 sen/USD spread; scheduled auto conversion 25 sen/USD.
+- **Advanced course** (アドバンスコース, same page; the human's account uses the basic course): per order
+  USD 0.00539/share (min 1.08) + system fee 0.0055/share (min 1.1) + clearing 0.006/share, incl. tax. About
+  USD 2.2 per order below ~200 shares: cheaper than basic 0.132 % only above ~USD 1,650 per order (USD 3,200 in one
+  name ~ 0.07 %, USD 6,400 ~ 0.04 %), far dearer for small orders (USD 800 ~ 0.28 %; a USD 100 rebalance ~ 2 %).
+  Fractional-share fills always pay basic. Not modelled by the gate (commission_bps is a flat rate): a course change
+  is a human decision and needs a per-order cost model first.
 - The allotment (1,000,000 JPY ~ USD 6,200 since 2026-12-18; 100,000 JPY ~ USD 620 before) limits the number of positions (fractional shares through the API
   are unverified).
 
