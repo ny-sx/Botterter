@@ -639,8 +639,11 @@ def test_engine_gives_a_strategy_its_extra_timeframes(tmp_path):
 
 # ------------------------------------------------------------------ config, limits, seed strategies
 def test_limits_are_strict_and_protected(tmp_path):
+    from botterter.fx.settings import OPTIONAL_LIMIT_KEYS
+
     lim = load_fx_limits(ROOT)
-    assert set(lim) == set(LIMITS) and lim["max_symbol_leverage"] <= lim["max_gross_leverage"]
+    assert set(LIMITS) <= set(lim) <= set(LIMITS) | OPTIONAL_LIMIT_KEYS
+    assert lim["max_symbol_leverage"] <= lim["max_gross_leverage"]
     (tmp_path / "config").mkdir()
     src = (ROOT / "config" / "fx_risk_limits.yaml").read_text(encoding="utf-8")
     p = tmp_path / "config" / "fx_risk_limits.yaml"
