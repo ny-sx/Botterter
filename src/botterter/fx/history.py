@@ -18,6 +18,7 @@ would have passed to a strategy.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import duckdb
 import numpy as np
@@ -103,8 +104,7 @@ class FxHistory:
         if x.empty:
             return empty
         if self._point is None:
-            sp = self.latest_specs(self.xm_bridge)
-            self._point = {str(k): float(v) for k, v in sp["point"].items()} if len(sp) and "point" in sp else {}
+            self._point = self._xm_points()
         pt = self._point.get(name, 0.0)
         if record:
             self.sources[(sym, tf)] = f"xm:{self.xm_bridge}:{name}"
@@ -112,6 +112,26 @@ class FxHistory:
                              "bid_low": x["low"], "bid_close": x["close"],
                              "ask_close": x["close"] + x["spread"].astype(float) * pt,
                              "volume": x["tick_volume"].astype(float)})
+
+    def _xm_points(self) -> dict[str, float]:
+        """XM's point (price of one spread point) per symbol of the bridge, read from fx_symbols WITHOUT the research
+        cut. auto-fix 2026-12-20: through the cut view fx_symbols (collected since 2026-12-18) stays empty in research
+        sessions until ~2027-02, so every XM bar had spread 0 there (AUDNZD, USDTRY, GOLD ... H1 / D1: 100 %) and the
+        sweep fell back to the asset-class floors. The point is the instrument's spec, not market data: no look-ahead."""
+        from ..data.query import dataset_glob, has_files
+
+        data_dir = Path(self.data_dir)
+        if not has_files(data_dir, "fx_symbols"):
+            return {}
+        try:
+            d = self.con.execute(
+                "select symbol, point from read_parquet(?, hive_partitioning=true, union_by_name=true) "
+                "where exchange = ? and point > 0 qualify row_number() over (partition by symbol order by ts desc) = 1",
+                [dataset_glob(data_dir, "fx_symbols"), self.xm_bridge]).df()
+        except duckdb.Error as e:
+            log.warning("fx_symbols unreadable, XM spreads set to 0: %s", e)
+            return {}
+        return {str(r.symbol): float(r.point) for r in d.itertuples()}
 
     def symbol_bars(self, sym: str, tf: str) -> pd.DataFrame:
         """Closed bars of one symbol in timeframe tf: ts, open, high, low, close, spread_price, volume."""
