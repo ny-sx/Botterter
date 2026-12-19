@@ -270,14 +270,18 @@ def _registry_snapshot(reg: Registry) -> dict[str, str]:
 
 def _revalidate(name: str, path: str) -> dict:
     """Re-run the gate outside the agent's control for a strategy that reached `paper`."""
-    from ..backtest.data import MarketData
-    from ..backtest.gate import evaluate
+    from ..backtest.data import MarketData, gate_start_ms
+    from ..backtest.gate import evaluate, load_gate_config
+    from ..data.query import connect
     from ..strategy import load_strategy
 
     cls = load_strategy(PROJECT_ROOT / path)
     end = int(time.time() * 1000)
     prior = Registry().prior_family_trials(cls.NAME, cls.FAMILY)
-    rep = evaluate(cls, MarketData(cls.TIMEFRAME, end - 200 * 86_400_000, end), prior_trials=prior, mode="revalidate")
+    days = float(load_gate_config().get("history_days") or 0)        # the recorded run's window (cli.cmd_backtest)
+    con = None if days else connect(respect_cutoff=False)
+    md = MarketData(cls.TIMEFRAME, gate_start_ms(end, days, con), end, con=con, respect_cutoff=False)
+    rep = evaluate(cls, md, prior_trials=prior, mode="revalidate")
     return {"name": name, "passed": rep.passed, "failed_checks": rep.failed_checks(),
             "oos_return": rep.oos["total_return"], "dsr": rep.dsr["dsr"]}
 

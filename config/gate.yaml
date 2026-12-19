@@ -20,6 +20,10 @@ include_funding: true
 
 # --- walk-forward ---
 wfo_folds: 4               # data split into folds+1 chunks; chunk 0 is training-only
+# data window of the recorded gate run and the weekly re-validation, in days; 0 = every HL 1h bar there is
+# (human decision 2026-12-19, design review B1: with the old fixed 200 days the OOS stopped at 0.8 x 200 = 160 days
+# however long the HL history grew; now it grows with it and reaches one year around 2027-08). `--days` overrides.
+history_days: 0
 
 # --- pass criteria (all must hold, on stitched out-of-sample results) ---
 min_trades_oos: 30

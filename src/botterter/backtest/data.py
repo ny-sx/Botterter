@@ -27,6 +27,21 @@ def _to_index(ts_ms) -> pd.DatetimeIndex:
 MAX_STALE_MS = 48 * 3_600_000      # a price not refreshed for 48h is treated as missing (not "unchanged")
 
 
+def gate_start_ms(end_ms: int, days: float | None, con: duckdb.DuckDBPyConnection) -> int:
+    """Start of the gate's data window (human decision 2026-12-19, design review B1): `days` > 0 -> that many days
+    before `end_ms`; otherwise every HL 1h bar there is (the first candles_1h bar of the execution venue), so the
+    out-of-sample stretch grows with the HL history instead of stopping at 0.8 x 200 days."""
+    if days:
+        return int(end_ms - float(days) * 86_400_000)
+    try:
+        first = con.execute("select min(ts) from candles_1h where exchange = ?", [EXEC_VENUE]).fetchone()[0]
+    except duckdb.Error:
+        first = None
+    if first is None:
+        raise RuntimeError("no HL 1h history (candles_1h) for the gate window: pass --days")
+    return int(first)
+
+
 def default_min_day_usd() -> float:
     """Point-in-time universe threshold: trailing average daily notional (same floor the collector uses)."""
     try:

@@ -489,3 +489,24 @@ def test_recorded_gate_run_reads_past_the_research_cutoff(monkeypatch, dry_run, 
     with pytest.raises(Stop):
         cli.cmd_backtest(argparse.Namespace(path="x.py", days=200, dry_run=dry_run, verbose=False))
     assert seen["respect_cutoff"] is expect_respect
+
+
+def test_gate_window_is_all_hl_history_unless_days_given():
+    """design review B1 (2026-12-19): gate.yaml history_days 0 -> the window starts at the first HL 1h bar."""
+    from botterter.backtest.data import gate_start_ms
+
+    con = duckdb.connect()
+    con.execute("create view candles_1h as select * from (values (5000, 'hyperliquid'), (9000, 'hyperliquid'), "
+                "(1000, 'binanceusdm')) t(ts, exchange)")
+    assert gate_start_ms(100 * 86_400_000, 0, con) == 5000
+    assert gate_start_ms(100 * 86_400_000, None, con) == 5000
+    assert gate_start_ms(100 * 86_400_000, 30, None) == 70 * 86_400_000
+    empty = duckdb.connect()
+    with pytest.raises(RuntimeError):
+        gate_start_ms(1, 0, empty)
+
+
+def test_gate_yaml_uses_all_hl_history():
+    from botterter.backtest.gate import load_gate_config
+
+    assert float(load_gate_config().get("history_days")) == 0

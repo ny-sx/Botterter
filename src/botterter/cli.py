@@ -440,8 +440,9 @@ def cmd_backtest(args) -> None:
     """Run the validation gate on a strategy file, write a report, update the registry."""
     import logging
 
-    from .backtest.data import MarketData
-    from .backtest.gate import dev_check, evaluate
+    from .backtest.data import MarketData, gate_start_ms
+    from .backtest.gate import dev_check, evaluate, load_gate_config
+    from .data.query import connect
     from .backtest.metrics import fmt_metrics
     from .backtest.report import write_report
     from .config import PROJECT_ROOT
@@ -455,8 +456,13 @@ def cmd_backtest(args) -> None:
     # the recorded run is the gate: it sees the holdout days that the research agent's data view hides
     # (respect_cutoff=False); a dry run stays inside that view. Inverted from 2026-12-07 to 2026-12-19: the agent's
     # recorded runs ended `holdout_days` before now, so their "holdout" was data the agent had already seen.
-    md = MarketData(cls.TIMEFRAME, end - int(args.days * 86_400_000), end, respect_cutoff=bool(args.dry_run))
-    print(f"{cls.NAME}: {len(cls.grid())} param sets, {cls.TIMEFRAME} bars, {args.days}d ...")
+    respect = bool(args.dry_run)
+    # window: --days, else gate.yaml history_days (0 = every HL 1h bar; human decision 2026-12-19, design review B1)
+    days = args.days if args.days is not None else float(load_gate_config().get("history_days") or 0)
+    con = None if days else connect(respect_cutoff=respect)
+    start = gate_start_ms(end, days, con)
+    md = MarketData(cls.TIMEFRAME, start, end, con=con, respect_cutoff=respect)
+    print(f"{cls.NAME}: {len(cls.grid())} param sets, {cls.TIMEFRAME} bars, {(end - start) / 86_400_000:.0f}d ...")
     if args.dry_run:
         # debugging view only: the development window (training data of every fold) + causality.
         # Out-of-sample results are never shown here, so iterating on a dry run cannot fit the OOS.
@@ -864,7 +870,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("status").set_defaults(fn=cmd_status)
     bt = sub.add_parser("backtest")
     bt.add_argument("path", help="strategy file, e.g. strategies/funding_carry.py")
-    bt.add_argument("--days", type=float, default=200)
+    bt.add_argument("--days", type=float, default=None,
+                    help="data window in days (default: gate.yaml history_days; 0 there = all HL 1h history)")
     bt.add_argument("--dry-run", action="store_true", help="do not record in the registry")
     bt.add_argument("-v", "--verbose", action="store_true")
     bt.set_defaults(fn=cmd_backtest)
