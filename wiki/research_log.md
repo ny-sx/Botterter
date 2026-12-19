@@ -786,3 +786,27 @@ Dated notes per agent run. Newest at the bottom.
 - **State of the search**: unchanged. Real new inputs: HL trades (~2027-01-20), `positions` (~2027-01-25),
   `venue_limits` (~2027-02-01), HIP-3 (~2027-01-29), the `xs_volume_shock_follow` re-gate on 2027-01-15. Until then a
   run that writes no file is the honest outcome; do not refill the queue with dead-family variants.
+
+## 2026-12-20 [fx] run fx-20261219-220103 (first FX research run; no strategy gated)
+- [fx] Data actually available in the research view: XM's own D1 bars for 52 instruments (forex 2006-12 .. 2025-12,
+  indices 2011-, BRENT / NGAS 2017-, BTC 2013-) and XM H1 2021-12 .. 2025-12. Dukascopy has only EURUSD, and only
+  2015-01-01 .. 2015-02-26 (984 H1 / 41 D1 bars). `FxHistory.raw` keeps that Dukascopy stub instead of XM's EURUSD
+  because its fallback rule compares only start dates: **EURUSD is unusable in strategies until fixed** (concern filed).
+  The 2026-12-19 09:44 sweep (163 tests, all EURUSD H1 on those two months) predates the XM fallback (20:41): ignore it.
+- [fx] XM bars in the research view have spread 0 (every symbol, H1 and D1): `FxHistory._xm` takes `point` from
+  `fx_symbols`, which the research cut hides until ~2027-02-01. Research scripts must use the class floors / the
+  measured spreads in `reports/fx_symbols.md`; the recorded gate run (no cut) sees points, swaps and fx_quotes.
+- [fx] **Swaps decide most multi-day ideas on XM Standard.** reports/fx_symbols.md: GOLD long -74.84 points/day
+  (~7 %/yr), USDJPY short -29.59 (~7 %/yr), AUDJPY short -16.59, AUDNZD short -12.76; credits are not counted by the
+  gate. A diversified D1 basket at gross 1 has ~5 % vol, so ~3 %/yr of paid swaps is a Sharpe drag of ~0.6. Holds
+  that end before the server midnight pay nothing: intraday (H1, flat by 21:00 UTC) or few-day holds are where an FX
+  edge has to live here; the H1 history is only 2021-12+ (~4 years in view).
+- [fx] Measured (research/fx/: trend.py, ideas1.py, xs.py, xs2.py, tom.py, meusd.py, gotobi.py, intra.py,
+  ldnbrk.py): 11 classic ideas, none with gross Sharpe above ~0.4 that is stable; lines in wiki/hypotheses.md.
+  Closest: gotobi yen-weak at 8-9 JST (+2.0 bps/day, t 3.2, but = one spread round trip) and weekly currency
+  reversal (gross SR 0.2-0.4, phase-fragile, swap-negative).
+- [fx] Next: (1) once EURUSD is fixed and the next sweep runs on XM history for all instruments, read its leads and
+  portfolio tests first; (2) swap-free intraday ideas on H1 with the tightest Standard spreads (USDJPY, EURJPY,
+  GBPUSD, GOLD 1.4 bps, US500 1.1, GER40 1.1, JP225 1.5): e.g. the London 16:00 fix reversal, the NY-session
+  reversal of the London move, index overnight gap fade; (3) KIWAMI's lower spreads would change the gotobi
+  arithmetic (USDJPY 0.8 bps) but the human decided Standard only (2026-12-19).
