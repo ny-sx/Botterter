@@ -768,3 +768,21 @@ Dated notes per agent run. Newest at the bottom.
 
 ## 2026-12-19 [fx] human decision: collect on Standard only
 - [fx] The KIWAMI demo account is no longer collected (`collect: false` in config/fx.yaml; terminal closed, bridge task disabled). Cause: with 16 GB of RAM, two MT5 terminals loading every instrument's M1 plus other apps sent both terminals into paging, and quotes / bars were missing 22:30 .. 23:20. Standard is the trading account; KIWAMI only if swap-based strategies stop mattering.
+
+## 2026-12-19 (run 20261219-190103)
+- **Leads / post-mortems**: no promoted leads (leads.md 19:01 UTC), no factor-watch alarms, no retired strategies
+  (all 8 HL strategies rejected), confirmation queue 0 eligible of 139 (no held entry expired) → no confirmation, no
+  gate run. Factor sweep candidates unchanged (only `volume_trend_7d` / `volume_shock`, sisters of the gated
+  `xs_volume_shock_follow`).
+- **No hypothesis file written, on purpose.** HL-collected data (trades, l2, market_ctx, positions) is still entirely
+  inside the 45-day holdout (research view: HL `funding` and `candles_1h` only, to 2026-11-04), and exploring HL-period
+  data would contaminate the gate's walk-forward. Every Binance-bulk family is in the do-not-re-propose index. Three
+  remaining announcement angles were counted before any file: seed-tag spot listings on coins with a perp (25 events),
+  launch-leverage split of new perps (23 low-leverage launches; 2025 titles omit leverage), BNB staking demand at
+  Launchpool / Megadrop (one coin). None can reach the queue floors.
+- **Learned (L26, descriptive)**: BNB beats BTC by +229 bps (t 4.0) in the 72 h BEFORE Launchpool / Megadrop notices
+  (HODLer control +25), and does nothing after them (+44 @1d, t 1.2; ≈ 0 @3–7 d). Binance launches farms when BNB is
+  strong, or the demand front-runs the notice; either way the notice is not a tradable signal.
+- **State of the search**: unchanged. Real new inputs: HL trades (~2027-01-20), `positions` (~2027-01-25),
+  `venue_limits` (~2027-02-01), HIP-3 (~2027-01-29), the `xs_volume_shock_follow` re-gate on 2027-01-15. Until then a
+  run that writes no file is the honest outcome; do not refill the queue with dead-family variants.
