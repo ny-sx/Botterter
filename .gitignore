@@ -24,3 +24,6 @@ config/local.yaml
 
 # the demo lab's generated strategies (fx/lab.py sync_sweep, from state/fx/lab/sweep_manifest.json): machine-local
 strategies/fx/lab/sweep_*.py
+
+# build metadata that `pip install -e .` rewrites (2026-12-19: untracked, it showed as modified after every install)
+*.egg-info/
