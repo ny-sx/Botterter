@@ -8,7 +8,8 @@ accumulates the conditions instead, per listing and per day since listing, for t
 It shows no forward returns on purpose: the conditions decide whether an execution idea (limit orders inside the
 spread, divergence convergence) is worth a pre-registered event bot; outcomes stay with the forward ledger.
 
-Listing time = first hourly `universe` snapshot that contains the coin (as the new_listing scanner). The collector
+Listing time = first hourly `universe` snapshot that contains the coin (as the new_listing scanner) and does not
+mark it delisted (2026-12-20 auto-fix: HIP-3 halted slots). The collector
 keeps new listings in its universe for `universe.new_listing_days` whatever their volume (collectors/universe.py).
 Refreshed by the daily bulk update; `botterter newlistings` runs it on demand.
 
@@ -36,12 +37,18 @@ def listings(con, data_dir: Path, now_ms: int, lookback_days: float, exchange: s
     src = range_sql(data_dir, "universe", now_ms - int(lookback_days * DAY) - 400 * DAY, now_ms, exchange)
     if src is None:
         return pd.DataFrame(columns=["symbol", "first_ts"])
-    seen = con.execute(f"select symbol, min(ts) as first_ts from {src} t group by 1").df()
+    # 2026-12-20 auto-fix: listing time = first snapshot where the coin is NOT delisted. HIP-3 deployers register
+    # assets as delisted (halted) slots before or instead of trading them (io:RBLX, xyz:OPENAI, xyz:U on 12-16..19:
+    # isDelisted, no book, mark = oracle, zero OI / volume), and those slots filled the report with all-zero rows.
+    seen = con.execute(f"select symbol, min(ts) as seen_ts, "
+                       f"min(case when not coalesce(is_delisted, false) then ts end) as first_ts "
+                       f"from {src} t group by 1").df()
     if seen.empty:
-        return seen
-    start = seen["first_ts"].min()
+        return seen[["symbol", "first_ts"]]
+    start = seen["seen_ts"].min()
+    seen = seen[seen["first_ts"].notna()].astype({"first_ts": "int64"})
     return seen[(seen["first_ts"] > start + DAY) & (seen["first_ts"] >= now_ms - lookback_days * DAY)] \
-        .sort_values("first_ts").reset_index(drop=True)
+        [["symbol", "first_ts"]].sort_values("first_ts").reset_index(drop=True)
 
 
 def _longest_run(mask: pd.Series) -> int:
@@ -139,7 +146,8 @@ def render(df: pd.DataFrame, lst: pd.DataFrame, days: int, cost_bps: float, now_
         "samples above the cost, longest run above it in minutes); funding = max |hourly rate| (bp/h); volume = "
         "traded USD. Empty cells = not collected that day (before 2026-12-15 a listing below the volume floor was "
         "not collected). HIP-3 (builder dexes, record only since 2026-12-15) samples every 5 min; its oracle is "
-        "the builder's (`data/hip3_dexs.json`).", ""]
+        "the builder's (`data/hip3_dexs.json`). Listed = first snapshot where the coin is not delisted: assets seen "
+        "only as delisted (HIP-3 halted slots: no book, mark = oracle, no volume) are left out.", ""]
     first = {(v, s): t for v, s, t in zip(lst.get("venue", []), lst.get("symbol", []), lst.get("first_ts", []))}
     for venue, title, since in VENUES:
         sub = df[df["venue"] == venue] if not df.empty else df
