@@ -50,6 +50,27 @@ before an ex-date on it). `md.close` returns are total returns (dividends added 
   equity sale, 4.01 auditor change, 4.02 restatement, 5.02 officer / director change, 5.07 shareholder vote,
   7.01 Reg FD, 8.01 other. Counts 2015-2026 on the ~180 SEC names: 2.02 10,080; 8.01 8,822; 5.02 6,302;
   1.01 2,933; 2.03 1,630; 3.02 392; 2.01 328; 2.05 160.
+- (2026-12-19, human decision: design review A) **Guidance read from the earnings press release.** For every 8-K
+  item 2.02 the exhibit EX-99.1 (else the largest EX-99.x, else the 8-K body) is fetched from EDGAR
+  (`equity/filing_text.py`, `data/eq_text/`) and an LLM (Claude Code CLI, Haiku; `equity/guidance.py`,
+  `data/eq_guidance/`) copies what the text states, per metric (revenue, EPS, operating margin): action raised /
+  lowered / maintained / initiated / withdrawn / none, period, old / new midpoints, unit; plus a loose one-time flag.
+  Contamination control: the company's name forms and ticker are replaced by "the Company" / "TICKER" and calendar
+  years by offsets from the release year (Y, Y+1, FY(Y-1)), so the model reads facts, not a company it remembers;
+  the prompt asks for facts only. Each row records the model id, a hash of the prompt + masking and the extraction
+  time. Pilot (2026-12-19, 200 releases): action agreement with blind hand labels 133 / 134 on 50 releases (16
+  ambiguous cells excluded); known misses: a margin outlook marked withdrawn, an FFO outlook marked raised. Units
+  mix growth rates and levels: `_chg` is NaN for growth-rate guidance. 17 / 200 releases were cut at 60,000
+  characters (tables come last; guidance is usually in the text).
+  In strategies and hypotheses: `md.guidance(field, hold_days=0)` = the value on the reaction day (the first close
+  at or after the SEC acceptance), `md.pending_guidance(field)` = a release after the close of t known before a
+  post / pre / open trade, fields `md.guidance_fields()`: `eps_dir`, `rev_dir`, `opm_dir` (+1 raised, -1 lowered or
+  withdrawn, 0 maintained or initiated), `eps_chg` / `rev_chg` / `opm_chg` (midpoint change %, level units only),
+  `eps_new` / ... (1 initiated), `dir` (sign of eps_dir + rev_dir), `one_time`. Features `guid_dir_63`,
+  `guid_eps_dir_63`, `guid_rev_dir_63`, `guid_eps_chg_63`, `guid_rev_chg_63`, `pending_guid_post`, `pending_guid_pre`
+  (category `text`). Releases not read yet are NaN. The daily `eq update` / `eq fundamentals` fetch and read the
+  releases of the last 60 days (`config/moomoo.yaml` `guidance:`). Never read `data/eq_text/` or
+  `data/eq_guidance/` directly.
 - Coverage: ~180 of the 250 names. ETFs and foreign issuers (TSM, ASML, BABA, ARM, SPOT, ...) are NaN. About 125
   names have TTM revenue in 2015, 170 today (IPOs start later).
 - `_sue` = the latest quarter's change vs the same quarter a year before, divided by the std of the previous 8 such

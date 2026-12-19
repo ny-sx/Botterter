@@ -109,6 +109,16 @@ sweep:
   enabled: true
   every_days: 1             # daily (human decision 2026-12-15: do not miss short-lived edges)
 
+# Guidance read from earnings press releases (8-K 2.02, EX-99.1) by an LLM (design review A, human decision
+# 2026-12-19): `eq update` and `eq fundamentals` fetch the releases of the last fetch_days and extract the new ones
+# through the Claude Code CLI (no API key; model alias; equity/guidance.py). Pilot 2026-12-19: 200 releases, action
+# agreement 133/134 with hand labels. The history is backfilled once, outside these tasks.
+guidance:
+  enabled: true
+  model: haiku
+  workers: 2
+  fetch_days: 60
+
 # Point-in-time fundamentals from SEC EDGAR (2026-12-15, human request). Public data, no key. Filings are refreshed by
 # every `eq update` (daily task), company facts when a new 10-Q / 10-K appears or every facts_refresh_days.
 # SEC asks automated clients for a descriptive User-Agent (it may include a contact address: set your own here).

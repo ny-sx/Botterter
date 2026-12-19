@@ -128,6 +128,16 @@ def run_update(client, data_dir: Path, mcfg: dict, now_ms: int | None = None, sy
                      len(fr["errors"]))
         except Exception as e:  # noqa: BLE001 - SEC down: keep the old files
             errors.append(f"fundamentals: {e}")
+        gcfg = mcfg.get("guidance") or {}
+        if gcfg.get("enabled", False):                    # earnings press releases -> guidance (design review A)
+            try:
+                from . import guidance
+
+                gr = guidance.daily(data_dir, gcfg)
+                rows["guidance"] = gr["extracted"] if isinstance(gr.get("extracted"), int) else 0
+                log.info("guidance: %s", gr)
+            except Exception as e:  # noqa: BLE001 - text data must not fail the update
+                errors.append(f"guidance: {e}")
     if "1d" in order and codes and symbols is None:
         st["daily_update"] = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds")
         save_state(data_dir, st)

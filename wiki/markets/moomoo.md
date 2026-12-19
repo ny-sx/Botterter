@@ -130,5 +130,5 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
 `botterter eq status | update [--symbols ..] [--ktype ..] | universe | probe <code> [--ktype 60m]` (needs OpenD).
 `botterter eq fundamentals [--symbols ..]`: SEC EDGAR filings and company facts -> `data/eq_fund/` (no OpenD; also
 run by the daily `eq update`). Filings are refreshed every run, facts when a new 10-Q / 10-K appears or every 30 days.
-Issuers that re-registered (new CIK) need their predecessor in `config/moomoo.yaml` `fundamentals.extra_ciks` (XOM,
+Since 2026-12-19 both also fetch the earnings press releases of the last 60 days and read their guidance with the Claude Code CLI (`data/eq_text/`, `data/eq_guidance/`; wiki/methods/equity_research.md). Issuers that re-registered (new CIK) need their predecessor in `config/moomoo.yaml` `fundamentals.extra_ciks` (XOM,
 AVGO, DIS, LIN, BLK, MRVL so far): a name whose history starts years after its listing is the sign.
