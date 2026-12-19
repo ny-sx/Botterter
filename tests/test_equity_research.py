@@ -121,6 +121,42 @@ def test_borrow_charged_on_shorts_by_calendar_days():
     assert b.iloc[1] == pytest.approx(0.036 / 360) and b.iloc[2] == pytest.approx(3 * 0.036 / 360)
 
 
+def test_order_fee_basic_and_advanced_course():
+    basic = {"commission_bps": 13.2}
+    adv = {"commission_course": "advanced"}
+    assert costs.order_fee_usd(800, 8, basic) == pytest.approx(1.056)
+    assert costs.order_fee_usd(0.5, 0.005, basic) == 0.01                       # basic minimum
+    assert costs.order_fee_usd(800, 8, adv) == pytest.approx(1.08 + 1.1 + 8 * 0.006)        # both minimums bind
+    assert costs.order_fee_usd(30000, 300, adv) == pytest.approx(300 * (0.00539 + 0.0055 + 0.006))
+    assert costs.order_fee_usd(0, 0, adv) == 0.0
+    with pytest.raises(ValueError):
+        costs.order_fee_usd(1, 1, {"commission_course": "gold"})
+
+
+def test_advanced_course_charged_per_order_in_the_backtest(md):
+    """advanced: every nonzero weight change is one order costing the per-order minimum at least; the cost stress
+    doubles it; the basic course model is unchanged."""
+    ccfg = {**MCFG["costs"], "spread_tiers_bps": [[0, 0]]}
+    base = costs.build_cost_model(md, ccfg, MCFG["gate"])
+    assert base.advanced is None and base.fee_bps == pytest.approx(13.2)
+    eq = pd.Series(3200.0, index=md.index)
+    adv = costs.build_cost_model(md, {**ccfg, "commission_course": "advanced"}, MCFG["gate"], equity_usd=eq)
+    assert adv.fee_bps == 0.0 and adv.advanced["min_per_order"] == 1.08
+    w = pd.DataFrame(0.0, index=md.index, columns=md.symbols)
+    w["US.S01"] = 0.5
+    w.iloc[100:, w.columns.get_loc("US.S01")] = 0.51          # a USD 32 rebalance still pays both minimums
+    r = costs.run_equity_backtest(w, md, adv, 0.0)
+    px = md.raw_close["US.S01"]
+    entry = costs.order_fee_usd(1600, 1600 / px.iloc[1], {"commission_course": "advanced"}) / 3200
+    assert r.costs.iloc[1] == pytest.approx(entry)            # decided row 0, traded at the close of row 1
+    assert r.costs.iloc[101] == pytest.approx((2.18 + 32 / px.iloc[101] * 0.006) / 3200)
+    assert r.costs.drop(r.costs.index[[1, 101]]).abs().max() == 0.0
+    rb = costs.run_equity_backtest(w, md, base, 0.0)
+    assert rb.costs.iloc[101] == pytest.approx(0.01 * 13.2 / 1e4)               # basic: 0.132 % of the change
+    s = costs.run_equity_backtest(w, md, costs.stress(adv, 2.0), 0.0)
+    assert s.costs.iloc[101] == pytest.approx(2 * r.costs.iloc[101])
+
+
 # --- gate ----------------------------------------------------------------------------------------------------------
 
 class Reversal(Strategy):
@@ -199,6 +235,17 @@ def test_causality_rerun_uses_the_tradable_mask(tmp_path):
     w = eqgate._weights(HoldFirst(k=5), dev, dev.tradable(2e7))
     assert not check_causality_all(HoldFirst, dev, [({"k": 5}, w)])[0]  # unmasked re-run: the old false alarm
     assert eqgate.dev_check(Peeker, m, MCFG)["causality"][0] is False   # the mask does not hide real look-ahead
+
+
+def test_gate_runs_under_the_advanced_course(md, tmp_path):
+    """The gate (dev window and the recorded run, incl. the cost stress) works with the per-order course; a 5-name
+    daily book at the smallest live size pays more there than at 0.132 %."""
+    adv = {**MCFG, "costs": {**MCFG["costs"], "commission_course": "advanced"}}
+    a, b = eqgate.dev_check(Reversal, md, adv), eqgate.dev_check(Reversal, md, MCFG)
+    assert a["runs"][0]["raw"]["total_return"] < b["runs"][0]["raw"]["total_return"]
+    rep = eqgate.evaluate_equity(Reversal, md, adv, LONG_ONLY, Registry(tmp_path / "r.sqlite"), "h")
+    assert rep.cost["commission_course"] == "advanced" and rep.cost["commission_bps"] is None
+    assert rep.robustness["stressed"]["alpha"] < rep.oos["alpha_total"]
 
 
 def test_gate_rejects_wrong_family(md, tmp_path):

@@ -44,7 +44,16 @@ intraday_time_key: end
 # ---------------------------------------------------------------------------------------------------------- stage 2
 # Costs of the moomoo証券 US stock account (2026-12-15, from moomoo's published schedule; re-check when it changes).
 costs:
+  commission_course: basic  # basic | advanced: must match the course set in the moomoo account (human decision; the
+                            # account can switch). advanced = per share with per-order minimums, charged by the gate per
+                            # order at the app's smallest live size (equity/costs.py); screens keep commission_bps.
   commission_bps: 13.2      # basic course: 0.132% of traded value incl. tax, per side (min USD 0.01)
+  advanced_course:          # USD incl. tax, https://www.moomoo.com/jp/pricing read 2026-12-19 (fractional fills pay basic)
+    per_share: 0.00539
+    min_per_order: 1.08
+    system_per_share: 0.0055
+    system_min_per_order: 1.1
+    clearing_per_share: 0.006
   fx_bps: 0                 # JPY<->USD conversion is free since 2025-08 (moomoo may charge again); paid only when
                             # the allotment is converted, not per trade
   spread_tiers_bps:         # half spread + impact per side for a ~USD 100 order, by the symbol's trailing 20-day

@@ -113,8 +113,16 @@ opened (orders tagged with `order_remark_prefix`), and app equity = allotment + 
   USD 0.00539/share (min 1.08) + system fee 0.0055/share (min 1.1) + clearing 0.006/share, incl. tax. About
   USD 2.2 per order below ~200 shares: cheaper than basic 0.132 % only above ~USD 1,650 per order (USD 3,200 in one
   name ~ 0.07 %, USD 6,400 ~ 0.04 %), far dearer for small orders (USD 800 ~ 0.28 %; a USD 100 rebalance ~ 2 %).
-  Fractional-share fills always pay basic. Not modelled by the gate (commission_bps is a flat rate): a course change
-  is a human decision and needs a per-order cost model first.
+  Fractional-share fills always pay basic. The gate models both (`costs.commission_course` in config/moomoo.yaml,
+  default `basic` = the account's course; `advanced` charges each order of |weight change| x the smallest live
+  size, equity/costs.py, 2026-12-19). Screens, the sweep and the forward watch keep the flat commission_bps.
+  **Commission drag per year, basic vs advanced** (2015-2025, USD 3,200 smallest live size, costs only, computed
+  2026-12-19): eq_accruals_ls 0.7 % vs 3.3 %, eq_announcement_volume_premium 4.6 vs 11.7, eq_ml_shortflow_21d 2.1
+  vs 8.6, eq_vol_managed_etf 0.1 vs 2.6 (many small adjustments), 2+2 daily 32 vs 69, 5+5 monthly 2.9 vs 11.9;
+  only whole-allotment moves in one instrument win (SPY in / out weekly 6.7 vs 2.8). So at this allotment the
+  basic course is right for every multi-name book; advanced pays only for a one-instrument timing strategy that
+  moves the whole book (or at ~10x the capital). Do not design strategies around the advanced course unless the
+  human switches the account.
 - The allotment (1,000,000 JPY ~ USD 6,200 since 2026-12-18; 100,000 JPY ~ USD 620 before) limits the number of positions (fractional shares through the API
   are unverified).
 

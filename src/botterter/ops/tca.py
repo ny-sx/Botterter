@@ -171,8 +171,12 @@ def eq_summarize(f: pd.DataFrame, spread: dict[str, float], ccfg: dict) -> tuple
     tiers = ccfg.get("spread_tiers_bps") or [[0, 8]]
     worst = float(max(b for _, b in tiers))
     mult = ccfg.get("session_spread_mult") or {}
-    fixed = float(ccfg.get("commission_bps", 13.2)) + float(ccfg.get("fx_bps", 0.0))
-    f["model_bps"] = [fixed + spread.get(c, worst) * float(mult.get(p, 1.0)) for c, p in zip(f["code"], f["point"])]
+    from ..equity.costs import order_fee_usd
+
+    fx_bps = float(ccfg.get("fx_bps", 0.0))
+    comm = [order_fee_usd(w, q, ccfg) / w * 1e4 for w, q in zip(f["w"], f["qty"])]     # the configured course
+    f["model_bps"] = [k + fx_bps + spread.get(c, worst) * float(mult.get(p, 1.0))
+                      for k, c, p in zip(comm, f["code"], f["point"])]
 
     def agg(keys):
         rows = []

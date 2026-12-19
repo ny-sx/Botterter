@@ -25,13 +25,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..backtest.gate import (GateReport, check_causality_all, min_backtest_years, scaled_costs, sign_flip_pvalue,
+from ..backtest.gate import (GateReport, check_causality_all, min_backtest_years, sign_flip_pvalue,
                              stitch)
 from ..backtest.metrics import deflated_sharpe, fmt_metrics, sharpe_per_bar, summarize
 from ..config import PROJECT_ROOT
 from ..strategy import Strategy, file_hash
 from . import sessions
-from .costs import build_cost_model, run_equity_backtest
+from .costs import build_cost_model, commission_course, run_equity_backtest, stress
 
 log = logging.getLogger(__name__)
 
@@ -227,7 +227,7 @@ def evaluate_equity(strategy_cls: type[Strategy], md, mcfg: dict, limits, reg=No
     h_ret = float((1 + oos_pnl[oos_pnl.index > h_start]).prod() - 1)
 
     mult = float(gcfg.get("cost_stress_mult", 2.0))
-    stressed = scaled_costs(cost, mult)
+    stressed = stress(cost, mult)
     s_pnl = stitch([run_equity_backtest(r[1], md, stressed, borrow * mult).pnl for r in runs], folds)
     s_alpha, _ = _alpha(s_pnl, mret)
     s_oos = summarize(s_pnl, None, bpy)
@@ -277,7 +277,9 @@ def evaluate_equity(strategy_cls: type[Strategy], md, mcfg: dict, limits, reg=No
         passed=all(ok for ok, _ in checks.values()), checks=checks, oos=oos, dsr=dsr, folds=a_folds,
         best_full=summarize(bres.pnl, bres.trades, bpy, bres.positions, bres.costs, bres.funding),
         best_full_params=runs[best][0], final_params=runs[best][0],
-        cost={"commission_bps": ccfg.get("commission_bps"), "fx_bps": ccfg.get("fx_bps"),
+        cost={"commission_course": commission_course(ccfg),
+              "commission_bps": ccfg.get("commission_bps") if commission_course(ccfg) == "basic" else None,
+              "advanced_course": cost.advanced, "fx_bps": ccfg.get("fx_bps"),
               "spread_tiers_bps": ccfg.get("spread_tiers_bps"), "borrow_annual": borrow,
               "delay_bars": cost.delay_bars, "max_gross": cost.max_gross},
         robustness={"stressed": {"mult": mult, "alpha": float(s_alpha.sum()), "oos": s_oos},

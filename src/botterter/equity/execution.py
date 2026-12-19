@@ -148,8 +148,12 @@ def legs_for(orders: list[tuple[str, str, int]], quotes: dict[str, dict], offset
     return out
 
 
-def fee_usd(notional: float, ccfg: dict) -> float:
-    return max(0.01, abs(notional) * float(ccfg.get("commission_bps", 13.2)) / 1e4) if notional else 0.0
+def fee_usd(notional: float, ccfg: dict, qty: float = 0.0) -> float:
+    """Commission recorded for one order's fills (costs.order_fee_usd: basic = share of value, advanced = per share
+    with per-order minimums)."""
+    from .costs import order_fee_usd
+
+    return order_fee_usd(notional, qty, ccfg)
 
 
 def execute(broker, ledger, strategy: str, legs: list[Leg], exec_day: str, deadline_ts: float, remark: str,
@@ -178,7 +182,7 @@ def execute(broker, ledger, strategy: str, legs: list[Leg], exec_day: str, deadl
                 leg = pending.pop(oid)
                 dealt = signed_qty(leg.side, st.dealt_qty)
                 ledger.finish_order(oid, st.status, dealt, st.dealt_avg_price,
-                                    fee_usd(st.dealt_qty * st.dealt_avg_price, ccfg))
+                                    fee_usd(st.dealt_qty * st.dealt_avg_price, ccfg, st.dealt_qty))
                 rep.legs.append((leg.code, leg.side, leg.qty, st.dealt_qty, st.dealt_avg_price, st.status))
         if not pending:
             break
@@ -208,7 +212,7 @@ def recover(broker, ledger, ccfg: dict) -> list[str]:
             if st.done:
                 row = ledger.db.execute("select side from orders where order_id = ?", (oid,)).fetchone()
                 ledger.finish_order(oid, st.status, signed_qty(row["side"], st.dealt_qty), st.dealt_avg_price,
-                                    fee_usd(st.dealt_qty * st.dealt_avg_price, ccfg))
+                                    fee_usd(st.dealt_qty * st.dealt_avg_price, ccfg, st.dealt_qty))
                 out.append(f"recovered {oid}: {st.status} dealt {st.dealt_qty}")
         except BrokerError as e:
             out.append(f"recover {oid}: {e}")
