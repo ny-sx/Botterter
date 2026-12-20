@@ -816,3 +816,25 @@ Dated notes per agent run. Newest at the bottom.
 - [eq] Sweep (2026-12-18) unchanged: candidates are size / liquidity / volatility / beta (survivor signature), accruals (failed gate), share_change high (issuers win = survivor). No forward-watch alarms.
 - [eq] Learned: off-cycle earnings releases are rare in large caps once monthly-sales reporters are removed (~50 / year before the σ filter, ~8 / year with a >2 σ move); a 2 σ threshold cuts event studies here by ~8x, so plan counts with it. Buyback amounts are in `buybacks_q` (positive USD; GS has no `revenue` field at all).
 - [eq] Next: (a) re-run the guidance count; at >= 500 explore both pre-registered guidance files unchanged; (b) otherwise nothing new merits a trial until `eq_universe` has history.
+
+## 2026-12-20 (run 20261220-070108)
+- **Leads / post-mortems**: no promoted leads (leads.md 07:01 UTC), no factor-watch alarms, no retired strategy (all 8
+  HL strategies rejected), confirmation queue 0 eligible of 139 (no held entry expired: monitoring_tag_short /
+  free_token_listing_short until 2027-06-30, xs_participation_shock until 2027-03-31) → no confirmation, no gate run.
+  Sweep candidates unchanged (volume_trend_7d ×3, volume_shock @7d = sisters of the gated xs_volume_shock_follow).
+- **No hypothesis file, on purpose** (same reasoning as 12-19): HL-collected data is inside the holdout and every
+  Binance-bulk family is in the do-not-re-propose index. Announcement kinds re-counted (binance_futures_delist 67 /
+  39 coins is already in `ann_delist_follow`; binance_alpha = new-perp launches; upbit_listing = L19 < 50 events).
+- **VR4 pre-registered blind** (hypothesis_library row): we cannot open on a capped coin either, so only the cap
+  exit (fade the spell's HL−Binance basis, 4 h) and max-leverage cuts (fade the crowded funding side, 24 h) are
+  tradable; count floor >= 20 events / 8 coins, kill rule excess t < 2. Run it first thing once `venue_limits` is
+  visible (~2027-02-01), without changing thresholds.
+- **Inbox clue**: `basis_divergence` #2342 PNUT "HL rich +1319 bps (usual +2169)": the scanner compares HL 1m
+  last-trade closes with Binance, so an OI-capped thin coin (PNUT was capped on the first venue_limits poll; quote
+  sim spread 68 bps) shows a 72 h median HL premium of ~22 %. Either a stale last trade or a real capped-market
+  dislocation (HL funding would then sit near its cap). Filed as a concern; PNUT has no HL candles / funding in the
+  research view (HL `candles_1h` covers 111 coins), so it could not be checked here.
+- Wiki inconsistency noted, not resolved (no web): `markets/hyperliquid.md` gives HL's funding cap as 0.5 %/h,
+  the VR2 row says 4 %/h. Whoever next reads HL's docs should fix one of them.
+- Event paper cost check (measurement, not edge): twap_fade_60m 86 closed, realized round trip 9.4 vs model 11.0 bps
+  (0.85); twap_follow_15m 89 closed, 9.2 vs 11.0 (0.84) — both under the 1.5x cost bar; the edge waits for the ledger.
