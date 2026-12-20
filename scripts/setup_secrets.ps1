@@ -23,6 +23,13 @@ DISCORD_CHANNEL_EQUITY=
 # strategy status after each research run (HL: empty = daily channel; equity: empty = equity channel)
 DISCORD_CHANNEL_STRATEGY=
 DISCORD_CHANNEL_EQ_STRATEGY=
+# MT5 / XM (FX): every FX message goes here and nowhere else (empty = dropped)
+DISCORD_CHANNEL_FX=
+DISCORD_CHANNEL_FX_STRATEGY=
+# GOLD EA lane: reports, gate results, manual test requests, live-candidate buttons, and the human's comments (the bot
+# reads admins' messages in DISCORD_CHANNEL_GOLD: switch on Message Content Intent in the Developer Portal)
+DISCORD_CHANNEL_GOLD=
+DISCORD_CHANNEL_GOLD_STRATEGY=
 # Discord user IDs allowed to press approve / kill buttons (comma-separated)
 DISCORD_ADMIN_USER_IDS=
 # Phase 4b (live). LIVE_ENABLED=1 turns order placement on. HL_NETWORK = testnet | mainnet

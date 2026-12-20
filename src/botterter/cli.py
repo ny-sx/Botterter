@@ -909,9 +909,9 @@ def main(argv: list[str] | None = None) -> None:
     ag.add_argument("--skip-if-busy", action="store_true",
                     help="scheduled runs: wait (up to agent.busy_wait_minutes) while you use Claude Code, else skip")
     ag.add_argument("--limit", type=int, default=20)
-    ag.add_argument("--domain", choices=["hl", "eq", "fx"], default="hl",
-                    help="hl = crypto / Hyperliquid research; eq = moomoo US equities; fx = MT5 / XM (each its own "
-                         "prompt, 日報, Discord channel)")
+    ag.add_argument("--domain", choices=["hl", "eq", "fx", "gold"], default="hl",
+                    help="hl = crypto / Hyperliquid research; eq = moomoo US equities; fx = MT5 / XM; gold = the "
+                         "GOLD EA lane of MT5 / XM (each its own prompt, 日報, Discord channel)")
     ag.set_defaults(fn=cmd_agent)
     le = sub.add_parser("ledger", help="forward signal ledger: e-values of every scanner hypothesis")
     le.add_argument("--update", action="store_true", help="compute due markouts, re-evaluate, rewrite leads")
@@ -1009,9 +1009,19 @@ def main(argv: list[str] | None = None) -> None:
     fx = sub.add_parser("fx", help="MT5 domain (XM via local bridges, wiki/markets/mt5.md): data, demo order tests, "
                                    "the multi-strategy engine (demo)")
     fx.add_argument("action", choices=["bridge", "collect", "backfill", "status", "check", "symbols", "demo-test",
-                                       "duka", "xm-history", "engine", "engine-status", "backtest", "sweep", "lab"])
+                                       "duka", "xm-history", "engine", "engine-status", "backtest", "sweep", "lab",
+                                       "gold"])
     fx.add_argument("arg", nargs="?", help="bridge: the bridge name; demo-test: the symbol (default EURUSD); "
-                                           "backtest: strategies/fx/<name>.py")
+                                           "backtest: strategies/fx/<name>.py; gold: the GOLD EA lane's action "
+                                           "(lint | compile | test | gate | status | worker | import | probe | profile "
+                                           "| forward | build-live | comments | kill)")
+    fx.add_argument("arg2", nargs="?", help="gold: strategies/gold/<name>.mqh, or the job id for import")
+    fx.add_argument("--params", help="gold test: k=v,k=v (default: the module's defaults)")
+    fx.add_argument("--from", dest="from_date", help="gold test: first day YYYY-MM-DD (default: 180 days before the end)")
+    fx.add_argument("--to", dest="to_date", help="gold test: end day YYYY-MM-DD, exclusive (default: today; research "
+                                                 "sessions: the cut)")
+    fx.add_argument("--off", action="store_true", help="gold kill: remove the kill switch file")
+    fx.add_argument("--force", action="store_true", help="gold forward: evaluate again today")
     fx.add_argument("--dry-run", action="store_true",
                     help="backtest: the development window only (no out-of-sample result is shown or recorded)")
     fx.add_argument("--bridge", help="backfill / check / demo-test: one bridge (default: all; demo-test: the first)")

@@ -1,0 +1,493 @@
+"""GOLD EA lane (2026-12-20): lint and generation, settings, the tester driver (fake terminal), exploration tests and
+their research cut / budgets, the gate's rule and its worker, manual fallback, the journal scan."""
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+from pathlib import Path
+
+import pandas as pd
+import pytest
+import yaml
+
+from gold_helpers import (ROOT, FakeLauncher, gold_cfg, make_root, module_text, synthetic_trades, write_module,
+                          write_outputs)
+
+from botterter.fx.gold import gate as G
+from botterter.fx.gold import tester as T
+from botterter.fx.gold.mql import (LintError, load_module, load_pinned, parse_params, pin_module, render_test_wrapper,
+                                   set_file_text, strip_code)
+from botterter.fx.gold.registry import GoldRegistry
+from botterter.fx.gold.settings import (LIMIT_KEYS, load_gold_limits, load_gold_settings, paths, render_limits_mqh)
+
+
+@pytest.fixture
+def root(tmp_path):
+    return make_root(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def no_research_env(monkeypatch):
+    for k in ("BOTTERTER_RESEARCH_CUTOFF_MS", "BOTTERTER_BULK_CUTOFF_MS", G.RUN_ENV):
+        monkeypatch.delenv(k, raising=False)
+
+
+# ---------------------------------------------------------------- lint and generation
+def test_template_lints_and_renders_a_test_wrapper(root):
+    m = load_module(root / "strategies" / "gold" / "_template.mqh", root, allow_template=True)
+    assert m.name == "gold_template" and m.timeframe == "M5" and m.class_name == "CGoldTemplate"
+    assert len(m.grid()) == 2 and m.defaults()["slow"] == 50
+    w = render_test_wrapper(m, 0.1, root)
+    assert "{{" not in w and "new CGoldTemplate()" in w and 'SetParam("slow", P_slow)' in w
+    assert f'"{m.version}"' in w and "PERIOD_M5" in w and "BG_MAGIC_BASE" in w
+    assert "#include <Botterter/Gold/Modules/gold_template_" in w
+    s = set_file_text({"slow": 100.0, "fast": 20.0}, "t1", 0.1)
+    assert s.splitlines()[:3] == ["RunId=t1", "FixedLots=0.1", "ProbeOnly=false"] and "P_slow=100.0" in s
+    assert parse_params("slow=100", m)["slow"] == 100.0
+    with pytest.raises(ValueError):
+        parse_params("nope=1", m)
+
+
+def test_a_template_needs_copying_and_names_must_match(root):
+    with pytest.raises(LintError, match="template"):
+        load_module(root / "strategies" / "gold" / "_template.mqh", root)
+    p = root / "strategies" / "gold" / "gold_other_name.mqh"
+    p.write_text(module_text("gold_ema_cross"), encoding="utf-8")
+    with pytest.raises(LintError, match="must equal the file name"):
+        load_module(p, root)
+    with pytest.raises(LintError, match="strategies/gold"):
+        load_module(root / "research" / "x.mqh", root)
+
+
+@pytest.mark.parametrize("snippet, why", [
+    ('OrderSend(req, res);', "OrderSend"),
+    ('int h = FileOpen("x", 0);', "FileOpen"),
+    ('int h = iCustom(_Symbol, PERIOD_M5, "x");', "iCustom"),
+    ('datetime t = TimeLocal();', "TimeLocal"),
+    ("datetime t = D'2024.01.01';", "D'"),
+    ('double b = AccountInfoDouble(ACCOUNT_BALANCE);', "AccountInfo"),
+    ('long big = 1700000000;', "1700000000"),
+    ('MathSrand(1);', "MathSrand"),
+    ('GlobalVariableSet("x", 1);', "GlobalVariable"),
+    ('WebRequest("GET", "http://x", "", 0, a, b, c);', "WebRequest"),
+])
+def test_lint_refuses_forbidden_calls(root, snippet, why):
+    anchor = "      double f1 = ctx.Buffer(m_h_fast, 0, 1);"
+    t = module_text("gold_bad_one").replace(anchor, "      " + snippet + "\n" + anchor, 1)
+    assert snippet in t
+    p = root / "strategies" / "gold" / "gold_bad_one.mqh"
+    p.write_text(t, encoding="utf-8")
+    with pytest.raises(LintError) as e:
+        load_module(p, root)
+    assert any(why in x for x in e.value.problems), e.value.problems
+
+
+def test_lint_refuses_top_level_code_inputs_and_big_grids(root):
+    cases = {
+        "input": module_text("gold_bad_two", body_extra="input int X = 1;"),
+        "include": module_text("gold_bad_two").replace("#include <Botterter/Gold/Framework.mqh>",
+                                                        "#include <Botterter/Gold/Framework.mqh>\n#include <Trade/Trade.mqh>"),
+        "grid": module_text("gold_bad_two").replace("fast: {default: 20, grid: [20]}",
+                                                     "fast: {default: 20, grid: [10, 20, 30, 40, 50]}"),
+        "rationale": module_text("gold_bad_two").replace("Template and plumbing check only", "x").split("RATIONALE")[0]
+        + "RATIONALE: short\nPARAMS:\n  fast: {default: 20, grid: [20]}\n  slow: {default: 50, grid: [50]}\n"
+          "  atr_sl: {default: 1.5, grid: [1.5]}\n  rr: {default: 1.5, grid: [1.5]}\n*/\n"
+        + module_text("gold_bad_two").split("*/", 1)[1],
+        "second class": module_text("gold_bad_two") + "\nclass CExtra : public CGoldSignal { };\n",
+    }
+    for what, text in cases.items():
+        p = root / "strategies" / "gold" / "gold_bad_two.mqh"
+        p.write_text(text, encoding="utf-8")
+        with pytest.raises(LintError):
+            load_module(p, root)
+
+
+def test_strip_code_ignores_comments_and_strings_but_keeps_date_literals():
+    s = strip_code('x = 1; // OrderSend(a)\n/* FileOpen */ Print("TimeLocal()"); y = D\'2024.01.01\';')
+    assert "OrderSend" not in s and "FileOpen" not in s and "TimeLocal" not in s and "D'" in s
+    assert len(s) == len('x = 1; // OrderSend(a)\n/* FileOpen */ Print("TimeLocal()"); y = D\'2024.01.01\';')
+
+
+def test_pinned_copy_is_the_exact_version(root):
+    m = load_module(write_module(root), root)
+    pin_module(m, root)
+    assert load_pinned(m.name, m.version, root).sha256 == m.sha256
+    (root / "strategies" / "gold" / "gold_ema_cross.mqh").write_text(module_text(slow_grid=(60, 120)), encoding="utf-8")
+    assert load_pinned(m.name, m.version, root).version == m.version          # the edit does not reach the pin
+
+
+# ---------------------------------------------------------------- settings
+def test_limits_are_strict_and_rendered_with_their_hash(root):
+    lim = load_gold_limits(root)
+    text = render_limits_mqh(lim, "abc123")
+    assert '#define BG_LIMITS_HASH "abc123"' in text
+    assert all(f"#define BG_{k.upper()} " in text for k in LIMIT_KEYS)
+    p = root / "config" / "fx_gold_risk_limits.yaml"
+    raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+    p.write_text(yaml.safe_dump({**raw, "surprise": 1}), encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown keys"):
+        load_gold_limits(root)
+    p.write_text(yaml.safe_dump({**raw, "risk_per_trade_pct": 50}), encoding="utf-8")
+    with pytest.raises(ValueError, match="risk_per_trade_pct"):
+        load_gold_limits(root)
+
+
+def test_gold_settings_are_checked(tmp_path, root):
+    _cfg, g = gold_cfg(tmp_path, root)
+    assert g["gate"]["max_grid"] == 8 and g["tester"]["delay_ms"] == 250 and g["holdout_days"] == 365
+    with pytest.raises(ValueError, match="max_grid"):
+        gold_cfg(tmp_path, root, gold={"gate": {"max_grid": 9}})
+    with pytest.raises(ValueError, match="unknown keys"):
+        gold_cfg(tmp_path, root, gold={"tester": {"delay": 1}})
+    with pytest.raises(ValueError, match="ea_host"):
+        gold_cfg(tmp_path, root, gold={"forward_bridge": "b"}, bridges={"b": {"role": None}})
+
+
+def test_fx_settings_keep_the_ea_host_bridge_away_from_the_engine(tmp_path):
+    from botterter.fx.settings import load_fx_settings
+
+    raw = yaml.safe_load((ROOT / "config" / "fx.yaml").read_text(encoding="utf-8"))
+    assert raw["bridges"]["xm_gold_fwd"]["role"] == "ea_host" and raw["bridges"]["xm_gold_fwd"]["collect"] is False
+    assert raw["dukascopy"]["xm_map"]["GOLD"] == "XAUUSD"
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    bad = json.loads(json.dumps(raw))
+    bad["bridges"]["xm_gold_fwd"]["collect"] = True
+    (cfg_dir / "fx.yaml").write_text(yaml.safe_dump(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="ea_host"):
+        load_fx_settings(tmp_path)
+    bad = json.loads(json.dumps(raw))
+    bad["engine"]["bridge"] = "xm_gold_fwd"
+    (cfg_dir / "fx.yaml").write_text(yaml.safe_dump(bad), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_fx_settings(tmp_path)
+    g = load_gold_settings(load_fx_settings())        # the repo's own config is valid
+    assert g["forward_bridge"] == "xm_gold_fwd"
+
+
+def test_fx_history_uses_xm_names_for_xm_symbols():
+    from botterter.fx import xm_history
+    from botterter.fx.history import FxHistory
+
+    h = FxHistory({"server_time": "ny_close", "dukascopy": {"xm_map": {"GOLD": "XAUUSD"}}}, con=None)
+    assert h.xm_symbol("GOLD") == "GOLD" and h.instrument("GOLD") == "XAUUSD"
+    assert h.xm_symbol("XAUUSD") == xm_history.xm_name("XAUUSD")
+    assert "M1" in __import__("botterter.fx.history", fromlist=["SOURCE"]).SOURCE
+
+
+# ---------------------------------------------------------------- the tester driver
+def test_ini_and_set_files_follow_the_platform_start_keys(tmp_path, root):
+    _cfg, g = gold_cfg(tmp_path, root)
+    ini = T.ini_text(g, "Botterter\\Gold\\GoldTest_x_0123456789ab.ex5", "botterter_r.set", "M5",
+                     date(2024, 1, 2), date(2024, 2, 1), "reports\\gold_r")
+    for line in ("Model=4", "ExecutionMode=250", "FromDate=2024.01.02", "ToDate=2024.01.31", "Leverage=1:1000",
+                 "Deposit=100000", "Currency=JPY", "UseLocal=1", "UseRemote=0", "UseCloud=0", "ShutdownTerminal=1",
+                 "AllowDllImport=0", "ExpertParameters=botterter_r.set", "Symbol=GOLD", "Period=M5", "Optimization=0",
+                 "Report=reports\\gold_r"):
+        assert line in ini.splitlines(), line
+    p = T.write_set(tmp_path / "MQL5", "a.set", "RunId=r\nP_x=1.0\n")
+    raw = p.read_bytes()
+    assert raw.startswith(b"\xff\xfe") and "RunId=r" in T.read_text_any(p)
+
+
+def test_compile_log_needs_a_result_line():
+    assert T.parse_compile_log("x\nResult: 0 errors, 0 warnings") == (True, [])
+    ok, errs = T.parse_compile_log("a.mqh(3,1) : error 123: 'x' - undeclared identifier\nResult: 1 errors, 0 warnings")
+    assert ok is False and "undeclared" in errs[0]
+    assert T.parse_compile_log("") == (None, [])
+
+
+def _spec(root, name="gold_ema_cross", f=date(2024, 1, 1), t=date(2024, 3, 1), kind="test"):
+    m = load_module(write_module(root, name), root)
+    return T.RunSpec(kind, m, m.defaults(), f, t)
+
+
+def test_a_run_with_the_fake_terminal_is_collected_and_checked(tmp_path, root):
+    cfg, g = gold_cfg(tmp_path, root)
+    fl = FakeLauncher(root, tmp_path / "common")
+    tst = T.Tester(cfg, g, root, launcher=fl)
+    spec = _spec(root)
+    res = tst.run(spec)
+    assert res.status == "done", res.message
+    assert res.stats["trades"] == len(T.weekdays(spec.from_date, spec.to_date)) * 2
+    assert res.quality == pytest.approx(1.0) and res.mismatch is None
+    d = paths(root).runs / spec.run_id
+    assert (d / f"{spec.run_id}.csv").exists() and (d / "tester.ini").exists()
+    assert not (tmp_path / "common" / "botterter_gold" / f"{spec.run_id}.csv").exists()     # moved, not copied
+    assert (tmp_path / "common" / T.NEWS_FILE).exists()
+    mql5 = tmp_path / "MT5" / "MQL5"
+    assert (mql5 / "Include" / "Botterter" / "Gold" / "GoldRiskLimits.mqh").exists()
+    assert (mql5 / "Include" / "Botterter" / "Gold" / "Modules" / f"gold_ema_cross_{spec.module.version}.mqh").exists()
+    # the same sources are not compiled again
+    tst.run(T.RunSpec("test", spec.module, spec.params, spec.from_date, spec.to_date))
+    assert len(fl.compiles) == 1
+    rec = res.record()
+    assert rec["kind"] == "test" and rec["version"] == spec.module.version and rec["trades"] == res.stats["trades"]
+
+
+def test_mismatch_timeout_compile_error_and_missing_tester(tmp_path, root):
+    cfg, g = gold_cfg(tmp_path, root)
+    res = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common", tester_net_delta=5000)).run(_spec(root))
+    assert res.status == "done" and "by the tester" in res.mismatch
+    res = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common", mode="timeout")).run(
+        _spec(root, "gold_ema_two"))
+    assert res.status == "timeout"
+    fl = FakeLauncher(root, tmp_path / "common", compile_out="x.mqh(1,1) : error 1: bad\nResult: 1 errors, 0 warnings")
+    res = T.Tester(cfg, g, root, launcher=fl).run(_spec(root, "gold_ema_three"))
+    assert res.status == "compile_error" and "bad" in res.message
+    fl = FakeLauncher(root, tmp_path / "common", compile_out="nothing")
+    with pytest.raises(T.TesterUnavailable, match="Result"):
+        T.Tester(cfg, g, root, launcher=fl).run(_spec(root, "gold_ema_four"))
+    (tmp_path / "x").mkdir()
+    cfg2, g2 = gold_cfg(tmp_path / "x", root, install=False)
+    with pytest.raises(T.TesterUnavailable, match="not installed"):
+        T.Tester(cfg2, g2, root, launcher=FakeLauncher(root, tmp_path / "common")).run(_spec(root, "gold_ema_five"))
+
+
+def test_a_summary_of_another_build_fails_the_run(tmp_path, root):
+    cfg, g = gold_cfg(tmp_path, root)
+    spec = _spec(root)
+
+    class Wrong(FakeLauncher):
+        def run_terminal(self, terminal, ini, timeout_s):
+            out = super().run_terminal(terminal, ini, timeout_s)
+            p = self.common / "botterter_gold" / f"{spec.run_id}_summary.csv"
+            p.write_text(p.read_text(encoding="utf-8").replace("limits_hash,", "limits_hash,zz"), encoding="utf-8")
+            return out
+
+    res = T.Tester(cfg, g, root, launcher=Wrong(root, tmp_path / "common")).run(spec)
+    assert res.status == "failed" and "risk limits" in res.message
+
+
+def test_the_release_file_uses_each_releases_own_server_time(tmp_path):
+    from botterter.fx.servertime import utc_to_server_ms
+
+    data = tmp_path / "data"
+    (data / "fx_calendar").mkdir(parents=True)
+    winter = int(pd.Timestamp("2024-01-12 13:30", tz="UTC").value // 1_000_000)
+    summer = int(pd.Timestamp("2024-07-05 12:30", tz="UTC").value // 1_000_000)
+    pd.DataFrame({"ts": [winter, summer, summer], "currency": ["USD", "USD", "EUR"], "importance": [3, 3, 3],
+                  "time_mode": [0, 0, 0]}).to_parquet(data / "fx_calendar" / "calendar.parquet")
+    n = T.write_news_file(tmp_path / "common", {"server_time": "ny_close", "bridges": {}}, data)
+    lines = (tmp_path / "common" / T.NEWS_FILE).read_text(encoding="utf-8").splitlines()
+    assert n == 2 and lines[0] == "time_server\tcurrency\timportance"
+    srv = [int(x.split("\t")[0]) for x in lines[1:]]
+    assert srv[0] - winter // 1000 == 2 * 3600 and srv[1] - summer // 1000 == 3 * 3600
+    assert srv == [int(v) // 1000 for v in utc_to_server_ms(pd.Series([winter, summer]).to_numpy(), "ny_close")]
+
+
+# ---------------------------------------------------------------- exploration tests: research cut and budgets
+def test_research_sessions_cut_the_end_and_count_the_budgets(tmp_path, root, monkeypatch):
+    cfg, g = gold_cfg(tmp_path, root, gold={"budget": {"tests_per_run": 2, "tests_per_version": 3}})
+    cut = pd.Timestamp("2025-06-01", tz="UTC")
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", str(int(cut.value // 1_000_000)))
+    monkeypatch.setenv("BOTTERTER_BULK_CUTOFF_MS", str(int(cut.value // 1_000_000)))
+    monkeypatch.setenv(G.RUN_ENV, "R1")
+    p = write_module(root)
+    tst = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    res, text = G.run_test(p, None, "2025-03-01", "2026-01-01", cfg, g, root, tester=tst)
+    assert res.spec.to_date == date(2025, 6, 1) and "cut" in text and res.spec.research_run == "R1"
+    assert (root / "reports" / "fx_gold" / "tests").exists()
+    res, _ = G.run_test(p, "slow=100", None, None, cfg, g, root, tester=tst)
+    assert res.spec.to_date == date(2025, 6, 1) and res.spec.from_date == date(2025, 6, 1) - timedelta(days=180)
+    with pytest.raises(G.GoldRefused, match="tests_per_run"):
+        G.run_test(p, None, None, None, cfg, g, root, tester=tst)
+    monkeypatch.setenv(G.RUN_ENV, "R2")
+    G.run_test(p, None, None, None, cfg, g, root, tester=tst)
+    with pytest.raises(G.GoldRefused, match="tests_per_version"):
+        G.run_test(p, None, None, None, cfg, g, root, tester=tst)
+    with GoldRegistry(root=root) as reg:
+        assert reg.count_tests(version=load_module(p, root).version) == 3 and len(reg.runs(kind="test")) == 3
+
+
+def test_the_gate_request_rules(tmp_path, root, monkeypatch):
+    cfg, g = gold_cfg(tmp_path, root, gold={"budget": {"gates_per_run": 1}})
+    p = write_module(root)
+    with pytest.raises(G.GoldRefused, match="test"):
+        G.request_gate(p, cfg, g, root)
+    tst = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=tst)
+    monkeypatch.setenv(G.RUN_ENV, "R1")
+    jid = G.request_gate(p, cfg, g, root)
+    m = load_module(p, root)
+    assert jid >= 1 and (paths(root).state / "modules" / f"{m.name}_{m.version}.mqh").exists()
+    with pytest.raises(G.GoldRefused, match="already"):
+        G.request_gate(p, cfg, g, root)
+    p2 = write_module(root, "gold_ema_two")
+    G.run_test(p2, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=tst)
+    with pytest.raises(G.GoldRefused, match="gates_per_run"):
+        G.request_gate(p2, cfg, g, root)
+    with GoldRegistry(root=root) as reg:
+        reg.taint("gold_ema_two", load_module(p2, root).version, "journal")
+        assert reg.status(m.name, m.version) == "gate queued"
+    monkeypatch.delenv(G.RUN_ENV)
+    with pytest.raises(G.GoldRefused, match="tainted"):
+        G.request_gate(p2, cfg, g, root)
+
+
+# ---------------------------------------------------------------- the gate's rule on synthetic trade lists
+def _results(root, trades_by_point, f, t, quality=1.0):
+    m = load_module(write_module(root), root)
+    out = []
+    for i, tr in enumerate(trades_by_point):
+        r = T.RunResult(T.RunSpec("gate", m, m.grid()[i], f, t), "done", trades=tr, quality=quality)
+        r.stats = T.trade_stats(tr, 100000)
+        out.append(r)
+    return m, out
+
+
+F, TO = date(2021, 1, 4), date(2026, 12, 1)
+H = TO - timedelta(days=365)
+
+
+def test_a_real_edge_passes(root, tmp_path):
+    _cfg, g = gold_cfg(tmp_path, root)
+    m, rs = _results(root, [synthetic_trades(F, TO, 0.25, seed=1), synthetic_trades(F, TO, 0.05, seed=2)], F, TO)
+    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    assert ok, {k: v for k, v in checks.items() if not v[0]}
+    assert s["chosen"] == 0 and s["oos_trades"] >= 200 and s["holdout_trades"] >= 50 and s["tester_slippage"] > 0
+    assert len(s["folds"]) == 6 and s["params"] == m.grid()[0]
+
+
+@pytest.mark.parametrize("case, failing", [
+    ("no_edge", "oos_net"),
+    ("holdout", "holdout"),
+    ("costs", "costs_stressed"),
+    ("few", "min_trades_oos"),
+    ("quality", "history"),
+])
+def test_the_gate_fails_what_it_should(root, tmp_path, case, failing):
+    _cfg, g = gold_cfg(tmp_path, root)
+    q = 1.0
+    if case == "no_edge":
+        pts = [synthetic_trades(F, TO, -0.05, seed=3), synthetic_trades(F, TO, -0.08, seed=4)]
+    elif case == "holdout":
+        pts = [synthetic_trades(F, TO, 0.25, seed=5, late_edge=-0.6, late_from=H),
+               synthetic_trades(F, TO, 0.2, seed=6, late_edge=-0.6, late_from=H)]
+    elif case == "costs":       # an edge smaller than one more spread per trade
+        pts = [synthetic_trades(F, TO, 0.02, seed=7, sd=0.05, spread_cost=60),
+               synthetic_trades(F, TO, 0.015, seed=8, sd=0.05, spread_cost=60)]
+    elif case == "few":
+        pts = [t.iloc[::25] for t in (synthetic_trades(F, TO, 0.4, seed=9), synthetic_trades(F, TO, 0.4, seed=10))]
+    else:
+        pts, q = [synthetic_trades(F, TO, 0.25, seed=11), synthetic_trades(F, TO, 0.2, seed=12)], 0.6
+    m, rs = _results(root, pts, F, TO, quality=q)
+    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    assert not ok and not checks[failing][0], checks
+
+
+def test_more_trials_raise_the_dsr_bar(root, tmp_path):
+    _cfg, g = gold_cfg(tmp_path, root)
+    pts = [synthetic_trades(F, TO, 0.06, seed=13), synthetic_trades(F, TO, 0.05, seed=14)]
+    m, rs = _results(root, pts, F, TO)
+    _ok, _c, s0 = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    _ok, _c, s1 = G.evaluate(rs, m.grid(), g, 400, 5, F, TO)
+    assert s1["dsr"] < s0["dsr"] and s1["n_eff"] == 2 + 400 + 5
+
+
+# ---------------------------------------------------------------- the worker
+def _gate_setup(tmp_path, root, launcher_kw=None, gold=None, edge=0.25):
+    cfg, g = gold_cfg(tmp_path, root, gold=gold)
+    p = write_module(root)
+    fl = FakeLauncher(root, tmp_path / "common",
+                      trades_fn=lambda prm, f, t: synthetic_trades(f, t, edge if prm["slow"] == 50 else 0.0, seed=int(prm["slow"])),
+                      **(launcher_kw or {}))
+    tst = T.Tester(cfg, g, root, launcher=fl)
+    G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=tst)
+    jid = G.request_gate(p, cfg, g, root)
+    return cfg, g, tst, fl, load_module(p, root), jid
+
+
+def test_a_gate_job_runs_every_point_and_records_one_result(tmp_path, root):
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    out = G.run_gate_jobs(cfg, g, root, tester=tst)
+    assert "done" in out[0], out
+    with GoldRegistry(root=root) as reg:
+        r = reg.gate_result(m.name, m.version)
+        assert r is not None and r["passed"] == 1, json.loads(r["checks_json"])
+        assert reg.status(m.name, m.version) == "waiting"
+        assert len(reg.runs(kind="gate", job_id=jid)) == 2
+    rep = root / r["report"]
+    assert rep.exists() and "PASS" in rep.read_text(encoding="utf-8")
+    assert rep.with_suffix(".mqh").read_bytes() == m.path.read_bytes()
+    assert len(fl.runs) == 1 + 2            # the exploration test, then the two grid points
+    assert G.run_gate_jobs(cfg, g, root, tester=tst) == []
+
+
+def test_the_worker_waits_while_a_gold_research_run_holds_the_lock(tmp_path, root):
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    lock = paths(root).research_lock
+    lock.write_text("run", encoding="utf-8")
+    assert "research run is going on" in G.run_gate_jobs(cfg, g, root, tester=tst)[0]
+    with GoldRegistry(root=root) as reg:
+        assert reg.gate_result(m.name, m.version) is None
+    lock.unlink()
+    G.run_gate_jobs(cfg, g, root, tester=tst)
+    with GoldRegistry(root=root) as reg:
+        assert reg.gate_result(m.name, m.version) is not None
+
+
+def test_two_timeouts_make_a_manual_job_and_import_finishes_it(tmp_path, root):
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    fl.mode = "timeout"
+    assert "running" in G.run_gate_jobs(cfg, g, root, tester=tst)[0]
+    assert "manual" in G.run_gate_jobs(cfg, g, root, tester=tst)[0]
+    with GoldRegistry(root=root) as reg:
+        job = reg.job(jid)
+        st = json.loads(job["state_json"])
+        assert job["status"] == "manual" and reg.status(m.name, m.version) == "gate manual"
+    d = Path(st["manual_dir"])
+    readme = (d / "README.md").read_text(encoding="utf-8")
+    assert "fx gold import" in readme and all((d / f"botterter_{r}.set").exists() for r in st["run_ids"])
+    assert (d / "MQL5" / "Experts" / "Botterter" / "Gold" / f"GoldTest_{m.name}_{m.version}.mq5").exists()
+    assert "still missing" in G.import_manual(jid, cfg, g, root, tester=tst)
+    # the human runs both points by hand: the framework writes the same logs
+    f, t = (date.fromisoformat(x) for x in st["window"])
+    for i, rid in enumerate(st["run_ids"]):
+        write_outputs(tmp_path / "common", rid, m.version, root, synthetic_trades(f, t, 0.25 if i == 0 else 0.0, seed=i),
+                      f, t)
+    out = G.import_manual(jid, cfg, g, root, tester=tst)
+    assert "PASS" in out or "FAIL" in out
+    with GoldRegistry(root=root) as reg:
+        assert reg.gate_result(m.name, m.version) is not None and reg.job(jid)["status"] == "done"
+        assert any(json.loads(r["result_json"]).get("manual") for r in reg.runs(kind="gate", job_id=jid))
+
+
+def test_a_missing_tester_sends_the_job_to_manual(tmp_path, root):
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    Path(g["tester"]["metaeditor"]).unlink()
+    assert "manual" in G.run_gate_jobs(cfg, g, root, tester=tst)[0]
+
+
+def test_a_tainted_job_fails_without_running(tmp_path, root):
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    with GoldRegistry(root=root) as reg:
+        reg.taint(m.name, m.version, "journal: unrecorded run")
+    n = len(fl.runs)
+    G.run_gate_jobs(cfg, g, root, tester=tst)
+    with GoldRegistry(root=root) as reg:
+        r = reg.gate_result(m.name, m.version)
+        assert r["passed"] == 0 and "tainted" in json.loads(r["checks_json"])
+        assert reg.status(m.name, m.version) == "tainted"
+    assert len(fl.runs) == n
+
+
+def test_the_journal_scan_taints_unrecorded_runs(tmp_path, root):
+    cfg, g = gold_cfg(tmp_path, root)
+    logs = tmp_path / "MT5" / "Tester" / "logs"
+    logs.mkdir(parents=True)
+    ver = "0123456789ab"
+    text = ("CS\t0\t10:00:00.000\tTester\tGoldTest_gold_peek_" + ver + ",M5 (GOLD): testing of Experts\\Botterter\\Gold\\"
+            f"GoldTest_gold_peek_{ver}.ex5 from 2025.01.01 00:00 to 2026.12.01 00:00 started with inputs:\n"
+            "CS\t0\t10:00:00.000\tTester\t  RunId=handmade\n"
+            "CS\t0\t10:00:00.000\tTester\tGoldTest_gold_ok_" + ver + ",M5 (GOLD): testing of Experts\\Botterter\\Gold\\"
+            f"GoldTest_gold_ok_{ver}.ex5 from 2024.01.01 00:00 to 2024.02.01 00:00 started with inputs:\n"
+            "CS\t0\t10:00:00.000\tTester\t  RunId=known1\n")
+    (logs / "20261220.log").write_bytes(b"\xff\xfe" + text.encode("utf-16-le"))
+    with GoldRegistry(root=root) as reg:
+        reg.record_run({"run_id": "known1", "kind": "test", "name": "gold_ok", "version": ver})
+    out = G.scan_taints(g, root)
+    assert len(out) == 1 and "gold_peek" in out[0]
+    with GoldRegistry(root=root) as reg:
+        assert reg.tainted("gold_peek", ver) and not reg.tainted("gold_ok", ver)
+    assert G.scan_taints(g, root) == []          # once

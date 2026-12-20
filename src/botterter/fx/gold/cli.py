@@ -1,0 +1,196 @@
+"""`botterter fx gold <action> [arg]`: the GOLD EA lane's commands (human decision 2026-12-20).
+
+  lint <module>        lint a strategies/gold/*.mqh file (version, grid)
+  compile <module>     compile it in the tester terminal (no tester run, no budget)
+  test <module>        one exploration run (--params k=v,.. --from --to); research sessions: end cut, budgets
+  gate <module>        queue the one gate run of this file version
+  status               every module file and version: lint, tests used, gate, forward
+  worker               (operating PC, every 15 min) taints, gate jobs, forward host, daily forward evaluation
+  import <job>         take in a manual gate job's logs
+  probe                which days of the tester's history have real ticks
+  profile              reports/fx_gold/profile.md
+  forward              the forward host and evaluation now (--force: evaluate again today)
+  build-live           the live host of the approved versions (a human loads it on the real terminal)
+  comments             rewrite reports/fx_gold/comments.md
+  kill [--off]         the kill switch file every GOLD EA on this PC reads (Common\\Files\\botterter_gold_kill)
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import date
+from pathlib import Path
+
+from ...config import PROJECT_ROOT
+from .gate import (GoldRefused, import_manual, request_gate, research_session, run_gate_jobs, run_test,
+                   scan_taints, today)
+from .mql import LintError, load_module
+from .registry import GoldRegistry
+from .settings import common_files, load_gold_settings, paths
+
+log = logging.getLogger(__name__)
+ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward",
+           "build-live", "comments", "kill")
+OPERATING_ONLY = ("worker", "import", "probe", "forward", "build-live", "kill")
+KILL_FILE = "botterter_gold_kill"
+
+
+def _need(arg: str | None, usage: str) -> str:
+    if not arg:
+        raise SystemExit(f"usage: botterter fx gold {usage}")
+    return arg
+
+
+def lint_text(path: str, root: Path | None = None) -> str:
+    try:
+        m = load_module(path, root, allow_template=Path(path).name.startswith("_"))
+    except LintError as e:
+        return "LINT FAILED\n" + "\n".join(f"- {p}" for p in e.problems)
+    return (f"OK {m.name} v{m.version} ({m.timeframe}, {m.family}, class {m.class_name})\n"
+            f"grid {len(m.grid())}: " + "; ".join(json.dumps(p, sort_keys=True) for p in m.grid()))
+
+
+def status_text(root: Path | None = None, g: dict | None = None) -> str:
+    p = paths(root)
+    lines = ["# GOLD modules", "", "| file | version | lint | tests | status |", "|---|---|---|---:|---|"]
+    with GoldRegistry(root=root) as reg:
+        for f in sorted(p.strategies.glob("gold_*.mqh")):
+            try:
+                m = load_module(f, root)
+                lines.append(f"| {f.name} | {m.version} | ok | {reg.count_tests(version=m.version)} | "
+                             f"{reg.status(m.name, m.version)} |")
+            except LintError as e:
+                lines.append(f"| {f.name} | - | {len(e.problems)} problems | - | - |")
+        others = {(r["name"], r["version"]) for r in reg.gate_calls_since(0)}
+        if others:
+            lines += ["", "## Gate calls", "", "| module | version | status |", "|---|---|---|"]
+            lines += [f"| {n} | {v} | {reg.status(n, v)} |" for n, v in sorted(others)]
+        jobs = reg.jobs(("queued", "running", "manual"))
+        if jobs:
+            lines += ["", "## Open gate jobs", ""]
+            for j in jobs:
+                st = json.loads(j["state_json"] or "{}")
+                lines.append(f"- job {j['id']} {j['name']} v{j['version']}: {j['status']}, "
+                             f"{len(st.get('done', []))}/{len(st.get('run_ids', [])) or '?'} points"
+                             + (f" ({st['manual_reason']})" if st.get("manual_reason") else ""))
+    if g is not None:
+        from .gate import research_run_id
+
+        run = research_run_id()
+        if run:
+            with GoldRegistry(root=root) as reg:
+                lines += ["", f"this research run: {reg.count_tests(research_run=run)} of "
+                              f"{g['budget']['tests_per_run']} tests used"]
+    return "\n".join(lines) + "\n"
+
+
+def probe_text(cfg: dict, g: dict, root: Path | None = None) -> str:
+    """One ProbeOnly run of the template over the whole tester history: real-tick days per year."""
+    from .tester import RunSpec, Tester, weekdays
+
+    m = load_module(paths(root).strategies / "_template.mqh", root, allow_template=True)
+    start, end = date.fromisoformat(str(g["tester"]["history_from"])), today()
+    spec = RunSpec("probe", m, m.defaults(), start, end)
+    res = Tester(cfg, g, root).run(spec, lock_wait_s=600)
+    rec = res.record()
+    rec["started"] = time.time()
+    with GoldRegistry(root=root) as reg:
+        reg.record_run(rec)
+    if res.status != "done":
+        return f"probe {spec.run_id}: {res.status} {res.message}"
+    good = {d.date() for d, n in zip(res.daily["day"], res.daily["ticks"]) if n >= int(g["tester"]["min_ticks_per_day"])}
+    lines = [f"probe {spec.run_id}: {start} .. {end}, days with >= {g['tester']['min_ticks_per_day']} ticks", "",
+             "| year | trading days | real-tick days | share |", "|---|---:|---:|---:|"]
+    by: dict[int, list[date]] = {}
+    for d in weekdays(start, end):
+        by.setdefault(d.year, []).append(d)
+    for y, days in sorted(by.items()):
+        n = sum(1 for d in days if d in good)
+        lines.append(f"| {y} | {len(days)} | {n} | {n / len(days):.0%} |")
+    first = min(good) if good else None
+    lines += ["", f"first real-tick day: {first or 'none'}; set gold.tester.history_from to the first month with "
+                  "~100 % real-tick days (the gate needs >= " f"{g['gate']['min_tick_quality']:.0%})"]
+    return "\n".join(lines)
+
+
+def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
+    from .comments import render
+    from .forward import evaluate_forward, update_host
+
+    out: list[str] = []
+    for what, fn in (("taints", lambda: scan_taints(g, root)), ("gate", lambda: run_gate_jobs(cfg, g, root)),
+                     ("host", lambda: [update_host(cfg, g, root)]),
+                     ("forward", lambda: evaluate_forward(cfg, g, root)), ("comments", lambda: [str(render(root))])):
+        try:
+            out += [f"{what}: {x}" for x in fn()]
+        except Exception as e:  # noqa: BLE001 - one failing step must not stop the others
+            log.exception("gold worker step %s failed", what)
+            out.append(f"{what}: FAILED {e!r}")
+    p = paths(root).worker_status
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"ts": time.time(), "lines": out}, indent=1), encoding="utf-8")
+    return out
+
+
+def run(args, cfg: dict, data_dir=None) -> None:
+    action = args.arg
+    if action not in ACTIONS:
+        raise SystemExit("usage: botterter fx gold <" + " | ".join(ACTIONS) + "> [module | job]")
+    if action in OPERATING_ONLY and research_session():
+        raise SystemExit(f"`fx gold {action}` is for the operating PC's services and the human, not research sessions")
+    g = load_gold_settings(cfg)
+    arg2 = getattr(args, "arg2", None)
+    root = PROJECT_ROOT
+    try:
+        if action == "lint":
+            print(lint_text(_need(arg2, "lint strategies/gold/<name>.mqh"), root))
+        elif action == "compile":
+            from .tester import RunSpec, Tester
+            m = load_module(_need(arg2, "compile strategies/gold/<name>.mqh"), root)
+            res = Tester(cfg, g, root).run(RunSpec("test", m, m.defaults(), today(), today()), lock_wait_s=600,
+                                           compile_only=True)
+            print(f"{m.name} v{m.version}: {res.status} {res.message}")
+        elif action == "test":
+            _res, text = run_test(_need(arg2, "test strategies/gold/<name>.mqh [--params k=v,..] [--from] [--to]"),
+                                  getattr(args, "params", None), getattr(args, "from_date", None),
+                                  getattr(args, "to_date", None), cfg, g, root)
+            print(text, end="")
+        elif action == "gate":
+            jid = request_gate(_need(arg2, "gate strategies/gold/<name>.mqh"), cfg, g, root)
+            print(f"queued as gate job {jid}: the worker runs it on the operating PC (every 15 min); the result goes "
+                  "to the GOLD Discord channel and reports/fx_gold/gate/")
+        elif action == "status":
+            print(status_text(root, g), end="")
+        elif action == "worker":
+            print("\n".join(worker(cfg, g, root)))
+        elif action == "import":
+            print(import_manual(int(_need(arg2, "import <job id>")), cfg, g, root))
+        elif action == "probe":
+            print(probe_text(cfg, g, root))
+        elif action == "profile":
+            from .profile import build
+            print(build(cfg, g, root=root))
+        elif action == "forward":
+            from .forward import evaluate_forward, update_host
+            print(update_host(cfg, g, root))
+            print("\n".join(evaluate_forward(cfg, g, root, force=bool(getattr(args, "force", False)))) or
+                  "forward evaluated")
+        elif action == "build-live":
+            from .forward import build_live
+            print(f"live build in {build_live(cfg, g, root)} (README.md: the steps for the human)")
+        elif action == "comments":
+            from .comments import open_comments, render
+            print(f"{render(root)}: {len(open_comments(root))} open")
+        elif action == "kill":
+            p = common_files(g) / KILL_FILE
+            if getattr(args, "off", False):
+                p.unlink(missing_ok=True)
+                print(f"kill switch off ({p} removed)")
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(f"botterter fx gold kill {time.strftime('%Y-%m-%d %H:%M:%S')}\n", encoding="utf-8")
+                print(f"kill switch ON: {p} (every GOLD EA on this PC closes its positions and stops within seconds)")
+    except (GoldRefused, LintError, ValueError) as e:
+        msg = "\n".join(f"- {p}" for p in e.problems) if isinstance(e, LintError) else str(e)
+        raise SystemExit(f"refused: {msg}") from None

@@ -1,0 +1,483 @@
+"""Forward lane of the GOLD EA lane (human decision 2026-12-20): one host EA on a KIWAMI demo account.
+
+The host (mql5/Experts/Botterter/Gold/GoldHost.mq5.tmpl) runs every module version that passed the gate, each pinned
+to its file hash (state/fx/gold/modules/), at the parameters the gate chose before its holdout, with its own magic
+number (78000 + its forward_slots id). A human attaches GoldHostFwd to a GOLD chart of the forward terminal once
+(config gold.forward_bridge, role ea_host); the worker regenerates and recompiles it when the set of versions
+changes, and MT5 reloads an EA whose .ex5 changed. At most gold.forward.max_modules versions at a time.
+
+Daily (first worker cycle of a server day), per version, on complete server days since it entered:
+  - P&L from the account's deals (bridge POST /deals, read only) / the account balance at the day's start;
+  - e(edge) = self_scaled_e of those daily returns; e(far below the backtest) = sequential test that its R per trade
+    is below half the gate's out-of-sample R per trade (days with closes, scaled by the gate's R volatility);
+  - real entry cost (fill vs the signal's mid, the host's trade log) / the tester's.
+Live candidate (pre-registered, gold.forward): >= min_days trading days, >= min_trades closes, e(edge) >= e_alarm,
+e-BH at fdr_alpha over every version that ever entered the forward host, cost <= max_cost_ratio x the tester's ->
+one `alarm` record; the ops service asks once on the GOLD channel (本番候補にする / 見送り, admins only).
+Removal: drawdown in R beyond remove_dd_mult x the gate's, e(far below) >= remove_e_short, no candidacy after
+max_days, or a human's 見送り -> `removed`; the next host build drops it.
+
+Live (`botterter fx gold build-live`): approved versions only, never in a research session; builds a host with
+BOTTERTER_GOLD_LIVE into state/fx/gold/live/<build>/ with a procedure. A human loads it on the real terminal: the
+system never places real orders.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ...discovery.estats import batch_evidence, e_bh, self_scaled_e
+from ..servertime import utc_to_server_ms
+from .gate import GoldRefused, research_lock_held, research_session
+from .mql import FRAMEWORK_FILES, Module, framework_hash, load_pinned
+from .registry import GoldRegistry
+from .settings import MAGIC_BASE, MAGIC_MAX, common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
+from .tester import (LOG_DIR, CompileError, Launcher, TesterUnavailable, _copy_checked, _write_checked,
+                     compile_expert, parse_compile_log, read_trades, weekdays)
+
+log = logging.getLogger(__name__)
+FWD_EXPERT = "GoldHostFwd"
+ACTIVE = ("forward", "candidate", "approved")
+OUT_ENTRIES = (1, 2, 3)          # DEAL_ENTRY_OUT, _INOUT, _OUT_BY
+
+
+# ------------------------------------------------------------------ host generation
+def host_class(m: Module) -> str:
+    return f"{m.class_name}_{m.version}"
+
+
+def host_module_text(m: Module) -> str:
+    """The module with its class renamed per version (two versions of one module can share a host)."""
+    return re.sub(rf"\b{re.escape(m.class_name)}\b", host_class(m), m.text)
+
+
+def host_module_file(m: Module) -> str:
+    return f"host_{m.name}_{m.version}.mqh"
+
+
+def _fmt(v: float) -> str:
+    return repr(float(v))
+
+
+def build_hash(entries: list[dict], root: Path | None = None) -> str:
+    h = hashlib.sha256((framework_hash(root) + limits_hash(root)).encode())
+    for e in sorted(entries, key=lambda e: e["magic"]):
+        h.update(json.dumps([e["name"], e["version"], e["magic"], e["params"]], sort_keys=True).encode())
+    return h.hexdigest()[:12]
+
+
+def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None = None) -> str:
+    """entries: {name, version, magic, params, module: Module}. kind forward | live."""
+    tmpl = (paths(root).mql5 / "Experts" / "Botterter" / "Gold" / "GoldHost.mq5.tmpl").read_text(encoding="utf-8")
+    incs, adds = [], []
+    for e in sorted(entries, key=lambda e: e["magic"]):
+        m: Module = e["module"]
+        if not MAGIC_BASE < int(e["magic"]) <= MAGIC_MAX:
+            raise ValueError(f"magic {e['magic']} outside {MAGIC_BASE + 1} .. {MAGIC_MAX}")
+        incs.append(f"#include <Botterter/Gold/Modules/{host_module_file(m)}>")
+        sets = "".join(f'      if(!s.SetParam("{k}", {_fmt(v)}))\n         {{ delete s; return INIT_PARAMETERS_INCORRECT; }}\n'
+                       for k, v in sorted(e["params"].items()))
+        adds.append(f"     {{\n      {host_class(m)} *s = new {host_class(m)}();\n{sets}"
+                    f'      if(!g_fw.Add(s, "{m.name}", "{m.version}", {m.tf_enum}, {int(e["magic"])}))\n'
+                    "         return INIT_FAILED;\n     }")
+    note = ", ".join(f"{e['name']} v{e['version']} #{e['magic']}" for e in sorted(entries, key=lambda e: e["magic"]))
+    return (tmpl.replace("{{BUILD_ID}}", build_id).replace("{{BUILD_NOTE}}", note or "no modules")
+            .replace("{{KIND}}", kind)
+            .replace("{{LIVE_DEFINE}}", "#define BOTTERTER_GOLD_LIVE" if kind == "live" else "// forward build: demo only")
+            .replace("{{INCLUDES}}", "\n".join(incs)).replace("{{BUILD_HASH}}", build_hash(entries, root))
+            .replace("{{ADD_MODULES}}", "\n".join(adds)))
+
+
+def install_host_sources(entries: list[dict], mql5_dir: Path, root: Path | None = None) -> None:
+    src = paths(root).mql5 / "Include" / "Botterter" / "Gold"
+    dst = Path(mql5_dir) / "Include" / "Botterter" / "Gold"
+    for f in FRAMEWORK_FILES:
+        _copy_checked(src / f, dst / f)
+    _write_checked(render_limits_mqh(load_gold_limits(root), limits_hash(root)), dst / "GoldRiskLimits.mqh")
+    for e in entries:
+        _write_checked(host_module_text(e["module"]), dst / "Modules" / host_module_file(e["module"]))
+
+
+def forward_terminal(cfg: dict, g: dict) -> Path | None:
+    fb = g.get("forward_bridge")
+    if not fb:
+        return None
+    t = (cfg.get("bridges") or {}).get(fb, {}).get("terminal")
+    return Path(t).parent if t else None
+
+
+def _gate_summary(reg: GoldRegistry, name: str, version: str) -> dict:
+    r = reg.gate_result(name, version)
+    return json.loads(r["summary_json"] or "{}") if r is not None else {}
+
+
+def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None) -> tuple[list[dict], list[tuple[str, str]]]:
+    """(the versions the forward host should run, the versions that enter now). Waiting versions enter in the order
+    they passed while there is room."""
+    passed = [r for r in reg.gate_results(passed=True)]
+    seen, active, waiting = set(), [], []
+    for r in passed:
+        key = (r["name"], r["version"])
+        if key in seen:
+            continue
+        seen.add(key)
+        st = reg.status(*key)
+        if st in ACTIVE:
+            active.append(key)
+        elif st == "waiting":
+            waiting.append(key)
+    room = max(int(g["forward"]["max_modules"]) - len(active), 0)
+    entering = waiting[:room]
+    entries = []
+    for name, version in active + entering:
+        m = load_pinned(name, version, root)
+        summ = _gate_summary(reg, name, version)
+        params = summ.get("params") or m.defaults()
+        entries.append({"name": name, "version": version, "module": m, "params": params,
+                        "magic": reg.slot(name, version) if (name, version) in entering else _magic_of(reg, name, version)})
+    return entries, entering
+
+
+def _magic_of(reg: GoldRegistry, name: str, version: str) -> int:
+    for magic, nv in reg.slots().items():
+        if nv == (name, version):
+            return magic
+    return reg.slot(name, version)
+
+
+def host_state_path(root: Path | None = None) -> Path:
+    return paths(root).state / "host_fwd.json"
+
+
+def update_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None) -> str:
+    """Regenerate and recompile the forward host when its set of versions changed. Records `entered` for the
+    versions that joined, once their build compiled."""
+    term = forward_terminal(cfg, g)
+    if term is None:
+        return "no gold.forward_bridge configured"
+    if research_lock_held(root):
+        return "a gold research run is going on: the host waits"
+    with GoldRegistry(root=root) as reg:
+        entries, entering = plan_host(reg, g, root)
+        bh = build_hash(entries, root)
+        sp = host_state_path(root)
+        prev = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
+        if prev.get("build_hash") == bh and not entering:
+            return f"host up to date ({len(entries)} modules, build {bh})"
+        if not (term / "terminal64.exe").exists() and not (term / "MQL5").exists():
+            return f"the forward terminal is not installed ({term})"
+        build_id = f"fwd-{bh}"
+        text = render_host(entries, build_id, "forward", root)
+        mql5 = term / "MQL5"
+        install_host_sources(entries, mql5, root)
+        gfwd = {"tester": {"metaeditor": str(term / "MetaEditor64.exe")}}
+        launcher = launcher or Launcher()
+        try:
+            compile_expert(text, FWD_EXPERT, {**g, **gfwd, "tester": {**g["tester"], **gfwd["tester"],
+                                                                      "terminal": str(term / "terminal64.exe")}},
+                           launcher, bh)
+        except CompileError as e:
+            return "the forward host does not compile: " + "; ".join(e.errors[:5])
+        except TesterUnavailable as e:
+            return f"the forward host was not compiled: {e}"
+        for e in entries:
+            if (e["name"], e["version"]) in entering:
+                reg.forward_event(e["name"], e["version"], "entered",
+                                  {"magic": e["magic"], "params": e["params"], "build": build_id})
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(json.dumps({"build_hash": bh, "build_id": build_id, "ts": time.time(),
+                                  "modules": [{k: e[k] for k in ("name", "version", "magic", "params")}
+                                              for e in entries]}, indent=1), encoding="utf-8")
+        return f"host {build_id} compiled with {len(entries)} modules" + (
+            f" ({len(entering)} entered)" if entering else "")
+
+
+# ------------------------------------------------------------------ evaluation
+def server_date(utc_s: float, rule: str) -> date:
+    ms = int(utc_to_server_ms(np.array([int(utc_s * 1000)], dtype="int64"), rule)[0])
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).date()
+
+
+def deals_frame(deals: list[dict]) -> pd.DataFrame:
+    cols = ["ticket", "position_id", "time", "entry", "magic", "profit", "commission", "swap", "fee", "volume", "price"]
+    d = pd.DataFrame(deals or [], columns=cols)
+    if d.empty:
+        d["net"], d["day"] = pd.Series(dtype=float), pd.Series(dtype="datetime64[ns]")
+        return d
+    for c in ("profit", "commission", "swap", "fee"):
+        d[c] = pd.to_numeric(d[c], errors="coerce").fillna(0.0)
+    d["net"] = d["profit"] + d["commission"] + d["swap"] + d["fee"]
+    d["day"] = pd.to_datetime(d["time"].astype("int64"), unit="s").dt.normalize()   # server clock
+    d["magic"] = d["magic"].astype("int64")
+    return d
+
+
+def fetch_deals(bridge, from_day: date, to_day: date, chunk_days: int = 30) -> list[dict]:
+    """Every deal of the forward account with a GOLD-lane magic number, [from_day, to_day] in server days."""
+    out, d = [], from_day
+    while d <= to_day:
+        e = min(d + timedelta(days=chunk_days - 1), to_day)
+        f_s = int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
+        t_s = int(datetime(e.year, e.month, e.day, tzinfo=timezone.utc).timestamp()) + 86399
+        out += bridge.deals(f_s, t_s, MAGIC_BASE + 1, MAGIC_MAX)
+        d = e + timedelta(days=1)
+    return out
+
+
+def host_trades(g: dict) -> pd.DataFrame:
+    """The forward host's own trade log (Common\\Files\\botterter_gold\\host_<login>.csv), forward builds only."""
+    d = common_files(g) / LOG_DIR
+    frames = [read_trades(p) for p in sorted(d.glob("host_*.csv"))] if d.exists() else []
+    frames = [f for f in frames if len(f)]
+    if not frames:
+        return pd.DataFrame()
+    t = pd.concat(frames, ignore_index=True)
+    return t[t["run_id"].astype(str).str.startswith("fwd-")]
+
+
+def _e_short(r_days: list[tuple[int, float]], avg_r: float | None, sd_r: float | None) -> float:
+    """Sequential evidence that R per trade is below half the gate's: one batch per day with closes."""
+    if avg_r is None or not sd_r or sd_r <= 0 or not r_days:
+        return 1.0
+    gross = np.array([0.5 * avg_r * n - s for n, s in r_days], dtype=float)
+    se = np.array([sd_r * np.sqrt(n) for n, _s in r_days], dtype=float)
+    return float(batch_evidence(gross, np.zeros(len(gross)), se).e_follow)
+
+
+def _start_balances(daily_all: pd.Series, idx: pd.DatetimeIndex, start_bal: float) -> np.ndarray:
+    """The account balance at the start of each day of idx: the start balance plus every host deal before it."""
+    s = daily_all.sort_index()
+    cum = np.r_[0.0, s.cumsum().to_numpy(dtype=float)]
+    pos = np.searchsorted(s.index.to_numpy(), idx.to_numpy(), side="left")
+    return start_bal + cum[pos]
+
+
+def _dd_r(r: np.ndarray) -> float:
+    if not len(r):
+        return 0.0
+    c = np.cumsum(r)
+    return float((c - np.maximum.accumulate(np.r_[0.0, c])[1:]).min())
+
+
+def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFrame, g: dict, today_srv: date) -> list[dict]:
+    """One row per version that ever entered the forward host, on complete server days before today_srv."""
+    fw = g["forward"]
+    start_bal = float(fw["start_balance"])
+    rule = g.get("server_time", "ny_close")
+    daily_all = deals.groupby("day")["net"].sum() if len(deals) else pd.Series(dtype=float)
+    rows = []
+    for magic, (name, version) in sorted(reg.slots().items()):
+        evs = reg.forward_events(name, version)
+        entered = [e for e in evs if e["event"] == "entered"]
+        if not entered:
+            continue
+        removed = [e for e in evs if e["event"] == "removed"]
+        d0 = server_date(entered[0]["ts"], rule) + timedelta(days=1)
+        d1 = server_date(removed[0]["ts"], rule) if removed else today_srv
+        days = weekdays(d0, d1)
+        mine = deals[(deals["magic"] == magic)] if len(deals) else deals
+        idx = pd.DatetimeIndex([pd.Timestamp(d) for d in days])
+        pnl = mine.groupby("day")["net"].sum().reindex(idx).fillna(0.0) if len(idx) else pd.Series(dtype=float)
+        rets = (pnl.to_numpy(dtype=float) / _start_balances(daily_all, idx, start_bal)) if len(idx) else np.array([])
+        closes = mine[mine["entry"].isin(OUT_ENTRIES)] if len(mine) else mine
+        closes = closes[closes["day"].isin(idx)] if len(closes) else closes
+        summ = _gate_summary(reg, name, version)
+        tt = trades[(trades["magic"].astype("int64") == magic)] if len(trades) else trades
+        if len(tt):
+            tt = tt[tt["close_time"].dt.normalize().isin(idx)]
+        r_days = [(int(len(v)), float(v["r"].sum())) for _, v in tt.groupby(tt["close_time"].dt.normalize())] \
+            if len(tt) else []
+        slip = None
+        if len(tt):
+            mid = (tt["signal_bid"] + tt["signal_ask"]) / 2
+            s = ((tt["open_price"] - mid) * np.where(tt["side"] == "buy", 1.0, -1.0)).dropna()
+            slip = float(s.mean()) if len(s) else None
+        t_slip = summ.get("tester_slippage")
+        ratio = (slip / t_slip) if (slip is not None and t_slip and t_slip > 0) else None
+        dd_r = _dd_r(tt.sort_values("close_time")["r"].to_numpy(dtype=float)) if len(tt) else 0.0
+        rows.append({
+            "name": name, "version": version, "magic": magic, "status": reg.status(name, version),
+            "entered": d0.isoformat(), "days": len(days), "closes": int(len(closes)),
+            "net": float(pnl.sum()) if len(pnl) else 0.0, "ret": float(np.sum(rets)),
+            "e_edge": self_scaled_e(rets), "e_short": _e_short(r_days, summ.get("avg_r_per_trade"),
+                                                                 summ.get("sd_r_per_trade")),
+            "slippage": slip, "tester_slippage": t_slip, "cost_ratio": ratio, "dd_r": dd_r,
+            "gate_dd_r": summ.get("oos_max_dd_r"), "calendar_days": (d1 - d0).days,
+            "removed": bool(removed), "log_trades": int(len(tt))})
+    if rows:
+        rej = e_bh([r["e_edge"] for r in rows], float(fw["fdr_alpha"]))
+        for r, ok in zip(rows, rej):
+            r["e_bh"] = bool(ok)
+    return rows
+
+
+def decide(row: dict, g: dict) -> tuple[str | None, str]:
+    """('alarm' | 'removed' | None, why) for an active version."""
+    fw = g["forward"]
+    if row["removed"] or row["status"] not in ACTIVE:
+        return None, ""
+    gdd = row.get("gate_dd_r")
+    if gdd is not None and gdd < 0 and row["dd_r"] < float(fw["remove_dd_mult"]) * gdd:
+        return "removed", (f"drawdown {row['dd_r']:+.1f} R beyond {fw['remove_dd_mult']:g} x the gate's "
+                           f"{gdd:+.1f} R")
+    if row["e_short"] >= float(fw["remove_e_short"]):
+        return "removed", f"e(far below the backtest) {row['e_short']:.1f} >= {fw['remove_e_short']:g}"
+    if row["status"] == "forward":
+        ok_cost = row["cost_ratio"] is not None and row["cost_ratio"] <= float(fw["max_cost_ratio"])
+        if (row["days"] >= int(fw["min_days"]) and row["closes"] >= int(fw["min_trades"])
+                and row["e_edge"] >= float(fw["e_alarm"]) and row.get("e_bh") and ok_cost):
+            return "alarm", (f"{row['days']} days, {row['closes']} closes, e {row['e_edge']:.1f}, e-BH at "
+                             f"{fw['fdr_alpha']:g}, cost {row['cost_ratio']:.2f} x the tester's")
+        if row["calendar_days"] >= int(fw["max_days"]):
+            return "removed", f"no live candidacy after {fw['max_days']} days"
+    return None, ""
+
+
+def forward_state_path(root: Path | None = None) -> Path:
+    return paths(root).state / "forward_state.json"
+
+
+def evaluate_forward(cfg: dict, g: dict, root: Path | None = None, bridge=None, now_s: float | None = None,
+                     force: bool = False) -> list[str]:
+    """The daily evaluation (once per server day unless force). Writes alarm / removed records and the summaries."""
+    if research_lock_held(root):
+        return ["a gold research run is going on: the forward evaluation waits"]
+    rule = g.get("server_time", "ny_close")
+    now_s = time.time() if now_s is None else now_s
+    today_srv = server_date(now_s, rule)
+    sp = forward_state_path(root)
+    st = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
+    if not force and st.get("day") == today_srv.isoformat():
+        return []
+    out = []
+    with GoldRegistry(root=root) as reg:
+        # a human's 見送り frees the slot
+        for (name, version) in {v for v in reg.slots().values()}:
+            a = reg.approval(name, version)
+            if a is not None and a["decision"] == "decline" and reg.status(name, version) == "declined":
+                reg.forward_event(name, version, "removed", {"reason": "declined by a human on Discord"})
+                out.append(f"{name} v{version}: removed (declined)")
+        entered = [r for r in reg.forward_events() if r["event"] == "entered"]
+        if not entered:
+            _save_state(sp, today_srv, [])
+            return out
+        if bridge is None:
+            from ..client import FxBridge
+
+            bridge = FxBridge.from_cfg(cfg, g["forward_bridge"])
+        first = min(server_date(r["ts"], rule) for r in entered)
+        try:
+            deals = deals_frame(fetch_deals(bridge, first, today_srv))
+        except Exception as e:  # noqa: BLE001 - the bridge may be down: try again next cycle
+            return out + [f"forward deals not read: {e}"]
+        rows = evaluate_versions(reg, deals, host_trades(g), g, today_srv)
+        for r in rows:
+            ev, why = decide(r, g)
+            if ev:
+                reg.forward_event(r["name"], r["version"], ev, {"why": why, **{k: r[k] for k in (
+                    "days", "closes", "net", "ret", "e_edge", "e_short", "cost_ratio", "dd_r")}})
+                r["status"] = reg.status(r["name"], r["version"])
+                out.append(f"{r['name']} v{r['version']}: {ev} ({why})")
+        _save_state(sp, today_srv, rows)
+        write_forward_report(rows, g, root)
+    return out
+
+
+def _save_state(p: Path, day: date, rows: list[dict]) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"day": day.isoformat(), "ts": time.time(), "rows": rows}, indent=1, default=float),
+                 encoding="utf-8")
+
+
+def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) -> Path:
+    """reports/fx_gold/forward.md: what research sessions see of the forward lane (status, days, closes, alarms;
+    no P&L, like the FX lab)."""
+    lines = ["# GOLD フォワード（KIWAMI デモ）", "",
+             f"候補の条件（事前登録）: {g['forward']['min_days']} 営業日以上・決済 {g['forward']['min_trades']} 回以上・"
+             f"e ≥ {g['forward']['e_alarm']}・e-BH({g['forward']['fdr_alpha']})・実コスト ≤ テスターの "
+             f"{g['forward']['max_cost_ratio']} 倍", "",
+             "| module | version | magic | 状態 | 開始 | 営業日 | 決済 |", "|---|---|---:|---|---|---:|---:|"]
+    for r in rows:
+        lines.append(f"| {r['name']} | {r['version']} | {r['magic']} | {r['status']} | {r['entered']} | {r['days']} | "
+                     f"{r['closes']} |")
+    if not rows:
+        lines.append("| (なし) | | | | | | |")
+    p = paths(root).reports / "forward.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return p
+
+
+# ------------------------------------------------------------------ live build
+def build_live(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None) -> Path:
+    """A live host of the approved versions only (BOTTERTER_GOLD_LIVE), with a procedure. Never in a research session."""
+    if research_session():
+        raise GoldRefused("build-live is refused in research sessions")
+    with GoldRegistry(root=root) as reg:
+        entries = []
+        for a in reg.approved():
+            name, version = a["name"], a["version"]
+            if reg.status(name, version) != "approved":
+                continue
+            m = load_pinned(name, version, root)
+            if a["module_hash"] and a["module_hash"] != m.sha256:
+                raise GoldRefused(f"{name} v{version}: the approved hash does not match the pinned file")
+            summ = _gate_summary(reg, name, version)
+            entries.append({"name": name, "version": version, "module": m, "params": summ.get("params") or m.defaults(),
+                            "magic": _magic_of(reg, name, version)})
+    if not entries:
+        raise GoldRefused("no approved GOLD module (a human approves a live candidate on Discord)")
+    bh = build_hash(entries, root)
+    build_id = f"live-{bh}"
+    d = paths(root).live / build_id
+    mql5 = d / "MQL5"
+    install_host_sources(entries, mql5, root)
+    expert = f"GoldHostLive_{bh}"
+    text = render_host(entries, build_id, "live", root)
+    mq5 = mql5 / "Experts" / "Botterter" / "Gold" / f"{expert}.mq5"
+    _write_checked(text, mq5)
+    compiled = "not compiled"
+    meta = None
+    term = forward_terminal(cfg, g)
+    for cand in ([term / "MetaEditor64.exe"] if term else []) + ([Path(g["tester"]["metaeditor"])]
+                                                                 if g["tester"].get("metaeditor") else []):
+        if cand.exists():
+            meta = cand
+            break
+    if meta is not None:
+        launcher = launcher or Launcher()
+        out = launcher.compile(meta, mq5, mql5, mq5.with_suffix(".compile.log"), 300)
+        ok, errs = parse_compile_log(out)
+        compiled = "0 errors" if ok else ("errors: " + "; ".join(errs[:5]) if ok is False else "no result")
+    lim = load_gold_limits(root)
+    rows = "\n".join(f"| {e['name']} | {e['version']} | {e['magic']} | {json.dumps(e['params'], sort_keys=True)} |"
+                     for e in sorted(entries, key=lambda e: e["magic"]))
+    (d / "README.md").write_text(f"""# GOLD 本番ホスト {build_id}
+
+承認済みモジュールだけを組み込んだ本番用のホスト EA です（`BOTTERTER_GOLD_LIVE` 付きで、実口座でも発注します）。
+**実口座の端末に載せるのは人間です。** botterter は実口座で発注しません（CLAUDE.md ルール 2）。
+
+- ビルド: `{build_id}`（フレームワーク {framework_hash(root)}、リスク上限 {limits_hash(root)}）、コンパイル: {compiled}
+- 1 回のリスク {lim['risk_per_trade_pct']}%、同時リスク合計 {lim['max_open_risk_pct']}%、口座の日次損失 {lim['account_daily_loss_pct']}%、停止ライン {lim['account_stop_pct']}%、最大 {lim['max_lots']} ロット
+
+| module | version | magic | params |
+|---|---|---:|---|
+{rows}
+
+## 手順
+1. 実口座（KIWAMI極、想定資金 10 万円）の MT5 端末を開き、データフォルダ（ファイル → データフォルダを開く）の `MQL5` に、このフォルダの `MQL5` の中身をコピーします。
+2. `.ex5` がなければ MetaEditor で `Experts/Botterter/Gold/{expert}.mq5` をコンパイルします（エラー 0）。
+3. GOLD の M1 チャートを 1 枚開き、`{expert}` を載せます。「アルゴリズム取引を許可」をオンにし、DLL は許可しません。
+4. エキスパートタブに `botterter gold: ... live chart` と各モジュールの行が出ることを確かめます。
+5. 止めるとき: チャートから外すか、Common\\Files に `botterter_gold_kill` を置く（全決済して停止）、または `botterter fx gold kill`。
+6. 別のビルドに替えるときは、古いホストを外してから新しいホストを載せます（同じ magic のポジションは引き継がれます）。
+""", encoding="utf-8")
+    return d

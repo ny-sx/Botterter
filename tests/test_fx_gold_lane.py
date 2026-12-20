@@ -1,0 +1,465 @@
+"""GOLD EA lane (2026-12-20) around the gate: the forward host and its evaluation, approvals and the live build,
+the human's Discord comments, routing, the `--domain gold` research wiring, protection, reports, the bridge's deals."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, write_module
+
+from botterter.fx.gold import comments as C
+from botterter.fx.gold import forward as FW
+from botterter.fx.gold.gate import GoldRefused
+from botterter.fx.gold.mql import load_module, pin_module
+from botterter.fx.gold.registry import GoldRegistry
+from botterter.fx.gold.settings import paths
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    r = make_root(tmp_path)
+    monkeypatch.setattr("botterter.fx.gold.settings.PROJECT_ROOT", r)       # paths() without a root -> tmp
+    for k in ("BOTTERTER_RESEARCH_CUTOFF_MS", "BOTTERTER_BULK_CUTOFF_MS", "BOTTERTER_GOLD_RUN"):
+        monkeypatch.delenv(k, raising=False)
+    return r
+
+
+def _passed(root, name="gold_ema_cross", params=None, summary=None, **kw) -> tuple:
+    """A module version that passed the gate (records written as the worker would)."""
+    m = load_module(write_module(root, name, **kw), root)
+    pin_module(m, root)
+    with GoldRegistry(root=root) as reg:
+        jid = reg.request_gate(m.name, m.version, m.family, len(m.grid()), None)
+        s = {"params": params or m.grid()[0], "tester_slippage": 0.15, "avg_r_per_trade": 0.3, "sd_r_per_trade": 1.0,
+             "oos_max_dd_r": -10.0, **(summary or {})}
+        reg.record_gate_result(jid, m.name, m.version, m.family, True, {"x": (True, "")}, s,
+                               f"reports/fx_gold/gate/{m.name}_{m.version}.md")
+    return m
+
+
+def _fwd_cfg(tmp_path, root):
+    term = tmp_path / "FWD"
+    term.mkdir()
+    (term / "terminal64.exe").write_text("", encoding="utf-8")
+    (term / "MetaEditor64.exe").write_text("", encoding="utf-8")
+    bridges = {"xm_gold_fwd": {"terminal": str(term / "terminal64.exe"), "role": "ea_host", "port": 18804}}
+    return gold_cfg(tmp_path, root, gold={"forward_bridge": "xm_gold_fwd"}, bridges=bridges)
+
+
+# ---------------------------------------------------------------- the host
+def test_host_renders_each_version_with_its_own_class_magic_and_params(root):
+    a = _passed(root)
+    b = load_module(write_module(root, slow_grid=(60, 120)), root)
+    assert a.name == b.name and a.version != b.version
+    entries = [{"name": a.name, "version": a.version, "module": a, "params": a.grid()[1], "magic": 78001},
+               {"name": b.name, "version": b.version, "module": b, "params": b.grid()[0], "magic": 78002}]
+    text = FW.render_host(entries, "fwd-x", "forward", root)
+    assert "{{" not in text and "#define BOTTERTER_GOLD_LIVE" not in text
+    assert f"new CGoldEmaCross_{a.version}()" in text and f"new CGoldEmaCross_{b.version}()" in text
+    assert '"slow", 100.0' in text and ", 78001))" in text and ", 78002))" in text
+    assert f"CGoldEmaCross_{a.version}" in FW.host_module_text(a) and "class CGoldEmaCross " not in \
+        FW.host_module_text(a)
+    live = FW.render_host(entries, "live-x", "live", root)
+    assert "#define BOTTERTER_GOLD_LIVE" in live.split("#include <Botterter/Gold/Framework.mqh>")[0]
+    assert FW.build_hash(entries, root) == FW.build_hash(list(reversed(entries)), root)
+    with pytest.raises(ValueError):
+        FW.render_host([{**entries[0], "magic": 78000}], "x", "forward", root)
+
+
+def test_update_host_enters_passes_once_and_respects_the_research_lock(tmp_path, root):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    fl = FakeLauncher(root, tmp_path / "common")
+    paths(root).research_lock.parent.mkdir(parents=True, exist_ok=True)
+    paths(root).research_lock.write_text("r", encoding="utf-8")
+    assert "waits" in FW.update_host(cfg, g, root, launcher=fl)
+    paths(root).research_lock.unlink()
+    out = FW.update_host(cfg, g, root, launcher=fl)
+    assert "1 entered" in out, out
+    mq5 = tmp_path / "FWD" / "MQL5" / "Experts" / "Botterter" / "Gold" / "GoldHostFwd.mq5"
+    assert mq5.exists() and mq5.with_suffix(".ex5").exists()
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "forward"
+        ev = [e for e in reg.forward_events() if e["event"] == "entered"]
+        assert len(ev) == 1 and json.loads(ev[0]["detail_json"])["magic"] == 78001
+    assert "up to date" in FW.update_host(cfg, g, root, launcher=fl)
+    st = json.loads(FW.host_state_path(root).read_text(encoding="utf-8"))
+    assert st["modules"][0]["magic"] == 78001 and st["build_id"].startswith("fwd-")
+
+
+def test_the_host_holds_at_most_max_modules(tmp_path, root):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    g["forward"]["max_modules"] = 1
+    _passed(root, "gold_one_aa")
+    second = _passed(root, "gold_two_bb")
+    FW.update_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(second.name, second.version) == "waiting"
+
+
+# ---------------------------------------------------------------- evaluation
+class FakeBridge:
+    def __init__(self, deals):
+        self.d = deals
+        self.calls = 0
+
+    def deals(self, f, t, mn=None, mx=None):
+        self.calls += 1
+        return [x for x in self.d if f <= x["time"] <= t and (mn is None or x["magic"] >= mn)
+                and (mx is None or x["magic"] <= mx)]
+
+
+def _srv_s(d: date, h: int = 12) -> int:
+    return int(datetime(d.year, d.month, d.day, h, tzinfo=timezone.utc).timestamp())
+
+
+def _forward_data(start: date, days: int, magic: int, r_mean: float, seed: int = 0, slip: float = 0.15):
+    rng = np.random.default_rng(seed)
+    deals, rows, d = [], [], start
+    n = 0
+    while n < days:
+        d += timedelta(days=1)
+        if d.weekday() >= 5:
+            continue
+        n += 1
+        for k in range(3):
+            r = float(rng.normal(r_mean, 1.0))
+            t = _srv_s(d, 9 + 3 * k)
+            deals.append({"ticket": len(deals), "position_id": len(deals), "time": t - 600, "entry": 0, "magic": magic,
+                          "profit": 0.0, "commission": 0.0, "swap": 0.0, "fee": 0.0, "volume": 0.1, "price": 2000.0})
+            deals.append({"ticket": len(deals), "position_id": len(deals), "time": t, "entry": 1, "magic": magic,
+                          "profit": r * 1000.0, "commission": 0.0, "swap": 0.0, "fee": 0.0, "volume": 0.1,
+                          "price": 2001.0})
+            ct = datetime.fromtimestamp(t, tz=timezone.utc).replace(tzinfo=None)
+            rows.append({"run_id": "fwd-abc", "magic": magic, "side": "buy", "signal_bid": 2000.0, "signal_ask": 2000.3,
+                         "open_price": 2000.15 + slip, "close_time": pd.Timestamp(ct), "r": r, "net": r * 1000.0})
+    return deals, pd.DataFrame(rows)
+
+
+def _enter(root, m, ts):
+    with GoldRegistry(root=root) as reg:
+        magic = reg.slot(m.name, m.version)
+        reg.db.execute("insert into forward_events (ts, name, version, event, detail_json) values (?, ?, ?, ?, ?)",
+                       (ts, m.name, m.version, "entered", json.dumps({"magic": magic})))
+        reg.db.commit()
+    return magic
+
+
+def test_a_strong_forward_raises_one_alarm(tmp_path, root, monkeypatch):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    start = date(2026, 9, 1)
+    magic = _enter(root, m, _srv_s(start, 6) - 3 * 3600)
+    deals, trades = _forward_data(start, 40, magic, 0.6)
+    monkeypatch.setattr(FW, "host_trades", lambda g: trades)
+    now = _srv_s(start + timedelta(days=70), 12)
+    out = FW.evaluate_forward(cfg, g, root, bridge=FakeBridge(deals), now_s=now)
+    assert any("alarm" in x for x in out), out
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "candidate"
+    assert FW.evaluate_forward(cfg, g, root, bridge=FakeBridge(deals), now_s=now) == []          # once a day
+    FW.evaluate_forward(cfg, g, root, bridge=FakeBridge(deals), now_s=now, force=True)
+    with GoldRegistry(root=root) as reg:
+        assert sum(e["event"] == "alarm" for e in reg.forward_events()) == 1
+    rep = (root / "reports" / "fx_gold" / "forward.md").read_text(encoding="utf-8")
+    assert m.name in rep and "net" not in rep.lower().split("候補の条件")[0]
+
+
+def test_costs_far_above_the_tester_block_the_alarm(tmp_path, root, monkeypatch):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    start = date(2026, 9, 1)
+    magic = _enter(root, m, _srv_s(start, 6) - 3 * 3600)
+    deals, trades = _forward_data(start, 40, magic, 0.6, slip=1.0)
+    monkeypatch.setattr(FW, "host_trades", lambda g: trades)
+    out = FW.evaluate_forward(cfg, g, root, bridge=FakeBridge(deals), now_s=_srv_s(start + timedelta(days=70)))
+    assert not any("alarm" in x for x in out)
+    st = json.loads(FW.forward_state_path(root).read_text(encoding="utf-8"))
+    assert st["rows"][0]["cost_ratio"] > 1.5
+
+
+def test_a_forward_far_below_its_backtest_is_removed(tmp_path, root, monkeypatch):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    start = date(2026, 9, 1)
+    magic = _enter(root, m, _srv_s(start, 6) - 3 * 3600)
+    deals, trades = _forward_data(start, 30, magic, -0.5, seed=3)
+    monkeypatch.setattr(FW, "host_trades", lambda g: trades)
+    out = FW.evaluate_forward(cfg, g, root, bridge=FakeBridge(deals), now_s=_srv_s(start + timedelta(days=50)))
+    assert any("removed" in x for x in out), out
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "removed"
+
+
+def test_e_bh_spans_every_forward_version():
+    rows = [{"e_edge": 25.0}, {"e_edge": 1.0}, {"e_edge": 1.0}, {"e_edge": 1.0}]
+    from botterter.discovery.estats import e_bh
+
+    assert e_bh([r["e_edge"] for r in rows], 0.10) == [False, False, False, False]     # 25 < 4 / 0.1
+    assert e_bh([25.0], 0.10) == [True]
+
+
+# ---------------------------------------------------------------- approvals and the live build
+def test_only_journaled_approvals_count_and_build_live_needs_one(tmp_path, root, monkeypatch):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    _enter(root, m, time.time() - 86400)
+    with GoldRegistry(root=root) as reg:
+        reg.forward_event(m.name, m.version, "alarm", {"why": "test"})
+        mx = reg.max_id("approvals")
+        # a row written straight into the table (not by the ops service) is not trusted
+        reg.db.execute("insert into approvals (ts, name, version, decision, user_id, module_hash) values (?, ?, ?, ?, "
+                       "?, ?)", (time.time(), m.name, m.version, "approve", "1", m.sha256))
+        reg.db.commit()
+        assert reg.status(m.name, m.version) == "candidate" and reg.approved() == []
+        assert reg.delete_after("approvals", mx) == 1
+    with pytest.raises(GoldRefused, match="no approved"):
+        FW.build_live(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    with GoldRegistry(root=root) as reg:
+        reg.approve(m.name, m.version, "approve", 42, m.sha256)
+        assert reg.status(m.name, m.version) == "approved" and len(reg.approved()) == 1
+        assert reg.delete_after("approvals", mx) == 0          # journaled: kept
+    assert (root / "secrets" / "gold_approvals.jsonl").exists()
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
+    with pytest.raises(GoldRefused, match="research"):
+        FW.build_live(cfg, g, root)
+    monkeypatch.delenv("BOTTERTER_RESEARCH_CUTOFF_MS")
+    d = FW.build_live(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    mq5 = next((d / "MQL5" / "Experts" / "Botterter" / "Gold").glob("GoldHostLive_*.mq5"))
+    text = mq5.read_text(encoding="utf-8")
+    assert "#define BOTTERTER_GOLD_LIVE" in text and m.version in text and mq5.with_suffix(".ex5").exists()
+    readme = (d / "README.md").read_text(encoding="utf-8")
+    assert "人間" in readme and "0 errors" in readme and m.name in readme
+
+
+def test_a_decline_frees_the_slot(tmp_path, root):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    _enter(root, m, time.time() - 86400)
+    with GoldRegistry(root=root) as reg:
+        reg.forward_event(m.name, m.version, "alarm", {})
+        reg.approve(m.name, m.version, "decline", 42, m.sha256)
+        assert reg.status(m.name, m.version) == "declined"
+    out = FW.evaluate_forward(cfg, g, root, bridge=FakeBridge([]), now_s=time.time(), force=True)
+    assert any("declined" in x for x in out)
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "removed"
+
+
+# ---------------------------------------------------------------- comments
+def test_comments_are_stored_once_linked_to_runs_and_answered(root):
+    C.record_post(111, "20261220-010000", "daily", root)
+    cid = C.ingest(500, 9, 7, "trader", "アジア時間のレンジ抜けは NY で戻されやすい", reply_to=111,
+                   attachments=["reports/fx_gold/comments/att/500_0_chart.png"], root=root)
+    assert cid == 1 and C.ingest(500, 9, 7, "trader", "dup", root=root) is None
+    C.ingest(501, 9, 7, "trader", "ロンドンフィックス前後は？", root=root)
+    md = (root / "reports" / "fx_gold" / "comments.md").read_text(encoding="utf-8")
+    assert "未回答（2 件）" in md and "研究 20261220-010000 への返信" in md and "500_0_chart.png" in md
+    assert C.attachment_path(500, 0, "chart.png", root).name == "500_0_chart.png"
+    assert C.attachment_path(500, 1, "evil.exe", root) is None
+    (root / "research" / C.ANSWERS_FILE).write_text(json.dumps({"answered": [{"id": 1, "summary": "確認した"}, 99]}),
+                                                    encoding="utf-8")
+    out = C.record_answers("RUN2", root)
+    assert out["recorded"] == [1] and out["unknown"] == [99] and not (root / "research" / C.ANSWERS_FILE).exists()
+    assert [int(r["id"]) for r in C.open_comments(root)] == [2]
+    md = (root / "reports" / "fx_gold" / "comments.md").read_text(encoding="utf-8")
+    assert "未回答（1 件）" in md and "回答: 研究 RUN2" in md
+
+
+# ---------------------------------------------------------------- Discord
+def test_gold_events_go_to_the_gold_channels_only():
+    from botterter.ops.discord_bot import gold_intents, route
+
+    full = {"alerts": 1, "daily": 2, "fx": 3, "gold": 4, "gold_strategy": 5}
+    assert route({"kind": "daily", "domain": "gold"}, full) == "gold"
+    assert route({"kind": "gold_candidate", "domain": "gold"}, full) == "gold"
+    assert route({"kind": "strategy", "domain": "gold"}, full) == "gold_strategy"
+    assert route({"kind": "alert", "domain": "gold"}, {"alerts": 1, "daily": 2}) is None
+    assert route({"kind": "strategy", "domain": "gold"}, {"gold": 4}) == "gold"
+    assert route({"kind": "daily", "domain": "mt5"}, full) == "fx" and route({"kind": "alert"}, full) == "alerts"
+    assert gold_intents({"DISCORD_CHANNEL_GOLD": "4"}).message_content
+    assert not gold_intents({}).message_content
+    assert not gold_intents({"DISCORD_CHANNEL_GOLD": "4"}, comments=False).message_content
+
+
+def test_the_watch_posts_gate_results_manual_requests_alarms_and_taints(tmp_path, root):
+    from botterter.ops.gold_watch import GoldWatch
+
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    m = _passed(root)
+    with GoldRegistry(root=root) as reg:
+        reg.forward_event(m.name, m.version, "alarm", {"why": "e 25"})
+        reg.taint("gold_x", "0123456789ab", "journal")
+        jid = reg.request_gate("gold_y", "aaaaaaaaaaaa", "gold_other", 1, None)
+        reg.update_job(jid, "manual", {"manual_reason": "no tester", "manual_dir": str(tmp_path)})
+    asyncio.run(w.tick())
+    evs = []
+    while not events.empty():
+        evs.append(events.get_nowait())
+    assert evs and all(e["domain"] == "gold" for e in evs)
+    kinds = {e["kind"] for e in evs}
+    assert "gold_candidate" in kinds and "alert" in kinds
+    cand = next(e for e in evs if e["kind"] == "gold_candidate")
+    assert cand["strategy"] == f"{m.name}@{m.version}"
+    texts = "\n".join(e["text"] for e in evs)
+    assert "PASS" in texts and "手動" in texts and "無効" in texts
+    asyncio.run(w.tick())
+    assert events.empty()                                   # nothing twice
+
+
+# ---------------------------------------------------------------- research wiring
+def test_the_gold_domain_is_wired_through_the_research_wrapper(root):
+    from botterter.agent import research, review
+
+    dc = research.domain_cfg("gold")
+    assert dc["report_dir"].as_posix().endswith("reports/fx_gold/daily")
+    assert dc["runs_log"].name == "gold_agent_runs.jsonl" and dc["report_file"].name == "gold_daily_report.md"
+    p = research.render_prompt("RID", 2, 8, 2, domain="gold")
+    assert "gold-RID" in p and "{max" not in p and "gold_answers.json" in p and "fx gold gate" in p
+    reg, d = review._domain_paths("gold")
+    assert isinstance(reg, review.GoldReviewRegistry) and d.as_posix().endswith("strategies/gold")
+    assert review.prompt_file("gold").name == "reviewer_gold.md"
+    env = research._gold_env("RID", {})
+    assert env["BOTTERTER_GOLD_RUN"] == "RID"
+    assert int(env["BOTTERTER_BULK_CUTOFF_MS"]) <= int(time.time() * 1000) - 364 * 86_400_000
+
+
+def test_the_reviewer_sees_a_gold_version_as_paper_and_a_reject_removes_it(root):
+    from botterter.agent.review import GoldReviewRegistry
+
+    m = _passed(root)
+    rr = GoldReviewRegistry(root)
+    row = rr.get(f"{m.name}@{m.version}")
+    assert row["status"] == "paper" and row["path"].endswith(f"{m.name}_{m.version}.mqh")
+    rr.transition(f"{m.name}@{m.version}", "rejected", "gate", "look-ahead")
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "removed"
+    assert rr.get("gold_none@aaaaaaaaaaaa") is None
+
+
+def test_after_a_gold_run_worker_records_are_removed_and_comments_checked(root, monkeypatch):
+    from botterter.agent import research
+
+    monkeypatch.setattr("botterter.agent.research.PROJECT_ROOT", root)
+    C.ingest(1, 9, 7, "trader", "質問 A", root=root)
+    C.ingest(2, 9, 7, "trader", "質問 B", root=root)
+    ctx = research._gold_before("RUN1")
+    assert paths(root).research_lock.exists()
+    ctx["started"] -= 60
+    m = _passed(root)                                          # "written by the agent" during the run
+    (root / "research" / C.ANSWERS_FILE).write_text(json.dumps({"answered": [1]}), encoding="utf-8")
+    rec = research.RunRecord(run_id="RUN1", started=ctx["started"])
+    monkeypatch.setattr("botterter.fx.gold.gate.scan_taints", lambda g, root=None: [])
+    research._gold_after(SimpleNamespace(get=lambda *a, **k: {}), {"reviewer_enabled": False}, rec, ctx, set())
+    with GoldRegistry(root=root) as reg:
+        assert reg.gate_result(m.name, m.version) is None              # the worker-only row is gone
+        assert reg.gate_called(m.name, m.version)                      # the gate call stays (insert-only record)
+    w = "\n".join(rec.warnings)
+    assert "REMOVED" in w and "[2]" in w
+    assert [s["name"] for s in rec.strategies] == [m.name]
+
+
+# ---------------------------------------------------------------- protection, reports, CLI
+def test_protection_covers_the_gold_lane():
+    from botterter.agent.fixer import FIX_DENY
+    from botterter.agent.gitlog import AGENT_PATHS
+    from botterter.agent.integrity import APPEND_ONLY, PROTECTED_GLOBS
+
+    assert "config/fx_gold_risk_limits.yaml" in PROTECTED_GLOBS and "mql5/**/*" in PROTECTED_GLOBS
+    gold = APPEND_ONLY["state/fx/gold/registry.sqlite"]
+    assert {"tester_runs", "gate_calls", "gate_results", "forward_events", "approvals", "taints"} <= set(gold)
+    assert APPEND_ONLY["state/fx/gold/comments.sqlite"] == {"comments": "id", "answers": "id"}
+    for f in ("src/botterter/fx/gold/gate.py", "src/botterter/fx/gold/tester.py", "src/botterter/fx/gold/forward.py"):
+        assert f in FIX_DENY
+    assert any("strategies/gold/x.mqh".startswith(p) for p in AGENT_PATHS)
+    assert any("reports/fx_gold/daily/x.md".startswith(p) for p in AGENT_PATHS)
+    deny = json.loads((ROOT / "agents" / "agent_settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+    assert "Write(**/config/fx_gold_risk_limits.yaml)" in deny and "Read(**/state/fx/gold/**)" in deny
+    assert "Read(**/MT5/**)" in deny
+    rdeny = json.loads((ROOT / "agents" / "reviewer_settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+    assert "Read(**/state/fx/gold/**)" in rdeny
+
+
+def test_gold_daily_report_and_strategy_status(tmp_path, root, monkeypatch):
+    from botterter.agent import report as report_mod
+    from botterter.agent import strategy_status as SS
+    from botterter.agent.research import RunRecord
+
+    m = _passed(root)
+    monkeypatch.setattr(report_mod, "PROJECT_ROOT", root)
+    rec = RunRecord(run_id="R", started=time.time(), finished=time.time() + 60,
+                    strategies=[{"name": m.name, "version": m.version, "from": None, "to": "gate queued",
+                                 "report": None}],
+                    warnings=["strategies/gold/gold_x.mqh was written but never run through `botterter fx gold test`"])
+    p = report_mod.write_daily_report(rec, tmp_path / "daily", domain="gold")
+    text = p.read_text(encoding="utf-8")
+    assert "GOLD EA" in text.splitlines()[0] and "ゲート待ち" in text and "テスターで一度も試していません" in text
+    assert "全体の状況（GOLD EA）" in text and "未回答のコメント" in text
+    s = SS.build("gold", root)
+    assert "GOLD EA（MT5・XM KIWAMI極）" in s and m.name in s and "合格（フォワード待ち）" in s
+
+
+def test_cli_parses_gold_actions_and_refuses_operating_commands_in_research(root, monkeypatch, capsys):
+    from botterter import cli
+    from botterter.fx.gold import cli as gcli
+
+    src = (ROOT / "src" / "botterter" / "cli.py").read_text(encoding="utf-8")
+    assert '"sweep", "lab",\n                                       "gold"]' in src
+    assert '"--domain", choices=["hl", "eq", "fx", "gold"]' in src
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
+    args = SimpleNamespace(arg="worker", arg2=None)
+    with pytest.raises(SystemExit, match="operating PC"):
+        gcli.run(args, {"bridges": {}, "server_time": "ny_close", "gold": {}})
+    with pytest.raises(SystemExit, match="usage"):
+        gcli.run(SimpleNamespace(arg="nope", arg2=None), {})
+    out = gcli.lint_text(str(root / "strategies" / "gold" / "_template.mqh"), root)
+    assert out.startswith("OK gold_template")
+
+
+def test_install_scripts_take_the_gold_lane():
+    ps = (ROOT / "scripts" / "install_agent_task.ps1").read_text(encoding="utf-8")
+    assert '"hl", "eq", "fx", "gold"' in ps and '"gold" = @("01:00", "13:00")' in ps
+    fx = (ROOT / "scripts" / "install_fx_tasks.ps1").read_text(encoding="utf-8")
+    assert "[switch]$Gold" in fx and '"fx gold worker"' in fx and "botterter-fx-gold-worker" in fx
+    assert '$role -eq "ea_host" -and -not $Gold' in fx
+    sec = (ROOT / "scripts" / "setup_secrets.ps1").read_text(encoding="utf-8")
+    assert "DISCORD_CHANNEL_GOLD=" in sec and "DISCORD_CHANNEL_GOLD_STRATEGY=" in sec
+
+
+# ---------------------------------------------------------------- the bridge's deals
+def test_the_bridge_serves_deals_read_only_filtered_by_magic():
+    from botterter.fx.bridge import MT5Terminal
+
+    D = SimpleNamespace
+    deals = [D(_asdict=lambda m=m: {"ticket": m, "order": 0, "position_id": m, "time": 100 + m, "time_msc": 0,
+                                    "type": 0, "entry": 1, "reason": 3, "symbol": "GOLD", "volume": 0.1, "price": 1.0,
+                                    "commission": 0.0, "swap": 0.0, "fee": 0.0, "profit": 1.0, "magic": m,
+                                    "comment": "bg:x"}) for m in (5, 78001, 78002)]
+
+    class Fake:
+        def initialize(self, **k):
+            return True
+
+        def terminal_info(self):
+            return D(_asdict=lambda: {"connected": True})
+
+        def history_deals_get(self, f, t):
+            return deals
+
+        def last_error(self):
+            return (0, "")
+
+    term = MT5Terminal("x", mt5=Fake())
+    out = term.deals(0, 1000, 78001, 78999)
+    assert [d["magic"] for d in out] == [78001, 78002] and set(out[0]) >= {"profit", "entry", "position_id"}
+    with pytest.raises(ValueError):
+        term.deals(0, 100 * 86400)

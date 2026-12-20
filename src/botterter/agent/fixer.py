@@ -57,6 +57,10 @@ FIX_DENY = [
     "src/botterter/ops/eq_discord.py", "src/botterter/ops/eq_runtime.py", "src/botterter/ops/autofix_watch.py",
     "src/botterter/equity/broker.py", "src/botterter/equity/execution.py", "src/botterter/fx/bridge.py",
     "src/botterter/fx/engine.py", "src/botterter/fx/execution.py", "src/botterter/fx/allocator.py",
+    # the GOLD EA lane (2026-12-20): its gate, the tester driver, the forward lane and live build, its records
+    "src/botterter/fx/gold/gate.py", "src/botterter/fx/gold/tester.py", "src/botterter/fx/gold/forward.py",
+    "src/botterter/fx/gold/registry.py", "src/botterter/fx/gold/settings.py", "src/botterter/fx/gold/mql.py",
+    "src/botterter/fx/gold/comments.py",
     # configuration, prompts, scripts, project files, secrets, state
     "config/*", "agents/*", "scripts/*", "mql5/*", "CLAUDE.md", "pyproject.toml", ".gitignore", ".claude/*",
     "secrets/*", "state/*", "data/*",

@@ -45,6 +45,12 @@ tests `tests/test_fx.py`, `tests/test_fx_engine.py`, `tests/test_fx_gate.py`, `t
 - **Python decides, MT5 only executes and serves data.** No MQL5 expert advisors: the gate, the causality checks and
   the research loop work only on Python strategies, and nothing could validate LLM-written MQL5. (MetaQuotes' VPS runs
   only EAs, so the terminals must run on the operating PC.)
+  **Exception since 2026-12-20 (human decision): GOLD only, the GOLD EA lane** (`wiki/markets/gold_ea.md`). MT5's
+  strategy tester replays XM's real ticks one by one with the real spread, so it cannot look ahead: it is the
+  validator the concern above lacked. Agent-written MQL5 modules (`strategies/gold/*.mqh`) run inside a human-owned
+  framework (`mql5/Include/Botterter/Gold/`: sizing, stops, spread guard, release windows, no overnight, loss limits,
+  demo-only unless built for live) and are judged by the tester (`botterter fx gold gate`). Everything else in this
+  page (the Python engine, the lab, the FX gate, the sweep) is unchanged.
 - **The bridge** (`fx/bridge.py`) is the only module that imports MetaTrader5, like `equity/broker.py` is the only
   one that calls moomoo's trading API; it plays the role of moomoo's OpenD. It binds 127.0.0.1, needs
   `Content-Type: application/json` and a loopback Host header (a web page cannot drive it), and refuses orders unless

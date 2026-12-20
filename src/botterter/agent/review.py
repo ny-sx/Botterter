@@ -5,7 +5,9 @@ not edit; a `reject` backed by evidence sends the strategy back to `rejected`. E
 
 Since 2026-12-17 (cross-domain adoption #2) it also reviews equity gate passes (domain "eq"): prompt
 agents/prompts/reviewer_eq.md, strategies/eq/, the equity registry. Since 2026-12-18 FX gate passes too (domain "fx":
-reviewer_fx.md, strategies/fx/, state/fx_registry.sqlite). All domains share state/reviews.jsonl; equity and FX
+reviewer_fx.md, strategies/fx/, state/fx_registry.sqlite). Since 2026-12-20 GOLD EA gate passes (domain "gold":
+reviewer_gold.md, strategies/gold/*.mqh, state/fx/gold/registry.sqlite; the reviewed name is "<module>@<version>" and
+a reject removes the version from the forward host). All domains share state/reviews.jsonl; equity, FX and GOLD
 records carry "domain" (records without it are HL)."""
 from __future__ import annotations
 
@@ -26,11 +28,13 @@ log = logging.getLogger(__name__)
 PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "reviewer.md"
 EQ_PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "reviewer_eq.md"
 FX_PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "reviewer_fx.md"     # MT5 / XM (2026-12-18)
-DOMAIN_JA = {"eq": "（株）", "fx": "（FX）"}
+GOLD_PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "reviewer_gold.md"  # GOLD EA lane (2026-12-20)
+DOMAIN_JA = {"eq": "（株）", "fx": "（FX）", "gold": "（GOLD EA）"}
+FILE_GLOB = {"gold": "*.mqh"}
 
 
 def prompt_file(domain: str) -> Path:
-    return {"hl": PROMPT_FILE, "eq": EQ_PROMPT_FILE, "fx": FX_PROMPT_FILE}[domain]
+    return {"hl": PROMPT_FILE, "eq": EQ_PROMPT_FILE, "fx": FX_PROMPT_FILE, "gold": GOLD_PROMPT_FILE}[domain]
 SETTINGS_FILE = PROJECT_ROOT / "agents" / "reviewer_settings.json"
 REVIEWS_LOG = PROJECT_ROOT / "state" / "reviews.jsonl"
 REVIEWS_DIR = PROJECT_ROOT / "reports" / "reviews"
@@ -52,8 +56,47 @@ def parse_verdict(text: str) -> dict | None:
     return None
 
 
-def _hash_dir(d: Path) -> dict[str, str]:
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(d.glob("*.py"))}
+def _hash_dir(d: Path, pattern: str = "*.py") -> dict[str, str]:
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(d.glob(pattern))}
+
+
+class GoldReviewRegistry:
+    """The GOLD registry seen through the reviewer's registry interface: name = "<module>@<version>"; status "paper"
+    while the version waits for or runs in the forward host; a reject records `removed` (the next host build drops
+    it)."""
+
+    def __init__(self, root: Path | None = None):
+        self.root = root or PROJECT_ROOT
+
+    @staticmethod
+    def split(name: str) -> tuple[str, str]:
+        mod, _, ver = name.partition("@")
+        if not mod or not ver:
+            raise ValueError(f"GOLD reviews name <module>@<version>, got {name!r}")
+        return mod, ver
+
+    def get(self, name: str) -> dict | None:
+        from ..fx.gold.registry import GoldRegistry
+
+        mod, ver = self.split(name)
+        with GoldRegistry(root=self.root) as reg:
+            res = reg.gate_result(mod, ver)
+            if res is None:
+                return None
+            st = reg.status(mod, ver)
+        rep = res["report"] or ""
+        src = rep[:-3] + ".mqh" if rep.endswith(".md") else ""
+        return {"name": name, "path": src, "last_report": rep,
+                "status": "paper" if st in ("waiting", "forward", "candidate") else st}
+
+    def transition(self, name: str, to: str, actor: str, reason: str) -> None:
+        from ..fx.gold.registry import GoldRegistry
+
+        if to != "rejected":
+            raise ValueError(to)
+        mod, ver = self.split(name)
+        with GoldRegistry(root=self.root) as reg:
+            reg.forward_event(mod, ver, "removed", {"reason": reason, "actor": actor})
 
 
 def latest_review(name: str, domain: str = "hl", log_path: Path | None = None) -> dict | None:
@@ -77,6 +120,8 @@ def _domain_paths(domain: str) -> tuple[Registry, Path]:
         from ..fx.gate import registry as fx_registry
 
         return fx_registry(), PROJECT_ROOT / "strategies" / "fx"
+    if domain == "gold":
+        return GoldReviewRegistry(), PROJECT_ROOT / "strategies" / "gold"
     if domain != "hl":
         raise ValueError(f"unknown domain {domain!r}")
     return Registry(), PROJECT_ROOT / "strategies"
@@ -131,8 +176,9 @@ def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = Non
 
     snap = Snapshot(run_dir)
     snap.take()
-    before = _hash_dir(strat_dir)
-    backup = {p.name: p.read_bytes() for p in strat_dir.glob("*.py")}
+    pattern = FILE_GLOB.get(domain, "*.py")
+    before = _hash_dir(strat_dir, pattern)
+    backup = {p.name: p.read_bytes() for p in strat_dir.glob(pattern)}
 
     cmd = claude_cmd or [find_claude(settings), "-p", "--output-format", "json", "--dangerously-skip-permissions",
                          "--settings", str(SETTINGS_FILE), "--no-session-persistence"]
@@ -151,7 +197,7 @@ def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = Non
     ir = snap.verify_and_restore()
     if ir.violated:
         rec["warnings"].append(f"protected files changed (restored {ir.restored}, quarantined {ir.quarantined})")
-    after = _hash_dir(strat_dir)
+    after = _hash_dir(strat_dir, pattern)
     for fname in set(before) | set(after):
         if before.get(fname) != after.get(fname):
             if fname in backup:

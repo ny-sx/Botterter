@@ -27,8 +27,8 @@ from ..config import PROJECT_ROOT, Settings
 
 log = logging.getLogger(__name__)
 
-DOMAIN_TAG = {"hl": None, "eq": "moomoo", "fx": "mt5"}
-DOMAIN_JA = {"hl": "HL", "eq": "株", "fx": "FX"}
+DOMAIN_TAG = {"hl": None, "eq": "moomoo", "fx": "mt5", "gold": "gold"}
+DOMAIN_JA = {"hl": "HL", "eq": "株", "fx": "FX", "gold": "GOLD"}
 LOCK = PROJECT_ROOT / "state" / "agent.lock"
 LOCK_MAX_AGE_H = 6
 

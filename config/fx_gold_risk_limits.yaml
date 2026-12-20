@@ -1,0 +1,46 @@
+# HUMAN-ONLY (agents never edit this file; integrity-checked like config/fx_risk_limits.yaml).
+# Money rules of the GOLD EA lane (human decision 2026-12-20, wiki/markets/gold_ea.md): MQL5 expert advisors that
+# trade GOLD on the KIWAMI account, M1 .. M15 scalping to day trading, stop loss and take profit on every trade,
+# never held over the daily break (no swaps). The framework (mql5/Include/Botterter/Gold/) enforces every value
+# below; agent-written modules never size, send or close orders themselves.
+# `botterter fx gold` writes these values into GoldRiskLimits.mqh (#define) for every build and records this file's
+# hash in the build and the gate report. Every key is required: a missing or misspelled key stops the build.
+# PROPOSED VALUES (2026-12-20): confirm them with the human on the operating PC (HANDOFF_GOLD.md).
+
+# Size of one trade: risk_per_trade_pct % of the balance is lost if the stop loss is hit, at conviction 1 (a module
+# may ask for less, conviction 0 .. 1). Lots below half the minimum lot are skipped; half .. 1 minimum lot trade the
+# minimum lot.
+risk_per_trade_pct: 1.0
+# Sum of the open risk (distance to the stop x lots) of every module at once, % of the balance
+max_open_risk_pct: 3.0
+# A module that lost this much of the balance today (server day) takes no new trade until the next day
+module_daily_loss_pct: 2.0
+# The whole account: losing this much today closes every position and stops new trades until the next day
+account_daily_loss_pct: 5.0
+# Equity below this % of the starting balance (the balance when the EA started) closes everything and stops the EA
+# until a human restarts it
+account_stop_pct: 50.0
+# Largest position of one trade, in lots
+max_lots: 0.10
+# Spread guard: no entry while the spread exceeds spread_guard_mult x its recent median, or spread_guard_max_points
+spread_guard_mult: 3.0
+spread_guard_max_points: 80
+# Economic releases (USD, importance >= news_min_importance; 3 = high): no new trade from news_before_min before to
+# news_after_min after a release, and open positions are closed when the window starts
+news_min_importance: 3
+news_before_min: 15
+news_after_min: 15
+# The daily break on the server clock (XM GOLD: check the contract specification on the operating PC): positions are
+# closed eod_flat_min before the close, no entry no_entry_before_close_min before it, and no order in the first
+# open_quiet_min after the open (wide spreads at the rollover)
+daily_close_hour: 23
+daily_close_minute: 55
+daily_open_hour: 1
+daily_open_minute: 5
+eod_flat_min: 15
+no_entry_before_close_min: 30
+open_quiet_min: 15
+# Fridays: flat from this server hour (the weekend gap)
+friday_flat_hour: 22
+# Longest holding time any module may ask for, in minutes (within the day anyway)
+max_hold_min: 720

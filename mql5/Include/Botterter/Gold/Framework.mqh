@@ -1,0 +1,946 @@
+//+------------------------------------------------------------------+
+//| Framework.mqh  (botterter GOLD EA lane, human-owned)             |
+//| wiki/markets/gold_ea.md                                          |
+//|                                                                  |
+//| The framework every GOLD expert advisor runs on. Agent-written   |
+//| signal modules (strategies/gold/gold_<idea>.mqh) derive from     |
+//| CGoldSignal and only say what they want (GoldIntent); everything |
+//| that touches money is here:                                      |
+//|  - lots from the risk per trade x conviction (Risk.mqh)          |
+//|  - market orders with server-side SL / TP, magic 78000 + id,     |
+//|    comment bg:<name>                                             |
+//|  - the spread guard, the release windows (News.mqh), flat before |
+//|    the daily break and on Friday evenings, the holding time      |
+//|  - loss limits: module per day, account per day, account stop    |
+//|  - the kill switch: Common\Files\botterter_gold_kill -> close    |
+//|    everything and trade nothing while the file exists            |
+//|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
+//|    BOTTERTER_GOLD_LIVE (only `botterter fx gold build-live`      |
+//|    does, for human-approved modules)                             |
+//|  - one CSV row per closed trade (Common\Files\botterter_gold\);  |
+//|    in the strategy tester also the ticks per server day and a    |
+//|    summary (OnTester)                                            |
+//| Values: GoldRiskLimits.mqh, generated from the human-only        |
+//| config/fx_gold_risk_limits.yaml.                                 |
+//+------------------------------------------------------------------+
+#ifndef BOTTERTER_GOLD_FRAMEWORK_MQH
+#define BOTTERTER_GOLD_FRAMEWORK_MQH
+
+#include <Botterter/Gold/GoldRiskLimits.mqh>
+#include <Botterter/Gold/Context.mqh>
+#include <Botterter/Gold/News.mqh>
+#include <Botterter/Gold/Risk.mqh>
+
+#define BG_FRAMEWORK_VERSION "1"
+#define BG_MAGIC_BASE 78000
+#define BG_DIR "botterter_gold"
+#define BG_KILL_FILE "botterter_gold_kill"
+#define BG_DEVIATION 30
+
+//--- the base class of every signal module
+class CGoldSignal
+  {
+public:
+                     CGoldSignal(void) {}
+   virtual          ~CGoldSignal(void) {}
+   // create indicator handles here (iMA, iATR, ... on ctx.Symbol() / ctx.Timeframe()); false = the EA does not start
+   virtual bool      Init(CGoldContext &ctx) { return true; }
+   // one parameter (every PARAMS key of the module's header); false = unknown key
+   virtual bool      SetParam(const string key, const double value) { return false; }
+   // once per closed bar of the module's TIMEFRAME
+   virtual void      OnBar(CGoldContext &ctx, GoldIntent &intent) {}
+   // optional, every tick while this module holds a position: set intent.action = BG_CLOSE to close it
+   virtual void      OnTickManage(CGoldContext &ctx, GoldIntent &intent) {}
+   virtual void      Deinit(void) {}
+  };
+
+//--- one module in an EA
+class CGoldSlot
+  {
+public:
+   CGoldSignal      *sig;
+   string            name;
+   string            version;
+   ENUM_TIMEFRAMES   tf;
+   long              magic;
+   CGoldContext      ctx;
+   datetime          last_bar;
+   // the open trade
+   ulong             pos_ticket;
+   long              pos_id;
+   bool              awaiting;        // an entry was sent, its position not seen yet
+   datetime          awaiting_since;
+   int               dir;
+   GoldIntent        entry;
+   datetime          signal_time;
+   double            signal_bid;
+   double            signal_ask;
+   double            sl_dist;
+   double            lots;
+   double            risk_money;
+   double            spread_cost;
+   double            best_price;
+   string            close_reason;
+   // per server day
+   long              day;
+   double            day_pnl;
+   bool              day_halted;
+
+                     CGoldSlot(void)
+     {
+      sig = NULL;
+      name = "";
+      version = "";
+      tf = PERIOD_M5;
+      magic = 0;
+      last_bar = 0;
+      day = 0;
+      day_pnl = 0.0;
+      day_halted = false;
+      ClearTrade();
+     }
+   void              ClearTrade(void)
+     {
+      pos_ticket = 0;
+      pos_id = 0;
+      awaiting = false;
+      awaiting_since = 0;
+      dir = 0;
+      entry.Reset();
+      signal_time = 0;
+      signal_bid = 0.0;
+      signal_ask = 0.0;
+      sl_dist = 0.0;
+      lots = 0.0;
+      risk_money = 0.0;
+      spread_cost = 0.0;
+      best_price = 0.0;
+      close_reason = "";
+     }
+  };
+
+//--- the framework
+class CGoldFramework
+  {
+private:
+   CGoldSlot        *m_slots[];
+   CGoldRisk         m_risk;
+   CGoldNews         m_news;
+   string            m_symbol;
+   string            m_run_id;
+   string            m_build_hash;
+   bool              m_tester;
+   bool              m_probe;
+   bool              m_stopped;       // account stop: nothing more until a human restarts the EA
+   bool              m_killed;
+   datetime          m_kill_checked;
+   double            m_fixed_lots;
+   double            m_start_balance;
+   long              m_day;
+   double            m_day_equity;
+   double            m_day_balance;
+   bool              m_day_halted;
+   int               m_log;
+   int               m_trades;
+   double            m_net;
+   // the tester's tick count per server day
+   long              m_days[];
+   int               m_day_ticks[];
+   datetime          m_first_tick;
+   datetime          m_last_tick;
+   bool              m_summary_done;
+   // why entries were skipped
+   int               m_skip_spread;
+   int               m_skip_news;
+   int               m_skip_clock;
+   int               m_skip_loss;
+   int               m_skip_risk;
+   int               m_skip_lots;
+   int               m_skip_invalid;
+   int               m_send_failed;
+
+   string            T(datetime t) { return TimeToString(t, TIME_DATE | TIME_SECONDS); }
+   string            D(double v, int digits) { return DoubleToString(v, digits); }
+
+   void              Log(string line)
+     {
+      if(m_log == INVALID_HANDLE)
+         return;
+      FileWriteString(m_log, line + "\n");
+      if(!m_tester)
+         FileFlush(m_log);
+     }
+
+   void              OpenLog(void)
+     {
+      FolderCreate(BG_DIR, FILE_COMMON);
+      string header = "run_id,module,version,magic,position_id,side,lots,conviction,signal_time,signal_bid,"
+                      "signal_ask,open_time,open_price,sl,tp,sl_dist,risk_money,spread_cost,close_time,close_price,"
+                      "close_reason,profit,commission,swap,net,r,hold_min";
+      if(m_tester)
+        {
+         m_log = FileOpen(BG_DIR + "\\" + m_run_id + ".csv",
+                          FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ, '\t', CP_UTF8);
+         if(m_log != INVALID_HANDLE)
+            FileWriteString(m_log, header + "\n");
+        }
+      else
+        {
+         string f = BG_DIR + "\\host_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + ".csv";
+         m_log = FileOpen(f, FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ, '\t',
+                          CP_UTF8);
+         if(m_log != INVALID_HANDLE)
+           {
+            if(FileSize(m_log) == 0)
+               FileWriteString(m_log, header + "\n");
+            FileSeek(m_log, 0, SEEK_END);
+           }
+        }
+      if(m_log == INVALID_HANDLE)
+         PrintFormat("botterter gold: cannot open the trade log (%d)", GetLastError());
+     }
+
+   // the balance the account stop is measured from: kept in a file so a reload (recompile) does not reset it
+   double            StartBalance(void)
+     {
+      double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+      if(m_tester)
+         return bal;
+      string f = BG_DIR + "\\host_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "_start.txt";
+      if(FileIsExist(f, FILE_COMMON))
+        {
+         int h = FileOpen(f, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON, '\t', CP_UTF8);
+         if(h != INVALID_HANDLE)
+           {
+            double v = StringToDouble(FileReadString(h));
+            FileClose(h);
+            if(v > 0.0)
+               return v;
+           }
+        }
+      int w = FileOpen(f, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON, '\t', CP_UTF8);
+      if(w != INVALID_HANDLE)
+        {
+         FileWriteString(w, D(bal, 2));
+         FileClose(w);
+        }
+      return bal;
+     }
+
+   ENUM_ORDER_TYPE_FILLING Filling(int attempt)
+     {
+      long fm = SymbolInfoInteger(m_symbol, SYMBOL_FILLING_MODE);
+      ENUM_ORDER_TYPE_FILLING modes[3];
+      int n = 0;
+      if((fm & SYMBOL_FILLING_FOK) == SYMBOL_FILLING_FOK)
+         modes[n++] = ORDER_FILLING_FOK;
+      if((fm & SYMBOL_FILLING_IOC) == SYMBOL_FILLING_IOC)
+         modes[n++] = ORDER_FILLING_IOC;
+      modes[n++] = ORDER_FILLING_RETURN;
+      if(attempt >= n)
+         return ORDER_FILLING_RETURN;
+      return modes[attempt];
+     }
+
+   bool              CanSend(void)
+     {
+      if(m_tester)
+         return true;
+#ifdef BOTTERTER_GOLD_LIVE
+      return true;
+#else
+      return AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO;
+#endif
+     }
+
+   bool              Send(MqlTradeRequest &req, MqlTradeResult &res)
+     {
+      if(!CanSend())
+        {
+         Print("botterter gold: order refused: not a DEMO account and not a live build");
+         return false;
+        }
+      for(int a = 0; a < 3; a++)
+        {
+         req.type_filling = Filling(a);
+         ZeroMemory(res);
+         bool ok = OrderSend(req, res);
+         if(ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_PLACED))
+            return true;
+         if(res.retcode != TRADE_RETCODE_INVALID_FILL)
+           {
+            PrintFormat("botterter gold: order failed retcode %d (%s)", res.retcode, res.comment);
+            return false;
+           }
+        }
+      return false;
+     }
+
+   void              Close(CGoldSlot *s, string reason)
+     {
+      if(s.pos_ticket == 0 || !PositionSelectByTicket(s.pos_ticket))
+         return;
+      MqlTradeRequest req;
+      MqlTradeResult res;
+      ZeroMemory(req);
+      long type = PositionGetInteger(POSITION_TYPE);
+      req.action = TRADE_ACTION_DEAL;
+      req.position = s.pos_ticket;
+      req.symbol = m_symbol;
+      req.volume = PositionGetDouble(POSITION_VOLUME);
+      req.type = (type == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+      req.price = (type == POSITION_TYPE_BUY) ? SymbolInfoDouble(m_symbol, SYMBOL_BID)
+                                              : SymbolInfoDouble(m_symbol, SYMBOL_ASK);
+      req.deviation = BG_DEVIATION;
+      req.magic = (ulong)s.magic;
+      req.comment = StringSubstr("bg:" + s.name, 0, 31);
+      if(s.close_reason == "")
+         s.close_reason = reason;
+      if(!Send(req, res))
+         s.close_reason = "";
+     }
+
+   void              CloseAll(string reason)
+     {
+      for(int i = 0; i < ArraySize(m_slots); i++)
+         if(m_slots[i].pos_ticket != 0)
+            Close(m_slots[i], reason);
+     }
+
+   bool              AnyPosition(void)
+     {
+      for(int i = 0; i < ArraySize(m_slots); i++)
+         if(m_slots[i].pos_ticket != 0)
+            return true;
+      return false;
+     }
+
+   // the open risk of every module (money lost if every stop is hit now)
+   double            OpenRisk(void)
+     {
+      double total = 0.0;
+      for(int i = 0; i < ArraySize(m_slots); i++)
+        {
+         CGoldSlot *s = m_slots[i];
+         if(s.pos_ticket == 0 || !PositionSelectByTicket(s.pos_ticket))
+            continue;
+         double px = PositionGetDouble(POSITION_PRICE_CURRENT);
+         double sl = PositionGetDouble(POSITION_SL);
+         if(sl <= 0.0)
+            continue;
+         total += m_risk.RiskMoney(MathAbs(px - sl), PositionGetDouble(POSITION_VOLUME));
+        }
+      return total;
+     }
+
+   // the module's position: adopt a new one, finalize a closed one
+   void              Sync(CGoldSlot *s)
+     {
+      ulong found = 0;
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong t = PositionGetTicket(i);
+         if(t == 0)
+            continue;
+         if(PositionGetInteger(POSITION_MAGIC) == s.magic && PositionGetString(POSITION_SYMBOL) == m_symbol)
+           {
+            found = t;
+            break;
+           }
+        }
+      if(found != 0)
+        {
+         if(s.pos_ticket != found)
+           {
+            if(s.pos_ticket != 0)
+               Finalize(s);
+            s.pos_ticket = found;
+            s.pos_id = PositionGetInteger(POSITION_IDENTIFIER);
+            s.awaiting = false;
+            if(s.dir == 0)               // adopted after a restart: what the framework did not send itself
+               s.dir = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+            s.best_price = PositionGetDouble(POSITION_PRICE_OPEN);
+           }
+         return;
+        }
+      if(s.pos_ticket != 0)
+         Finalize(s);
+      else
+         if(s.awaiting && TimeCurrent() - s.awaiting_since > 30)
+            s.ClearTrade();
+     }
+
+   string            ReasonOf(long r)
+     {
+      if(r == DEAL_REASON_SL)
+         return "sl";
+      if(r == DEAL_REASON_TP)
+         return "tp";
+      if(r == DEAL_REASON_SO)
+         return "stop_out";
+      return "other";
+     }
+
+   // one CSV row for the module's closed position
+   void              Finalize(CGoldSlot *s)
+     {
+      double profit = 0.0, commission = 0.0, swap = 0.0;
+      double open_px = 0.0, close_px = 0.0, in_vol = 0.0, out_vol = 0.0;
+      datetime open_t = 0, close_t = 0;
+      long last_reason = -1;
+      if(s.pos_id != 0 && HistorySelectByPosition(s.pos_id))
+        {
+         for(int i = 0; i < HistoryDealsTotal(); i++)
+           {
+            ulong d = HistoryDealGetTicket(i);
+            if(d == 0)
+               continue;
+            long dentry = HistoryDealGetInteger(d, DEAL_ENTRY);
+            double vol = HistoryDealGetDouble(d, DEAL_VOLUME);
+            double px = HistoryDealGetDouble(d, DEAL_PRICE);
+            profit += HistoryDealGetDouble(d, DEAL_PROFIT);
+            commission += HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
+            swap += HistoryDealGetDouble(d, DEAL_SWAP);
+            if(dentry == DEAL_ENTRY_IN)
+              {
+               open_px += px * vol;
+               in_vol += vol;
+               if(open_t == 0)
+                  open_t = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
+              }
+            else
+              {
+               close_px += px * vol;
+               out_vol += vol;
+               close_t = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
+               last_reason = HistoryDealGetInteger(d, DEAL_REASON);
+              }
+           }
+        }
+      if(in_vol > 0.0)
+         open_px /= in_vol;
+      if(out_vol > 0.0)
+         close_px /= out_vol;
+      double net = profit + commission + swap;
+      string reason = s.close_reason;
+      if(last_reason == DEAL_REASON_SL || last_reason == DEAL_REASON_TP || last_reason == DEAL_REASON_SO ||
+         reason == "")
+         reason = ReasonOf(last_reason);
+      double r = (s.risk_money > 0.0) ? net / s.risk_money : 0.0;
+      double hold = (close_t > open_t && open_t > 0) ? (double)(close_t - open_t) / 60.0 : 0.0;
+      double sl = 0.0, tp = 0.0;
+      if(s.dir != 0 && open_px > 0.0)
+        {
+         sl = open_px - s.dir * s.entry.sl_dist;
+         tp = open_px + s.dir * s.entry.tp_dist;
+        }
+      Log(m_run_id + "," + s.name + "," + s.version + "," + IntegerToString(s.magic) + "," +
+          IntegerToString(s.pos_id) + "," + (s.dir > 0 ? "buy" : "sell") + "," + D(in_vol, 2) + "," +
+          D(s.entry.conviction, 3) + "," + (s.signal_time > 0 ? T(s.signal_time) : "") + "," + D(s.signal_bid, 3) +
+          "," + D(s.signal_ask, 3) + "," + (open_t > 0 ? T(open_t) : "") + "," + D(open_px, 3) + "," + D(sl, 3) +
+          "," + D(tp, 3) + "," + D(s.sl_dist, 3) + "," + D(s.risk_money, 2) + "," + D(s.spread_cost, 2) + "," +
+          (close_t > 0 ? T(close_t) : "") + "," + D(close_px, 3) + "," + reason + "," + D(profit, 2) + "," +
+          D(commission, 2) + "," + D(swap, 2) + "," + D(net, 2) + "," + D(r, 4) + "," + D(hold, 1));
+      m_trades++;
+      m_net += net;
+      s.day_pnl += net;
+      s.ClearTrade();
+     }
+
+   void              FillContext(CGoldSlot *s, datetime now, double bid, double ask)
+     {
+      s.ctx.server_time = now;
+      s.ctx.bid = bid;
+      s.ctx.ask = ask;
+      s.ctx.spread = ask - bid;
+      s.ctx.spread_median = m_risk.MedianSpread();
+      s.ctx.point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
+      s.ctx.tick_size = SymbolInfoDouble(m_symbol, SYMBOL_TRADE_TICK_SIZE);
+      s.ctx.digits = (int)SymbolInfoInteger(m_symbol, SYMBOL_DIGITS);
+      s.ctx.bar_time = iTime(m_symbol, s.tf, 1);
+      s.ctx.position = 0;
+      s.ctx.position_price = 0.0;
+      s.ctx.position_time = 0;
+      s.ctx.position_sl = 0.0;
+      s.ctx.position_tp = 0.0;
+      if(s.pos_ticket != 0 && PositionSelectByTicket(s.pos_ticket))
+        {
+         s.ctx.position = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+         s.ctx.position_price = PositionGetDouble(POSITION_PRICE_OPEN);
+         s.ctx.position_time = (datetime)PositionGetInteger(POSITION_TIME);
+         s.ctx.position_sl = PositionGetDouble(POSITION_SL);
+         s.ctx.position_tp = PositionGetDouble(POSITION_TP);
+        }
+     }
+
+   void              Trail(CGoldSlot *s, double bid, double ask)
+     {
+      if(s.entry.trail_dist <= 0.0 || s.pos_ticket == 0 || !PositionSelectByTicket(s.pos_ticket))
+         return;
+      double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
+      double stops = (double)SymbolInfoInteger(m_symbol, SYMBOL_TRADE_STOPS_LEVEL) * point;
+      double step = MathMax(MathMax(s.entry.trail_dist * 0.2, stops), 10 * point);
+      double sl = PositionGetDouble(POSITION_SL);
+      double tp = PositionGetDouble(POSITION_TP);
+      int digits = (int)SymbolInfoInteger(m_symbol, SYMBOL_DIGITS);
+      double new_sl = 0.0;
+      if(s.dir > 0)
+        {
+         s.best_price = MathMax(s.best_price, bid);
+         new_sl = NormalizeDouble(s.best_price - s.entry.trail_dist, digits);
+         if(new_sl < sl + step || new_sl > bid - stops)
+            return;
+        }
+      else
+        {
+         s.best_price = (s.best_price <= 0.0) ? ask : MathMin(s.best_price, ask);
+         new_sl = NormalizeDouble(s.best_price + s.entry.trail_dist, digits);
+         if((sl > 0.0 && new_sl > sl - step) || new_sl < ask + stops)
+            return;
+        }
+      MqlTradeRequest req;
+      MqlTradeResult res;
+      ZeroMemory(req);
+      req.action = TRADE_ACTION_SLTP;
+      req.position = s.pos_ticket;
+      req.symbol = m_symbol;
+      req.sl = new_sl;
+      req.tp = tp;
+      req.magic = (ulong)s.magic;
+      if(!CanSend())
+         return;
+      ZeroMemory(res);
+      if(!OrderSend(req, res))
+         PrintFormat("botterter gold: trailing stop of %s failed (%d)", s.name, res.retcode);
+     }
+
+   // a new position for module s; every check happened before
+   void              Open(CGoldSlot *s, int dir, GoldIntent &it, datetime now, double bid, double ask)
+     {
+      double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
+      int digits = (int)SymbolInfoInteger(m_symbol, SYMBOL_DIGITS);
+      double stops = (double)SymbolInfoInteger(m_symbol, SYMBOL_TRADE_STOPS_LEVEL) * point;
+      double sl_dist = MathMax(it.sl_dist, stops + point);
+      double tp_dist = MathMax(it.tp_dist, stops + point);
+      double conviction = MathMax(0.0, MathMin(1.0, it.conviction));
+      double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+      double lots = m_risk.Lots(sl_dist, conviction, balance, m_fixed_lots);
+      if(lots <= 0.0)
+        {
+         m_skip_lots++;
+         return;
+        }
+      double risk = m_risk.RiskMoney(sl_dist, lots);
+      if(m_fixed_lots <= 0.0 && OpenRisk() + risk > balance * BG_MAX_OPEN_RISK_PCT / 100.0)
+        {
+         m_skip_risk++;
+         return;
+        }
+      double px = (dir > 0) ? ask : bid;
+      MqlTradeRequest req;
+      MqlTradeResult res;
+      ZeroMemory(req);
+      req.action = TRADE_ACTION_DEAL;
+      req.symbol = m_symbol;
+      req.volume = lots;
+      req.type = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      req.price = px;
+      req.sl = NormalizeDouble(px - dir * sl_dist, digits);
+      req.tp = NormalizeDouble(px + dir * tp_dist, digits);
+      req.deviation = BG_DEVIATION;
+      req.magic = (ulong)s.magic;
+      req.comment = StringSubstr("bg:" + s.name, 0, 31);
+      if(!Send(req, res))
+        {
+         m_send_failed++;
+         return;
+        }
+      s.ClearTrade();
+      s.awaiting = true;
+      s.awaiting_since = now;
+      s.dir = dir;
+      s.entry = it;
+      s.entry.sl_dist = sl_dist;
+      s.entry.tp_dist = tp_dist;
+      s.entry.conviction = conviction;
+      s.signal_time = now;
+      s.signal_bid = bid;
+      s.signal_ask = ask;
+      s.sl_dist = sl_dist;
+      s.lots = lots;
+      s.risk_money = risk;
+      s.spread_cost = m_risk.RiskMoney(ask - bid, lots);
+      s.best_price = px;
+      Sync(s);
+     }
+
+   bool              EntryAllowed(CGoldSlot *s, GoldIntent &it, datetime now, double spread)
+     {
+      if(it.sl_dist <= 0.0 || it.tp_dist <= 0.0 || it.conviction <= 0.0)
+        {
+         m_skip_invalid++;
+         return false;
+        }
+      if(m_day_halted || s.day_halted)
+        {
+         m_skip_loss++;
+         return false;
+        }
+      if(!m_risk.EntryClockOk(now))
+        {
+         m_skip_clock++;
+         return false;
+        }
+      if(m_news.InWindow(now))
+        {
+         m_skip_news++;
+         return false;
+        }
+      if(!m_risk.SpreadOk(spread, SymbolInfoDouble(m_symbol, SYMBOL_POINT)))
+        {
+         m_skip_spread++;
+         return false;
+        }
+      return true;
+     }
+
+   void              Act(CGoldSlot *s, GoldIntent &it, datetime now, double bid, double ask)
+     {
+      if(it.action == BG_NONE)
+         return;
+      if(it.action == BG_CLOSE)
+        {
+         if(s.pos_ticket != 0)
+            Close(s, "signal");
+         return;
+        }
+      int dir = (it.action == BG_BUY) ? 1 : -1;
+      if(s.pos_ticket != 0 || s.awaiting)
+        {
+         if(s.dir == dir)
+            return;                      // already in that direction
+         if(s.pos_ticket != 0)
+            Close(s, "reverse");
+         Sync(s);
+         if(s.pos_ticket != 0 || s.awaiting)
+            return;                      // the close did not go through: no new position this bar
+        }
+      if(!EntryAllowed(s, it, now, ask - bid))
+         return;
+      Open(s, dir, it, now, bid, ask);
+     }
+
+   void              NewDay(long day, datetime now)
+     {
+      m_day = day;
+      m_day_equity = AccountInfoDouble(ACCOUNT_EQUITY);
+      m_day_balance = AccountInfoDouble(ACCOUNT_BALANCE);
+      m_day_halted = false;
+      for(int i = 0; i < ArraySize(m_slots); i++)
+        {
+         m_slots[i].day = day;
+         m_slots[i].day_pnl = 0.0;
+         m_slots[i].day_halted = false;
+        }
+     }
+
+   void              CountTick(datetime now)
+     {
+      long day = (long)now / 86400;
+      int n = ArraySize(m_days);
+      if(n == 0 || m_days[n - 1] != day)
+        {
+         ArrayResize(m_days, n + 1, 4096);
+         ArrayResize(m_day_ticks, n + 1, 4096);
+         m_days[n] = day;
+         m_day_ticks[n] = 0;
+         n++;
+        }
+      m_day_ticks[n - 1]++;
+      if(m_first_tick == 0)
+         m_first_tick = now;
+      m_last_tick = now;
+     }
+
+   int               Violations(void)
+     {
+      int v = 0;
+      for(int i = 0; i < ArraySize(m_slots); i++)
+         v += m_slots[i].ctx.Violations();
+      return v;
+     }
+
+   void              WriteTesterFiles(void)
+     {
+      if(!m_tester || m_summary_done)
+         return;
+      m_summary_done = true;
+      int h = FileOpen(BG_DIR + "\\" + m_run_id + "_daily.csv",
+                       FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON, '\t', CP_UTF8);
+      if(h != INVALID_HANDLE)
+        {
+         FileWriteString(h, "day,ticks\n");
+         for(int i = 0; i < ArraySize(m_days); i++)
+            FileWriteString(h, TimeToString((datetime)(m_days[i] * 86400), TIME_DATE) + "," +
+                            IntegerToString(m_day_ticks[i]) + "\n");
+         FileClose(h);
+        }
+      h = FileOpen(BG_DIR + "\\" + m_run_id + "_summary.csv", FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON, '\t',
+                   CP_UTF8);
+      if(h == INVALID_HANDLE)
+         return;
+      string name = (ArraySize(m_slots) > 0) ? m_slots[0].name : "";
+      string version = (ArraySize(m_slots) > 0) ? m_slots[0].version : "";
+      FileWriteString(h, "key,value\n");
+      FileWriteString(h, "run_id," + m_run_id + "\n");
+      FileWriteString(h, "module," + name + "\n");
+      FileWriteString(h, "version," + version + "\n");
+      FileWriteString(h, "build_hash," + m_build_hash + "\n");
+      FileWriteString(h, "framework_version," + BG_FRAMEWORK_VERSION + "\n");
+      FileWriteString(h, "limits_hash," + BG_LIMITS_HASH + "\n");
+      FileWriteString(h, "probe," + (m_probe ? "1" : "0") + "\n");
+      FileWriteString(h, "days," + IntegerToString(ArraySize(m_days)) + "\n");
+      FileWriteString(h, "first_tick," + (m_first_tick > 0 ? T(m_first_tick) : "") + "\n");
+      FileWriteString(h, "last_tick," + (m_last_tick > 0 ? T(m_last_tick) : "") + "\n");
+      FileWriteString(h, "trades," + IntegerToString(m_trades) + "\n");
+      FileWriteString(h, "net," + D(m_net, 2) + "\n");
+      FileWriteString(h, "tester_net," + D(TesterStatistics(STAT_PROFIT), 2) + "\n");
+      FileWriteString(h, "tester_trades," + D(TesterStatistics(STAT_TRADES), 0) + "\n");
+      FileWriteString(h, "start_balance," + D(m_start_balance, 2) + "\n");
+      FileWriteString(h, "end_balance," + D(AccountInfoDouble(ACCOUNT_BALANCE), 2) + "\n");
+      FileWriteString(h, "violations," + IntegerToString(Violations()) + "\n");
+      FileWriteString(h, "news_releases," + IntegerToString(m_news.Count()) + "\n");
+      FileWriteString(h, "skip_spread," + IntegerToString(m_skip_spread) + "\n");
+      FileWriteString(h, "skip_news," + IntegerToString(m_skip_news) + "\n");
+      FileWriteString(h, "skip_clock," + IntegerToString(m_skip_clock) + "\n");
+      FileWriteString(h, "skip_loss," + IntegerToString(m_skip_loss) + "\n");
+      FileWriteString(h, "skip_risk," + IntegerToString(m_skip_risk) + "\n");
+      FileWriteString(h, "skip_lots," + IntegerToString(m_skip_lots) + "\n");
+      FileWriteString(h, "skip_invalid," + IntegerToString(m_skip_invalid) + "\n");
+      FileWriteString(h, "send_failed," + IntegerToString(m_send_failed) + "\n");
+      FileWriteString(h, "end,1\n");
+      FileClose(h);
+     }
+
+public:
+                     CGoldFramework(void)
+     {
+      m_symbol = "";
+      m_run_id = "";
+      m_build_hash = "";
+      m_tester = false;
+      m_probe = false;
+      m_stopped = false;
+      m_killed = false;
+      m_kill_checked = 0;
+      m_fixed_lots = 0.0;
+      m_start_balance = 0.0;
+      m_day = 0;
+      m_day_equity = 0.0;
+      m_day_balance = 0.0;
+      m_day_halted = false;
+      m_log = INVALID_HANDLE;
+      m_trades = 0;
+      m_net = 0.0;
+      m_first_tick = 0;
+      m_last_tick = 0;
+      m_summary_done = false;
+      m_skip_spread = 0;
+      m_skip_news = 0;
+      m_skip_clock = 0;
+      m_skip_loss = 0;
+      m_skip_risk = 0;
+      m_skip_lots = 0;
+      m_skip_invalid = 0;
+      m_send_failed = 0;
+     }
+
+   // takes ownership of sig (deleted in Deinit, or here when false is returned)
+   bool              Add(CGoldSignal *sig, string name, string version, ENUM_TIMEFRAMES tf, long magic)
+     {
+      if(CheckPointer(sig) == POINTER_INVALID)
+         return false;
+      int n = ArraySize(m_slots);
+      for(int i = 0; i < n; i++)
+         if(m_slots[i].magic == magic)
+           {
+            PrintFormat("botterter gold: magic %I64d used twice", magic);
+            delete sig;
+            return false;
+           }
+      ArrayResize(m_slots, n + 1);
+      m_slots[n] = new CGoldSlot();
+      m_slots[n].sig = sig;
+      m_slots[n].name = name;
+      m_slots[n].version = version;
+      m_slots[n].tf = tf;
+      m_slots[n].magic = magic;
+      return true;
+     }
+
+   int               Init(string run_id, double fixed_lots, bool probe_only, string build_hash)
+     {
+      m_tester = (MQLInfoInteger(MQL_TESTER) != 0);
+      m_symbol = _Symbol;
+      m_run_id = run_id;
+      m_build_hash = build_hash;
+      m_fixed_lots = m_tester ? fixed_lots : 0.0;   // fixed lots exist only in the tester
+      m_probe = m_tester && probe_only;
+      if(StringFind(m_symbol, "GOLD") != 0 && StringFind(m_symbol, "XAU") != 0)
+        {
+         PrintFormat("botterter gold: this EA trades GOLD only, not %s", m_symbol);
+         return INIT_FAILED;
+        }
+      if(!CanSend())
+        {
+         Print("botterter gold: REFUSED: this account is not a DEMO account (only a live build trades real money)");
+         return INIT_FAILED;
+        }
+      m_risk.Init(m_symbol);
+      m_news.Init(m_tester);
+      m_start_balance = StartBalance();
+      OpenLog();
+      for(int i = 0; i < ArraySize(m_slots); i++)
+        {
+         CGoldSlot *s = m_slots[i];
+         s.ctx.Setup(m_symbol, s.tf);
+         if(!s.sig.Init(s.ctx))
+           {
+            PrintFormat("botterter gold: module %s failed to initialise", s.name);
+            return INIT_FAILED;
+           }
+         s.last_bar = iTime(m_symbol, s.tf, 0);
+         Sync(s);                         // a position left from before a reload is adopted
+        }
+      PrintFormat("botterter gold: %d module(s), run %s, limits %s, %s", ArraySize(m_slots), m_run_id,
+                  BG_LIMITS_HASH, m_tester ? "strategy tester" : "live chart");
+      return INIT_SUCCEEDED;
+     }
+
+   void              Tick(void)
+     {
+      datetime now = TimeCurrent();
+      double bid = SymbolInfoDouble(m_symbol, SYMBOL_BID);
+      double ask = SymbolInfoDouble(m_symbol, SYMBOL_ASK);
+      if(m_tester)
+         CountTick(now);
+      if(m_probe || bid <= 0.0 || ask <= 0.0)
+         return;
+      // kill switch (live only): close everything and trade nothing while the file exists
+      if(!m_tester && now - m_kill_checked >= 5)
+        {
+         m_kill_checked = now;
+         bool k = FileIsExist(BG_KILL_FILE, FILE_COMMON);
+         if(k && !m_killed)
+            Print("botterter gold: KILL SWITCH on: closing every position");
+         if(!k && m_killed)
+            Print("botterter gold: kill switch released");
+         m_killed = k;
+        }
+      for(int i = 0; i < ArraySize(m_slots); i++)
+         Sync(m_slots[i]);
+      if(m_killed)
+        {
+         CloseAll("kill");
+         return;
+        }
+      if(m_stopped)
+         return;
+      m_risk.SampleSpread(now, ask - bid);
+      m_news.Refresh(now);
+      long day = (long)now / 86400;
+      if(day != m_day)
+         NewDay(day, now);
+      double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+      if(equity < m_start_balance * BG_ACCOUNT_STOP_PCT / 100.0)
+        {
+         CloseAll("account_stop");
+         m_stopped = true;
+         PrintFormat("botterter gold: ACCOUNT STOP: equity %.0f < %.0f%% of %.0f; restart the EA to resume", equity,
+                     BG_ACCOUNT_STOP_PCT, m_start_balance);
+         return;
+        }
+      if(!m_day_halted && equity < m_day_equity * (1.0 - BG_ACCOUNT_DAILY_LOSS_PCT / 100.0))
+        {
+         m_day_halted = true;
+         CloseAll("account_daily_loss");
+        }
+      if(m_risk.MustFlat(now))
+        {
+         if(AnyPosition())
+            CloseAll(m_risk.FridayFlat(now) ? "friday" : "eod");
+        }
+      else
+         if(m_news.InWindow(now) && AnyPosition())
+            CloseAll("news");
+      for(int i = 0; i < ArraySize(m_slots); i++)
+        {
+         CGoldSlot *s = m_slots[i];
+         // the module's loss today (closed trades + the open one) against its daily limit
+         if(!s.day_halted)
+           {
+            double floating = 0.0;
+            if(s.pos_ticket != 0 && PositionSelectByTicket(s.pos_ticket))
+               floating = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+            if(s.day_pnl + floating < -m_day_balance * BG_MODULE_DAILY_LOSS_PCT / 100.0)
+               s.day_halted = true;
+           }
+         FillContext(s, now, bid, ask);
+         if(s.pos_ticket != 0)
+           {
+            int hold = m_risk.HoldMinutes(s.entry.max_hold_min);
+            if(s.ctx.position_time > 0 && now - s.ctx.position_time >= hold * 60)
+               Close(s, "time");
+            else
+              {
+               Trail(s, bid, ask);
+               GoldIntent manage;
+               manage.Reset();
+               s.sig.OnTickManage(s.ctx, manage);
+               if(manage.action == BG_CLOSE)
+                  Close(s, "manage");
+              }
+           }
+         datetime bar0 = iTime(m_symbol, s.tf, 0);
+         if(bar0 != s.last_bar && bar0 > 0)
+           {
+            s.last_bar = bar0;
+            FillContext(s, now, bid, ask);
+            GoldIntent it;
+            it.Reset();
+            s.sig.OnBar(s.ctx, it);
+            Act(s, it, now, bid, ask);
+           }
+        }
+     }
+
+   double            Tester(void)
+     {
+      WriteTesterFiles();
+      return m_net;
+     }
+
+   void              Deinit(const int reason)
+     {
+      for(int i = 0; i < ArraySize(m_slots); i++)
+         Sync(m_slots[i]);
+      WriteTesterFiles();
+      for(int i = 0; i < ArraySize(m_slots); i++)
+        {
+         if(CheckPointer(m_slots[i].sig) == POINTER_DYNAMIC)
+           {
+            m_slots[i].sig.Deinit();
+            delete m_slots[i].sig;
+           }
+         delete m_slots[i];
+        }
+      ArrayResize(m_slots, 0);
+      if(m_log != INVALID_HANDLE)
+        {
+         FileClose(m_log);
+         m_log = INVALID_HANDLE;
+        }
+     }
+  };
+
+#endif

@@ -2,7 +2,7 @@
 would have passed to a strategy.
 
 - Source: `fx_duka` (fx/dukascopy.py). H1 since 2015 serves H1 / H4 / D1; M1 since 2024 (10 instruments) serves
-  M5 / M15 / M30. XM symbols map to Dukascopy instruments by `dukascopy.xm_map` (identical names need no entry).
+  M1 (2026-12-20, the GOLD EA lane's research) / M5 / M15 / M30. XM symbols map to Dukascopy instruments by `dukascopy.xm_map` (identical names need no entry).
 - Bars are cut on the trade server's clock (config/fx.yaml server_time), like MT5's: H4 starts at 00, 04, ..
   server time, D1 at the server's midnight (17:00 New York). Index = bar open in UTC ms, as in the engine.
 - Prices are Dukascopy's BID candles (MT5 bars are bid bars too); `spread` = ask close - bid close of the bar's last
@@ -29,7 +29,7 @@ from .settings import TIMEFRAMES_S
 from .strategy import FxBars
 
 log = logging.getLogger(__name__)
-SOURCE = {"M5": "M1", "M15": "M1", "M30": "M1", "H1": "H1", "H4": "H1", "D1": "H1"}
+SOURCE = {"M1": "M1", "M5": "M1", "M15": "M1", "M30": "M1", "H1": "H1", "H4": "H1", "D1": "H1"}
 BAR_COLS = ["ts", "open", "high", "low", "close", "spread_price", "volume"]
 
 
@@ -90,7 +90,16 @@ class FxHistory:
     def _xm_source(self, sym: str) -> str:
         from . import xm_history
 
-        return f"xm:{self.xm_bridge}:{self.xm_map.get(sym) if sym in self.xm_map else xm_history.xm_name(sym)}"
+        return f"xm:{self.xm_bridge}:{self.xm_symbol(sym)}"
+
+    def xm_symbol(self, sym: str) -> str:
+        """XM's own name of `sym`: a strategy's XM canonical name (a key of xm_map, e.g. GOLD) is XM's name itself; a
+        Dukascopy name (the sweep's, e.g. XAUUSD) maps through xm_history.XM_FOR_DUKA. (2026-12-20: this used to
+        return xm_map's Dukascopy name for an XM name, harmless while xm_map was empty, wrong once GOLD: XAUUSD was
+        added.)"""
+        from . import xm_history
+
+        return sym if sym in self.xm_map else xm_history.xm_name(sym)
 
     def _xm(self, sym: str, tf: str, record: bool = True) -> pd.DataFrame:
         """XM's bars of `sym` in the raw-candle columns (bid OHLC, ask_close = close + spread x point)."""
@@ -99,7 +108,7 @@ class FxHistory:
             return empty
         from . import xm_history
 
-        name = self.xm_map.get(sym) if sym in self.xm_map else xm_history.xm_name(sym)
+        name = self.xm_symbol(sym)
         x = xm_history.load(self.data_dir, self.xm_bridge, tf, name, self.end_ms)
         if x.empty:
             return empty

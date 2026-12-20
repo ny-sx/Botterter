@@ -29,7 +29,9 @@ PROTECTED_GLOBS = [
     "config/moomoo_risk_limits.yaml",  # moomoo allotment: the human's money shares that account
     "config/fx.yaml",                  # MT5 / XM domain settings: terminals, bridges, server clock (2026-12-18)
     "config/fx_risk_limits.yaml",      # MT5 money limits (stage 3/4; protected before it exists)
-    "mql5/**/*",                       # MQL5 code that runs inside the MT5 terminals (economic calendar export)
+    "config/fx_gold_risk_limits.yaml",  # the GOLD EA lane's money rules, compiled into every EA (2026-12-20)
+    "mql5/**/*",                       # MQL5 code that runs inside the MT5 terminals (calendar export, GOLD EA
+                                       # framework and templates)
     "CLAUDE.md",
     "pyproject.toml",
     ".gitignore",
@@ -105,6 +107,12 @@ APPEND_ONLY = {
     "state/eq_paper.sqlite": {"fills": "id"},
     # MT5 domain (2026-12-18): the FX gate's trial counts
     "state/fx_registry.sqlite": {"gate_calls": "id"},
+    # GOLD EA lane (2026-12-20): tester runs, the one gate call per version, results, forward records, taints,
+    # approvals, and the human's Discord comments with the research runs' answers
+    "state/fx/gold/registry.sqlite": {"tester_runs": "id", "gate_calls": "id", "gate_results": "id",
+                                      "forward_events": "id", "forward_slots": "id", "taints": "id",
+                                      "approvals": "id"},
+    "state/fx/gold/comments.sqlite": {"comments": "id", "answers": "id"},
 }
 
 
