@@ -145,3 +145,32 @@ def test_the_view_is_cut_like_the_bulk_data_and_to_the_holdout_in_gold_runs(tmp_
 def test_expected_bars_counts_weekdays():
     assert m1.expected_bars(date(2026, 9, 1), date(2026, 12, 1)) == int(22 * 1380 * 0.7)
     assert m1.expected_bars(date(2026, 11, 1), date(2026, 11, 20)) == int(14 * 1380 * 0.7)
+
+
+def test_profile_reads_xm_gold_m1_when_dukascopy_has_no_xauusd(tmp_path):
+    """auto-fix 2026-12-21: `fx gold profile` read fx_duka only and wrote "no data" next to XM's GOLD# bars."""
+    from botterter.data.query import connect
+    from botterter.fx.gold import profile
+
+    ts = [_ms("2026-03-02 14:00") + i * 60_000 for i in range(600)]
+    bars = pd.DataFrame({"ts": ts, "symbol": "GOLD#", "open": 2000.0, "high": 2001.0, "low": 1999.5, "close": 2000.5,
+                         "tick_volume": 10, "spread": 20})
+    (tmp_path / "data" / m1.DIR).mkdir(parents=True)
+    bars.to_parquet(m1.month_path(tmp_path / "data", date(2026, 3, 1)), index=False)
+    con = connect(data_dir=tmp_path / "data", respect_cutoff=False)
+
+    got = profile.load_m1(con, 3.0)
+    assert len(got) == 600 and got.attrs["source"] == "xm"
+    assert abs(float(got["a"].iloc[0] - got["c"].iloc[0]) - 0.20) < 1e-9          # 20 points = 0.20 USD
+
+    class Hist:
+        def __init__(self, con):
+            self.con = con
+
+        def calendar(self):
+            return pd.DataFrame()
+
+    out = profile.build({"server_time": "ny_close"}, {"symbol": "GOLD#"}, root=tmp_path, hist=Hist(con))
+    text = out.read_text(encoding="utf-8")
+    assert "データがありません" not in text and "fx_gold_m1" in text and "600 本" in text
+    assert "| 0.2 |" in text                                                         # spread_med per hour
