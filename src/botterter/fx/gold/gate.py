@@ -124,11 +124,14 @@ def test_window(g: dict, from_d: date | None, to_d: date | None,
             raise GoldRefused(f"empty test window {start} .. {end}")
         return start, end, note, symbol
     cap = end_cap()
+    hx = g["history"].get("xm_real_from")
+    if cap is not None and hx:                       # plan A (2026-12-20): the holdout starts on a fixed day
+        cap = _d(hx)                                 # research sees everything before it, as with plan 1
     note = None
     end = _d(to_d) if to_d else (cap or today())
     if cap is not None and end > cap:
-        note = (f"end date cut to {cap} (research sessions do not see the newest {g['holdout_days']} days: they are "
-                "the gate's holdout)")
+        note = (f"end date cut to {cap} (research sessions do not see the gate's holdout: "
+                + (f"XM's real ticks from {hx})" if hx else f"the newest {g['holdout_days']} days)"))
         end = cap
     start = _d(from_d) if from_d else end - timedelta(days=TEST_DEFAULT_DAYS)
     first = _d(g["tester"]["history_from"])
@@ -365,8 +368,9 @@ def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dic
              f"{g['tester']['fixed_lots']} lots, deposit {deposit:,.0f} {g['tester']['currency']}",
              f"- risk limits {limits_hash(root)}, framework {results[0].summary.get('build_hash', '?') if results else '?'}",
              *([f"- data: " + "; ".join(f"{sym} {f} .. {t}" for sym, f, t in summary["segments"])
-                + " (walk-forward on the Dukascopy custom symbol, holdout on XM's real ticks)"]
-               if len(summary.get("segments") or []) > 1 else []),
+                + (" (walk-forward on the Dukascopy custom symbol, holdout on XM's real ticks)"
+                   if len(summary["segments"]) > 1 else " (XM's real ticks)")]
+               if summary.get("segments") else []),
              "", "| check | ok | detail |", "|---|---|---|"]
     lines += [f"| {k} | {'yes' if ok else 'NO'} | {msg} |" for k, (ok, msg) in checks.items()]
     if summary.get("folds"):

@@ -290,3 +290,44 @@ def test_the_custom_symbol_holds_a_warm_up_before_the_window(tmp_path, root):
     days = H.wanted_days(g)
     assert days[0] == date(2026, 6, 22) and days[-1] == date(2026, 7, 5)
     assert H.plan(g, date(2026, 12, 20))["segments"][0][1] == date(2026, 6, 29)     # the window itself is unchanged
+
+
+# ---------------------------------------------------------------- plan A: XM's own ticks, holdout from a fixed day
+def _plan_a(tmp_path, root, frm="2026-01-05", x="2026-07-06"):
+    return gold_cfg(tmp_path, root, gold={"history": {"source": "xm", "from": frm, "xm_real_from": x}})
+
+
+def test_plan_a_runs_the_gate_on_gold_alone_with_the_holdout_from_the_fixed_day(tmp_path, root):
+    cfg, g = _plan_a(tmp_path, root)
+    assert H.plan(g, date(2026, 12, 20)) == {"segments": [("GOLD", date(2026, 1, 5), date(2026, 12, 20))],
+                                             "holdout_start": date(2026, 7, 6)}
+    assert H.readiness(g, root) is None and H.worker_step(cfg, g, root) == []
+    fl = FakeLauncher(root, tmp_path / "common",
+                      trades_fn=lambda prm, f, t: synthetic_trades(f, t, 0.25 if prm["slow"] == 50 else 0.0,
+                                                                   seed=int(prm["slow"])))
+    tst = T.Tester(cfg, g, root, launcher=fl)
+    p = write_module(root)
+    G.run_test(p, None, "2026-06-22", "2026-07-06", cfg, g, root, tester=tst)
+    m = load_module(p, root)
+    jid = G.request_gate(p, cfg, g, root)
+    out = G.run_gate_jobs(cfg, g, root, tester=tst)
+    assert "done" in out[0], out
+    assert fl.symbols[-2:] == ["GOLD", "GOLD"]
+    with GoldRegistry(root=root) as reg:
+        st = json.loads(reg.job(jid)["state_json"])
+        assert st["holdout_start"] == "2026-07-06" and st["segments"][0][:2] == ["GOLD", "2026-01-05"]
+        assert len(st["run_ids"]) == 2
+        r = reg.gate_result(m.name, m.version)
+        checks = json.loads(r["checks_json"])
+    assert "holdout from 2026-07-06" in checks["holdout"][1]
+    assert "(XM's real ticks)" in (root / r["report"]).read_text(encoding="utf-8")
+
+
+def test_plan_a_research_tests_end_at_the_holdout(tmp_path, root, monkeypatch):
+    cfg, g = _plan_a(tmp_path, root)
+    cut = pd.Timestamp("2025-12-20", tz="UTC")
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", str(int(cut.value // 1_000_000)))
+    monkeypatch.setenv("BOTTERTER_BULK_CUTOFF_MS", str(int(cut.value // 1_000_000)))
+    start, end, note, sym = G.test_window(g, None, "2026-12-01")
+    assert end == date(2026, 7, 6) and sym == "GOLD" and "holdout" in note
+    assert G.test_window(g, "2026-03-02", "2026-05-01")[1] == date(2026, 5, 1)

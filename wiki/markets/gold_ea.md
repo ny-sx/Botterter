@@ -69,7 +69,13 @@ version whose file was run in the tester outside botterter's records (the journa
 When the tester cannot run (not installed, MetaEditor gives no result, two timeouts), the job becomes manual: a
 package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `botterter fx gold import <job>`.
 
-### Data: Dukascopy for the walk-forward, XM for the holdout (plan 1, human decisions 2026-12-20)
+### Data now: plan A (human decision 2026-12-20 21:10) — XM's own real ticks for everything
+- GOLD# real ticks from 2025-01-01: walk-forward on the days before 2026-07-13, holdout 2026-07-13 .. the gate day;
+  research tests end at 2026-07-13 (`gold.history.source: xm`, `from`, `xm_real_from`; `gold.tester.history_from`
+  2024-01-01 is the earliest test day). Reason: XM serves them back to 2024-01 (correction below), and the human
+  wants only the last one to two years. Plan 1 below is superseded; its code stays (`source: dukascopy`).
+
+### Superseded: Dukascopy for the walk-forward, XM for the holdout (plan 1, human decisions 2026-12-20)
 - Found on the operating PC (handoff Step 5, 2026-12-20): XM serves GOLD# real ticks to the tester only from
   **2026-07-13** (tester journal "GOLD# : real ticks begin from 2026.07.13"; ticks files 202607 .. 202612, ~190 MB,
   backed up to `data/fx_gold_ticks/xm_kiwami/`). Before that MT5 silently replays ticks generated from M1 bars, about
@@ -92,7 +98,7 @@ package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `
   downloaded real ticks back to that date, and a probe over 2024-01 .. 2025-06 downloaded them back to **2024-01-02**
   (36 monthly files, ~1 GB). The probe that started in 2020 got none before 2026-07-13: MT5 seems to fall back when
   the window starts before the broker's tick history. Probe in windows of a year or two. Plan 1's premise ("XM keeps
-  only 5 months") is therefore wrong; whether the walk-forward should move from GOLD_DK to GOLD# is a human decision.
+  only 5 months") is therefore wrong; the human chose plan A (above).
 - XM Standard's GOLD was probed too (2026-12-20, the tester terminal briefly on a Standard demo login): real ticks
   also begin on 2026-07-13, so XM's server keeps about five months whatever the account. The worker therefore keeps
   XM's own GOLD# tick files (`fx/gold/xm_ticks.py`, worker step `xm ticks`): settled `Bases/*/ticks/GOLD#/*.tkc` are

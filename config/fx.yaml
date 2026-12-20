@@ -236,22 +236,23 @@ gold:
     fixed_lots: 0.01            # gate runs: lots x conviction (no compounding); exploration uses the same. 0.01
                                 # (human 2026-12-20): ~1 % of 100,000 JPY at a $7 stop, so the account limits do
                                 # not close most trades (0.10 lost 5-12 % a stop: 15 of 22 exits by the daily limit)
-    history_from: "2020-01-01"  # first day of the gate's full period: set it from `botterter fx gold probe`
+    history_from: "2024-01-01"  # earliest test day: XM serves GOLD# real ticks from 2024-01-02 (probe 2026-12-20)
     min_ticks_per_day: 2000     # a server day with fewer ticks counts as missing real ticks (quality)
   forward_bridge: xm_gold_fwd
-  holdout_days: 365             # source xm only: the newest days held out (research tests end at the bulk cut)
-  # Plan 1 (human decisions 2026-12-20): XM serves GOLD# real ticks only from 2026-07-13 and the human wants the last
-  # one to two years. The walk-forward runs on GOLD_DK, a tester custom symbol of Dukascopy XAUUSD real ticks
-  # (2025-01-01 .. 2026-07-12, spread at least KIWAMI's measured median of 23 points); the holdout is GOLD# on XM's own
-  # real ticks from xm_real_from; research tests see GOLD_DK only. fx/gold/history.py, `botterter fx gold history`.
+  holdout_days: 365             # only when gold.history.xm_real_from is empty: the newest days held out
+  # Plan A (human decision 2026-12-20, replaces plan 1 the same day): XM does serve GOLD# real ticks back to 2024-01
+  # (plan 1 assumed only 2026-07-13 on, from a probe that started in 2020). The human wants the last one to two
+  # years: the gate runs on XM's own real ticks from `from` (2025-01-01); the walk-forward uses the days before
+  # xm_real_from, the holdout the days from it (2026-07-13 .. the gate day); research tests end at xm_real_from.
+  # source dukascopy (plan 1: a GOLD_DK custom symbol of Dukascopy ticks for the walk-forward) stays available.
   history:
-    source: dukascopy
+    source: xm
     custom_symbol: GOLD_DK
     instrument: XAUUSD
     scale: 1000
     from: "2025-01-01"
     prehistory_days: 14         # imported before `from` too: the tester's warm-up (it skips a symbol's first day)
-    xm_real_from: "2026-07-13"  # `botterter fx gold probe` (tester journal: "GOLD# : real ticks begin from")
+    xm_real_from: "2026-07-13"  # the holdout's first day (source xm) / XM's part (source dukascopy)
     spread_floor_points: 23     # KIWAMI GOLD# median spread, fx_quotes 2026-12-18 .. 19 (p90 24, p99 70)
     sleep_s: 3.0                # between Dukascopy requests: it blocks an IP that asks too fast (2026-12-20)
     files_per_run: 480          # hourly files per worker run at most (20 days)

@@ -61,6 +61,8 @@ def xm_real_from(g: dict) -> date:
 def plan(g: dict, end: date) -> dict:
     """The gate's data: segments [(symbol, from, to)] (to exclusive) and the holdout's first day."""
     if not dukascopy_on(g):
+        if g["history"].get("xm_real_from"):        # plan A (2026-12-20): XM's own ticks, holdout from a fixed day
+            return {"segments": [(g["symbol"], _d(g["history"]["from"]), end)], "holdout_start": xm_real_from(g)}
         f = _d(g["tester"]["history_from"])
         return {"segments": [(g["symbol"], f, end)], "holdout_start": end - timedelta(days=int(g["holdout_days"]))}
     h = g["history"]
@@ -371,6 +373,10 @@ def worker_step(cfg: dict, g: dict, root: Path | None = None, launcher=None) -> 
 
 def status_text(g: dict, root: Path | None = None) -> str:
     if not dukascopy_on(g):
+        if g["history"].get("xm_real_from"):
+            return (f"XM's own real ticks on {g['symbol']}: walk-forward {g['history']['from']} .. "
+                    f"{g['history']['xm_real_from']}, holdout from {g['history']['xm_real_from']} (plan A, "
+                    "human decision 2026-12-20); research tests end at the holdout")
         return "gold.history.source is xm: the tester uses XM's own history only"
     h = g["history"]
     want = wanted_days(g)
