@@ -1,5 +1,7 @@
 # Carry measurement (base yield)
 
+
+> **Stopped and code removed on 2026-12-20 (human decision, cleanup).** Shelved on 2026-12-17; the daily run, the CLI command and the extra L2 stream (ranks 21-50) are gone. The text below is kept as a record; restore the code from git (`git show 401e906:src/botterter/discovery/carry.py`) if a human reopens it.
 type: reference
 Built 2026-12-17 (human request "収益を高める改善を全て実装"; survey proposal #5). Code:
 `src/botterter/discovery/carry.py`. Report: `reports/carry.md` (daily bulk update, `botterter carry`). It measures what
