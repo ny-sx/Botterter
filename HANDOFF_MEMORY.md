@@ -10,14 +10,15 @@
 - 開発 PC（データもサービスもない clone）で、人間の指示「**計測から入る**」「**集めるデータ・取引・判定を変えない改修だけ**」に沿って作業しました。挙動が変わる案は実装せず、計測結果と一緒に人間が 1 件ずつ判断します（下の「要判断」）。
 - 2 段階です。
   - **段階A（計測、main に入っています）**: 約 24 時間のベースラインを取ります。挙動は変わりません。
-  - **段階B（軽量化、ブランチ `perf/memory-light`）**: ベースラインを取り終えてから main にマージし、同じ計測で前後を比べます。段階B の手順はそのブランチ版のこのファイルにあります。
+  - **段階B（軽量化、ブランチ `perf/memory-light`）**: ベースラインを取り終えてから main にマージし、同じ計測で前後を比べます。段階B の手順はそのブランチ版のこのファイルにあります（マージ前に `git fetch origin` の後 `git show origin/perf/memory-light:HANDOFF_MEMORY.md` で読めます）。
 - 開発 PC での実測（28 スレッド）: numpy・pandas・pyarrow・duckdb を読み込んだ Python 1 つのコミット（確保済みメモリ）は既定で 807 MB、`OPENBLAS_NUM_THREADS=1` で 67 MB。作業セットはどちらも約 100 MB です。常駐 Python は約 8 個あります。
+- 開発 PC での確認: origin/main 26c9e56（2026-12-20 の全体クリーンアップ後）の上で全テスト通過（段階A まで 778 件、段階B まで 813 件）。
 
 ## 段階A: ベースラインを取る
 
 ### Step A0: 安全確認
 1. `git status`, `git branch --show-current`, `git log --oneline -5`。未コミットの変更があれば何かを人間に確認します。`git reset --hard`、`git checkout -- .`、`git clean`、`git stash drop` は使わないでください。
-2. 研究エージェントが動いていないこと: `schtasks /Query /TN botterter-agent /FO LIST`、`botterter-agent-eq`、`botterter-agent-fx` が `Running` でないこと（実行中のエージェントは `src/` などの変更を元に戻します）。
+2. 研究エージェントが動いていないこと: `schtasks /Query /TN botterter-agent /FO LIST`、`botterter-agent-eq`、`botterter-agent-fx`、`botterter-agent-gold` が `Running` でないこと（実行中のエージェントは `src/` などの変更を元に戻します）。
 
 ### Step A1: pull してテスト
 ```powershell
@@ -46,6 +47,7 @@ powershell -ExecutionPolicy Bypass -File scripts\mem_watch.ps1 -Hours 24
 - 管理者でないと、サービス（collect / signals / ops）のプロセスにラベルが付きません。
 - 計測中もいつもどおり使って構いません（研究エージェント、bulk、fx duka + sweep もいつもどおり動かすのがベースラインです）。
 - GOLD EA レーン（2026-12-20 に main へ。`-Gold` で forward 端末 `xm_gold_fwd` のブリッジと worker、worker が必要なときだけ起動するテスター端末）は MT5 端末を増やします。段階A・B の計測中はその導入状態を変えないでください。変えたら人間に伝え、その 24 時間は比較に使いません。端末は mem_watch でフォルダ名ごとに分かれて見えます。
+- 2026-12-20 から、Discord で autofix の **Merge** を押すと main の push と collector / signals / ops / FX 常駐タスクの再起動が自動で行われます（`ops/post_merge.py`）。再起動されたプロセスの生涯ピーク（`mem` 欄）はそこから数え直しになり、FX タスクの再起動直後は一時的に重くなります。計測中に Merge があったら時刻を控え、Step A4 で人間に伝えます（計測中に Merge を控えるかは人間が決めます）。
 
 ### Step A4: 24 時間後にまとめる → **STOP**（人間に見せる）
 1. `powershell -ExecutionPolicy Bypass -File scripts\mem_watch.ps1 -Summarize logs\mem_watch_<日時>.csv` の出力（ラベルごとのプライベートと作業セットの中央値・最大、システムのコミット最大と上限、空きメモリの最小）。
