@@ -30,6 +30,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - (none)
 
 ## Failed / rejected ideas
+- [fx_index_dip_buy](failed/fx_index_dip_buy.md) — rejected 2026-12-20 — FX: 指数CFD 9本の押し目買い（RSI14 が低い日から数日買い、逆ボラ配分、買いのみ）。OOS +74 %（レバレッジなし）、SR 0.49、DSR 0.62、5/6 期間、直近1年 +9.1 %、401 回だが、ランダム売買比較 p 0.054 で不合格。ゲートは指数 CFD のスワップを課金しておらず（年 3 % 前後の負担）実際はさらに弱い
 - [bf_attention_herding_fade](failed/bf_attention_herding_fade.md) — rejected 2026-12-19 — HL ビルダー約定（アプリ個人）の注意集中（ユーザーシェアの急増）をショート、5日保有、gate-direct（option a）。OOS −9.5 %, SR −1.94, DSR 0.13, 4窓中1窓, コスト2倍 −13.3 %, 対BTCアルファ −0.08。注意が集まった銘柄はむしろ上がった
 - [eq_accruals_ls](failed/eq_accruals_ls.md) — rejected 2026-12-16 — 米国株 E10 アクルーアル long-short（未確認: confirm e 0.89）。alpha +25 %/10年, alpha SR 0.21, DSR 0.76, holdout +21 %; sign-flip p 0.14, 4/6 windows で FAIL
 - [eq_ml_shortflow_21d](failed/eq_ml_shortflow_21d.md) — rejected 2026-12-16 — 米国株 ML（LightGBM、生存者バイアス系の特徴量を除外した短期フロー・決算・ピア特徴量のみ、21日 5/5 long-short）。alpha −0.25, alpha SR −0.15, DSR 0.32, max DD −54 %, 3/6 windows で FAIL（holdout +0.40 のみプラス）
