@@ -581,6 +581,7 @@ class Tester:
         set_name = f"botterter_{spec.run_id}.set"
         write_set(self.mql5, set_name, set_file_text(spec.params, spec.run_id, fixed, probe=spec.kind == "probe"))
         report_rel = f"reports\\gold_{spec.run_id}"
+        (terminal_dir(g) / "reports").mkdir(parents=True, exist_ok=True)   # MT5 writes no report into a missing folder
         ini = self.p.runs / spec.run_id / "tester.ini"
         ini.parent.mkdir(parents=True, exist_ok=True)
         ini.write_text(ini_text(g, f"Botterter\\Gold\\{test_expert_name(m)}.ex5", set_name, m.timeframe,

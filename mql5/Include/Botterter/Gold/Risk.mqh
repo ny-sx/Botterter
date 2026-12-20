@@ -39,9 +39,7 @@ public:
       double vmin = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN);
       double vmax = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MAX);
       double step = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_STEP);
-      double tick_size = SymbolInfoDouble(m_symbol, SYMBOL_TRADE_TICK_SIZE);
-      double tick_value = SymbolInfoDouble(m_symbol, SYMBOL_TRADE_TICK_VALUE);
-      if(sl_dist <= 0.0 || conviction <= 0.0 || step <= 0.0 || tick_size <= 0.0 || tick_value <= 0.0)
+      if(sl_dist <= 0.0 || conviction <= 0.0 || step <= 0.0)
          return 0.0;
       double raw;
       if(fixed_lots > 0.0)
@@ -49,7 +47,9 @@ public:
       else
         {
          double risk_money = balance * BG_RISK_PER_TRADE_PCT / 100.0 * conviction;
-         double loss_per_lot = sl_dist / tick_size * tick_value;
+         double loss_per_lot = LossPerLot(sl_dist);
+         if(loss_per_lot <= 0.0)
+            return 0.0;                         // no price to convert with: skip rather than guess
          raw = risk_money / loss_per_lot;
         }
       raw = MathMin(raw, BG_MAX_LOTS);
@@ -65,14 +65,25 @@ public:
       return NormalizeDouble(lots, 2);
      }
 
-   // money lost if the stop at distance sl_dist is hit with `lots`
+   // money (account currency) lost by 1 lot if the stop at distance sl_dist is hit. OrderCalcProfit converts the
+   // profit currency (USD for GOLD) to the account's (JPY) at the current rate; SYMBOL_TRADE_TICK_VALUE does not
+   // in the strategy tester (2026-12-20, XM GOLD# on a JPY account: 1.0 = USD per 0.01, so 1 % of 100,000 JPY
+   // was sized as 1,000 USD and every trade hit BG_MAX_LOTS). 0 when it cannot be computed.
+   double            LossPerLot(double sl_dist)
+     {
+      double px = SymbolInfoDouble(m_symbol, SYMBOL_BID);
+      if(sl_dist <= 0.0 || px <= sl_dist)
+         return 0.0;
+      double profit = 0.0;
+      if(!OrderCalcProfit(ORDER_TYPE_BUY, m_symbol, 1.0, px, px - sl_dist, profit))
+         return 0.0;
+      return (profit < 0.0) ? -profit : 0.0;
+     }
+
+   // money (account currency) lost if the stop at distance sl_dist is hit with `lots`
    double            RiskMoney(double sl_dist, double lots)
      {
-      double tick_size = SymbolInfoDouble(m_symbol, SYMBOL_TRADE_TICK_SIZE);
-      double tick_value = SymbolInfoDouble(m_symbol, SYMBOL_TRADE_TICK_VALUE);
-      if(tick_size <= 0.0)
-         return 0.0;
-      return sl_dist / tick_size * tick_value * lots;
+      return LossPerLot(sl_dist) * lots;
      }
 
    // ---- spread guard: one sample every 10 s of ticks, median of the last BG_SPREAD_SAMPLES

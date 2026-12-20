@@ -233,7 +233,9 @@ gold:
     delay_ms: 250               # fixed execution delay of every run (ExecutionMode); random delays do not reproduce
     timeout_min: 120            # one run; two timeouts in a row -> manual fallback
     min_free_mb: 3000           # free memory needed before the terminal is started
-    fixed_lots: 0.10            # gate runs: lots x conviction (no compounding); exploration uses the same
+    fixed_lots: 0.01            # gate runs: lots x conviction (no compounding); exploration uses the same. 0.01
+                                # (human 2026-12-20): ~1 % of 100,000 JPY at a $7 stop, so the account limits do
+                                # not close most trades (0.10 lost 5-12 % a stop: 15 of 22 exits by the daily limit)
     history_from: "2020-01-01"  # first day of the gate's full period: set it from `botterter fx gold probe`
     min_ticks_per_day: 2000     # a server day with fewer ticks counts as missing real ticks (quality)
   forward_bridge: xm_gold_fwd

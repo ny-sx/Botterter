@@ -559,6 +559,7 @@ def test_a_run_before_the_brokers_real_ticks_fails_the_quality(tmp_path, root):
     assert 0.4 < res.quality < 0.6
     assert res.record()["result_json"]["real_ticks_from"] == "2024-02-01"
     assert (paths(root).runs / spec.run_id / T.REAL_FROM_FILE).read_text(encoding="utf-8").strip() == "2024-02-01"
+    assert (tmp_path / "MT5" / "reports").is_dir()        # MT5 writes no HTML report into a missing folder
     assert "real ticks begin 2024-02-01" in G.test_text(res, g)
     # reloaded from its files (the gate's resume path) it keeps the same start and quality
     again = G._load_result(T.Tester(cfg, g, root), spec)

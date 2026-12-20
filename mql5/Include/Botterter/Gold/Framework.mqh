@@ -531,6 +531,11 @@ private:
          return;
         }
       double risk = m_risk.RiskMoney(sl_dist, lots);
+      if(risk <= 0.0)                         // the loss at the stop cannot be priced: no R, no risk cap
+        {
+         m_skip_lots++;
+         return;
+        }
       if(m_fixed_lots <= 0.0 && OpenRisk() + risk > balance * BG_MAX_OPEN_RISK_PCT / 100.0)
         {
          m_skip_risk++;
