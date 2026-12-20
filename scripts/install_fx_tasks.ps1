@@ -17,6 +17,8 @@
 #   tester journal scan, gate jobs in the tester terminal, the forward host, the daily forward evaluation). Without
 #   -Gold, ea_host bridges are skipped. Test it first by hand: botterter fx gold probe ; botterter fx gold worker
 # A bridge whose terminal64.exe is not installed yet is skipped with a warning (run this script again afterwards).
+# A task a human disabled stays disabled when this script runs again (2026-12-20: re-running it must not wake the
+# KIWAMI collector's bridge stopped on 2026-12-19). To use such a task again: Enable-ScheduledTask <name>.
 param([string]$DukaAt = "09:30", [switch]$Engine, [switch]$Lab, [switch]$Gold)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -34,7 +36,20 @@ $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -Ru
 $keepalive = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries -StartWhenAvailable
 
+function Test-Disabled([string]$TaskName) {
+    $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    return ($null -ne $t -and $t.State -eq "Disabled")
+}
+
+function Restore-Disabled([string]$TaskName, [bool]$WasDisabled) {
+    if ($WasDisabled) {
+        Disable-ScheduledTask -TaskName $TaskName | Out-Null
+        Write-Host "  $TaskName kept disabled (a human disabled it: Enable-ScheduledTask $TaskName to use it again)"
+    }
+}
+
 function Register-Resident([string]$TaskName, [string]$Arguments, [string]$Description) {
+    $wasDisabled = Test-Disabled $TaskName
     $action = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $root `
         -Argument "-NoProfile -WindowStyle Hidden -Command & '$exe' $Arguments"
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
@@ -43,6 +58,7 @@ function Register-Resident([string]$TaskName, [string]$Arguments, [string]$Descr
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $keepalive `
         -Principal $principal -Description $Description -Force | Out-Null
     Write-Host "registered $TaskName"
+    Restore-Disabled $TaskName $wasDisabled
 }
 
 $installed = @()
@@ -80,9 +96,11 @@ if ($Gold) {
     $gt = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 15)
     $gs = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) `
         -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
+    $wasDisabled = Test-Disabled "botterter-fx-gold-worker"
     Register-ScheduledTask -TaskName "botterter-fx-gold-worker" -Action $ga -Trigger $gt -Settings $gs `
         -Principal $principal -Description "botterter: GOLD EA lane worker (tester gate jobs, forward host, evaluation)" -Force | Out-Null
     Write-Host "registered botterter-fx-gold-worker (every 15 min)"
+    Restore-Disabled "botterter-fx-gold-worker" $wasDisabled
 }
 
 $da = New-ScheduledTaskAction -Execute $exe -Argument "fx duka --budget-min 180" -WorkingDirectory $root
@@ -91,7 +109,9 @@ $sw = New-ScheduledTaskAction -Execute $exe -Argument "fx sweep" -WorkingDirecto
 $dt = New-ScheduledTaskTrigger -Daily -At $DukaAt
 $ds = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 6) `
     -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
+$wasDisabled = Test-Disabled "botterter-fx-duka"
 Register-ScheduledTask -TaskName "botterter-fx-duka" -Action @($da, $sw) -Trigger $dt -Settings $ds `
     -Description "botterter: Dukascopy history for the MT5 domain (resumable), then the FX rule sweep" -Force | Out-Null
 Write-Host "registered botterter-fx-duka (daily at ${DukaAt}: Dukascopy download, then fx sweep)"
-Write-Host "Start now without logging off:  Get-ScheduledTask botterter-fx-* | Start-ScheduledTask ; then: botterter fx status"
+Restore-Disabled "botterter-fx-duka" $wasDisabled
+Write-Host "Start now without logging off:  Get-ScheduledTask botterter-fx-* | Where-Object State -ne Disabled | Start-ScheduledTask ; then: botterter fx status"

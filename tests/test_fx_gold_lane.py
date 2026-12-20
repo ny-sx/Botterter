@@ -431,6 +431,8 @@ def test_install_scripts_take_the_gold_lane():
     fx = (ROOT / "scripts" / "install_fx_tasks.ps1").read_text(encoding="utf-8")
     assert "[switch]$Gold" in fx and '"fx gold worker"' in fx and "botterter-fx-gold-worker" in fx
     assert '$role -eq "ea_host" -and -not $Gold' in fx
+    # a task a human disabled stays disabled when the script runs again (2026-12-20)
+    assert fx.count("$wasDisabled = Test-Disabled") == 3 and fx.count("Restore-Disabled ") == 3
     sec = (ROOT / "scripts" / "setup_secrets.ps1").read_text(encoding="utf-8")
     assert "DISCORD_CHANNEL_GOLD=" in sec and "DISCORD_CHANNEL_GOLD_STRATEGY=" in sec
 
