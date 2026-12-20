@@ -69,6 +69,7 @@ powershell -ExecutionPolicy Bypass -File scripts\mem_watch.ps1 -Hours 24
 | 4 | Bybit の ccxt が読み込むマーケットを linear だけに（開発 PC で確認: USDT 無期限 848 件は同一、保持するマーケットは 3,587 → 951） | `adapters/ccxt_ref.py` |
 | 5 | FX の常駐タスクを PowerShell ラッパーなしで `botterterw.exe`（コンソールなし）から起動。ログに出ない出力（クラッシュのトレースバック）は `logs\<コマンド>.err.log`。`collect: false` で engine にも lab にも使われないブリッジ（今は `xm_kiwami_demo`）はタスクを登録しない | `scripts/install_fx_tasks.ps1`, `pyproject.toml`（`[project.gui-scripts]`） |
 | 6 | ラボ評価の時間別集計を、全バージョン一括でなく 1 バージョンずつ読む（e 値は完全に同じ: テストで確認） | `fx/lab.py` |
+| 7 | Discord の Merge 後に FX 常駐タスクを自動で再起動する処理（2026-12-20 に main へ）が、5 の形（`botterterw.exe` を直接起動するタスク）も読めるようにした。前の形（PowerShell ラッパー）も今までどおり読める | `ops/post_merge.py` |
 - 「FX sweep のピークを下げる」（計画の 7、余力があれば）は今回は実装していません。
 
 ### Step B0: 安全確認
@@ -89,6 +90,7 @@ git merge origin/perf/memory-light
   - `wiki/research_log.md`, `README.md`: 両方の行を残します。
   - それ以外: 内容を人間に見せて相談します。
 - **STOP**: テスト結果を見せ、main を push してよいか聞きます。OK が出たら `git push origin main`。
+- このマージは手で行うので、Discord の Merge 後の自動 push・自動再起動（`ops/post_merge.py`）は動きません。B2・B3 の再起動は手で行います。
 
 ### Step B2: サービスを再起動（管理者の PowerShell）
 ```powershell
