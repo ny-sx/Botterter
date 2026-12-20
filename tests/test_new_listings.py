@@ -50,6 +50,26 @@ def test_report_rows_per_listing_day(tmp_path):
     assert "| NEW |" in text and "BTC" not in text.split("|---|")[-1]      # BTC was there from the start
 
 
+def test_delisted_slot_is_not_a_listing(tmp_path, monkeypatch):
+    """2026-12-20 auto-fix: HIP-3 halted slots (isDelisted from the first snapshot: no book, mark = oracle, zero
+    OI / volume) were reported as new listings with all-zero rows; a slot that goes live counts from then."""
+    uni = [{"ts": T0 + h * 3_600_000, "symbol": "BTC", "day_volume_usd": 1e9, "mark": 1.0, "is_delisted": False,
+            "in_universe": True} for h in range(0, 24 * 6)]
+    slot, live = T0 + 2 * DAY, T0 + 4 * DAY
+    uni += [{"ts": slot + h * 3_600_000, "symbol": "xyz:SLOT", "day_volume_usd": 0.0, "mark": 5.0,
+             "is_delisted": True, "in_universe": False} for h in range(0, 24 * 3)]
+    uni += [{"ts": slot + h * 3_600_000, "symbol": "xyz:LATE", "day_volume_usd": 0.0, "mark": 5.0,
+             "is_delisted": slot + h * 3_600_000 < live, "in_universe": False} for h in range(0, 24 * 3)]
+    u = pd.DataFrame(uni)
+    for dt, g in u.groupby(u["ts"].map(_date)):
+        _write(tmp_path, "universe", g, dt)
+    import duckdb
+    monkeypatch.delenv("BOTTERTER_RESEARCH_CUTOFF_MS", raising=False)
+    con = duckdb.connect()
+    lst = NL.listings(con, tmp_path, T0 + 6 * DAY, 120)
+    assert list(lst["symbol"]) == ["xyz:LATE"] and int(lst["first_ts"].iloc[0]) == live
+
+
 class _HL:
     name = "hyperliquid"
 
