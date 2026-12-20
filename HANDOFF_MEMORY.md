@@ -45,6 +45,7 @@ powershell -ExecutionPolicy Bypass -File scripts\mem_watch.ps1 -Hours 24
 - 5 分ごとに 1 行の要約（コミット / 上限 / 空き / botterter の合計）が出ます。`logs\mem_watch_<日時>.csv` に記録されます。
 - 管理者でないと、サービス（collect / signals / ops）のプロセスにラベルが付きません。
 - 計測中もいつもどおり使って構いません（研究エージェント、bulk、fx duka + sweep もいつもどおり動かすのがベースラインです）。
+- GOLD EA レーン（2026-12-20 に main へ。`-Gold` で forward 端末 `xm_gold_fwd` のブリッジと worker、worker が必要なときだけ起動するテスター端末）は MT5 端末を増やします。段階A・B の計測中はその導入状態を変えないでください。変えたら人間に伝え、その 24 時間は比較に使いません。端末は mem_watch でフォルダ名ごとに分かれて見えます。
 
 ### Step A4: 24 時間後にまとめる → **STOP**（人間に見せる）
 1. `powershell -ExecutionPolicy Bypass -File scripts\mem_watch.ps1 -Summarize logs\mem_watch_<日時>.csv` の出力（ラベルごとのプライベートと作業セットの中央値・最大、システムのコミット最大と上限、空きメモリの最小）。
