@@ -102,7 +102,7 @@ The host runs every gate pass (max 10), each pinned to its file and the paramete
 `xm_gold_fwd` demo account (bridge role `ea_host`: the engine and the lab may not use it). Daily, on complete server
 days: P&L from the account's deals (bridge `POST /deals`, read only) ÷ the balance at the day's start → e(edge)
 (`self_scaled_e`); e(R per trade below half the gate's); entry cost vs the tester's. **Live candidate (pre-registered)**:
-≥ 20 trading days, ≥ 50 closes, e ≥ 20, e-BH at 0.10 over every forward version ever, cost ≤ 1.5 × the tester's → one
+≥ 5 trading days (one week, human decision 2026-12-20; was 20), ≥ 50 closes, e ≥ 20, e-BH at 0.10 over every forward version ever, cost ≤ 1.5 × the tester's → one
 question on the GOLD channel (本番候補にする / 見送り, admins). **Removed**: drawdown in R beyond 2 × the gate's, e(far
 below) ≥ 20, no candidacy after 120 days, a 見送り, or an independent reviewer's reject.
 

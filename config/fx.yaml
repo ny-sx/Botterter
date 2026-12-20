@@ -273,7 +273,7 @@ gold:
   forward:
     start_balance: 100000       # the forward demo account's starting balance (JPY)
     max_modules: 10             # modules in the host EA at once (more wait for a slot)
-    min_days: 20                # business days before a module can become a live candidate
+    min_days: 5                 # business days before a module can become a live candidate (human decision 2026-12-20: one week, was 20)
     min_trades: 50
     e_alarm: 20
     fdr_alpha: 0.10
