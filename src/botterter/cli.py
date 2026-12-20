@@ -639,7 +639,7 @@ def cmd_agent(args) -> None:
 
 def cmd_ops(args) -> None:
     """Ops service: paper runtime + monitors + Discord (run as the botterter-ops service)."""
-    from .ops.app import run_ops
+    from .ops.app import OpsRestart, run_ops
 
     s = load_settings()
     setup_logging(s.log_dir, "ops")
@@ -648,6 +648,24 @@ def cmd_ops(args) -> None:
         asyncio.run(run_ops(s))
     except KeyboardInterrupt:
         pass
+    except OpsRestart:                    # after an auto-fix merge: NSSM (AppExit Restart) starts the new code
+        import logging
+
+        from .ops.post_merge import exit_for_restart
+
+        logging.getLogger(__name__).warning("ops exiting for an auto-fix restart")
+        exit_for_restart()
+
+
+def cmd_autofix_push(args) -> None:
+    """git push origin main, run by the user's scheduled task botterter-autofix-push after a Discord merge (the ops
+    service has no GitHub login). Never forces. Result: state/autofix/push.json."""
+    from .ops.post_merge import push_main
+
+    rec = push_main()
+    print(("pushed " + str(rec.get("head", "")) if rec.get("ok") else "push FAILED") + "\n" + str(rec.get("out", "")))
+    if not rec.get("ok"):
+        raise SystemExit(1)
 
 
 def cmd_signals(args) -> None:
@@ -883,6 +901,8 @@ def main(argv: list[str] | None = None) -> None:
     sc.add_argument("-v", "--verbose", action="store_true")
     sc.set_defaults(fn=cmd_scan)
     sub.add_parser("ops").set_defaults(fn=cmd_ops)
+    sub.add_parser("autofix-push", help="push main after a Discord merge (the user's task botterter-autofix-push)"
+                   ).set_defaults(fn=cmd_autofix_push)
     sg = sub.add_parser("signals")
     sg.add_argument("--once", action="store_true", help="compute this hour's signals once and exit")
     sg.set_defaults(fn=cmd_signals)

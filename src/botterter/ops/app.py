@@ -608,7 +608,9 @@ async def run_ops(settings: Settings) -> None:
     gold_watch = GoldWatch(settings, events)              # GOLD EA lane (2026-12-20): the GOLD channels only
     from .autofix_watch import AutofixWatch
 
-    autofix_watch = AutofixWatch(settings, events)        # 2026-12-19: 日報の懸念 -> fix branches (Merge on Discord)
+    restart = asyncio.Event()                             # 2026-12-20: set after a merge that changed ops' code
+    autofix_watch = AutofixWatch(settings, events, eq_busy=eq_runtime.busy,   # 日報の懸念 -> fix branches (Merge on
+                                 on_ops_restart=restart.set)                 # Discord), then push / restarts
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
              "live_monitor": live_monitor.run, "venue_watch": venue_watch.run, "event_paper": event_paper.run, "fast_lane": fast.run,
              "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run, "fx_watch": fx_watch.run,
@@ -650,4 +652,20 @@ async def run_ops(settings: Settings) -> None:
                 ev = await events.get()
                 log.info("[%s%s] %s", ev.get("domain", "") + ":" if ev.get("domain") else "", ev["kind"], ev["text"])
         tasks["drain"] = drain
-    await asyncio.gather(*(supervise(n, f, events) for n, f in tasks.items()))
+    main = asyncio.ensure_future(asyncio.gather(*(supervise(n, f, events) for n, f in tasks.items())))
+    stop = asyncio.ensure_future(restart.wait())
+    await asyncio.wait({main, stop}, return_when=asyncio.FIRST_COMPLETED)
+    if not stop.done():
+        stop.cancel()
+        return await main
+    # auto-fix restart: cancel every loop (finally blocks run, the Discord client closes), then exit for NSSM
+    main.cancel()
+    try:
+        await main
+    except BaseException:  # noqa: BLE001
+        pass
+    raise OpsRestart
+
+
+class OpsRestart(Exception):
+    """run_ops ended for a restart after an auto-fix merge (cmd_ops exits with post_merge.OPS_EXIT_CODE)."""

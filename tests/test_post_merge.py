@@ -1,0 +1,226 @@
+"""ops/post_merge.py: push and restarts after a Discord merge (2026-12-20)."""
+from __future__ import annotations
+
+import asyncio
+import calendar
+import json
+import subprocess
+
+from botterter.ops import autofix_watch as af
+from botterter.ops import post_merge as pm
+
+ON = {"push": True, "restart": True}
+
+
+def _t(minute: int) -> float:
+    return float(calendar.timegm((2026, 12, 21, 3, minute, 0)))
+
+
+class FakeRunner(pm.Runner):
+    def __init__(self, service_ok=True, push_ok=True, under=True):
+        self.calls = []
+        self.service_ok, self.push_ok, self.under = service_ok, push_ok, under
+
+    def restart_service(self, name):
+        self.calls.append(("service", name))
+        return self.service_ok, "Running" if self.service_ok else "Access denied"
+
+    def restart_fx_tasks(self):
+        self.calls.append(("fx",))
+        return [("botterter-fx-collect", True, "ended 3 process(es), task Running")]
+
+    def start_push_task(self):
+        self.calls.append(("push",))
+        return self.push_ok, "" if self.push_ok else "task not found"
+
+    def under_service(self, service="botterter-ops"):
+        return self.under
+
+
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def _setup(tmp_path, hints, minute=40, runner=None, started=None, cfg=ON):
+    store = af.AutofixStore(tmp_path / "pins")
+    store.dir.mkdir(exist_ok=True)
+    d = store.load()
+    clock = Clock(_t(minute))
+    tail = pm.enqueue(d, "hl-1", "hl", hints, cfg, now=clock.t)
+    store.save(d)
+    msgs, restarted = [], []
+
+    async def emit(domain, text):
+        msgs.append((domain, text))
+
+    post = pm.PostMerge(store, emit, runner=runner or FakeRunner(), on_ops_restart=lambda: restarted.append(1),
+                        drained=lambda: True, clock=clock, push_result=tmp_path / "push.json",
+                        started=clock.t - 3600 if started is None else started)
+    return store, post, clock, msgs, restarted, tail
+
+
+def _run(post, monkeypatch):
+    async def nosleep(_):
+        return None
+    monkeypatch.setattr(pm.asyncio, "sleep", nosleep)
+    asyncio.run(post.step())
+
+
+def test_quiet_window():
+    assert pm.quiet_reason(_t(11)) and pm.quiet_reason(_t(5)) and pm.quiet_reason(_t(24))
+    assert pm.quiet_reason(_t(37)) and pm.quiet_reason(_t(52))           # event scan at minute 7 mod 15
+    assert pm.quiet_reason(_t(30)) is None and pm.quiet_reason(_t(2)) is None
+    assert pm.quiet_reason(_t(30), eq_busy=lambda now: True)
+
+
+def test_enqueue_text_and_config(tmp_path):
+    *_, tail = _setup(tmp_path, ["collector", "ops"])
+    assert "push" in tail and "collector" in tail and "静かな時間" in tail
+    (tmp_path / "b").mkdir()
+    (tmp_path / "c").mkdir()
+    *_, tail = _setup(tmp_path / "b", ["signals"], cfg={"push": False, "restart": False})
+    assert "自動再起動はオフ" in tail
+    store, *_ = _setup(tmp_path / "c", [], cfg={"push": False, "restart": True})
+    assert "restart" not in store.load()["post_merge"]
+
+
+def test_push_flow(tmp_path, monkeypatch):
+    runner = FakeRunner()
+    store, post, clock, msgs, _, _ = _setup(tmp_path, [], runner=runner)
+    _run(post, monkeypatch)
+    assert runner.calls == [("push",)] and store.load()["post_merge"]["push"]["triggered"] == clock.t
+    _run(post, monkeypatch)                                              # no result yet: waits
+    assert runner.calls == [("push",)] and not msgs
+    (tmp_path / "push.json").write_text(json.dumps({"started": clock.t + 2, "done": True, "ok": True,
+                                                    "head": "abc123"}))
+    _run(post, monkeypatch)
+    assert "push しました" in msgs[-1][1] and "abc123" in msgs[-1][1]
+    assert "push" not in store.load()["post_merge"]
+
+
+def test_push_old_result_ignored_then_timeout(tmp_path, monkeypatch):
+    store, post, clock, msgs, _, _ = _setup(tmp_path, [])
+    (tmp_path / "push.json").write_text(json.dumps({"started": clock.t - 900, "done": True, "ok": True}))
+    _run(post, monkeypatch)
+    _run(post, monkeypatch)
+    assert not msgs                                                      # an earlier push is not this one
+    clock.t += pm.PUSH_TIMEOUT_S + 1
+    _run(post, monkeypatch)
+    assert "届きません" in msgs[-1][1]
+
+
+def test_push_task_missing(tmp_path, monkeypatch):
+    store, post, _, msgs, _, _ = _setup(tmp_path, [], runner=FakeRunner(push_ok=False))
+    _run(post, monkeypatch)
+    assert "install_autofix_push_task" in msgs[-1][1] and "push" not in store.load()["post_merge"]
+
+
+def test_waits_for_running_push(tmp_path, monkeypatch):
+    runner = FakeRunner()
+    store, post, clock, msgs, _, _ = _setup(tmp_path, [], runner=runner)
+    (tmp_path / "push.json").write_text(json.dumps({"started": clock.t - 10, "done": False}))
+    _run(post, monkeypatch)
+    assert runner.calls == []
+
+
+def test_restarts_in_order_ops_last_and_quiet(tmp_path, monkeypatch):
+    runner = FakeRunner()
+    store, post, clock, msgs, restarted, _ = _setup(tmp_path, ["collector", "fx", "ops", "signals"], minute=11,
+                                                    runner=runner)
+    _run(post, monkeypatch)                      # HH:11: collector and fx now, signals and ops wait
+    assert ("service", "botterter-collector") in runner.calls and ("fx",) in runner.calls
+    assert ("service", "botterter-signals") not in runner.calls and not restarted
+    assert set(store.load()["post_merge"]["restart"]) == {"signals", "ops"}
+    clock.t = _t(30)
+    (tmp_path / "push.json").write_text(json.dumps({"started": clock.t, "done": True, "ok": True}))
+    _run(post, monkeypatch)
+    assert ("service", "botterter-signals") in runner.calls and restarted == [1]
+    st = store.load()["post_merge"]
+    assert "restart" not in st and st["ops_restarting"]["fixes"] == ["hl-1"]
+    assert "ops を再起動します" in msgs[-1][1]
+
+
+def test_ops_back_after_restart(tmp_path, monkeypatch):
+    store, post, clock, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=30, cfg={"push": False,
+                                                                                      "restart": True})
+    _run(post, monkeypatch)
+    assert restarted == [1]
+    post.started = clock.t + 20                  # the new process
+    _run(post, monkeypatch)
+    assert "再起動しました" in msgs[-1][1] and "ops_restarting" not in store.load()["post_merge"]
+
+
+def test_ops_not_under_service_is_not_exited(tmp_path, monkeypatch):
+    store, post, _, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=30, runner=FakeRunner(under=False),
+                                                cfg={"push": False, "restart": True})
+    _run(post, monkeypatch)
+    assert not restarted and "手動で再起動" in msgs[-1][1]
+    assert "ops_restarting" not in store.load()["post_merge"]
+
+
+def test_service_failure_reported(tmp_path, monkeypatch):
+    store, post, _, msgs, _, _ = _setup(tmp_path, ["collector"], runner=FakeRunner(service_ok=False),
+                                        cfg={"push": False, "restart": True})
+    _run(post, monkeypatch)
+    assert "失敗" in msgs[-1][1] and "nssm restart botterter-collector" in msgs[-1][1]
+
+
+def test_push_main_to_local_remote(tmp_path, monkeypatch):
+    def g(cwd, *a):
+        return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    remote = tmp_path / "remote.git"
+    g(tmp_path, "init", "-q", "--bare", str(remote))
+    repo = tmp_path / "repo"
+    g(tmp_path, "init", "-q", "-b", "main", str(repo))
+    g(repo, "config", "user.email", "t@t")
+    g(repo, "config", "user.name", "t")
+    (repo / "a.txt").write_text("1")
+    g(repo, "add", ".")
+    g(repo, "commit", "-q", "-m", "c")
+    g(repo, "remote", "add", "origin", str(remote))
+    monkeypatch.setattr(pm, "PROJECT_ROOT", repo)
+    rec = pm.push_main(tmp_path / "push.json")
+    assert rec["ok"] and rec["done"], rec
+    assert g(remote, "rev-parse", "main") == g(repo, "rev-parse", "main")
+    assert json.loads((tmp_path / "push.json").read_text())["ok"]
+
+
+def test_second_merge_during_push_pushes_again(tmp_path, monkeypatch):
+    runner = FakeRunner()
+    store, post, clock, msgs, _, _ = _setup(tmp_path, [], runner=runner)
+    _run(post, monkeypatch)                                              # push 1 triggered
+    with store.transaction() as d:
+        pm.enqueue(d, "eq-2", "hl", [], ON, now=clock.t + 1)            # a second merge before its result
+    clock.t += 3
+    (tmp_path / "push.json").write_text(json.dumps({"started": clock.t - 1, "done": True, "ok": True}))
+    _run(post, monkeypatch)
+    assert runner.calls == [("push",), ("push",)] and not msgs           # pushed again, for both fixes
+    p = store.load()["post_merge"]["push"]
+    assert p["fixes"] == ["eq-2", "hl-1"] and p["triggered"] == clock.t
+
+
+def test_watch_check_runs_post_merge_into_merge_channel(tmp_path, monkeypatch):
+    from botterter.agent import fixer
+    from botterter.ops.discord_bot import route
+
+    monkeypatch.setattr(fixer, "PROPOSALS", tmp_path / "proposals.jsonl")
+    monkeypatch.setattr(fixer, "open_decisions", lambda: {})
+    monkeypatch.setattr(pm, "PUSH_RESULT", tmp_path / "push.json")
+    store = af.AutofixStore(tmp_path / "pins")
+    store.dir.mkdir()
+    events: asyncio.Queue = asyncio.Queue()
+    runner = FakeRunner()
+    w = af.AutofixWatch(None, events, store=store, runner=runner)
+    with store.transaction() as d:
+        pm.enqueue(d, "eq-1", "eq", ["collector"], ON)
+    asyncio.run(w.check())
+    assert ("push",) in runner.calls and ("service", "botterter-collector") in runner.calls
+    ev = events.get_nowait()
+    assert ev["kind"] == "autofix" and "strategy" not in ev and ev["domain"] == "moomoo"
+    assert route(ev, {"equity": 1}) == "equity"
+    assert route({"kind": "autofix", "text": ""}, {}) == "approvals"

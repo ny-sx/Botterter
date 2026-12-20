@@ -211,6 +211,21 @@ class EqRuntime:
             out[p] = sessions.live_window(day, p, close)
         return out
 
+    def busy(self, now: float | None = None, margin: float = 600.0) -> bool:
+        """True within `margin` seconds of today's order windows or the snapshot (an ops restart then would miss the
+        window: post_merge waits). False when there is no trading day or the calendar cannot be read."""
+        now = self.clock() if now is None else now
+        try:
+            day = datetime.fromtimestamp(now, NY).strftime("%Y-%m-%d")
+            cal = self.calendar()
+            if not cal.is_trading(day):
+                return False
+            snap = cal.close_ts(day) + 20 * 60
+            spans = list(self.windows(day, self.limits()).values()) + [(snap, snap + 300)]
+        except Exception:  # noqa: BLE001
+            return False
+        return any(s - margin <= now <= e + margin for s, e in spans)
+
     def quotes(self, codes: list[str], point: str = "close") -> dict[str, dict]:
         if not codes:
             return {}

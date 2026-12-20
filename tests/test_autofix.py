@@ -90,6 +90,13 @@ def test_restart_hints():
     assert af.restart_hints(["src/botterter/collectors/hl_stream.py"]) == ["collector"]
     assert af.restart_hints(["src/botterter/scanners/x.py", "tests/t.py"]) == ["signals"]
     assert af.restart_hints(["wiki/a.md"]) == []
+    assert af.restart_hints(["src/botterter/fx/bars.py"]) == ["fx", "signals"]
+    assert af.restart_hints(["src/botterter/config.py"]) == ["collector", "fx", "ops", "signals"]
+    assert af.restart_hints(["src/botterter/ops/live.py"]) == ["ops", "signals"]
+    assert af.restart_hints(["src/botterter/agent/report.py"]) == []
+    # a module the ops process has imported keeps its old code there too
+    assert af.restart_hints(["src/botterter/agent/fixer.py"], {"botterter.agent.fixer"}) == ["ops"]
+    assert af.restart_hints(["src/botterter/discovery/__init__.py"], {"botterter.discovery"}) == ["ops", "signals"]
 
 
 def _git(cwd, *args):
@@ -138,6 +145,8 @@ def test_merge_pinned_commit(repo, tmp_path):
     (repo / "state" / "agent.lock").unlink()
     msg = af.merge("hl-1", 7, store)
     assert msg.startswith("✅"), msg
+    assert "push" in msg
+    assert store.load()["post_merge"]["push"]["fixes"] == ["hl-1"]          # queued for the post-merge step
     assert (repo / "src" / "a.py").read_text() == "x = 2\n"
     assert store.load()["pins"]["hl-1"]["status"] == "merged"
     assert json.loads(fixer.OUTCOMES.read_text().splitlines()[-1])["status"] == "merged"

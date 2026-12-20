@@ -1,0 +1,389 @@
+"""After a Merge click on Discord: push main and restart what the merged files need (2026-12-20, human request).
+
+Before, the merge reply only said which services to restart and the human pushed and restarted by hand.
+
+- **push**: the ops service runs as LocalSystem and has no GitHub login (Git Credential Manager keeps it in the
+  user's profile). So ops starts the scheduled task `botterter-autofix-push` (scripts/install_autofix_push_task.ps1,
+  the user's account), which runs `botterter autofix-push` = `git push origin main`. It never forces and never pulls:
+  when origin has commits main lacks, the push fails and the human is told. The result is state/autofix/push.json.
+- **restarts** (LocalSystem may control services and end processes):
+  collector / signals = the NSSM services botterter-collector / botterter-signals (Restart-Service);
+  fx = the MT5 resident tasks (botterter-fx-bridge-*, -collect, -engine, -engine-lab): their processes are ended and
+  the task is started again (ending a task does not end the python it started);
+  ops = this process: it leaves the event loop (every task cancelled, the Discord client closed) and exits with
+  code 3; NSSM starts it again (AppExit Restart). The new process reports that it is back.
+  signals and ops wait for a quiet minute: not HH:05..HH:24 (signals at HH:11, live at HH:13, the fast lane's HH:11
+  entries), not around the 15-minute event scan (minute 7 mod 15), and not within 10 minutes of an equity order
+  window (eq_runtime). ops goes last, after the other restarts and the push trigger.
+What is pending lives in the pin store (secrets/runtime, which the research agent cannot write), so it survives the
+ops restart. Settings: agent.autofix.post_merge {push, restart} (default on).
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+from ..config import PROJECT_ROOT
+
+log = logging.getLogger(__name__)
+
+STARTED = time.time()                    # this process's start: tells the restarted ops from the one that asked
+SERVICES = {"collector": "botterter-collector", "signals": "botterter-signals", "ops": "botterter-ops"}
+ORDER = ("collector", "fx", "signals", "ops")      # ops last: it ends this process
+NEEDS_QUIET = {"signals", "ops"}
+PUSH_TASK = "botterter-autofix-push"
+PUSH_RESULT = PROJECT_ROOT / "state" / "autofix" / "push.json"
+PUSH_TIMEOUT_S = 600                     # no result this long after the trigger: the task did not run
+OPS_EXIT_CODE = 3
+FX_RESIDENT = re.compile(r"^botterter-fx-(bridge-.+|collect|engine|engine-lab)$")
+LABEL = {"collector": "collector", "signals": "signals", "ops": "ops", "fx": "FX 常駐タスク"}
+
+
+def config(settings=None) -> dict:
+    try:
+        if settings is None:
+            from ..config import load_settings
+
+            settings = load_settings()
+        c = ((settings.get("agent", {}) or {}).get("autofix", {}) or {}).get("post_merge", {}) or {}
+    except Exception:  # noqa: BLE001
+        c = {}
+    return {"push": bool(c.get("push", True)), "restart": bool(c.get("restart", True))}
+
+
+# ------------------------------------------------------------------------------------------------ what to restart
+def _module(path: str) -> str:
+    mod = path[len("src/"):-len(".py")].replace("/", ".")
+    return mod[:-len(".__init__")] if mod.endswith(".__init__") else mod
+
+
+def restart_hints(files: list[str], loaded: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """Processes that keep old code after a merge of `files`. `loaded` = the modules the ops process has imported
+    (sys.modules at merge time): a module ops has not imported yet is read fresh when it first is."""
+    hints = set()
+    for f in files:
+        if not (f.startswith("src/botterter/") and f.endswith(".py")):
+            continue
+        rel = f[len("src/botterter/"):]
+        top = rel.split("/")[0] if "/" in rel else None          # None: a top-level module (config, cli, ...)
+        if top not in ("agent", "collectors"):                   # agent code runs in fresh scheduled processes
+            hints.add("signals")                                 # the strategy / data / scanner stack
+        if top in (None, "collectors", "adapters", "data"):
+            hints.add("collector")
+        if top in (None, "fx", "data"):
+            hints.add("fx")
+        if top in (None, "ops") or _module(f) in loaded:
+            hints.add("ops")
+    return sorted(hints)
+
+
+def quiet_reason(now: float, eq_busy: Callable[[float], bool] | None = None) -> str | None:
+    """Why signals / ops must not restart at `now` (None: they may)."""
+    m = time.gmtime(now).tm_min
+    if 5 <= m < 25:
+        return "毎時の実行（HH:05〜HH:24）"
+    if 6 <= m % 15 <= 10:
+        return "15 分ごとのイベント検出の前後"
+    try:
+        if eq_busy is not None and eq_busy(now):
+            return "株の発注時間帯の前後"
+    except Exception:  # noqa: BLE001
+        log.exception("equity window check failed")
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ OS actions
+def _ps(script: str, timeout: float = 180) -> tuple[bool, str]:
+    # UTF-8, not the OEM code page; errors as plain text on stdout (with -EncodedCommand they arrive as CLIXML)
+    script = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; "
+              "try { " + script + " } catch { Write-Output ('ERROR: ' + $_.Exception.Message); exit 1 }")
+    enc = base64.b64encode(script.encode("utf-16-le")).decode()     # no quoting through the command line
+    try:
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
+                           capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"{type(e).__name__}: {e}"
+    out, err = (x.decode("utf-8", "replace").strip() for x in (r.stdout, r.stderr))
+    return (True, out) if r.returncode == 0 else (False, (out + "\n" + err).strip())
+
+
+class Runner:
+    """What actually touches Windows (replaced by a fake in tests)."""
+
+    def restart_service(self, name: str) -> tuple[bool, str]:
+        ok, out = _ps(f"$ErrorActionPreference='Stop'; Restart-Service -Name '{name}' -Force; "
+                      f"(Get-Service -Name '{name}').Status")
+        return ok and out.splitlines()[-1:] == ["Running"], out
+
+    def restart_fx_tasks(self) -> list[tuple[str, bool, str]]:
+        """Each enabled MT5 resident task: end the processes running its command line, then start the task."""
+        ok, out = _ps("Get-ScheduledTask -TaskName 'botterter-fx-*' | Where-Object { $_.State -ne 'Disabled' } | "
+                      "ForEach-Object { $_.TaskName + '|' + $_.Actions[0].Arguments }")
+        if not ok:
+            return [("botterter-fx-*", False, out)]
+        res = []
+        for line in out.splitlines():
+            name, _, args = line.strip().partition("|")
+            if not FX_RESIDENT.match(name):
+                continue
+            m = re.search(r"botterter\.exe'?\s+(.+?)\s*$", args)
+            if not m:
+                res.append((name, False, f"コマンドを読めません: {args[:200]}"))
+                continue
+            cmd = re.escape(m.group(1).strip()).replace("'", "''")
+            ok, msg = _ps(
+                "$ErrorActionPreference='Stop'; "
+                "$p = Get-CimInstance Win32_Process -Filter \"Name='botterter.exe' or Name='python.exe'\" | "
+                f"Where-Object {{ $_.CommandLine -match 'botterter\\.exe\"?\\s+{cmd}\\s*$' }}; "
+                "foreach ($x in $p) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }; "
+                f"Start-Sleep -Seconds 3; Start-ScheduledTask -TaskName '{name}'; Start-Sleep -Seconds 5; "
+                f"\"ended $(@($p).Count) process(es), task $((Get-ScheduledTask -TaskName '{name}').State)\"")
+            res.append((name, ok, msg.splitlines()[-1] if msg else ""))
+        return res
+
+    def start_push_task(self) -> tuple[bool, str]:
+        return _ps(f"$ErrorActionPreference='Stop'; Start-ScheduledTask -TaskName '{PUSH_TASK}'", timeout=60)
+
+    def under_service(self, service: str = SERVICES["ops"]) -> bool:
+        """True when this process descends from the NSSM service's process (so exiting means a restart)."""
+        ok, out = _ps(
+            f"$s = (Get-CimInstance Win32_Service -Filter \"Name='{service}'\").ProcessId; $p = {os.getpid()}; "
+            "for ($i = 0; $i -lt 8 -and $p; $i++) { if ($p -eq $s) { 'yes'; break }; "
+            "$p = (Get-CimInstance Win32_Process -Filter \"ProcessId=$p\").ParentProcessId }", timeout=60)
+        return ok and "yes" in out.split()
+
+
+# ------------------------------------------------------------------------------------------------ push (user task)
+def push_main(result: Path | None = None) -> dict:
+    """`botterter autofix-push` (the user's scheduled task): git push origin main, never forced."""
+    from ..agent.gitlog import git_exe
+
+    result = result or PUSH_RESULT
+    result.parent.mkdir(parents=True, exist_ok=True)
+    rec: dict = {"started": time.time(), "done": False}
+    result.write_text(json.dumps(rec), encoding="utf-8")
+    git = git_exe()
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}   # never wait for a login window
+    try:
+        if not git:
+            raise RuntimeError("git not found")
+        r = subprocess.run([git, "push", "origin", "main"], cwd=PROJECT_ROOT, capture_output=True, timeout=180,
+                           env=env)
+        head = subprocess.run([git, "rev-parse", "--short", "main"], cwd=PROJECT_ROOT, capture_output=True,
+                              timeout=30).stdout.decode().strip()
+        rec.update(ok=r.returncode == 0, out=(r.stdout + r.stderr).decode("utf-8", "replace").strip()[-1500:],
+                   head=head)
+    except Exception as e:  # noqa: BLE001
+        rec.update(ok=False, out=f"{type(e).__name__}: {e}")
+    rec.update(done=True, finished=time.time())
+    result.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    return rec
+
+
+# ------------------------------------------------------------------------------------------------ queue + steps
+def enqueue(d: dict, fix_id: str, domain: str, hints: list[str], cfg: dict, now: float | None = None) -> str:
+    """Record what the merge of `fix_id` needs (in the pin store dict `d`, saved by the caller); the reply's tail."""
+    now = time.time() if now is None else now
+    pm = d.setdefault("post_merge", {})
+    parts = []
+    if cfg["push"]:
+        p = pm.get("push") or {"fixes": []}
+        p.update(fixes=sorted(set(p["fixes"]) | {fix_id}), domain=domain, requested=now, triggered=None)
+        pm["push"] = p
+        parts.append("GitHub への push")
+    if hints and cfg["restart"]:
+        rs = pm.setdefault("restart", {})
+        for h in hints:
+            r = rs.get(h) or {"fixes": [], "since": now}
+            r.update(fixes=sorted(set(r["fixes"]) | {fix_id}), domain=domain)
+            rs[h] = r
+        parts.append("再起動（" + ", ".join(LABEL[h] for h in hints) + "）")
+    if parts:
+        tail = "・".join(parts) + "は自動で行い、結果をこのチャンネルに知らせます。"
+        if "ops" in hints and cfg["restart"]:
+            tail += " ops の再起動は静かな時間（毎時の実行や株の発注を避けて）まで待ちます。"
+        return tail
+    if hints:
+        return f"反映には再起動が必要です: {', '.join(hints)}（自動再起動はオフ）。"
+    return "次の実行から反映されます（再起動不要）。"
+
+
+class PostMerge:
+    """Runs inside AutofixWatch.check() every minute."""
+
+    def __init__(self, store, emit: Callable[[str, str], Awaitable[None]], runner: Runner | None = None,
+                 eq_busy: Callable[[float], bool] | None = None, on_ops_restart: Callable[[], None] | None = None,
+                 drained: Callable[[], bool] | None = None, clock: Callable[[], float] = time.time,
+                 push_result: Path | None = None, started: float | None = None):
+        self.store = store
+        self.emit = emit                       # (domain, text)
+        self.runner = runner or Runner()
+        self.eq_busy = eq_busy
+        self.on_ops_restart = on_ops_restart
+        self.drained = drained
+        self.clock = clock
+        self.push_result = push_result or PUSH_RESULT
+        self.started = STARTED if started is None else started
+
+    # Every change to the store is one short transaction (load, change, save under the store's lock): the Merge
+    # button runs in a thread and writes the same file. No lock is held across an await.
+    def _pm(self, d: dict) -> dict:
+        return d.get("post_merge") or {}
+
+    async def step(self) -> None:
+        with self.store.transaction() as d:
+            if not self._pm(d):
+                d.pop("post_merge", None)
+                return
+        await self._ops_back()
+        await self._push()
+        await self._restarts()
+
+    async def _ops_back(self) -> None:
+        with self.store.transaction() as d:
+            pm = self._pm(d)
+            r = pm.get("ops_restarting")
+            if not r:
+                return
+            if r["at"] < self.started:
+                text = f"✅ ops を再起動しました（自動修正 {', '.join(r['fixes'])} を反映）。"
+            elif self.clock() - r["at"] > 600:
+                text = "⚠ ops の自動再起動が終わりませんでした。手動で `nssm restart botterter-ops` を実行してください。"
+            else:
+                return
+            pm.pop("ops_restarting")
+        await self.emit(r.get("domain", "hl"), text)
+
+    async def _push(self) -> None:
+        with self.store.transaction() as d:
+            p = dict(self._pm(d).get("push") or {})
+        if not p:
+            return
+        now = self.clock()
+        res = _read(self.push_result)
+        fixes = ", ".join(p["fixes"])
+        if p.get("triggered") is None:
+            if res and not res.get("done") and now - res.get("started", 0) < 300:
+                return                                            # a push is running: trigger after it
+            ok, out = await asyncio.to_thread(self.runner.start_push_task)
+            with self.store.transaction() as d:
+                cur = self._pm(d).get("push")
+                if cur is None:
+                    return
+                if ok:
+                    cur["triggered"] = now
+                else:
+                    d["post_merge"].pop("push")
+            if not ok:
+                await self.emit(p["domain"], f"⚠ 自動修正 {fixes} の push を始められませんでした（タスク `{PUSH_TASK}` が"
+                                             f"未登録? scripts/install_autofix_push_task.ps1）。手動で "
+                                             f"`git push origin main` してください。\n```{out[-500:]}```")
+            return
+        if res and res.get("done") and res.get("started", 0) >= p["triggered"] - 5:
+            if res.get("ok"):
+                text = f"⬆ main を GitHub に push しました（`{res.get('head', '?')}`、自動修正 {fixes}）。"
+            else:
+                text = (f"⚠ push に失敗しました（自動修正 {fixes}）。origin に main にないコミットがある場合は手動で取り込んで"
+                        f"から push してください。\n```{str(res.get('out', ''))[-800:]}```")
+        elif now - p["triggered"] > PUSH_TIMEOUT_S:
+            text = (f"⚠ push の結果が {PUSH_TIMEOUT_S // 60} 分たっても届きません（タスク `{PUSH_TASK}` はユーザーの"
+                    f"ログオン中だけ動きます）。手動で `git push origin main` してください（自動修正 {fixes}）。")
+        else:
+            return
+        with self.store.transaction() as d:
+            cur = self._pm(d).get("push")
+            if cur is None or cur.get("triggered") != p["triggered"]:
+                return                                            # a newer merge asked for another push meanwhile
+            d["post_merge"].pop("push")
+        await self.emit(p["domain"], text)
+
+    def _next(self, pm: dict) -> str | None:
+        rs = pm.get("restart") or {}
+        for key in (k for k in ORDER if k in rs):
+            if key in NEEDS_QUIET and quiet_reason(self.clock(), self.eq_busy):
+                continue
+            if key == "ops" and (any(k in rs for k in ORDER if k != "ops")
+                                 or (pm.get("push") and pm["push"].get("triggered") is None)):
+                continue                                           # the others first, and the push triggered
+            return key
+        return None
+
+    def _take(self, d: dict, key: str) -> dict:
+        pm = self._pm(d)
+        r = pm["restart"].pop(key)
+        if not pm["restart"]:
+            pm.pop("restart")
+        return r
+
+    async def _restarts(self) -> None:
+        while True:
+            with self.store.transaction() as d:
+                key = self._next(self._pm(d))
+                if key is None:
+                    return
+                if key != "ops":
+                    r = self._take(d, key)
+            if key == "ops":
+                return await self._restart_ops()
+            fixes = ", ".join(r["fixes"])
+            if key == "fx":
+                res = await asyncio.to_thread(self.runner.restart_fx_tasks)
+                if not res:
+                    text = f"FX 常駐タスクは登録されていません（自動修正 {fixes}、再起動なし）。"
+                else:
+                    text = (("♻ " if all(ok for _, ok, _ in res) else "⚠ ") + f"FX 常駐タスクを再起動しました"
+                            f"（自動修正 {fixes}）:\n" + "\n".join(f"・{n}: {'OK' if ok else '失敗'} {m[-200:]}"
+                                                                 for n, ok, m in res))
+            else:
+                ok, out = await asyncio.to_thread(self.runner.restart_service, SERVICES[key])
+                text = (f"♻ {SERVICES[key]} を再起動しました（自動修正 {fixes}）。" if ok else
+                        f"⚠ {SERVICES[key]} の再起動に失敗しました（自動修正 {fixes}）。手動で "
+                        f"`nssm restart {SERVICES[key]}` を実行してください。\n```{out[-600:]}```")
+            await self.emit(r.get("domain", "hl"), text)
+
+    async def _restart_ops(self) -> None:
+        under = self.on_ops_restart is not None and await asyncio.to_thread(self.runner.under_service)
+        with self.store.transaction() as d:
+            if "ops" not in (self._pm(d).get("restart") or {}):
+                return
+            r = self._take(d, "ops")
+            if under:
+                d["post_merge"]["ops_restarting"] = {"at": self.clock(), "fixes": r["fixes"],
+                                                     "domain": r.get("domain", "hl")}
+        dom, fixes = r.get("domain", "hl"), ", ".join(r["fixes"])
+        if not under:
+            return await self.emit(dom, f"⚠ ops は NSSM サービスとして動いていないため自動では再起動しません。"
+                                        f"手動で再起動してください（自動修正 {fixes}）。")
+        await self.emit(dom, f"♻ ops を再起動します（自動修正 {fixes}）。1 分ほどで戻ります。")
+        for _ in range(30):                                       # let the Discord client send the messages
+            if self.drained is None or self.drained():
+                break
+            await asyncio.sleep(1)
+        await asyncio.sleep(5)
+        log.warning("ops restarting for auto-fix %s", fixes)
+        self.on_ops_restart()
+
+
+def _read(p: Path) -> dict | None:
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def exit_for_restart() -> None:
+    """Called after asyncio.run returned (every loop cancelled, the Discord client closed). os._exit, not sys.exit:
+    a leftover non-daemon thread must not keep a half-stopped ops alive, which NSSM would never restart."""
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(OPS_EXIT_CODE)
