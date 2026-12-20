@@ -665,7 +665,7 @@ def test_seed_strategies_and_template_produce_valid_weights(tmp_path):
     rng = np.random.default_rng(3)
     for f in files + [tmp_path / "template_copy.py"]:
         ls = load(f)
-        step = {"M15": 900_000, "H1": H, "H4": 4 * H}[ls.tf]
+        step = {"M15": 900_000, "H1": H, "H4": 4 * H, "D1": 24 * H}[ls.tf]
         idx = pd.Index(NOW - step * np.arange(ls.strategy.LOOKBACK, 0, -1), dtype="int64")
         close = pd.DataFrame({s: 1.1 * np.exp(np.cumsum(rng.normal(0, 0.002, len(idx)))) for s in ls.symbols},
                              index=idx)
