@@ -20,6 +20,9 @@ from .integrity import RecordGuard, Snapshot
 log = logging.getLogger(__name__)
 
 PROMPT_FILE = PROJECT_ROOT / "agents" / "prompts" / "research.md"
+# Domain rules (2026-12-20 cleanup, human decision): CLAUDE.md keeps the shared core; each domain's detail lives in
+# agents/rules/<domain>.md and is appended to that domain's research / reviewer / fixer prompt.
+RULES_DIR = PROJECT_ROOT / "agents" / "rules"
 AGENT_SETTINGS = PROJECT_ROOT / "agents" / "agent_settings.json"
 RUNS_DIR = PROJECT_ROOT / "state" / "agent_runs"
 RUNS_LOG = PROJECT_ROOT / "state" / "agent_runs.jsonl"
@@ -96,14 +99,24 @@ def find_claude(settings: Settings) -> str:
     raise FileNotFoundError("claude CLI not found; set agent.claude_path in config/settings.yaml")
 
 
+def with_domain_rules(prompt: str, domain: str, rules_dir: Path | None = None) -> str:
+    """The prompt followed by the domain's rules file (agents/rules/<domain>.md). Appended after the placeholders are
+    filled, so braces in the rules are left alone."""
+    p = (rules_dir or RULES_DIR) / f"{domain}.md"
+    if not p.exists():
+        return prompt
+    return (prompt.rstrip("\n") + f"\n\n---\n\n<!-- agents/rules/{domain}.md: the rules of this domain (CLAUDE.md is "
+            "the shared core) -->\n\n" + p.read_text(encoding="utf-8"))
+
+
 def render_prompt(run_id: str, max_strategies: int, max_hypotheses: int = 8, max_confirms: int = 2,
                   domain: str = "hl") -> str:
-    return (domain_cfg(domain)["prompt"].read_text(encoding="utf-8")
-            .replace("{run_id}", run_id)
-            .replace("{date}", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-            .replace("{max_strategies}", str(max_strategies))
-            .replace("{max_hypotheses}", str(max_hypotheses))
-            .replace("{max_confirms}", str(max_confirms)))
+    return with_domain_rules(domain_cfg(domain)["prompt"].read_text(encoding="utf-8")
+                             .replace("{run_id}", run_id)
+                             .replace("{date}", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+                             .replace("{max_strategies}", str(max_strategies))
+                             .replace("{max_hypotheses}", str(max_hypotheses))
+                             .replace("{max_confirms}", str(max_confirms)), domain)
 
 
 def _acquire_lock(max_age_h: float = 6) -> bool:

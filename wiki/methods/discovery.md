@@ -66,26 +66,24 @@ The ledger only learns from the future, so it is slow for rare events. The scree
   repeatable; every run is logged with the file's hash in `state/hypotheses.sqlite`. Shows per horizon and side:
   mean/median net bps, hit rate, day-clustered t, an e-value, years positive, coins positive.
 - **Confirm** (`--confirm`): the one (horizon, side) pre-registered in `CONFIRM`, once per file version, on the
-  newest year. Online FDR across all confirmations ever made (e-LOND, valid under any dependence): attempt i passes
-  if e ≥ 1 / (α · γᵢ · (discoveries so far + 1)), α = 10 %. Needed e with no discoveries yet: #1 36, #2 112,
-  #5 496, #10 1.5 k, #20 4.5 k, #100 39 k. Every attempt makes later ones harder, so confirm only strong
-  explorations. A research session sees only the verdict (the table stays in the ledger for humans).
+  newest year, through the confirmation queue (`screen --queue`). Since 2026-12-15 (human decision "plan A") each
+  confirmation is judged on its own against ONE fixed bar, e ≥ `discovery.confirm_e` (20): a false hypothesis
+  passes with probability ≤ 1/20, independent of other attempts. A pass (`PASSED (fixed bar: gate, paper, pilot
+  first)`) is forward-tracked and may become a strategy that starts as a small, loss-capped pilot. Until then the
+  rule was e-LOND online FDR plus a pilot lane (see `agents/rules/changelog.md`). A research session sees only the
+  verdict (the table stays in the ledger for humans).
 - **Look-ahead check**: events() is re-run on data truncated at sampled events and random bars; if earlier events
   change, the screen refuses (as the gate's causality check does).
 - **Confirmed → forward-tracked on HL**: every scan runs the confirmed file version on HL 1m data (HL candles,
   market_ctx OI and premium; Binance-only columns are NaN) and records its events in the ledger as `hyp:<name>`,
   where they get the same markouts, e-values and promotion as scanner hits. Binance history proves the pattern; HL
   forward data proves it on the venue we trade.
-- **Caveat: "excess vs market" for events that fire during a fast move** (found 2026-12-12). The control (`add_control` in screen.py) rounds entry and exit DOWN to the hour, so for an event at 14:38 with 1-minute entry it measures the same-age basket from 14:00, i.e. it includes the move that triggered the event. When the move is partly market-wide (liquidation cascades, alt pumps), the control moves with the coin and the excess is pushed towards the fade side. Re-explored `liq_overshoot`: excess +75 bps @4h, t 7.3 at 1-minute entry; the same events with `ENTRY = "hourly"` (`liq_overshoot_hourly`): +6 bps @1h, +21 @4h; the cross-sectional version (`xs_forced_flow_reversal`) has gross ≈ 0. Events that fire hours after the move (`stalled_pump_fade`) show ≈ 0. Read the excess only with `ENTRY = "hourly"` or for events that fire after the move; a human may want to start the control at the exact entry minute.
+- **Excess vs market**: the same-age control is measured at the exact entry and exit minute (fixed 2026-12-12;
+  before, it was rounded down to the hour and overstated the excess of 1m-entry events during market-wide moves;
+  `next_bar` excess figures from 2026-12-11/12 are stale: re-explore before relying on them).
 - Speed (2026-12-07): ~0.3 s per coin, ~30 s per exploration of all coins.
-- **Pilot lane** (2026-12-09): a confirmation that misses the e-LOND bar but reaches e ≥ `discovery.pilot_confirm_e`
-  (10) is recorded as tier `pilot` (`PASSED (pilot lane only)`). It is forward-tracked like a strict pass and may
-  become a strategy, but on that evidence alone it can only reach a small, loss-capped live pilot (2.5 % of the
-  base); full size still needs the paper floors. Why: simulating the confirm statistics, a real edge with an annual
-  Sharpe of 2 passes the strict #1 bar only ~15 % of the time (Sharpe 1.5: ~6 %), so real edges were being lost.
-  A fixed bar b keeps each attempt's false-pass chance ≤ 1/b (~1 % in simulations at b = 10), so expected false
-  pilot-lane passes ≤ attempts / 10, shown in `reports/funnel.md`. Strict passes still count as e-LOND discoveries;
-  pilot-lane passes do not.
+- **Pilot lane** (2026-12-09 .. 12-15, superseded by the fixed bar above): confirmations that missed the e-LOND
+  bar with e ≥ 10 were recorded as `PASSED (pilot lane only)` and could reach a loss-capped live pilot only.
 - **Batch screening**: `botterter screen --pending` explores every hypothesis file whose current version was never
   explored, one summary line each. Write several hypotheses, then screen them together.
 - **Exchange announcements** (2026-12-09, `data/announcements.parquet`, `botterter announcements`): Binance

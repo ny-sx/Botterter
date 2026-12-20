@@ -13,7 +13,9 @@
 - **How to test** (human decision 2026-12-19, option (a)): no exploration on the HL period. Write one strategy per idea
   from its mechanism alone (parameters fixed in the docstring), gate it once as the first test (gate-direct,
   unconfirmed), then judge it by the gate holdout, the forward ledger and paper. See wiki/research_log.md 2026-12-19.
-- Status (2026-12-16): 4 builders configured (human-approved), backfilled 365 days. Found by sampling 300 random
+- Status (2026-12-20): 7 builders configured (human-approved), backfilled 365 days. **The daily sync is off since
+  2026-12-20** (human decision, cleanup: no live user of the data; `builder_fills.sync: false`); data until that day,
+  `botterter builder-fills` syncs by hand. Earlier status (2026-12-16): 4 builders. Found by sampling 300 random
   small traders from `trades` (median fill < $5k, last 3 days) and counting `info approvedBuilders`: 201/300 had
   approved a builder; the top 7 all serve daily files (probe 2026-12-14: 13k-64k fills/day). Taken: 0x557e (33 of 300),
   0xb841 (28; probably Loris's #1 builder by routed volume, address truncated there), 0x2a2b (20), 0x9598 (15). Added

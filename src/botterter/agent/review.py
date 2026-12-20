@@ -158,7 +158,7 @@ def _rel(p: str | None) -> str:
 def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = None,
                apply: bool = True, domain: str = "hl") -> dict:
     """Review one strategy. apply=True: a `reject` moves a `paper` strategy to `rejected` (actor reviewer)."""
-    from .research import _run_claude, find_claude, research_env
+    from .research import _run_claude, find_claude, research_env, with_domain_rules
 
     reg, strat_dir = _domain_paths(domain)
     row = reg.get(name)
@@ -172,6 +172,7 @@ def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = Non
               .replace("{review_id}", review_id).replace("{date}", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
               .replace("{name}", name).replace("{path}", _rel(row["path"]))
               .replace("{report}", _rel(row["last_report"])))
+    prompt = with_domain_rules(prompt, domain)
     (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
 
     snap = Snapshot(run_dir)

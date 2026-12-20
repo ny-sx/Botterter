@@ -172,7 +172,8 @@ def test_run_review_rejects_and_reverts_edits(tmp_path, monkeypatch):
     assert Registry(root / "eq.sqlite").get("s")["status"] == "rejected" and rec["file"].startswith("reports")
     assert "eq-s_" in rec["file"]
     prompt = next((root / "state" / "agent_runs").glob("review-eq-s-*")) / "prompt.md"
-    assert prompt.read_text(encoding="utf-8") == "eq review s strategies/eq/s.py reports/eq_backtests/s.md"
+    text = prompt.read_text(encoding="utf-8")         # + the equity rules (agents/rules/eq.md, 2026-12-20)
+    assert text.startswith("eq review s strategies/eq/s.py reports/eq_backtests/s.md\n") and "agents/rules/eq.md" in text
     assert R.latest_review("s", "eq")["domain"] == "eq"
     assert R.latest_review("s")["domain"] == "hl"                          # HL keeps its own record
 

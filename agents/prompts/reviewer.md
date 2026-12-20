@@ -6,7 +6,7 @@ You did **not** write the strategy `{name}`. Another agent wrote it, and it pass
 - The strategy: `{path}` (hypothesis in the module docstring).
 - The latest gate report: `{report}`. It includes walk-forward windows, costs x2, a long-history check on Binance and data confidence.
 - Its wiki page under `wiki/edges/` or `wiki/failed/`, plus `wiki/methods/backtesting.md` and `wiki/markets/hyperliquid.md`.
-- Data: DuckDB views described in CLAUDE.md. Use `from botterter.data.query import connect`.
+- Data: DuckDB views described in the HL rules appended at the end of this prompt (`agents/rules/hl.md`). Use `from botterter.data.query import connect`.
 - `.venv\Scripts\botterter.exe backtest {path} --dry-run` re-runs the development window (the first walk-forward chunk) and the causality check without touching the registry. It shows no out-of-sample result: use the gate report for those.
 
 ## Rules

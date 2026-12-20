@@ -256,11 +256,14 @@ def render_prompt(domain: str, run_id: str, concerns: str, max_fixes: int) -> st
     dec_text = "\n".join(f"- `{k}`: {v['question']}" for k, v in dec.items()) or "(none)"
     recent = "\n".join(f"- {p['id']} [{p['domain']}] {p['status']}: {'; '.join(t for t in p['items'] if t)}"
                        for p in recent_proposals()) or "(none)"
-    return (PROMPT_FILE.read_text(encoding="utf-8")
-            .replace("{domain}", domain).replace("{run_id}", run_id).replace("{max_fixes}", str(max_fixes))
-            .replace("{concerns}", concerns).replace("{open_decisions}", dec_text)
-            .replace("{recent_fixes}", recent)
-            .replace("{deny}", "\n".join(f"- `{g}`" for g in FIX_DENY)))
+    from .research import with_domain_rules
+
+    return with_domain_rules(PROMPT_FILE.read_text(encoding="utf-8")
+                             .replace("{domain}", domain).replace("{run_id}", run_id)
+                             .replace("{max_fixes}", str(max_fixes))
+                             .replace("{concerns}", concerns).replace("{open_decisions}", dec_text)
+                             .replace("{recent_fixes}", recent)
+                             .replace("{deny}", "\n".join(f"- `{g}`" for g in FIX_DENY)), domain)
 
 
 def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
