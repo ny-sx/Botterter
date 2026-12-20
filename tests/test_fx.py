@@ -435,3 +435,18 @@ def test_dukascopy_throttling_stops_the_run(tmp_path):
     res = duka.update(tmp_path / "data", cfg, tf="H1", instruments=["EURUSD"], start="2024-01-01", fetcher=f,
                       today=date(2024, 3, 15))
     assert res["files"] == 0 and "503" in res["stopped"]
+
+
+def test_duka_fetches_the_head_of_m1_first(tmp_path):
+    # 2026-12-20 auto-fix: `fx duka` fetched every instrument's H1 since 2015 before any M1, so XAUUSD M1 (human
+    # decision: "downloaded before the others") never came while Dukascopy kept refusing the H1 backlog.
+    from botterter.fx.cli import duka_passes
+
+    cfg = load_fx_settings(_cfg_root(tmp_path))
+    cfg["dukascopy"]["m1"] = ["USDJPY", "EURUSD"]
+    assert duka_passes(cfg, ["H1", "M1"], None) == [
+        ("M1", ["USDJPY"]), ("H1", ["USDJPY"]), ("H1", ["EURUSD"]), ("M1", ["EURUSD"])]
+    assert duka_passes(cfg, ["H1"], None) == [("H1", ["USDJPY"]), ("H1", ["EURUSD"])]
+    assert duka_passes(cfg, ["H1", "M1"], ["EURUSD"]) == [("H1", ["EURUSD"]), ("M1", ["EURUSD"])]
+    real = load_fx_settings()
+    assert duka_passes(real, ["H1", "M1"], None)[0] == ("M1", ["XAUUSD"])
