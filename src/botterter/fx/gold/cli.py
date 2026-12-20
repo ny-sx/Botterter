@@ -129,10 +129,11 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
 
     out: list[str] = []
     from .history import worker_step
+    from .m1 import update as m1_update
     from .xm_ticks import worker_step as keep_xm_ticks
 
     for what, fn in (("taints", lambda: scan_taints(g, root)), ("history", lambda: worker_step(cfg, g, root)),
-                     ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
+                     ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("host", lambda: [update_host(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)), ("comments", lambda: [str(render(root))])):

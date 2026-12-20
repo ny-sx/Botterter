@@ -74,7 +74,11 @@ package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `
   research tests end at 2026-07-13 (`gold.history.source: xm`, `from`, `xm_real_from`; `gold.tester.history_from`
   2024-01-01 is the earliest test day). Reason: XM serves them back to 2024-01 (correction below), and the human
   wants only the last one to two years. Plan 1 below is superseded; its code stays (`source: dukascopy`).
-- Python's data in GOLD research runs (human decision 2026-12-20, "gold-python-data-cutoff" (b)): `fx_duka` XAUUSD
+- `fx_gold_m1` (2026-12-20): XM KIWAMI's GOLD# M1 bars since 2024 (data/fx_gold_m1/<YYYY-MM>.parquet). A terminal
+  hands Python only "Max bars in chart" bars (100,000 = ~70 days of M1), so the worker step "m1 bars" starts the
+  tester terminal with a startup config raising MaxBars for that session (common.ini unchanged), reads month by
+  month and stops it; once a day, under the tester lock, only when the terminal is closed and memory is free.
+- Python's data in GOLD research runs (human decision 2026-12-20, "gold-python-data-cutoff" (b)): `fx_gold_m1`, `fx_duka` XAUUSD
   and `fx_calendar` end where the holdout starts (2026-07-13 00:00 UTC − 3 h), like the tester, instead of at the
   365-day bulk cut; other instruments keep the bulk cut (`BOTTERTER_GOLD_CUTOFF_MS`, `data/query.py`).
 

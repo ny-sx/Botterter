@@ -40,6 +40,8 @@ EQ_DATASETS = {
     # MT5's economic calendar (fx/calendar.py; ts = release time UTC): cut like fx_duka so research on the long
     # history never sees the newest year's releases
     "fx_calendar": ("fx_calendar/calendar.parquet", False),
+    # XM's GOLD# M1 bars (fx/gold/m1.py, the GOLD EA lane, 2026-12-20): cut like fx_duka (GOLD runs: the GOLD cut)
+    "fx_gold_m1": ("fx_gold_m1/*.parquet", False),
 }
 # GOLD EA lane research runs only (human decision 2026-12-20, "gold-python-data-cutoff" (b)): fx_duka's XAUUSD rows
 # and fx_calendar end where the GOLD gate's holdout starts (gold.history.xm_real_from) instead of at the bulk cut,
@@ -143,12 +145,13 @@ def _split_partitions(data_dir: Path, dataset: str) -> tuple[list[Path], list[Pa
 
 
 def _gold_where(ds: str, gcut: int, bcut: int | None) -> str:
-    """The view filter of a GOLD research run: XAUUSD in fx_duka and fx_calendar end before gcut, the rest as usual."""
+    """The view filter of a GOLD research run: XAUUSD in fx_duka, fx_calendar and fx_gold_m1 end before gcut, the rest
+    as usual."""
     other = f"ts <= {int(bcut)}" if bcut is not None else "true"
     if ds == "fx_duka":
         names = ", ".join(f"'{s}'" for s in GOLD_INSTRUMENTS)
         return f" where (symbol in ({names}) and ts < {int(gcut)}) or (symbol not in ({names}) and {other})"
-    if ds == "fx_calendar":
+    if ds in ("fx_calendar", "fx_gold_m1"):
         return f" where ts < {int(gcut)}"
     return f" where {other}" if bcut is not None else ""
 
