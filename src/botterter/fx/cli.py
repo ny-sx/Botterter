@@ -106,6 +106,26 @@ def _lake_lines(data_dir: Path) -> list[str]:
     return out or ["lake: no fx data yet"]
 
 
+def duka_passes(cfg: dict, tfs: list[str], insts: list[str] | None) -> list[tuple[str, list[str] | None]]:
+    """The (tf, instruments) passes of `fx duka`, in order. Without --instruments the head of dukascopy.m1 (XAUUSD,
+    human decision 2026-12-20: "downloaded before the others") comes first, M1 then H1, and the other instruments
+    follow. 2026-12-20 auto-fix: the run used to fetch every instrument's H1 since 2015 before any M1, and stops at
+    the first refusal, so XAUUSD M1 (the GOLD lane's research data) waited behind ~50 instruments' H1 history."""
+    if insts is not None:
+        return [(tf, insts) for tf in tfs]
+    dc = cfg["dukascopy"]
+    head = list(dc.get("m1") or [])[:1]
+    if not head:
+        return [(tf, None) for tf in tfs]
+    first = [(tf, head) for tf in sorted(tfs, key=lambda t: t != "M1")]
+    rest = []
+    for tf in tfs:
+        names = [n for n in (list(dc["instruments"]) if tf == "H1" else list(dc["m1"])) if n not in head]
+        if names:
+            rest.append((tf, names))
+    return first + rest
+
+
 def check_text(cfg: dict, data_dir: Path, only: str | None) -> str:
     from .client import FxBridge, FxBridgeError
     from .servertime import fmt_offset, measured_offset_s, offset_s
@@ -327,11 +347,12 @@ def run(args) -> None:
         from . import dukascopy
         insts = [t.strip() for t in args.instruments.split(",")] if args.instruments else None
         t0 = time.monotonic()
-        for tf in ([t.strip() for t in args.tf.split(",")] if args.tf else ["H1", "M1"]):
+        tfs = [t.strip() for t in args.tf.split(",")] if args.tf else ["H1", "M1"]
+        for tf, names in duka_passes(cfg, tfs, insts):
             left = args.budget_min - (time.monotonic() - t0) / 60      # one budget for the whole run
             if left <= 0:
                 break
-            res = dukascopy.update(data_dir, cfg, tf=tf, instruments=insts, start=args.start, budget_min=left)
+            res = dukascopy.update(data_dir, cfg, tf=tf, instruments=names, start=args.start, budget_min=left)
             log.info("dukascopy %s: %s", tf, res)
             print(f"dukascopy {tf}: {res}")
             if res.get("stopped"):
