@@ -94,6 +94,14 @@ research:
   confirm_e: 20             # the fixed bar (plan A, as for HL): a false hypothesis passes with probability <= 1/20
   min_explore_t: 2.0        # a confirmation needs explore net > 0 with t >= this at the pre-registered horizon/side
   horizons_days: [1, 5, 21]
+  # gate-direct (human decision 2026-12-20, design re-review): these hypotheses are never confirmed. The newest year
+  # holds about a tenth of the explore window's events, so a monthly effect of the expected size (~1 % over 21 days
+  # on ~200 directional releases a year: t ~ 1.8) cannot reach confirm_e there. Once the explore at the pre-registered
+  # horizon / side has net > 0 and t >= min_explore_t, ONE strategy (`hypothesis: <name> gate-direct (unconfirmed)`
+  # in its docstring) goes to the equity gate (~12 years walk-forward + the newest year as holdout) instead.
+  gate_direct:
+    eq_guidance_revision_drift: "guidance read from earnings releases; ~200 directional releases in the confirm year"
+    eq_guidance_price_disagree: "subset of eq_guidance_revision_drift; gate at most one of the two"
 
 # Factor sweep (`botterter eq factors`, equity/sweep.py; human request 2026-12-15): every feature of
 # equity/features.py x every execution point / horizon, conditional pairs and ETF timing, on explore data only,

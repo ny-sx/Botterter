@@ -39,6 +39,7 @@ Added after reviewing an external guide ("one-person hedge fund on Claude"). Eve
 ## Data confidence (MinBTL)
 - MinBTL = (max(E[max t over N trials], 1.645) / Sharpe)^2 years (Bailey, Borwein, Lopez de Prado & Zhu 2014). It is the history needed before the best of N worthless strategies stops looking this good by luck.
 - data_confidence = evidence years / MinBTL, capped at 1. Evidence comes from the long history when available, else the HL OOS.
+- (2026-12-20, human decision after the design re-review) The long history counts as evidence only its out-of-sample bars from the strategy's **first position** (the first bar where any parameter set of the grid holds a weight), and the Sharpe used for MinBTL is measured over the same bars. Before, a strategy whose input starts late (builder fills since 2025-12-16, a coin listed last year) was credited with every OOS year of the re-run although it could not trade in most of them (a builder-flow strategy: 2.5 years claimed). The long history's pass / fail reference check (4 of 6 windows) is unchanged; the report shows "OOS since the first position <date>".
 - Live size is multiplied by it (`risk_limits.yaml`), floored at 25%. A wide basket is never cut below the smallest size that clears the $10 minimum.
 - Example: xs_reversal_3d with N=36 trials and Sharpe 2.7 needs 0.63 years. The HL OOS alone is 0.44 years (70%); the long history raises it.
 

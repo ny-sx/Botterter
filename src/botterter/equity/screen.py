@@ -6,6 +6,11 @@ The HL discipline on daily US stocks:
 - confirm (once per file version): the pre-registered CONFIRM horizon / side on the decisions after explore_end only
   (the newest year, hidden from research sessions). PASSED when its e-value >= research.confirm_e (20): a false
   hypothesis passes with probability <= 1/20. It needs explore net > 0 with t >= research.min_explore_t there first.
+- gate-direct (2026-12-20, human decision after the design re-review): hypotheses a human lists in
+  research.gate_direct are never confirmed (the newest year holds too few events for e >= 20 at the effect size they
+  expect); one strategy for each, its docstring saying `hypothesis: <name> gate-direct (unconfirmed)`, goes to the
+  equity gate instead. A hypothesis named that way by any strategy file is refused a confirmation afterwards (the
+  gate has seen its newest year), as on HL (discovery/queue.py).
 Records: state/eq_hypotheses.sqlite (screens, confirmations: append-only, verified after agent runs).
 
 A hypothesis file (templates hypotheses/eq/_template_cross.py, _template_event.py) has KIND, HORIZONS (days, from
@@ -28,6 +33,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 import time
 import types
@@ -367,7 +373,9 @@ def explore(path, mcfg: dict, md=None, now_ms: int | None = None, root: Path | N
                 "values (?,?,?,?,?,?,?)", (mod.NAME, fh, time.time(), "explore", str(md_x.index[0].date()), end,
                                            json.dumps(res)))
     con.commit()
-    return _explore_text(mod, fh, res), res
+    txt = _explore_text(mod, fh, res)
+    note = route_note(mod.NAME, rcfg, root)
+    return (txt + f"\n  route: {note}" if note else txt), res
 
 
 def _explore_text(mod, fh, res) -> str:
@@ -391,12 +399,62 @@ def _explore_text(mod, fh, res) -> str:
     return "\n".join(lines)
 
 
+GATE_DIRECT_RE = re.compile(r"hypothesis:\s*([A-Za-z0-9_]+)\s+gate-direct")
+
+
+def gate_direct(rcfg: dict) -> dict[str, str]:
+    """{hypothesis: reason} a human routed to the equity gate instead of a confirmation (config/moomoo.yaml
+    research.gate_direct; 2026-12-20, human decision after the design re-review): the confirmation year holds about a
+    tenth of the explore window's events, so an effect of the size these files expect cannot reach e >= confirm_e
+    there, while the gate judges ~12 years walk-forward plus that year as its holdout."""
+    g = rcfg.get("gate_direct") or {}
+    if isinstance(g, (list, tuple)):
+        return {str(n): "" for n in g}
+    return {str(k): str(v or "") for k, v in g.items()}
+
+
+def gated(root: Path | None = None) -> dict[str, str]:
+    """{hypothesis: strategy file} for equity strategies that say `hypothesis: <name> gate-direct` (as on HL): the
+    gate has seen the newest year of that idea, so it can no longer be confirmed cleanly."""
+    base = root or PROJECT_ROOT
+    out: dict[str, str] = {}
+    for p in sorted((base / "strategies" / "eq").glob("*.py")):
+        if p.name.startswith("_"):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for m in GATE_DIRECT_RE.finditer(text):
+            out.setdefault(m.group(1), p.relative_to(base).as_posix())
+    return out
+
+
+def route_note(name: str, rcfg: dict, root: Path | None = None) -> str | None:
+    """Why `name` is not confirmed (gated / routed to the gate by a human), or None."""
+    g = gated(root)
+    if name in g:
+        return (f"{g[name]} was written for it gate-direct: the gate has seen the newest year, so it can no longer "
+                "be confirmed cleanly")
+    gd = gate_direct(rcfg)
+    if name in gd:
+        why = f" ({gd[name]})" if gd[name] else ""
+        return (f"routed to the equity gate by a human (config/moomoo.yaml research.gate_direct{why}): once the explore "
+                "at the pre-registered horizon / side has net > 0 and t >= research.min_explore_t, implement ONE "
+                f"strategy with `hypothesis: {name} gate-direct (unconfirmed)` in its docstring and run "
+                "`botterter eq backtest` on it; never --confirm")
+    return None
+
+
 def confirm(path, mcfg: dict, md=None, now_ms: int | None = None, root: Path | None = None) -> tuple[str, dict]:
     from .data import EqMarketData
 
     mod, fh = load_hypothesis(path, root)
     rcfg = mcfg.get("research") or {}
     validate(mod, rcfg)
+    note = route_note(mod.NAME, rcfg, root)
+    if note:
+        raise ValueError(f"{mod.NAME}: not eligible for a confirmation: {note}")
     con = db(root)
     x = con.execute("select result_json from screens where name = ? and file_hash = ? and mode = 'explore' "
                     "order by id desc limit 1", (mod.NAME, fh)).fetchone()
@@ -428,16 +486,32 @@ def confirm(path, mcfg: dict, md=None, now_ms: int | None = None, root: Path | N
     return txt, detail
 
 
-def status_text(root: Path | None = None) -> str:
+def status_text(root: Path | None = None, rcfg: dict | None = None) -> str:
     con = db(root)
     rows = con.execute("select name, file_hash, count(*), max(ts) from screens where mode = 'explore' "
                        "group by name, file_hash order by max(ts) desc").fetchall()
     conf = {(r[0], r[1]): (r[2], r[3]) for r in con.execute("select name, file_hash, passed, e from confirmations")}
-    if not rows:
-        return "no equity hypotheses explored yet"
-    out = ["name                         version           explores  confirmation"]
-    for name, fh, n, _ in rows:
-        c = conf.get((name, fh))
-        cs = "-" if c is None else f"{'PASSED' if c[0] else 'failed'} (e {c[1]:.2f})"
-        out.append(f"{name:<28} {fh:<17} {n:>8}  {cs}")
+    if rcfg is None:
+        try:
+            from .settings import load_moomoo_settings
+
+            rcfg = load_moomoo_settings(root).get("research") or {}
+        except (OSError, ValueError):
+            rcfg = {}
+    gd, gt = gate_direct(rcfg), gated(root)
+    out = []
+    if rows:
+        out.append("name                         version           explores  confirmation")
+        for name, fh, n, _ in rows:
+            c = conf.get((name, fh))
+            cs = "-" if c is None else f"{'PASSED' if c[0] else 'failed'} (e {c[1]:.2f})"
+            route = "  gated" if name in gt else "  gate-direct" if name in gd else ""
+            out.append(f"{name:<28} {fh:<17} {n:>8}  {cs}{route}")
+    else:
+        out.append("no equity hypotheses explored yet")
+    if gd or gt:
+        out.append("gate-direct (never confirmed; one strategy `hypothesis: <name> gate-direct (unconfirmed)` -> "
+                   "`botterter eq backtest`): "
+                   + ", ".join(f"{n} ({'gated: ' + gt[n] if n in gt else 'no strategy yet'})"
+                               for n in sorted(set(gd) | set(gt))))
     return "\n".join(out)

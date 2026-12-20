@@ -194,15 +194,33 @@ def eq_lines(root: Path = PROJECT_ROOT) -> list[str]:
     from ..equity import screen
 
     con = screen.db(root)
-    min_t = float((load_moomoo_settings(root).get("research") or {}).get("min_explore_t", 2.0))
+    rcfg = load_moomoo_settings(root).get("research") or {}
+    min_t = float(rcfg.get("min_explore_t", 2.0))
     latest: dict[str, tuple[str, dict]] = {}
     for name, fh, res in con.execute("select name, file_hash, result_json from screens where mode = 'explore' "
                                      "order by id"):
         latest[name] = (fh, json.loads(res or "{}"))
     conf = {(n, f): (p, e) for n, f, p, e in con.execute("select name, file_hash, passed, e from confirmations")}
     names = {r["name"] for r in rows}
+    gd, gt = screen.gate_direct(rcfg), screen.gated(root)
     hyp_lines, below, failed = [], 0, 0
+    for name in sorted(set(gd) | set(gt)):                # routed to the gate: never confirmed (2026-12-20)
+        if name in gt:
+            hyp_lines.append(f"- `{name}`：ゲート直行、戦略 `{gt[name]}` をゲートにかけ済み")
+            continue
+        fh, res = latest.get(name, (None, {}))
+        cf = res.get("confirm") or {}
+        st = ((res.get("horizons") or {}).get(str(cf.get("horizon_days"))) or {}).get(cf.get("side")) or {}
+        if not res:
+            hyp_lines.append(f"- `{name}`：ゲート直行（人間の判断）、まだ探索していない")
+        elif st.get("batches") and st.get("net_bps", 0) > 0 and st.get("t", 0) >= min_t:
+            hyp_lines.append(f"- `{name}`：ゲート直行（人間の判断）、戦略化待ち（探索 net {st['net_bps']:+.1f} bps、"
+                             f"t {st['t']:.2f}）")
+        else:
+            hyp_lines.append(f"- `{name}`：ゲート直行（人間の判断）、探索が基準未達のため戦略化しない")
     for name, (fh, res) in sorted(latest.items()):
+        if name in gd or name in gt:
+            continue
         c = conf.get((name, fh))
         cf = res.get("confirm") or {}
         st = ((res.get("horizons") or {}).get(str(cf.get("horizon_days"))) or {}).get(cf.get("side")) or {}
