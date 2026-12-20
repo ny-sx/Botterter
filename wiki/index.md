@@ -9,8 +9,9 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [moomoo証券 (US equities)](markets/moomoo.md) — stage 2-4 (research open, paper/live runtime built) — second domain, US stocks only, costs and data caveats
 - [MT5 / XM Trading (FX, CFDs)](markets/mt5.md) — stage 1 (data + demo order tests) and the stage-3 engine on a demo account (2026-12-18) — third domain, high-risk lane: bridges to MT5 terminals; one engine runs every strategy on ONE account with portfolio Kelly (leverage per instrument from current vol); FX gate built 2026-12-18 (`botterter fx backtest`)
 - [GOLD EA lane (MT5 / XM KIWAMI)](markets/gold_ea.md) — 2026-12-20, human decision: GOLD-only MQL5 EA modules judged by MT5's tester on real ticks, a forward host EA on a KIWAMI demo account, live only by a human; the human's Discord comments feed the GOLD research run ([trader notes](fx_gold/trader_notes.md))
-- [gold_session_orb](fx_gold/gold_session_orb.md) — 2026-12-20, GOLD M5 London / NY 30-min opening-range breakout; not gated (tester failed, no numbers yet)
-- [gold_trend_pullback](fx_gold/gold_trend_pullback.md) — 2026-12-20, GOLD M5 dip to EMA20 in the H1 trend; 2024 Q1 -1.5 R, PF 0.98; not gated
+- [gold_trend_overshoot](fx_gold/gold_trend_overshoot.md) — 2026-12-21, GOLD M15 fade of a 2-ATR overshoot only in the H1 trend direction (the human's overshoot-fade method); Python 575 trades +29 R PF 1.09; gated (job 1)
+- [gold_session_orb](fx_gold/gold_session_orb.md) — 2026-12-20, GOLD M5 London / NY 30-min opening-range breakout; failed 2026-12-21 (Python 2024-26: -23 R, PF 0.96)
+- [gold_trend_pullback](fx_gold/gold_trend_pullback.md) — 2026-12-20, GOLD M5 dip to EMA20 in the H1 trend; failed 2026-12-21 (Python 2024-26: -122 R, PF 0.89)
 
 ## Methods
 - [Backtesting & gate](methods/backtesting.md) — reference — timing, costs, WFO, DSR, known biases
