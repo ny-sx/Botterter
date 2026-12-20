@@ -82,3 +82,36 @@ def test_a_stalled_dukascopy_download_gives_way_to_longer_xm_history(tmp_path):
     hist = FxHistory.load(cfg, data, respect_cutoff=False)
     hist.symbol_bars("EURUSD", "H1")
     assert hist.sources[("EURUSD", "H1")] == "dukascopy"
+
+
+def test_an_early_dukascopy_fragment_gives_way_to_longer_xm_history(tmp_path):
+    """auto-fix 2026-12-20: a Dukascopy fragment that starts BEFORE XM but covers two months (EURUSD 2015-01 ..
+    2015-02) kept the history at 41 D1 bars; the covered span decides, not the start."""
+    cfg = _cfg(tmp_path)
+    data = tmp_path / "data"
+    _bars(data, "2024-01-01", 500, sym="EURUSD", px=1.0)         # XM: 500 days
+    _duka(data, "EURUSD", "2023-10-01", "2023-11-01", seed=1)      # Dukascopy: one month, before XM
+    X.build(data, "xm_std_demo", ["EURUSD"])
+    hist = FxHistory.load(cfg, data, respect_cutoff=False)
+    assert len(hist.symbol_bars("EURUSD", "H1")) == 500 * 24
+    assert hist.sources[("EURUSD", "H1")] == "xm:xm_std_demo:EURUSD"
+    assert len(hist.symbol_bars("EURUSD", "D1")) == 500                               # XM's own D1
+
+
+def test_xm_spread_point_ignores_the_research_cut(tmp_path, monkeypatch):
+    """auto-fix 2026-12-20: research sessions' fx_symbols view is cut at the holdout and was empty (collected since
+    2026-12-18), so every XM bar had spread 0 there. The point is a spec: read it without the cut."""
+    cfg = _cfg(tmp_path)
+    data = tmp_path / "data"
+    _bars(data, "2026-03-02", 12)
+    X.build(data, "xm_std_demo", ["USDJPY"])
+    spec = data / "fx_symbols" / "exchange=xm_std_demo" / "date=2026-03-20"
+    spec.mkdir(parents=True)
+    pd.DataFrame({"ts": [utc(2026, 3, 20), utc(2026, 3, 20)], "symbol": ["USDJPY", "EURUSD"],
+                  "point": [0.001, 0.00001]}).to_parquet(spec / "part-1.parquet", index=False)
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", str(utc(2026, 3, 10)))         # specs after the cut
+    monkeypatch.setenv("BOTTERTER_BULK_CUTOFF_MS", str(utc(2026, 3, 10)))
+    hist = FxHistory.load(cfg, data, respect_cutoff=True)
+    assert hist.latest_specs("xm_std_demo").empty                                    # the cut view: nothing
+    h1 = hist.symbol_bars("USDJPY", "H1")
+    assert len(h1) and h1["spread_price"].iloc[0] == pytest.approx(0.012)            # 12 points x 0.001

@@ -9,7 +9,7 @@ would have passed to a strategy.
   source candle. Dukascopy is an ECN feed: its spreads are tighter than XM's, so costs are floored (fx/backtest.py).
   `volume` = Dukascopy's volume summed over the bar: its own scale, not XM's tick count (relative use only).
 - A bucket the data ends inside (the newest, unfinished bar) is dropped: every bar here is a closed bar.
-- Where Dukascopy has no candles for a symbol (or starts over a year after XM's H1), XM's own bars stand in (fx/xm_history.py, design review C, human
+- Where Dukascopy has no candles for a symbol (or covers over a year less than XM's H1), XM's own bars stand in (fx/xm_history.py, design review C, human
   decision 2026-12-19): H1 / H4 from XM H1 (~2021-12+), D1 from XM D1 (~2007+), spread = the bar's spread in points
   x point, volume = tick volume. `sources` records which symbol x timeframe came from where (gate report).
 - The view is cut like the Binance bulk data: research sessions see it up to `bulk.confirm_days` before now; the FX
@@ -18,6 +18,7 @@ would have passed to a strategy.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import duckdb
 import numpy as np
@@ -30,6 +31,11 @@ from .strategy import FxBars
 log = logging.getLogger(__name__)
 SOURCE = {"M5": "M1", "M15": "M1", "M30": "M1", "H1": "H1", "H4": "H1", "D1": "H1"}
 BAR_COLS = ["ts", "open", "high", "low", "close", "spread_price", "volume"]
+
+
+def _span(d: pd.DataFrame) -> int:
+    """Milliseconds from the first to the last candle (ts sorted)."""
+    return int(d["ts"].iloc[-1]) - int(d["ts"].iloc[0])
 
 
 class FxHistory:
@@ -72,7 +78,10 @@ class FxHistory:
             self.sources[key] = "dukascopy"
             if src == "H1":                     # XM's bars when Dukascopy has none or a year less (a stalled download)
                 x = self._xm(sym, "H1", record=False)
-                if len(x) and (d.empty or int(x["ts"].iloc[0]) < int(d["ts"].iloc[0]) - 365 * 86_400_000):
+                # auto-fix 2026-12-20: compare the covered spans, not only the starts. A Dukascopy fragment that
+                # starts before XM but ends early (EURUSD: 2015-01-01 .. 2015-02-26, 984 H1 bars) kept the
+                # history at 2 months (41 D1 bars) while XM had H1 since 2021-12 and D1 since 2006.
+                if len(x) and (d.empty or _span(x) > _span(d) + 365 * 86_400_000):
                     d = x
                     self.sources[key] = self._xm_source(sym)
             self._raw[key] = d
@@ -95,8 +104,7 @@ class FxHistory:
         if x.empty:
             return empty
         if self._point is None:
-            sp = self.latest_specs(self.xm_bridge)
-            self._point = {str(k): float(v) for k, v in sp["point"].items()} if len(sp) and "point" in sp else {}
+            self._point = self._xm_points()
         pt = self._point.get(name, 0.0)
         if record:
             self.sources[(sym, tf)] = f"xm:{self.xm_bridge}:{name}"
@@ -104,6 +112,26 @@ class FxHistory:
                              "bid_low": x["low"], "bid_close": x["close"],
                              "ask_close": x["close"] + x["spread"].astype(float) * pt,
                              "volume": x["tick_volume"].astype(float)})
+
+    def _xm_points(self) -> dict[str, float]:
+        """XM's point (price of one spread point) per symbol of the bridge, read from fx_symbols WITHOUT the research
+        cut. auto-fix 2026-12-20: through the cut view fx_symbols (collected since 2026-12-18) stays empty in research
+        sessions until ~2027-02, so every XM bar had spread 0 there (AUDNZD, USDTRY, GOLD ... H1 / D1: 100 %) and the
+        sweep fell back to the asset-class floors. The point is the instrument's spec, not market data: no look-ahead."""
+        from ..data.query import dataset_glob, has_files
+
+        data_dir = Path(self.data_dir)
+        if not has_files(data_dir, "fx_symbols"):
+            return {}
+        try:
+            d = self.con.execute(
+                "select symbol, point from read_parquet(?, hive_partitioning=true, union_by_name=true) "
+                "where exchange = ? and point > 0 qualify row_number() over (partition by symbol order by ts desc) = 1",
+                [dataset_glob(data_dir, "fx_symbols"), self.xm_bridge]).df()
+        except duckdb.Error as e:
+            log.warning("fx_symbols unreadable, XM spreads set to 0: %s", e)
+            return {}
+        return {str(r.symbol): float(r.point) for r in d.itertuples()}
 
     def symbol_bars(self, sym: str, tf: str) -> pd.DataFrame:
         """Closed bars of one symbol in timeframe tf: ts, open, high, low, close, spread_price, volume."""
