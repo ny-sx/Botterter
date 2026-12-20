@@ -48,6 +48,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .. import memstat
 from ..fsutil import replace_atomic
 from .allocator import HOURS_PER_YEAR, Caps, SymInfo, combine, ewma_cov, fixed_multipliers, multipliers
 from .calendar import ROLLING, affected, event_scale_for, files_dir, load_rolling, upcoming, window_target, windows
@@ -689,7 +690,7 @@ class Engine:
             "start_equity": self.state.get("start_equity"), "targets": {k: v for k, v in self.targets.items() if v},
             "target_notional": {k: round(v) for k, v in self.target_notional.items() if v},
             "paused_after_stop": self.stopped_syms, "calendar": calendar, "books": books,
-            "errors": list(self.errors)})
+            "errors": list(self.errors), "mem": memstat.snapshot()})
 
     # ------------------------------------------------------------------ the cycle
     def cycle(self) -> dict:

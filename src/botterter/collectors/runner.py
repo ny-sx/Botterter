@@ -6,6 +6,7 @@ import logging
 import time
 from datetime import datetime, timezone
 
+from .. import memstat
 from ..adapters.ccxt_ref import CcxtRefAdapter
 from ..adapters.hyperliquid import HyperliquidAdapter
 from ..config import Settings
@@ -105,7 +106,8 @@ class CollectorApp:
                 log.exception("flush failed")
             if loop.time() - last_status >= status_s:
                 self.status.dump(universe_version=self.universe.version, coins=len(self.universe.coins),
-                                 written=dict(self.sink.written))
+                                 written=dict(self.sink.written), buffered=self.sink.buffered(),
+                                 mem=memstat.snapshot())
                 last_status = loop.time()
             # daily compaction of finished UTC days, once per day after 00:15 UTC
             now = datetime.now(timezone.utc)

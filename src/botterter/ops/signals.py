@@ -33,6 +33,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from .. import memstat
 from ..fsutil import write_json
 from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
@@ -222,21 +223,26 @@ def run_worker(settings: Settings) -> None:
         now = int(time.time() * 1000)
         hour_open = (now - delay_ms) // HOUR * HOUR - HOUR
         try:
-            res = run_signals_once(settings, hour_open)
+            with memstat.job(log, "hourly signals"):
+                res = run_signals_once(settings, hour_open)
             log.info("signals for %s: %s", pd.Timestamp(hour_open, unit="ms", tz="UTC"), res)
-            _write_json(SIGNAL_DIR / "_worker.json", {"updated": time.time(), "hour_open_ms": hour_open, "result": res})
+            # mem: this process's memory now and its lifetime peak (2026-12-20, operating-PC memory work)
+            _write_json(SIGNAL_DIR / "_worker.json", {"updated": time.time(), "hour_open_ms": hour_open, "result": res,
+                                                      "mem": memstat.snapshot()})
         except Exception:
             log.exception("signal cycle failed")
         try:
-            for r in revalidate_due(settings):
-                log.info("revalidated %s: passed=%s", r["name"], r["passed"])
+            with memstat.job(log, "revalidation"):
+                for r in revalidate_due(settings):
+                    log.info("revalidated %s: passed=%s", r["name"], r["passed"])
         except Exception:
             log.exception("revalidation failed")
         try:                       # equity: weekly re-gate of live strategies (2026-12-17)
             from ..equity.signals import revalidate_due as eq_revalidate_due
 
-            for r in eq_revalidate_due():
-                log.info("equity revalidated %s: passed=%s", r["name"], r["passed"])
+            with memstat.job(log, "equity revalidation"):
+                for r in eq_revalidate_due():
+                    log.info("equity revalidated %s: passed=%s", r["name"], r["passed"])
         except Exception:
             log.exception("equity revalidation failed")
         next_run = hour_open + 2 * HOUR + delay_ms
@@ -253,9 +259,12 @@ def _equity_signals(settings, eq_state: dict) -> None:
     try:
         from ..equity.signals import run_if_due
 
+        before = memstat.snapshot()
         r = run_if_due(settings, eq_state)
         if r:
             log.info("equity signals: %s", r)
+        if r is not None and before:              # it ran (not merely checked): what did it cost
+            log.info("mem equity signals: before %s | after %s", memstat.fmt(before), memstat.fmt(memstat.snapshot()))
     except Exception:
         log.exception("equity signals failed")
 

@@ -451,6 +451,10 @@ def engine_status_text(lane: str = "main") -> str:
                                              for k, v in sorted(tn.items(), key=lambda kv: -abs(kv[1]))))
     if st.get("paused_after_stop"):
         lines.append(f"paused after a stop-out (flat until the next decision): {sorted(st['paused_after_stop'])}")
+    if st.get("mem"):                      # the engine process's memory (memstat.py, 2026-12-20)
+        from ..memstat import fmt
+
+        lines.append(f"engine process memory: {fmt(st['mem'])}")
     cal = st.get("calendar") or {}
     if cal:
         if cal.get("state") != "on":
