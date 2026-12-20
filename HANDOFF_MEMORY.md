@@ -116,6 +116,11 @@ nssm restart botterter-ops
 - `state\signals\_worker.json` が毎時更新される。
 - 再ゲートの期限が来たら `logs\signals.log` に `revalidation due ... child process` と `revalidation child done`、`state\revalidation\` が更新される（live の戦略がなければ何も起きないのが正常）。
 - 株のデータ更新の後に `logs\signals.log` に `equity signals child done`、`state\signals\eq\` が更新される（paper / live の株戦略がなければ何も起きない）。
+- 速度（DuckDB を 4 スレッドにしたので、遅くなっていないか）: 同じ時間帯に 2 回、
+  `$env:BOTTERTER_DUCKDB_THREADS="0"; .\.venv\Scripts\botterter.exe scan --dry-run`（DuckDB の既定 = 全コア）と、
+  `Remove-Item Env:BOTTERTER_DUCKDB_THREADS; .\.venv\Scripts\botterter.exe scan --dry-run`（4 スレッド）を実行し、スキャナーごとの秒数を比べます。
+  `botterter events` のイベントボットの `delay`（エントリーまでの秒数）が段階A のころより大きくなっていないかも見ます。
+  大きく遅くなっていたら数字を人間に見せます（サービスごとに `nssm set <サービス> AppEnvironmentExtra BOTTERTER_DUCKDB_THREADS=8` などで戻せます。決めるのは人間）。
 - 次の 09:15 JST 以降に `botterter status` の `compact` が ok、`data\<dataset>\exchange=*\date=<前日>\` が `compact-*.parquet` 1 本になっている。
 
 ### Step B5: 24 時間の比較 → **STOP**（人間に見せる）

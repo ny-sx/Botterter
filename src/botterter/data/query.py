@@ -54,6 +54,7 @@ PRICE_COLUMNS_HIDDEN = {"fx_symbols": ("price", "notional_1lot", "margin_1lot")}
 # `ops`, `scan` and `fx bridge | collect | engine` set it (cli.RESIDENT_ENV); unset elsewhere (gate, screens, sweeps,
 # research), where DuckDB keeps its default (every core). Fewer threads only cap the per-thread buffers: results are
 # the same (row order of a query without ORDER BY and float sums' last digit already depend on the core count).
+# 0 = DuckDB's default (a service can set it to undo the cap: setdefault in cli keeps a value that is already set).
 DUCKDB_THREADS_ENV = "BOTTERTER_DUCKDB_THREADS"
 
 
