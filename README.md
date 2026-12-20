@@ -45,6 +45,15 @@ nssm restart botterter-ops
 - live の承認は、ゲートに合格した時点のファイル（コードハッシュ）とパラメータに紐づきます。ファイルが変わると live は止まり、Discord で再承認が必要です。
 - 執行はメイカー優先です（post-only で120秒待ち、残りをIOC）。取引所側に reduce-only の逆指値（既定15%）を置きます。
 
+## メモリ計測（2026-12-20）
+運用PC（RAM 16 GB）の常駐プログラムのメモリを測る道具です。測るだけで、何も止めたり変えたりしません。
+- `scripts\mem_watch.ps1`（**管理者の** PowerShell で実行）: 5 分ごとに、botterter の各プロセス（`botterter <サブコマンド>` のラベル付き）、MT5 端末、OpenD、Claude、PowerShell ラッパーと、プライベート（コミット）上位 15 件の作業セットとプライベートを、システム全体のコミット・コミット上限・空きメモリとともに `logs\mem_watch_<日時>.csv` に書きます。
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts\mem_watch.ps1 -Hours 24
+  powershell -ExecutionPolicy Bypass -File scripts\mem_watch.ps1 -Summarize logs\mem_watch_<日時>.csv
+  ```
+- 各常駐プロセスは自分のメモリ（今とプロセス開始以来のピーク）を状態ファイルに `mem` として書きます（`src/botterter/memstat.py`）: 収集 `data\_status.json`（`botterter status` に表示）、シグナルワーカー `state\signals\_worker.json`（ジョブごとの前後は `logs\signals.log` の `mem ...` 行）、FX エンジン `state\fx\engine_status.json` と `state\fx\lab\engine_status.json`（`botterter fx engine-status` に表示）。
+
 ## エッジ探索の仕組み（2026-12-07 追加）
 エッジを「速く・多く・正直に」見つけるための3段階です。詳細は `wiki/methods/discovery.md`。
 1. **探索（無料・何度でも）**: `hypotheses/<name>.py` に仮説（どのバーで売買するか）を書き、Binance の3年分の1分足（HLにもある95銘柄）で検証します。1年前までのデータだけを使い、約30秒で終わります。

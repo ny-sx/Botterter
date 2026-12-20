@@ -768,6 +768,10 @@ def cmd_status(args) -> None:
     state = "STOPPED" if d.get("stopped") else ("STALE" if age > 300 else "RUNNING")
     print(f"collector: {state}  (status updated {age:.0f}s ago, uptime {(d['updated'] - d['started']) / 3600:.1f}h)")
     print(f"universe v{d.get('universe_version')}  coins={d.get('coins')}")
+    if d.get("mem"):                       # process memory (memstat.py, 2026-12-20)
+        from .memstat import fmt
+
+        print(f"memory: {fmt(d['mem'])}, buffered rows {d.get('buffered', '?')}")
     print(f"{'component':32} {'last ok':>9} {'rows':>12} {'errors':>7}  info")
     for name, c in d["components"].items():
         ok = f"{now - c['last_ok']:.0f}s" if c.get("last_ok") else "-"
