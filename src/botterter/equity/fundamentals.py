@@ -58,7 +58,11 @@ FILING_FORMS = ("8-K", "8-K/A", "10-Q", "10-Q/A", "10-K", "10-K/A")
 FIELDS: dict[str, tuple[str, list[tuple[str, str]]]] = {
     "revenue": ("flow", [("us-gaap", "Revenues"), ("us-gaap", "RevenueFromContractWithCustomerExcludingAssessedTax"),
                          ("us-gaap", "RevenueFromContractWithCustomerIncludingAssessedTax"),
-                         ("us-gaap", "SalesRevenueNet")]),
+                         ("us-gaap", "SalesRevenueNet"),
+                         # banks / brokers report net revenue (after interest expense) under this tag only: GS had no
+                         # revenue at all, JPM / MS only some periods (2026-12-20 auto-fix); lowest priority, so it
+                         # fills only periods no other tag covers
+                         ("us-gaap", "RevenuesNetOfInterestExpense")]),
     "net_income": ("flow", [("us-gaap", "NetIncomeLoss"), ("us-gaap", "ProfitLoss")]),
     "eps_diluted": ("flow", [("us-gaap", "EarningsPerShareDiluted"), ("us-gaap", "EarningsPerShareBasicAndDiluted"),
                              ("us-gaap", "EarningsPerShareBasic")]),
