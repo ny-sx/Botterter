@@ -19,12 +19,17 @@ class BasisDivergence(Scanner):
 
     def scan(self, ctx: ScanContext) -> list[Candidate]:
         c = self.cfg
-        hl, _ = ctx.close_1m("hyperliquid", 72)
-        bn, _ = ctx.close_1m("binanceusdm", 72)
+        hl, hl_vol = ctx.close_1m("hyperliquid", 72)
+        bn, bn_vol = ctx.close_1m("binanceusdm", 72)
         if hl.empty or bn.empty:
             return []
         cols = hl.columns.intersection(bn.columns)
         basis = (hl[cols] / bn[cols].reindex(hl.index) - 1) * 1e4  # bps
+        # 2026-12-20 auto-fix: a no-trade bar's close is the last trade's price, not today's, so a thin
+        # (e.g. OI-capped) coin showed a fake basis against a moving Binance (PNUT, #2342). Use traded bars only.
+        traded = (hl_vol.reindex(index=basis.index, columns=cols).fillna(0) > 0) \
+            & (bn_vol.reindex(index=basis.index, columns=cols).fillna(0) > 0)
+        basis = basis.where(traded)
         w = int(c["window_minutes"])
         out = []
         for sym in cols:
