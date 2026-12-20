@@ -45,6 +45,18 @@ PUSH_RESULT = PROJECT_ROOT / "state" / "autofix" / "push.json"
 PUSH_TIMEOUT_S = 600                     # no result this long after the trigger: the task did not run
 OPS_EXIT_CODE = 3
 FX_RESIDENT = re.compile(r"^botterter-fx-(bridge-.+|collect|engine|engine-lab)$")
+
+
+def fx_task_command(execute: str, arguments: str) -> str | None:
+    """The botterter command an MT5 resident task runs ("fx bridge xm_std_demo"), from its action: either
+    botterterw.exe / botterter.exe with the command as arguments (scripts/install_fx_tasks.ps1 since 2026-12-20) or
+    powershell.exe -Command & '<...>\botterter.exe' <command> (before). None if neither."""
+    if re.search(r"botterterw?\.exe$", (execute or "").strip().strip('"'), re.I):
+        return (arguments or "").strip() or None
+    m = re.search(r"botterterw?\.exe'?\s+(.+?)\s*$", arguments or "")
+    return m.group(1).strip() if m else None
+
+
 LABEL = {"collector": "collector", "signals": "signals", "ops": "ops", "fx": "FX 常駐タスク"}
 
 
@@ -127,23 +139,26 @@ class Runner:
     def restart_fx_tasks(self) -> list[tuple[str, bool, str]]:
         """Each enabled MT5 resident task: end the processes running its command line, then start the task."""
         ok, out = _ps("Get-ScheduledTask -TaskName 'botterter-fx-*' | Where-Object { $_.State -ne 'Disabled' } | "
-                      "ForEach-Object { $_.TaskName + '|' + $_.Actions[0].Arguments }")
+                      "ForEach-Object { $_.TaskName + '|' + $_.Actions[0].Execute + '|' + $_.Actions[0].Arguments }")
         if not ok:
             return [("botterter-fx-*", False, out)]
         res = []
         for line in out.splitlines():
-            name, _, args = line.strip().partition("|")
+            name, _, rest = line.strip().partition("|")
             if not FX_RESIDENT.match(name):
                 continue
-            m = re.search(r"botterter\.exe'?\s+(.+?)\s*$", args)
-            if not m:
-                res.append((name, False, f"コマンドを読めません: {args[:200]}"))
+            execute, _, args = rest.partition("|")
+            command = fx_task_command(execute, args)
+            if not command:
+                res.append((name, False, f"コマンドを読めません: {execute[:100]} {args[:200]}"))
                 continue
-            cmd = re.escape(m.group(1).strip()).replace("'", "''")
+            cmd = re.escape(command).replace("'", "''")
+            # botterterw.exe / pythonw.exe: the tasks start without a console since 2026-12-20 (install_fx_tasks.ps1)
             ok, msg = _ps(
                 "$ErrorActionPreference='Stop'; "
-                "$p = Get-CimInstance Win32_Process -Filter \"Name='botterter.exe' or Name='python.exe'\" | "
-                f"Where-Object {{ $_.CommandLine -match 'botterter\\.exe\"?\\s+{cmd}\\s*$' }}; "
+                "$p = Get-CimInstance Win32_Process -Filter \"Name='botterter.exe' or Name='python.exe' or "
+                "Name='botterterw.exe' or Name='pythonw.exe'\" | "
+                f"Where-Object {{ $_.CommandLine -match 'botterterw?\\.exe\"?\\s+{cmd}\\s*$' }}; "
                 "foreach ($x in $p) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }; "
                 f"Start-Sleep -Seconds 3; Start-ScheduledTask -TaskName '{name}'; Start-Sleep -Seconds 5; "
                 f"\"ended $(@($p).Count) process(es), task $((Get-ScheduledTask -TaskName '{name}').State)\"")

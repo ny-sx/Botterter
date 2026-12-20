@@ -432,3 +432,16 @@ def test_lab_daily_returns_identical_to_before(tmp_path):
         assert by[key]["days"] == len(d) and by[key]["e"] == self_scaled_e(d)
     assert by[("empty", "v1")]["days"] == 0 and by[("empty", "v1")]["e"] == 1.0
     led.close()
+
+
+# ------------------------------------------------------------------ auto-fix restarts of the FX tasks
+def test_post_merge_reads_both_fx_task_forms():
+    from botterter.ops.post_merge import fx_task_command
+
+    venv = r"C:\dev\Botterter\.venv\Scripts"
+    assert fx_task_command(venv + r"\botterterw.exe", "fx bridge xm_std_demo") == "fx bridge xm_std_demo"
+    assert fx_task_command(venv + r"\botterter.exe", "fx engine --lane lab ") == "fx engine --lane lab"
+    assert fx_task_command("powershell.exe", "-NoProfile -WindowStyle Hidden -Command & '" + venv +
+                           r"\botterter.exe' fx collect") == "fx collect"
+    assert fx_task_command("powershell.exe", "-Command something else") is None
+    assert fx_task_command(venv + r"\botterterw.exe", "") is None
