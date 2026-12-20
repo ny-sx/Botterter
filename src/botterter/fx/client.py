@@ -73,5 +73,14 @@ class FxBridge:
     def positions(self) -> list[dict]:
         return self._req("GET", "/positions")
 
+    def deals(self, from_s: int, to_s: int, magic_min: int | None = None, magic_max: int | None = None) -> list[dict]:
+        """The account's deals in [from, to] (server seconds), read only."""
+        body = {"from": int(from_s), "to": int(to_s)}
+        if magic_min is not None:
+            body["magic_min"] = int(magic_min)
+        if magic_max is not None:
+            body["magic_max"] = int(magic_max)
+        return self._req("POST", "/deals", body=body)
+
     def order(self, **body) -> dict:
         return self._req("POST", "/order", body=body)

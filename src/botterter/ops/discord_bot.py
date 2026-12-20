@@ -192,6 +192,25 @@ class AutofixView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
+class GoldView(discord.ui.View):
+    """本番候補にする / 見送り for a GOLD EA version whose forward met the live-candidate rule (2026-12-20)."""
+
+    def __init__(self, bot: OpsBot, key: str):
+        super().__init__(timeout=None)
+        self.bot = bot
+        for label, action, style in (("本番候補にする", "goldcand", "success"), ("見送り", "goldskip", "secondary")):
+            b = discord.ui.Button(label=label, style=getattr(discord.ButtonStyle, style),
+                                  custom_id=f"{action}:{key}"[:100])
+            b.callback = self._cb
+            self.add_item(b)
+
+    async def _cb(self, interaction: discord.Interaction) -> None:
+        await self.bot.handle_button(interaction)
+
+
+GOLD_ACTIONS = ("goldcand", "goldskip")
+
+
 HL_ROUTES = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
              "review": "approvals", "pilot": "approvals", "fast": "approvals", "strategy": "strategy",
              "autofix": "approvals", "decision": "approvals"}
@@ -211,12 +230,30 @@ def route(ev: dict, ch_ids: dict) -> str | None:
         if ev.get("kind") == "strategy" and "fx_strategy" in ch_ids:
             return "fx_strategy"
         return "fx" if "fx" in ch_ids else None
+    if ev.get("domain") == "gold":       # GOLD EA lane (2026-12-20): its own channels, nowhere else
+        if ev.get("kind") == "strategy" and "gold_strategy" in ch_ids:
+            return "gold_strategy"
+        return "gold" if "gold" in ch_ids else None
     return HL_ROUTES.get(ev["kind"], "alerts")
 
 
+DROP_NEED = {"mt5": "DISCORD_CHANNEL_FX", "gold": "DISCORD_CHANNEL_GOLD", "moomoo": "DISCORD_CHANNEL_EQUITY"}
+
+
+def gold_intents(secrets: dict[str, str], comments: bool = True) -> discord.Intents:
+    """Message content is read only when the GOLD channel is set (the human's comments there, 2026-12-20): a
+    privileged intent that must be switched on in the Developer Portal."""
+    intents = discord.Intents.default()
+    if comments and secrets.get("DISCORD_CHANNEL_GOLD"):
+        intents.message_content = True
+    return intents
+
+
 class OpsBot(discord.Client):
-    def __init__(self, secrets: dict[str, str], events: asyncio.Queue):
-        super().__init__(intents=discord.Intents.default())
+    def __init__(self, secrets: dict[str, str], events: asyncio.Queue, gold_comments: bool = True):
+        intents = gold_intents(secrets, gold_comments)
+        super().__init__(intents=intents)
+        self.gold_comments = bool(intents.message_content)
         self.secrets = secrets
         self.events = events
         self.tree = app_commands.CommandTree(self)
@@ -238,6 +275,11 @@ class OpsBot(discord.Client):
             self.ch_ids["fx"] = int(secrets["DISCORD_CHANNEL_FX"])
         if secrets.get("DISCORD_CHANNEL_FX_STRATEGY"):
             self.ch_ids["fx_strategy"] = int(secrets["DISCORD_CHANNEL_FX_STRATEGY"])
+        # GOLD EA lane (2026-12-20): events with domain "gold" are dropped (logged) without DISCORD_CHANNEL_GOLD
+        if secrets.get("DISCORD_CHANNEL_GOLD"):
+            self.ch_ids["gold"] = int(secrets["DISCORD_CHANNEL_GOLD"])
+        if secrets.get("DISCORD_CHANNEL_GOLD_STRATEGY"):
+            self.ch_ids["gold_strategy"] = int(secrets["DISCORD_CHANNEL_GOLD_STRATEGY"])
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
         self.eq = None            # set by run_ops (EqRuntime, moomoo)
@@ -354,6 +396,15 @@ class OpsBot(discord.Client):
                     self.add_view(EqView(self, r["name"], kinds[r["status"]]))
         except Exception:
             log.exception("equity views not attached")
+        try:                                        # GOLD live-candidate buttons survive restarts too
+            from ..fx.gold.registry import GoldRegistry
+
+            with GoldRegistry() as reg:
+                for r in reg.forward_events():
+                    if r["event"] == "alarm" and reg.status(r["name"], r["version"]) == "candidate":
+                        self.add_view(GoldView(self, f"{r['name']}@{r['version']}"))
+        except Exception:
+            log.exception("gold views not attached")
         self.loop.create_task(self._event_pump())
 
     async def on_ready(self) -> None:
@@ -365,12 +416,16 @@ class OpsBot(discord.Client):
     def is_admin(self, interaction: discord.Interaction) -> bool:
         return interaction.user.id in self.admins
 
-    async def post(self, channel: str, text: str, file: Path | None = None, view: discord.ui.View | None = None) -> None:
+    async def post(self, channel: str, text: str, file: Path | None = None,
+                   view: discord.ui.View | None = None) -> list:
         ch = self.get_channel(self.ch_ids[channel]) or await self.fetch_channel(self.ch_ids[channel])
         parts = chunks(text)
+        sent = []
         for i, part in enumerate(parts):
             last = i == len(parts) - 1
-            await ch.send(part, file=discord.File(file) if (file and last) else None, view=view if last else None)
+            sent.append(await ch.send(part, file=discord.File(file) if (file and last) else None,
+                                      view=view if last else None))
+        return sent
 
     async def _event_pump(self) -> None:
         await self.wait_until_ready()
@@ -378,7 +433,7 @@ class OpsBot(discord.Client):
             ev = await self.events.get()   # {"kind", "text", optional "strategy", optional "file"}
             channel = route(ev, self.ch_ids)
             if channel is None:
-                need = "DISCORD_CHANNEL_FX" if ev.get("domain") == "mt5" else "DISCORD_CHANNEL_EQUITY"
+                need = DROP_NEED.get(ev.get("domain"), "the channel")
                 log.warning("%s event dropped (%s not set): %s", ev.get("domain"), need, ev["text"][:200])
                 continue
             kind = ev["kind"] if channel != "equity" else "info"   # no HL buttons on equity messages
@@ -392,6 +447,13 @@ class OpsBot(discord.Client):
 
                 if channel in ("fx", "fx_strategy"):                 # FX messages never carry buttons
                     await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None)
+                    continue
+                if channel in ("gold", "gold_strategy"):             # GOLD: live-candidate buttons only
+                    view = (GoldView(self, ev["strategy"]) if ev["kind"] == "gold_candidate" and ev.get("strategy")
+                            else None)
+                    sent = await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None,
+                                           view=view)
+                    self._gold_record_posts(sent, ev)
                     continue
                 if channel == "equity":
                     view = (EqView(self, ev["strategy"], ev["kind"]) if ev["kind"] in EQ_BUTTONS and ev.get("strategy")
@@ -415,6 +477,8 @@ class OpsBot(discord.Client):
             return await self._fast_button(interaction, action, strategy)
         if action in ("afmerge", "afdrop", "decdone", "decdrop"):
             return await self._autofix_button(interaction, action, strategy)
+        if action in GOLD_ACTIONS:
+            return await self._gold_button(interaction, action, strategy)
         from .eq_discord import EQ_ACTIONS
 
         if action in EQ_ACTIONS:
@@ -453,6 +517,63 @@ class OpsBot(discord.Client):
             reg.transition(strategy, "retired", "monitor", f"rejected on discord by {interaction.user.id}")
             msg = f"❌ <@{interaction.user.id}> が **{strategy}** を却下しました（retired）"
         await interaction.response.send_message(msg)
+
+    # ---- GOLD EA lane (2026-12-20) -------------------------------------------------------------------------------
+    def _gold_record_posts(self, sent: list, ev: dict) -> None:
+        """Remember which research run each GOLD post belongs to: a reply to it is linked to that run."""
+        try:
+            from ..fx.gold.comments import record_post
+
+            for m in sent:
+                record_post(m.id, ev.get("run_id"), ev.get("kind", "daily"))
+        except Exception:
+            log.exception("gold post ids not recorded")
+
+    async def _gold_button(self, interaction: discord.Interaction, action: str, key: str) -> None:
+        from ..fx.gold.mql import load_pinned
+        from ..fx.gold.registry import GoldRegistry
+
+        name, _, version = key.partition("@")
+        uid = interaction.user.id
+        with GoldRegistry() as reg:
+            st = reg.status(name, version)
+            if st != "candidate":
+                return await interaction.response.send_message(f"`{name}` v{version} は現在 {st} です", ephemeral=True)
+            m = load_pinned(name, version)
+            reg.approve(name, version, "approve" if action == "goldcand" else "decline", uid, m.sha256)
+        if action == "goldcand":
+            msg = (f"✅ <@{uid}> が GOLD `{name}` v{version} を本番候補にしました。本番用ビルドは運用 PC で "
+                   "`botterter fx gold build-live`。実口座の端末に載せるのは人間です（botterter は実注文しません）。"
+                   "フォワードはこのまま続けます。")
+        else:
+            msg = f"⏭ <@{uid}> が GOLD `{name}` v{version} を見送りました（次の再生成でフォワードから外れます）。"
+        await interaction.response.send_message(msg)
+
+    async def on_message(self, message: discord.Message) -> None:
+        """The human's comments in the GOLD channel: stored for the next GOLD research run (fx/gold/comments.py)."""
+        if not self.gold_comments or "gold" not in self.ch_ids or message.author.bot:
+            return
+        if message.channel.id != self.ch_ids["gold"] or message.author.id not in self.admins:
+            return
+        try:
+            from ..fx.gold.comments import MAX_ATTACHMENT_BYTES, attachment_path, ingest
+
+            saved = []
+            for i, a in enumerate(message.attachments):
+                p = attachment_path(message.id, i, a.filename)
+                if p is None or (a.size or 0) > MAX_ATTACHMENT_BYTES:
+                    continue
+                p.parent.mkdir(parents=True, exist_ok=True)
+                await a.save(p)
+                saved.append(p.relative_to(PROJECT_ROOT).as_posix())
+            ref = message.reference.message_id if message.reference else None
+            cid = ingest(message.id, message.channel.id, message.author.id, str(message.author.display_name),
+                         message.content, reply_to=ref, attachments=saved,
+                         ts=message.created_at.timestamp() if message.created_at else None)
+            if cid is not None:
+                await message.add_reaction("✅")
+        except Exception:
+            log.exception("gold comment not stored")
 
     async def _pilot_button(self, interaction: discord.Interaction, action: str, strategy: str, row) -> None:
         from .protected import pilots

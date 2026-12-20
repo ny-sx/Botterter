@@ -14,6 +14,7 @@ from .symbols import CLASSES
 SETTINGS_FILE = "fx.yaml"
 TIMEFRAMES_S = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
+BRIDGE_ROLES = (None, "ea_host")
 
 _DEFAULTS: dict[str, dict[str, Any]] = {
     "symbols": {"include": ["*"], "exclude": [], "suffixes": [], "class_overrides": {}},
@@ -116,6 +117,13 @@ def load_fx_settings(root: Path | None = None) -> dict[str, Any]:
         b.setdefault("collect", True)          # false: the collector skips it (the lab's account: trading only)
         if not isinstance(b["collect"], bool):
             raise ValueError(f"bridges.{name}.collect must be true or false")
+        # role ea_host (2026-12-20, the GOLD EA lane): the terminal runs MQL5 expert advisors (the host EA); its bridge
+        # only reads. The collector, the engine and the lab must never use it.
+        b.setdefault("role", None)
+        if b["role"] not in BRIDGE_ROLES:
+            raise ValueError(f"bridges.{name}.role must be one of {sorted(r for r in BRIDGE_ROLES if r)} or absent")
+        if b["role"] == "ea_host" and b["collect"]:
+            raise ValueError(f"bridges.{name}: an ea_host bridge needs collect: false (its terminal runs the EAs)")
     raw["server_time"] = check_rule(str(raw.get("server_time", "ny_close")))
     tfs = raw["bars"]["timeframes"]
     if not tfs or any(t not in TIMEFRAMES_S for t in tfs):
@@ -140,6 +148,10 @@ def load_fx_settings(root: Path | None = None) -> dict[str, Any]:
     if not (isinstance(eng["magic"], int) and eng["magic"] > 0):
         raise ValueError("engine.magic must be a positive integer")
     _check_lab(raw["lab"], eng, bridges)
+    for k, b in (("engine.bridge", eng["bridge"]), ("lab.bridge", raw["lab"]["bridge"])):
+        if b and bridges[b].get("role") == "ea_host":
+            raise ValueError(f"{k} {b!r} is an ea_host bridge (the GOLD EA lane's forward account): the engine and "
+                             "the lab need an account of their own")
     return raw
 
 

@@ -1,0 +1,559 @@
+"""Exploration tests and the gate of the GOLD EA lane (human decision 2026-12-20).
+
+`botterter fx gold test <module>` runs MT5's tester once, synchronously, for exploration. In a research session its
+end date is cut at BOTTERTER_BULK_CUTOFF_MS (the newest 365 days stay hidden, like fx_bars / fx_duka) and it counts
+against two budgets (gold.budget: per research run, per file version). Every run is recorded.
+
+`botterter fx gold gate <module>` records the one gate call of that file version (state/fx/gold/registry.sqlite,
+unique name + version), pins the file (state/fx/gold/modules/) and queues a job. The worker (`fx gold worker`, every
+15 min on the operating PC) runs it:
+  1. lint again, not tainted, compiles;
+  2. every grid point (<= 8) over the whole period with real ticks (gold.tester.history_from .. today), fixed lots,
+     the fixed delay;
+  3. walk-forward on the trade lists: the history before the newest `holdout_days` in 1 + wfo_folds chunks, each
+     test window traded with the point whose daily Sharpe was best on everything before it;
+  4. the checks below (values in gold.gate), a report in reports/fx_gold/gate/<name>_<ver>.md and one gate_results
+     row. A pass enters the forward lane (fx/gold/forward.py) and the independent reviewer reads it.
+The raw trade logs (holdout included) stay in state/fx/gold/runs/, which research agents cannot read.
+
+The worker writes nothing while state/fx/gold/research.lock exists (a gold research run is going on): the research
+wrapper deletes worker-only records written during its run, so the worker must not write then.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ...backtest.gate import min_backtest_years, walk_forward
+from ...backtest.metrics import deflated_sharpe, sharpe_per_bar
+from ...data.query import bulk_cutoff_ms, research_cutoff_ms
+from .mql import LintError, Module, load_module, load_pinned, pin_module
+from .registry import GoldRegistry
+from .settings import limits_hash, paths
+from .tester import (RunResult, RunSpec, Tester, TesterBusy, TesterError, TesterUnavailable, _dd, daily_pnl,
+                     manual_package, read_daily, read_trades, scan_journal, slippage, terminal_dir, tick_quality,
+                     trade_stats)
+
+log = logging.getLogger(__name__)
+RUN_ENV = "BOTTERTER_GOLD_RUN"          # set by the research wrapper for a gold run: the per-run budgets
+LOCK_STALE_S = 6 * 3600
+TEST_DEFAULT_DAYS = 180
+
+
+class GoldRefused(RuntimeError):
+    """A rule of the lane refuses the request (budget, one gate per version, taint, research session)."""
+
+
+def research_session() -> bool:
+    return research_cutoff_ms() is not None
+
+
+def research_run_id() -> str | None:
+    return os.environ.get(RUN_ENV) or None
+
+
+def end_cap() -> date | None:
+    """The last day a research session may test up to (exclusive end date), or None outside research sessions."""
+    ms = bulk_cutoff_ms()
+    if ms is None:
+        return None
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).date()
+
+
+def today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def _d(x) -> date:
+    return x if isinstance(x, date) else date.fromisoformat(str(x))
+
+
+def research_lock_held(root: Path | None = None) -> bool:
+    p = paths(root).research_lock
+    try:
+        return time.time() - p.stat().st_mtime < LOCK_STALE_S
+    except FileNotFoundError:
+        return False
+
+
+# ------------------------------------------------------------------ exploration test
+def test_window(g: dict, from_d: date | None, to_d: date | None) -> tuple[date, date, str | None]:
+    """[from, to) of an exploration test and a note when the end was cut for the research session."""
+    cap = end_cap()
+    note = None
+    end = _d(to_d) if to_d else (cap or today())
+    if cap is not None and end > cap:
+        note = (f"end date cut to {cap} (research sessions do not see the newest {g['holdout_days']} days: they are "
+                "the gate's holdout)")
+        end = cap
+    start = _d(from_d) if from_d else end - timedelta(days=TEST_DEFAULT_DAYS)
+    first = _d(g["tester"]["history_from"])
+    if start < first:
+        start = first
+    if start >= end:
+        raise GoldRefused(f"empty test window {start} .. {end}")
+    return start, end, note
+
+
+def check_test_budget(reg: GoldRegistry, m: Module, g: dict) -> None:
+    b = g["budget"]
+    n_ver = reg.count_tests(version=m.version)
+    if n_ver >= int(b["tests_per_version"]):
+        raise GoldRefused(f"{m.name} v{m.version} has used its {b['tests_per_version']} tests (gold.budget."
+                          "tests_per_version): change the idea, not the numbers, or send it to the gate")
+    run = research_run_id()
+    if run is not None and reg.count_tests(research_run=run) >= int(b["tests_per_run"]):
+        raise GoldRefused(f"this research run has used its {b['tests_per_run']} tests (gold.budget.tests_per_run)")
+
+
+def run_test(path: str | Path, params_spec: str | None, from_d, to_d, cfg: dict, g: dict,
+             root: Path | None = None, tester: Tester | None = None) -> tuple[RunResult, str]:
+    from .mql import parse_params
+
+    m = load_module(path, root)
+    with GoldRegistry(root=root) as reg:
+        why = reg.tainted(m.name, m.version)
+        if why:
+            raise GoldRefused(f"{m.name} v{m.version} is tainted: {why}")
+        check_test_budget(reg, m, g)
+        params = parse_params(params_spec, m)
+        start, end, note = test_window(g, from_d, to_d)
+        t = tester or Tester(cfg, g, root)
+        spec = RunSpec("test", m, params, start, end, research_run=research_run_id())
+        try:
+            res = t.run(spec, lock_wait_s=20 * 60)
+        except TesterUnavailable as e:
+            raise GoldRefused(f"the tester cannot run here: {e} (tests run on the operating PC)") from None
+        except TesterBusy as e:
+            raise GoldRefused(str(e)) from None
+        if res.status != "compile_error":
+            rec = res.record()
+            rec["started"] = time.time()
+            reg.record_run(rec)
+        text = test_text(res, g, note)
+        if res.status == "done" and m.path.parent == paths(root).strategies.resolve():
+            out = paths(root).reports / "tests" / f"{m.name}_{spec.run_id}.md"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+        return res, text
+
+
+def _fmt_jpy(x) -> str:
+    return "n/a" if x is None or (isinstance(x, float) and not math.isfinite(x)) else f"{x:+,.0f}"
+
+
+def stats_lines(st: dict, deposit: float) -> list[str]:
+    if not st or not st.get("trades"):
+        return ["- trades: 0"]
+    pf = "n/a" if st["pf"] is None else f"{st['pf']:.2f}"
+    out = [f"- trades: {st['trades']}  win rate {st['win_rate']:.0%}  average hold {st['avg_hold_min']:.0f} min",
+           f"- net: {_fmt_jpy(st['net'])} JPY ({st['net'] / deposit:+.2%} of {deposit:,.0f}), {st['net_r']:+.1f} R, "
+           f"profit factor {pf}",
+           f"- max drawdown: {_fmt_jpy(st['max_dd'])} JPY ({st['max_dd_pct']:+.2%}), {st['max_dd_r']:+.1f} R",
+           "- exits: " + ", ".join(f"{k} {v}" for k, v in sorted(st["reasons"].items(), key=lambda kv: -kv[1]))]
+    for title, key in (("by year", "by_year"), ("by entry hour (server)", "by_hour")):
+        out += ["", f"| {title} | trades | net JPY | R |", "|---|---:|---:|---:|"]
+        out += [f"| {k} | {v['trades']} | {v['net']:+,.0f} | {v['r']:+.1f} |" for k, v in st[key].items()]
+    if st.get("by_month"):
+        out += ["", "| month | trades | net JPY | R |", "|---|---:|---:|---:|"]
+        out += [f"| {k} | {v['trades']} | {v['net']:+,.0f} | {v['r']:+.1f} |" for k, v in st["by_month"].items()]
+    return out
+
+
+def test_text(res: RunResult, g: dict, note: str | None = None) -> str:
+    s, deposit = res.spec, float(g["tester"]["deposit"])
+    lines = [f"# fx gold test {s.module.name} v{s.module.version} ({s.run_id})", "",
+             f"- window: {s.from_date} .. {s.to_date} (end exclusive), {s.module.timeframe}, real ticks, delay "
+             f"{g['tester']['delay_ms']} ms, fixed {g['tester']['fixed_lots']} lots",
+             f"- params: {json.dumps(s.params, sort_keys=True)}",
+             f"- status: {res.status}" + (f" ({res.message})" if res.message else "")]
+    if note:
+        lines.append(f"- note: {note}")
+    if res.status == "done":
+        q = res.quality
+        lines.append(f"- real-tick days: {q:.0%}" if q is not None else "- real-tick days: n/a")
+        if res.mismatch:
+            lines.append(f"- WARNING: the trade log does not match the tester: {res.mismatch}")
+        skips = {k[5:]: v for k, v in res.summary.items() if k.startswith("skip_") and v not in ("0", "")}
+        if skips:
+            lines.append("- entries skipped by the framework: " + ", ".join(f"{k} {v}" for k, v in skips.items()))
+        if res.summary.get("violations", "0") not in ("0", ""):
+            lines.append(f"- WARNING: {res.summary['violations']} reads of an unclosed bar (shift < 1) were clamped "
+                         "to shift 1: fix the module")
+        lines += [""] + stats_lines(res.stats, deposit)
+    return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ gate request
+def request_gate(path: str | Path, cfg: dict, g: dict, root: Path | None = None) -> int:
+    m = load_module(path, root)
+    grid = m.grid()
+    if len(grid) > int(g["gate"]["max_grid"]):
+        raise GoldRefused(f"grid of {len(grid)} points > gold.gate.max_grid {g['gate']['max_grid']}")
+    with GoldRegistry(root=root) as reg:
+        why = reg.tainted(m.name, m.version)
+        if why:
+            raise GoldRefused(f"{m.name} v{m.version} is tainted: {why}")
+        if reg.gate_called(m.name, m.version):
+            raise GoldRefused(f"{m.name} v{m.version} was already sent to the gate (one gate run per file version)")
+        if not any(r["status"] == "done" for r in reg.runs(version=m.version, kind="test")):
+            raise GoldRefused(f"run `botterter fx gold test` on {m.name} v{m.version} once first (it must compile and "
+                              "trade before it spends its one gate run)")
+        run = research_run_id()
+        if run is not None:
+            n = sum(1 for r in reg.gate_calls_since(0) if r["research_run"] == run)
+            if n >= int(g["budget"]["gates_per_run"]):
+                raise GoldRefused(f"this research run has sent {n} modules to the gate (gold.budget.gates_per_run)")
+        pin_module(m, root)
+        return reg.request_gate(m.name, m.version, m.family, len(grid), run)
+
+
+# ------------------------------------------------------------------ the evaluation
+def gate_window(g: dict, end: date | None = None) -> tuple[date, date]:
+    return _d(g["tester"]["history_from"]), end or today()
+
+
+def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, n_versions: int,
+             from_d: date, to_d: date) -> tuple[bool, dict, dict]:
+    """The pass rule on the trade lists of every grid point (same window, fixed lots). Returns (passed, checks,
+    summary); checks map name -> (ok, message)."""
+    gg, deposit = g["gate"], float(g["tester"]["deposit"])
+    k = int(gg["wfo_folds"])
+    h_start = to_d - timedelta(days=int(g["holdout_days"]))
+    trades = [r.trades.copy() for r in results]
+    for t in trades:
+        # walk_forward picks a window's trades by "entry" against the daily index: the close day, as in daily_pnl
+        t["entry"] = t["close_time"].dt.normalize() if len(t) else pd.Series(dtype="datetime64[ns]")
+        t["ret"] = t["net"] / deposit if len(t) else pd.Series(dtype=float)
+    pnls = [daily_pnl(t, from_d, to_d, deposit) for t in trades]
+    stressed = []
+    for t in trades:
+        s = t.copy()
+        if len(s):
+            s["net"] = s["net"] - s["spread_cost"].fillna(0.0)
+        stressed.append(daily_pnl(s, from_d, to_d, deposit))
+    idx = pnls[0].index
+    pre = idx < pd.Timestamp(h_start)
+    idx_pre = idx[pre]
+    pre_pnls = [p[pre] for p in pnls]
+    pre_trades = [t[t["close_time"] < pd.Timestamp(h_start)] if len(t) else t for t in trades]
+    checks: dict[str, tuple[bool, str]] = {}
+    summary: dict = {"window": [from_d.isoformat(), to_d.isoformat()], "holdout_start": h_start.isoformat(),
+                     "grid": grid, "deposit": deposit}
+
+    quality = min((r.quality if r.quality is not None else 0.0) for r in results)
+    checks["history"] = (quality >= float(gg["min_tick_quality"]),
+                         f"real ticks on {quality:.1%} of trading days >= {float(gg['min_tick_quality']):.0%}")
+    bad = [f"point {i}: {r.mismatch}" for i, r in enumerate(results) if r.mismatch]
+    checks["log_matches_tester"] = (not bad, "; ".join(bad) or "the trade logs match the tester's own figures")
+    if len(idx_pre) < 3 * (k + 2):
+        checks["walk_forward"] = (False, f"only {len(idx_pre)} trading days before the holdout")
+        return False, checks, summary
+
+    oos_pnl, folds, oos_trades = walk_forward(pre_pnls, pre_trades, grid, idx_pre, k)
+    s_parts = []
+    for f in folds:
+        a, b = pd.Timestamp(f["test_start"]), pd.Timestamp(f["test_end"])
+        s = stressed[f["best"]]
+        s_parts.append(s[(s.index >= a) & (s.index <= b)])
+    s_oos = pd.concat(s_parts) if s_parts else pd.Series(dtype=float)
+    oos_net = float(oos_pnl.sum() * deposit)
+    s_net = float(s_oos.sum() * deposit)
+    n_oos = int(len(oos_trades))
+    pos = sum(1 for f in folds if f["test_return"] > 0)
+    is_srs = [sharpe_per_bar(p) for p in pre_pnls]
+    grid_var = float(np.var(is_srs, ddof=1)) if len(is_srs) > 1 else 0.0
+    null_var = 1.0 / max(len(oos_pnl) - 1, 1)
+    n_eff = len(grid) + int(n_prior) + int(n_versions)
+    dsr = deflated_sharpe(oos_pnl, n_eff, max(grid_var, null_var))
+
+    best = int(np.argmax(is_srs))
+    hold = trades[best]
+    hold = hold[hold["close_time"] >= pd.Timestamp(h_start)] if len(hold) else hold
+    h_net, h_n = float(hold["net"].sum()) if len(hold) else 0.0, int(len(hold))
+
+    r_oos = oos_trades.sort_values("close_time")["r"].to_numpy(dtype=float) if n_oos else np.array([])
+    sr_ann = sharpe_per_bar(oos_pnl) * math.sqrt(252)
+    need = min_backtest_years(sr_ann, n_eff, 2.0)
+    years = len(oos_pnl) / 252
+    chosen = results[best]
+    slip = slippage(chosen.trades[chosen.trades["close_time"] < pd.Timestamp(h_start)]) if len(chosen.trades) else \
+        pd.Series(dtype=float)
+    summary.update({
+        "folds": folds, "oos_net": oos_net, "oos_net_stressed": s_net, "oos_trades": n_oos,
+        "oos_r": float(np.nansum(r_oos)), "oos_max_dd_r": _dd(np.nan_to_num(r_oos)),
+        "oos_max_dd_jpy": _dd(oos_trades.sort_values("close_time")["net"].to_numpy(dtype=float)) if n_oos else 0.0,
+        "oos_sharpe": sr_ann, "dsr": dsr["dsr"], "n_eff": n_eff, "n_prior_family": int(n_prior),
+        "n_prior_versions": int(n_versions), "positive_folds": pos, "holdout_net": h_net, "holdout_trades": h_n,
+        "chosen": best, "params": grid[best], "tick_quality": quality, "evidence_years": years,
+        "minbtl_years": None if math.isinf(need) else need,
+        "avg_r_per_trade": float(np.nanmean(r_oos)) if n_oos else None,
+        "sd_r_per_trade": float(np.nanstd(r_oos, ddof=1)) if n_oos > 1 else None,
+        "tester_slippage": float(slip.mean()) if len(slip) else None,
+        "tester_slippage_r": float((slip / chosen.trades.loc[slip.index, "sl_dist"]).mean()) if len(slip) else None,
+        "trades_per_day": n_oos / max(len(oos_pnl), 1),
+    })
+    checks["oos_net"] = (oos_net > 0, f"walk-forward out of sample {oos_net:+,.0f} JPY > 0 ({n_oos} trades)")
+    checks["costs_stressed"] = (s_net > 0, f"one more spread round trip per trade: {s_net:+,.0f} JPY > 0")
+    checks["window_consistency"] = (pos >= int(gg["min_positive_folds"]),
+                                    f"{pos} of {len(folds)} windows positive >= {gg['min_positive_folds']}")
+    checks["min_trades_oos"] = (n_oos >= int(gg["min_trades_oos"]), f"{n_oos} trades >= {gg['min_trades_oos']}")
+    checks["deflated_sharpe"] = (dsr["dsr"] >= float(gg["min_dsr"]),
+                                 f"DSR {dsr['dsr']:.3f} >= {gg['min_dsr']:g} (N={n_eff} = grid {len(grid)} + earlier "
+                                 f"GOLD trials in the family {n_prior} + earlier versions {n_versions})")
+    checks["holdout"] = (h_net > 0 and h_n >= int(gg["holdout_min_trades"]),
+                         f"newest {g['holdout_days']} days at the params chosen before them: {h_net:+,.0f} JPY > 0, "
+                         f"{h_n} trades >= {gg['holdout_min_trades']}")
+    passed = all(ok for ok, _ in checks.values())
+    return passed, checks, summary
+
+
+def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dict, results: list[RunResult],
+                g: dict, root: Path | None = None) -> str:
+    deposit = float(g["tester"]["deposit"])
+    lines = [f"# GOLD gate: {m.name} v{m.version} — {'PASS' if passed else 'FAIL'}", "",
+             f"- job {job_id}, family {m.family}, {m.timeframe}, grid {len(summary.get('grid', []))} points",
+             f"- window {summary.get('window', ['?', '?'])[0]} .. {summary.get('window', ['?', '?'])[1]}; holdout from "
+             f"{summary.get('holdout_start')}; real ticks, delay {g['tester']['delay_ms']} ms, fixed "
+             f"{g['tester']['fixed_lots']} lots, deposit {deposit:,.0f} {g['tester']['currency']}",
+             f"- risk limits {limits_hash(root)}, framework {results[0].summary.get('build_hash', '?') if results else '?'}",
+             "", "| check | ok | detail |", "|---|---|---|"]
+    lines += [f"| {k} | {'yes' if ok else 'NO'} | {msg} |" for k, (ok, msg) in checks.items()]
+    if summary.get("folds"):
+        lines += ["", "| window | params | trades | return (of deposit) |", "|---|---|---:|---:|"]
+        lines += [f"| {f['test_start'][:10]} .. {f['test_end'][:10]} | {json.dumps(f['params'], sort_keys=True)} | "
+                  f"{f['test_trades']} | {f['test_return']:+.2%} |" for f in summary["folds"]]
+        lines += ["", f"- chosen params (before the holdout; the forward host trades these): "
+                      f"{json.dumps(summary['params'], sort_keys=True)}",
+                  f"- out of sample: {summary['oos_r']:+.1f} R, max drawdown {summary['oos_max_dd_r']:+.1f} R / "
+                  f"{summary['oos_max_dd_jpy']:+,.0f} JPY, annualised Sharpe {summary['oos_sharpe']:.2f}, "
+                  f"{summary['trades_per_day']:.2f} trades per day",
+                  f"- entry vs the signal's mid in the tester: {summary['tester_slippage']} (price units)"]
+        best = results[summary["chosen"]]
+        lines += ["", "## Chosen point over the whole window"] + stats_lines(trade_stats(best.trades, deposit),
+                                                                              deposit)
+    lines += ["", "| point | params | trades | net JPY | real-tick days | MT5 report |", "|---:|---|---:|---:|---:|---|"]
+    for i, r in enumerate(results):
+        q = "n/a" if r.quality is None else f"{r.quality:.0%}"
+        lines.append(f"| {i} | {json.dumps(r.spec.params, sort_keys=True)} | {r.stats.get('trades', 0)} | "
+                     f"{r.stats.get('net', 0):+,.0f} | {q} | {r.report_html or 'n/a'} |")
+    return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ the worker
+def _job_specs(m: Module, job_id: int, state: dict, g: dict) -> list[RunSpec]:
+    """One spec per grid point, with run ids fixed in the job state (a manual import needs them)."""
+    from_d, to_d = (date.fromisoformat(x) for x in state["window"])
+    run_ids = state["run_ids"]
+    return [RunSpec("gate", m, p, from_d, to_d, run_id=run_ids[i], job_id=job_id) for i, p in enumerate(m.grid())]
+
+
+def _load_result(t: Tester, spec: RunSpec) -> RunResult:
+    """A finished point from its files in state/fx/gold/runs/<run>/ (recorded earlier)."""
+    d = t.p.runs / spec.run_id
+    res = RunResult(spec, "done", run_dir=d)
+    from .tester import read_summary, reconcile
+
+    res.summary = read_summary(d / f"{spec.run_id}_summary.csv")
+    res.trades = read_trades(d / f"{spec.run_id}.csv")
+    res.daily = read_daily(d / f"{spec.run_id}_daily.csv")
+    res.stats = trade_stats(res.trades, float(t.g["tester"]["deposit"]))
+    res.quality = tick_quality(res.daily, spec.from_date, spec.to_date, int(t.g["tester"]["min_ticks_per_day"]))
+    html = d / f"gold_{spec.run_id}.htm"
+    from .tester import parse_html_report
+
+    res.mismatch = reconcile(res.trades, res.summary, parse_html_report(html) if html.exists() else {"parsed": False})
+    res.report_html = str(html) if html.exists() else None
+    return res
+
+
+def _finish(reg: GoldRegistry, job, m: Module, passed: bool, checks: dict, summary: dict, results: list[RunResult],
+            g: dict, root: Path | None) -> str:
+    text = report_text(m, int(job["id"]), passed, checks, summary, results, g, root)
+    out = paths(root).reports / "gate" / f"{m.name}_{m.version}.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    # the exact file that was gated, where the reviewer and later research runs can read it
+    out.with_suffix(".mqh").write_bytes(m.text.encode("utf-8"))
+    rel = out.relative_to(paths(root).root).as_posix()
+    reg.record_gate_result(int(job["id"]), m.name, m.version, m.family, passed, checks, summary, rel)
+    reg.update_job(int(job["id"]), "done", {"passed": bool(passed), "report": rel})
+    return rel
+
+
+def _fail_job(reg: GoldRegistry, job, m: Module | None, name: str, version: str, family: str, reason: str,
+              detail: str, g: dict, root: Path | None) -> None:
+    checks = {reason: (False, detail)}
+    if m is not None:
+        _finish(reg, job, m, False, checks, {}, [], g, root)
+    else:
+        reg.record_gate_result(int(job["id"]), name, version, family, False, checks, {}, "")
+        reg.update_job(int(job["id"]), "done", {"passed": False, "reason": reason})
+
+
+def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, tester: Tester,
+                budget_s: float) -> str:
+    """Advance one gate job as far as `budget_s` allows. Returns its status."""
+    jid, name, version = int(job["id"]), job["name"], job["version"]
+    call = reg._one("select * from gate_calls where name = ? and version = ?", (name, version))
+    family = call["family"] if call else "gold_other"
+    try:
+        m = load_pinned(name, version, root)
+    except (LintError, FileNotFoundError, UnicodeDecodeError) as e:
+        _fail_job(reg, job, None, name, version, family, "lint", f"the pinned file does not load: {e}", g, root)
+        return "done"
+    why = reg.tainted(name, version)
+    if why:
+        _fail_job(reg, job, m, name, version, family, "tainted", why, g, root)
+        return "done"
+    state = json.loads(job["state_json"] or "{}")
+    if "window" not in state:
+        f, t = gate_window(g)
+        from .tester import new_run_id
+
+        state = {"window": [f.isoformat(), t.isoformat()], "run_ids": [new_run_id("gate") for _ in m.grid()],
+                 "done": [], "timeouts": 0}
+        reg.update_job(jid, "running", state)
+    specs = _job_specs(m, jid, state, g)
+    t0 = time.time()
+    for i, spec in enumerate(specs):
+        if i in state["done"]:
+            continue
+        if research_lock_held(root):
+            return "running"
+        if time.time() - t0 > budget_s:
+            return "running"
+        try:
+            res = tester.run(spec, lock_wait_s=0)
+        except TesterBusy as e:
+            log.info("gold gate job %s waits: %s", jid, e)
+            return "running"
+        except TesterUnavailable as e:
+            return _to_manual(reg, job, m, specs, str(e), tester)
+        if res.status == "compile_error":
+            _fail_job(reg, job, m, name, version, family, "compile", res.message[:500], g, root)
+            return "done"
+        if res.status == "timeout":
+            rec = res.record()          # recorded, or the journal scan would taint the version
+            rec["started"] = t0
+            reg.record_run(rec)
+            from .tester import new_run_id
+
+            state["timeouts"] = int(state.get("timeouts", 0)) + 1
+            state["run_ids"][i] = new_run_id("gate")          # a retry is a new run (run ids are unique records)
+            reg.update_job(jid, "running", {"timeouts": state["timeouts"], "run_ids": state["run_ids"]})
+            specs = _job_specs(m, jid, state, g)
+            if state["timeouts"] >= 2:
+                return _to_manual(reg, job, m, specs, f"two tester timeouts ({res.message})", tester)
+            return "running"
+        rec = res.record()
+        rec["started"] = t0
+        reg.record_run(rec)
+        if res.status != "done":
+            _fail_job(reg, job, m, name, version, family, "tester", f"point {i}: {res.message}", g, root)
+            return "done"
+        state["done"] = sorted(set(state["done"]) | {i})
+        reg.update_job(jid, "running", {"done": state["done"]})
+    return finish_job(reg, reg.job(jid), m, family, g, root, tester)
+
+
+def finish_job(reg: GoldRegistry, job, m: Module, family: str, g: dict, root: Path | None, tester: Tester) -> str:
+    state = json.loads(job["state_json"] or "{}")
+    specs = _job_specs(m, int(job["id"]), state, g)
+    results = [_load_result(tester, s) for s in specs]
+    from_d, to_d = (date.fromisoformat(x) for x in state["window"])
+    passed, checks, summary = evaluate(results, m.grid(), g, reg.prior_family_trials(m.name, family),
+                                       reg.prior_versions(m.name, m.version), from_d, to_d)
+    _finish(reg, job, m, passed, checks, summary, results, g, root)
+    return "done"
+
+
+def _to_manual(reg: GoldRegistry, job, m: Module, specs: list[RunSpec], reason: str, tester: Tester) -> str:
+    d = manual_package(tester, m, specs, int(job["id"]), reason)
+    reg.update_job(int(job["id"]), "manual", {"manual_reason": reason, "manual_dir": str(d),
+                                              "manual_requested": time.time()})
+    return "manual"
+
+
+def import_manual(job_id: int, cfg: dict, g: dict, root: Path | None = None, tester: Tester | None = None) -> str:
+    """Take in the logs a human's manual tester runs wrote (Common\\Files\\botterter_gold\\<run>*.csv)."""
+    t = tester or Tester(cfg, g, root)
+    with GoldRegistry(root=root) as reg:
+        job = reg.job(job_id)
+        if job is None:
+            raise GoldRefused(f"no gate job {job_id}")
+        if job["status"] not in ("manual", "running", "queued"):
+            raise GoldRefused(f"job {job_id} is {job['status']}")
+        m = load_pinned(job["name"], job["version"], root)
+        state = json.loads(job["state_json"] or "{}")
+        specs = _job_specs(m, job_id, state, g)
+        missing = []
+        for i, spec in enumerate(specs):
+            if i in state.get("done", []):
+                continue
+            res = t.collect(spec)
+            if res.status != "done":
+                missing.append(f"{spec.run_id}: {res.message}")
+                continue
+            rec = res.record()
+            rec["started"] = time.time()
+            rec["result_json"]["manual"] = True
+            reg.record_run(rec)
+            state["done"] = sorted(set(state.get("done", [])) | {i})
+            reg.update_job(job_id, None, {"done": state["done"]})
+        if missing:
+            return "still missing:\n" + "\n".join(missing)
+        call = reg._one("select family from gate_calls where name = ? and version = ?", (m.name, m.version))
+        finish_job(reg, reg.job(job_id), m, call["family"] if call else m.family, g, root, t)
+        r = reg.gate_result(m.name, m.version)
+        return f"{m.name} v{m.version}: {'PASS' if r['passed'] else 'FAIL'} ({r['report']})"
+
+
+def run_gate_jobs(cfg: dict, g: dict, root: Path | None = None, tester: Tester | None = None,
+                  budget_s: float = 40 * 60) -> list[str]:
+    """The worker's gate step: queued / running jobs in order (manual ones wait for an import)."""
+    out = []
+    if research_lock_held(root):
+        return ["a gold research run is going on: gate jobs wait"]
+    t = tester or Tester(cfg, g, root)
+    with GoldRegistry(root=root) as reg:
+        for job in reg.jobs(("queued", "running")):
+            st = process_job(reg, job, cfg, g, root, t, budget_s)
+            out.append(f"job {job['id']} {job['name']} v{job['version']}: {st}")
+            if st == "running":
+                break
+    return out
+
+
+def scan_taints(g: dict, root: Path | None = None) -> list[str]:
+    """Runs of GoldTest_ experts in the tester's journals that botterter did not record -> taints."""
+    term = terminal_dir(g)
+    if not term.exists():
+        return []
+    out = []
+    with GoldRegistry(root=root) as reg:
+        known = reg.known_run_ids()
+        for job in reg.jobs():           # manual jobs: a human runs these ids before the import
+            known |= set(json.loads(job["state_json"] or "{}").get("run_ids", []))
+        for r in scan_journal(term, known):
+            if reg.tainted(r["name"], r["version"]):
+                continue
+            if r["run_id"] is None:      # the inputs were not found in the journal: match the window instead
+                fr, to = date.fromisoformat(r["from"].replace(".", "-")), date.fromisoformat(r["to"].replace(".", "-"))
+                if any(x["from_date"] == fr.isoformat() and x["to_date"] in (to.isoformat(),
+                                                                             (to + timedelta(days=1)).isoformat())
+                       for x in reg.runs(name=r["name"], version=r["version"])):
+                    continue
+            reason = (f"tester journal {r['file']}: a run of {r['expert']} {r['from']} .. {r['to']} "
+                      f"(RunId {r['run_id'] or 'none'}) that botterter did not record")
+            reg.taint(r["name"], r["version"], reason)
+            out.append(f"{r['name']} v{r['version']}: {reason}")
+    return out

@@ -12,8 +12,12 @@
 #   Test it first by hand: botterter fx engine --once ; botterter fx engine-status
 # -Lab also registers the demo lab's engine (`botterter fx engine --lane lab`, config/fx.yaml lab; fx/lab.py) on its
 #   own demo account. Test it first: botterter fx engine --lane lab --once ; botterter fx engine-status --lane lab
+# -Gold registers the GOLD EA lane (2026-12-20, wiki/markets/gold_ea.md): the forward terminal's bridge (role ea_host,
+#   read-only for botterter: the host EA trades there) and botterter-fx-gold-worker every 15 minutes (`fx gold worker`:
+#   tester journal scan, gate jobs in the tester terminal, the forward host, the daily forward evaluation). Without
+#   -Gold, ea_host bridges are skipped. Test it first by hand: botterter fx gold probe ; botterter fx gold worker
 # A bridge whose terminal64.exe is not installed yet is skipped with a warning (run this script again afterwards).
-param([string]$DukaAt = "09:30", [switch]$Engine, [switch]$Lab)
+param([string]$DukaAt = "09:30", [switch]$Engine, [switch]$Lab, [switch]$Gold)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root ".venv\Scripts\botterter.exe"
@@ -21,8 +25,8 @@ $py = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $exe)) { throw "not found: $exe" }
 & $py -c "import MetaTrader5" 2>$null
 if ($LASTEXITCODE -ne 0) { throw "MetaTrader5 is not installed: $py -m pip install -e .[mt5]" }
-# one line per bridge: name|terminal path
-$bridges = & $py -c "from botterter.fx.settings import load_fx_settings; print('\n'.join(n + '|' + b['terminal'] for n, b in load_fx_settings()['bridges'].items()))"
+# one line per bridge: name|terminal path|role
+$bridges = & $py -c "from botterter.fx.settings import load_fx_settings; print('\n'.join(n + '|' + b['terminal'] + '|' + (b.get('role') or '') for n, b in load_fx_settings()['bridges'].items()))"
 $labBridge = (& $py -c "from botterter.fx.settings import load_fx_settings; print(load_fx_settings()['lab']['bridge'] or '')").Trim()
 
 $user = "$env:USERDOMAIN\$env:USERNAME"
@@ -43,7 +47,11 @@ function Register-Resident([string]$TaskName, [string]$Arguments, [string]$Descr
 
 $installed = @()
 foreach ($line in $bridges) {
-    $n, $term = $line.Trim().Split("|", 2)
+    $n, $term, $role = $line.Trim().Split("|", 3)
+    if ($role -eq "ea_host" -and -not $Gold) {
+        Write-Host "bridge $n skipped (role ea_host: the GOLD EA lane, use -Gold)"
+        continue
+    }
     if (-not (Test-Path $term)) {
         Write-Warning "bridge $n skipped: $term is not installed yet (install and log in the terminal, then run this script again)"
         continue
@@ -60,6 +68,21 @@ if ($Lab) {
     if (-not $labBridge) { throw "config/fx.yaml lab.bridge is not set" }
     if ($installed -notcontains $labBridge) { throw "the lab's terminal ($labBridge) is not installed yet: create the demo account, install and log in its terminal first" }
     Register-Resident "botterter-fx-engine-lab" "fx engine --lane lab" "botterter: FX demo lab engine on its own DEMO account (config/fx.yaml lab)"
+}
+
+if ($Gold) {
+    $fwd = (& $py -c "from botterter.fx.gold.settings import load_gold_settings; print(load_gold_settings()['forward_bridge'] or '')").Trim()
+    if (-not $fwd) { throw "config/fx.yaml gold.forward_bridge is not set" }
+    if ($installed -notcontains $fwd) { throw "the GOLD forward terminal ($fwd) is not installed yet: open the KIWAMI demo account, install and log in its terminal first" }
+    if (-not (Test-Path (Join-Path $root "config\fx_gold_risk_limits.yaml"))) { throw "config/fx_gold_risk_limits.yaml is missing" }
+    # every 15 minutes, interactive (it starts the tester terminal, a desktop application); one at a time
+    $ga = New-ScheduledTaskAction -Execute $exe -Argument "fx gold worker" -WorkingDirectory $root
+    $gt = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 15)
+    $gs = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) `
+        -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
+    Register-ScheduledTask -TaskName "botterter-fx-gold-worker" -Action $ga -Trigger $gt -Settings $gs `
+        -Principal $principal -Description "botterter: GOLD EA lane worker (tester gate jobs, forward host, evaluation)" -Force | Out-Null
+    Write-Host "registered botterter-fx-gold-worker (every 15 min)"
 }
 
 $da = New-ScheduledTaskAction -Execute $exe -Argument "fx duka --budget-min 180" -WorkingDirectory $root

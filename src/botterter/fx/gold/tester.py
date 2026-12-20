@@ -1,0 +1,743 @@
+"""MT5's strategy tester, driven by botterter (the GOLD EA lane, human decision 2026-12-20).
+
+One portable terminal of its own (config gold.tester.terminal, a KIWAMI demo login) runs one job at a time:
+  1. copy the framework (mql5/Include/Botterter/Gold/), the generated GoldRiskLimits.mqh, the module (pinned to its
+     version) and the generated test wrapper into the terminal's MQL5 folder, checking every copy's hash;
+  2. compile with MetaEditor (`/portable /compile: /inc: /log`): "Result: 0 errors" passes, a missing Result line is a
+     failure of the tool (manual fallback), errors are the module's;
+  3. write the release file (Common\\Files\\botterter_gold_news.tsv), the .set (MQL5\\Profiles\\Tester) and the ini
+     ([Tester] Model=4 = every tick based on real ticks, ExecutionMode = the fixed delay in ms, ShutdownTerminal=1);
+  4. start `terminal64.exe /portable /config:<ini>` and wait (timeout);
+  5. move the framework's logs (Common\\Files\\botterter_gold\\<run>*.csv) to state/fx/gold/runs/<run>/, check the
+     summary (run id, module version, framework and limits hashes) and reconcile the trade log with the tester's own
+     numbers (TesterStatistics in the summary, the HTML report when its labels can be read).
+Before starting: the tester lock (one job at a time), enough free memory, the tester terminal not already open.
+The fixed delay (250 ms by default) is the same in every run: random delays do not reproduce.
+
+Manual fallback: when the tester cannot run (not installed, MetaEditor gives no result, two timeouts in a row) a gate
+job becomes `manual`: state/fx/gold/manual/<job>/ holds the wrapper, the module, the framework and one .set per run,
+and the ops service asks on the GOLD Discord channel; the framework writes the same logs when a human runs the test,
+and `botterter fx gold import <job>` takes them in.
+
+Out-of-window runs: `scan_journal` reads the tester's journals ("testing of <expert> from .. to ..", then the inputs
+with RunId) and reports every run of a GoldTest_ expert botterter did not record: that file version becomes tainted
+(the gate refuses it).
+"""
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .mql import FRAMEWORK_FILES, Module, framework_hash, module_file_name, render_test_wrapper, set_file_text, \
+    test_expert_name
+from .settings import common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
+
+log = logging.getLogger(__name__)
+NEWS_FILE = "botterter_gold_news.tsv"
+LOG_DIR = "botterter_gold"
+DATE_FMT = "%Y.%m.%d"
+
+
+class TesterError(RuntimeError):
+    """The run failed for a reason in the module or its data (shown to the caller)."""
+
+
+class TesterUnavailable(TesterError):
+    """The tester itself cannot run here (not installed, the tool gave no result, timeouts): manual fallback."""
+
+
+class TesterBusy(TesterError):
+    """Another job holds the tester."""
+
+
+class CompileError(TesterError):
+    def __init__(self, errors: list[str], log_text: str):
+        super().__init__("compile failed: " + "; ".join(errors[:5]))
+        self.errors = errors
+        self.log_text = log_text
+
+
+# ------------------------------------------------------------------ the machine
+class Launcher:
+    """What touches the operating system. Tests pass a fake with the same methods."""
+
+    def compile(self, metaeditor: Path, mq5: Path, inc: Path, log_path: Path, timeout_s: float) -> str:
+        if not Path(metaeditor).exists():
+            raise TesterUnavailable(f"MetaEditor not found: {metaeditor}")
+        try:
+            subprocess.run([str(metaeditor), "/portable", f"/compile:{mq5}", f"/inc:{inc}", f"/log:{log_path}"],
+                           timeout=timeout_s, capture_output=True)
+        except subprocess.TimeoutExpired:
+            raise TesterUnavailable(f"MetaEditor did not finish within {timeout_s:.0f} s") from None
+        except OSError as e:
+            raise TesterUnavailable(f"MetaEditor could not start: {e}") from None
+        for p in (Path(log_path), Path(mq5).with_suffix(".log")):
+            if p.exists():
+                return read_text_any(p)
+        return ""
+
+    def run_terminal(self, terminal: Path, ini: Path, timeout_s: float) -> str:
+        """'ok' | 'timeout' (the process was killed)."""
+        if not Path(terminal).exists():
+            raise TesterUnavailable(f"tester terminal not found: {terminal}")
+        try:
+            proc = subprocess.Popen([str(terminal), "/portable", f"/config:{ini}"])
+        except OSError as e:
+            raise TesterUnavailable(f"the tester terminal could not start: {e}") from None
+        try:
+            proc.wait(timeout=timeout_s)
+            return "ok"
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            return "timeout"
+
+    def running(self, terminal: Path) -> bool:
+        target = str(Path(terminal)).replace("/", "\\").lower()
+        ps = ("Get-Process terminal64 -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }")
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                                 timeout=60).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return any(line.strip().lower() == target for line in out.splitlines())
+
+    def free_mb(self) -> float:
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        try:
+            st = MEMORYSTATUSEX()
+            st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return float("inf")
+            return st.ullAvailPhys / 1024 / 1024
+        except (AttributeError, OSError):
+            return float("inf")             # not Windows: no check
+
+
+def read_text_any(p: Path) -> str:
+    """MT5 writes logs and reports in UTF-16 LE (with a BOM), sometimes UTF-8."""
+    raw = Path(p).read_bytes()
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    if len(raw) > 1 and raw[1:2] == b"\x00":
+        return raw.decode("utf-16-le", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+# ------------------------------------------------------------------ files in the terminal
+def terminal_dir(g: dict) -> Path:
+    return Path(g["tester"]["terminal"]).parent
+
+
+def _sha(p: Path) -> str:
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def _copy_checked(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+    if _sha(src) != _sha(dst):
+        raise TesterError(f"copy of {src.name} to {dst} does not match its source")
+
+
+def _write_checked(text: str, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    data = text.encode("utf-8")
+    dst.write_bytes(data)
+    if hashlib.sha256(data).hexdigest() != _sha(dst):
+        raise TesterError(f"{dst} was not written correctly")
+
+
+def install_framework(mql5_dir: Path, root: Path | None = None) -> str:
+    """The framework and GoldRiskLimits.mqh into <MQL5>/Include/Botterter/Gold/. Returns the limits hash."""
+    src = paths(root).mql5 / "Include" / "Botterter" / "Gold"
+    dst = Path(mql5_dir) / "Include" / "Botterter" / "Gold"
+    for f in FRAMEWORK_FILES:
+        _copy_checked(src / f, dst / f)
+    lh = limits_hash(root)
+    _write_checked(render_limits_mqh(load_gold_limits(root), lh), dst / "GoldRiskLimits.mqh")
+    return lh
+
+
+def install_module(m: Module, mql5_dir: Path) -> Path:
+    dst = Path(mql5_dir) / "Include" / "Botterter" / "Gold" / "Modules" / module_file_name(m)
+    _copy_checked(m.path, dst)
+    if _sha(dst) != m.sha256:
+        raise TesterError(f"{m.path.name} changed while it was copied")
+    return dst
+
+
+def parse_compile_log(text: str) -> tuple[bool | None, list[str]]:
+    """(True, []) for 0 errors; (False, errors) for errors; (None, []) when there is no Result line."""
+    m = re.search(r"Result:\s*(\d+)\s+errors?", text or "", re.I)
+    if not m:
+        return None, []
+    n = int(m.group(1))
+    errs = [ln.strip() for ln in (text or "").splitlines() if re.search(r"\berror\b", ln, re.I)
+            and not ln.strip().lower().startswith("result")]
+    return n == 0, errs
+
+
+def compile_expert(text: str, expert: str, g: dict, launcher: Launcher, sources_hash: str) -> Path:
+    """Write <MQL5>/Experts/Botterter/Gold/<expert>.mq5 and compile it unless the .ex5 of the same sources exists."""
+    mql5 = terminal_dir(g) / "MQL5"
+    mq5 = mql5 / "Experts" / "Botterter" / "Gold" / f"{expert}.mq5"
+    ex5, stamp = mq5.with_suffix(".ex5"), mq5.with_suffix(".sources")
+    if ex5.exists() and stamp.exists() and stamp.read_text(encoding="utf-8").strip() == sources_hash \
+            and mq5.exists() and mq5.read_text(encoding="utf-8") == text:
+        return ex5
+    _write_checked(text, mq5)
+    ex5.unlink(missing_ok=True)
+    log_path = mq5.with_suffix(".compile.log")
+    log_path.unlink(missing_ok=True)
+    out = launcher.compile(Path(g["tester"]["metaeditor"]), mq5, mql5, log_path, 300)
+    ok, errs = parse_compile_log(out)
+    if ok is None:
+        raise TesterUnavailable(f"MetaEditor gave no 'Result:' line for {mq5.name} (log {log_path})")
+    if not ok:
+        raise CompileError(errs or ["(see the compile log)"], out)
+    if not ex5.exists():
+        raise TesterUnavailable(f"MetaEditor reported 0 errors but {ex5.name} is missing")
+    stamp.write_text(sources_hash, encoding="utf-8")
+    return ex5
+
+
+def ini_to_date(to_date: date) -> date:
+    """The ini's ToDate for the window [from, to): one day earlier. Whether MT5 replays the ToDate day itself is not
+    documented clearly; one day earlier never replays a day at or after `to` (in a research session, the holdout).
+    If MT5 stops before the ToDate day, the window's last day is lost (tick_quality ignores it)."""
+    return to_date - timedelta(days=1)
+
+
+def ini_text(g: dict, expert_rel: str, set_name: str, timeframe: str, from_date: date, to_date: date,
+             report_rel: str) -> str:
+    t = g["tester"]
+    return "\n".join([
+        "[Experts]", "AllowLiveTrading=0", "AllowDllImport=0", "Enabled=1", "",
+        "[Tester]",
+        f"Expert={expert_rel}",
+        f"ExpertParameters={set_name}",
+        f"Symbol={g['symbol']}",
+        f"Period={timeframe}",
+        "Optimization=0",
+        "Model=4",
+        f"ExecutionMode={int(t['delay_ms'])}",
+        f"FromDate={from_date.strftime(DATE_FMT)}",
+        f"ToDate={ini_to_date(to_date).strftime(DATE_FMT)}",
+        "ForwardMode=0",
+        f"Deposit={int(t['deposit'])}",
+        f"Currency={t['currency']}",
+        "ProfitInPips=0",
+        f"Leverage=1:{int(t['leverage'])}",
+        "UseLocal=1", "UseRemote=0", "UseCloud=0", "Visual=0",
+        f"Report={report_rel}",
+        "ReplaceReport=1",
+        "ShutdownTerminal=1", ""])
+
+
+def write_set(mql5_dir: Path, name: str, text: str) -> Path:
+    p = Path(mql5_dir) / "Profiles" / "Tester" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"\xff\xfe" + text.replace("\n", "\r\n").encode("utf-16-le"))
+    return p
+
+
+def write_news_file(common: Path, cfg: dict, data_dir: Path | None) -> int:
+    """USD releases with each release's OWN server time (the calendar export uses the offset at export time for
+    every row: fx/calendar.py read_tsv), so summer releases are not an hour off in the tester."""
+    from ..servertime import utc_to_server_ms
+
+    cal = None
+    if data_dir is not None:
+        p = Path(data_dir) / "fx_calendar" / "calendar.parquet"
+        if p.exists():
+            cal = pd.read_parquet(p)
+    if cal is None:
+        from ..calendar import HISTORY, files_dir, read_tsv
+
+        for name in cfg.get("bridges") or {}:
+            cal = read_tsv(files_dir(cfg, name) / HISTORY, cfg["server_time"])
+            if cal is not None and len(cal):
+                break
+    common.mkdir(parents=True, exist_ok=True)
+    rows = ["time_server\tcurrency\timportance"]
+    n = 0
+    if cal is not None and len(cal):
+        c = cal[(cal["currency"] == "USD") & (cal["time_mode"] == 0)]
+        srv = utc_to_server_ms(c["ts"].to_numpy(dtype="int64"), cfg["server_time"]) // 1000
+        for t, imp in zip(srv, c["importance"].to_numpy()):
+            rows.append(f"{int(t)}\tUSD\t{int(imp)}")
+            n += 1
+    tmp = common / (NEWS_FILE + ".tmp")
+    tmp.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    os.replace(tmp, common / NEWS_FILE)
+    return n
+
+
+# ------------------------------------------------------------------ outputs
+def new_run_id(kind: str) -> str:
+    return f"{kind[0]}{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}{secrets.token_hex(2)}"
+
+
+def output_files(common: Path, run_id: str) -> dict[str, Path]:
+    d = Path(common) / LOG_DIR
+    return {"trades": d / f"{run_id}.csv", "daily": d / f"{run_id}_daily.csv", "summary": d / f"{run_id}_summary.csv"}
+
+
+def read_summary(p: Path) -> dict[str, str]:
+    d = pd.read_csv(p, dtype=str, keep_default_na=False)
+    return dict(zip(d["key"], d["value"]))
+
+
+TRADE_COLS = ["run_id", "module", "version", "magic", "position_id", "side", "lots", "conviction", "signal_time",
+              "signal_bid", "signal_ask", "open_time", "open_price", "sl", "tp", "sl_dist", "risk_money",
+              "spread_cost", "close_time", "close_price", "close_reason", "profit", "commission", "swap", "net", "r",
+              "hold_min"]
+
+
+def read_trades(p: Path) -> pd.DataFrame:
+    if not Path(p).exists():
+        return pd.DataFrame(columns=TRADE_COLS)
+    d = pd.read_csv(p, keep_default_na=False, na_values=[""])
+    for c in ("signal_time", "open_time", "close_time"):
+        if c in d:
+            d[c] = pd.to_datetime(d[c], format="%Y.%m.%d %H:%M:%S", errors="coerce")
+    for c in ("lots", "conviction", "signal_bid", "signal_ask", "open_price", "sl", "tp", "sl_dist", "risk_money",
+              "spread_cost", "close_price", "profit", "commission", "swap", "net", "r", "hold_min"):
+        if c in d:
+            d[c] = pd.to_numeric(d[c], errors="coerce")
+    return d
+
+
+def read_daily(p: Path) -> pd.DataFrame:
+    if not Path(p).exists():
+        return pd.DataFrame(columns=["day", "ticks"])
+    d = pd.read_csv(p)
+    d["day"] = pd.to_datetime(d["day"], format="%Y.%m.%d", errors="coerce")
+    return d
+
+
+def parse_html_report(p: Path) -> dict:
+    """Total net profit and total trades from MT5's HTML report (labels in English; another terminal language
+    leaves them None and the summary's TesterStatistics reconcile alone)."""
+    if not Path(p).exists():
+        return {"net": None, "trades": None, "parsed": False}
+    text = re.sub(r"<[^>]+>", " ", read_text_any(p))
+    text = re.sub(r"&nbsp;", " ", text)
+
+    def num(label: str):
+        m = re.search(label + r"\s*:?\s*(-?[\d\s]*\d(?:\.\d+)?)", text)
+        return float(m.group(1).replace(" ", "")) if m else None
+
+    net, trades = num("Total Net Profit"), num("Total Trades")
+    return {"net": net, "trades": None if trades is None else int(trades), "parsed": net is not None}
+
+
+def weekdays(from_d: date, to_d: date) -> list[date]:
+    """Server days the GOLD market trades (Mon .. Fri, without 25 Dec and 1 Jan) in [from, to)."""
+    out, d = [], from_d
+    while d < to_d:
+        if d.weekday() < 5 and not ((d.month, d.day) in ((12, 25), (1, 1))):
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def tick_quality(daily: pd.DataFrame, from_d: date, to_d: date, min_ticks: int) -> float:
+    days = weekdays(from_d, ini_to_date(to_d))         # the ini's ToDate day may not be replayed
+    if not days:
+        return 0.0
+    if daily.empty:
+        return 0.0
+    good = {d.date() for d, n in zip(daily["day"], daily["ticks"]) if pd.notna(d) and n >= min_ticks}
+    return sum(1 for d in days if d in good) / len(days)
+
+
+def _dd(x: np.ndarray) -> float:
+    if not len(x):
+        return 0.0
+    c = np.cumsum(x)
+    return float((c - np.maximum.accumulate(np.r_[0.0, c])[1:]).min())
+
+
+def trade_stats(t: pd.DataFrame, deposit: float) -> dict:
+    """What `fx gold test` prints: trades, net (JPY and R), profit factor, max drawdown, win rate, average holding
+    time, by year / month / entry hour (server clock)."""
+    if t.empty:
+        return {"trades": 0, "net": 0.0, "net_r": 0.0, "pf": None, "max_dd": 0.0, "max_dd_r": 0.0,
+                "max_dd_pct": 0.0, "win_rate": None, "avg_hold_min": None, "by_year": {}, "by_month": {},
+                "by_hour": {}, "reasons": {}}
+    t = t.sort_values("close_time")
+    net = t["net"].to_numpy(dtype=float)
+    r = t["r"].to_numpy(dtype=float)
+    gp, gl = net[net > 0].sum(), -net[net < 0].sum()
+
+    def group(key) -> dict:
+        g = t.groupby(key)
+        return {str(k): {"trades": int(len(v)), "net": float(v["net"].sum()), "r": float(v["r"].sum())}
+                for k, v in g}
+
+    return {"trades": int(len(t)), "net": float(net.sum()), "net_r": float(np.nansum(r)),
+            "pf": float(gp / gl) if gl > 0 else None, "max_dd": _dd(net), "max_dd_r": _dd(np.nan_to_num(r)),
+            "max_dd_pct": _dd(net) / deposit if deposit else 0.0, "win_rate": float((net > 0).mean()),
+            "avg_hold_min": float(t["hold_min"].mean()),
+            "by_year": group(t["close_time"].dt.year), "by_month": group(t["close_time"].dt.strftime("%Y-%m")),
+            "by_hour": group(t["open_time"].dt.hour), "reasons": t["close_reason"].value_counts().to_dict()}
+
+
+def daily_pnl(t: pd.DataFrame, from_d: date, to_d: date, deposit: float, col: str = "net") -> pd.Series:
+    """Net per server day (by close time) / deposit on EVERY trading weekday in [from, to) (0 without a trade): the
+    same index for every grid point (the walk-forward slices by position). A close on a day that is not in the index
+    (a weekend or a holiday) counts on the next trading day."""
+    idx = pd.DatetimeIndex([pd.Timestamp(d) for d in weekdays(from_d, to_d)])
+    if t.empty or not len(idx):
+        return pd.Series(0.0, index=idx)
+    days = t["close_time"].dt.normalize().to_numpy()
+    pos = np.searchsorted(idx.to_numpy(), days, side="left")
+    ok = (days >= idx.to_numpy()[0]) & (pos < len(idx)) & (days < np.datetime64(pd.Timestamp(to_d)))
+    s = pd.Series(t[col].to_numpy(dtype=float)[ok], index=idx[pos[ok]]).groupby(level=0).sum()
+    return s.reindex(idx).fillna(0.0) / (deposit if col == "net" else 1.0)
+
+
+def slippage(t: pd.DataFrame) -> pd.Series:
+    """Entry fill vs the signal's mid, in price (positive = paid more than the mid)."""
+    if t.empty:
+        return pd.Series(dtype=float)
+    mid = (t["signal_bid"] + t["signal_ask"]) / 2
+    sign = np.where(t["side"] == "buy", 1.0, -1.0)
+    return ((t["open_price"] - mid) * sign).dropna()
+
+
+# ------------------------------------------------------------------ one run
+@dataclass
+class RunSpec:
+    kind: str                         # test | gate | probe
+    module: Module
+    params: dict[str, float]
+    from_date: date
+    to_date: date
+    run_id: str = ""
+    research_run: str | None = None
+    job_id: int | None = None
+    fixed_lots: float | None = None
+
+    def __post_init__(self):
+        self.run_id = self.run_id or new_run_id(self.kind)
+
+
+@dataclass
+class RunResult:
+    spec: RunSpec
+    status: str                       # done | failed | timeout | compile_error | unavailable
+    trades: pd.DataFrame = field(default_factory=pd.DataFrame)
+    daily: pd.DataFrame = field(default_factory=pd.DataFrame)
+    summary: dict = field(default_factory=dict)
+    stats: dict = field(default_factory=dict)
+    quality: float | None = None
+    mismatch: str | None = None
+    message: str = ""
+    report_html: str | None = None
+    run_dir: Path | None = None
+
+    def record(self) -> dict:
+        s = self.spec
+        return {"run_id": s.run_id, "kind": s.kind, "name": s.module.name, "version": s.module.version,
+                "params_json": s.params, "from_date": s.from_date.isoformat(), "to_date": s.to_date.isoformat(),
+                "research_run": s.research_run, "job_id": s.job_id, "finished": time.time(), "status": self.status,
+                "trades": int(self.stats.get("trades", 0)) if self.stats else None,
+                "net": self.stats.get("net") if self.stats else None,
+                "net_r": self.stats.get("net_r") if self.stats else None, "quality": self.quality,
+                "result_json": {"message": self.message, "mismatch": self.mismatch, "summary": self.summary,
+                                "report_html": self.report_html,
+                                "stats": {k: v for k, v in (self.stats or {}).items()
+                                          if k not in ("by_month",)}}}
+
+
+class TesterLock:
+    def __init__(self, p: Path, stale_s: float):
+        self.p, self.stale_s, self.held = p, stale_s, False
+
+    def acquire(self, wait_s: float = 0.0, poll_s: float = 15.0) -> bool:
+        deadline = time.time() + wait_s
+        self.p.parent.mkdir(parents=True, exist_ok=True)
+        while True:
+            try:
+                fd = os.open(self.p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, json.dumps({"pid": os.getpid(), "ts": time.time()}).encode())
+                os.close(fd)
+                self.held = True
+                return True
+            except FileExistsError:
+                try:
+                    if time.time() - self.p.stat().st_mtime > self.stale_s:
+                        self.p.unlink(missing_ok=True)
+                        continue
+                except FileNotFoundError:
+                    continue
+            if time.time() + poll_s > deadline:
+                return False
+            time.sleep(poll_s)
+
+    def release(self) -> None:
+        if self.held:
+            self.p.unlink(missing_ok=True)
+            self.held = False
+
+
+class Tester:
+    def __init__(self, cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
+                 data_dir: Path | None = None):
+        self.cfg, self.g = cfg, g
+        self.root = Path(root) if root else paths().root
+        self.p = paths(self.root)
+        self.launcher = launcher or Launcher()
+        self.data_dir = data_dir
+        self.common = common_files(g)
+        self.lock = TesterLock(self.p.tester_lock, float(g["tester"]["timeout_min"]) * 60 * 2 + 1800)
+
+    @property
+    def mql5(self) -> Path:
+        return terminal_dir(self.g) / "MQL5"
+
+    def available(self) -> str | None:
+        """Why the tester cannot run here, or None."""
+        t = self.g["tester"]
+        for k in ("terminal", "metaeditor"):
+            if not t.get(k) or not Path(t[k]).exists():
+                return f"gold.tester.{k} not installed ({t.get(k)})"
+        return None
+
+    def prepare(self, m: Module) -> Path:
+        """Framework + limits + module + wrapper in the terminal, compiled. Returns the .ex5."""
+        why = self.available()
+        if why:
+            raise TesterUnavailable(why)
+        lh = install_framework(self.mql5, self.root)
+        install_module(m, self.mql5)
+        fixed = float(self.g["tester"]["fixed_lots"])
+        text = render_test_wrapper(m, fixed, self.root)
+        src = hashlib.sha256((text + m.sha256 + framework_hash(self.root) + lh).encode()).hexdigest()
+        return compile_expert(text, test_expert_name(m), self.g, self.launcher, src)
+
+    def _wait_free(self, wait_s: float) -> None:
+        t = self.g["tester"]
+        deadline = time.time() + wait_s
+        while self.launcher.running(Path(t["terminal"])):
+            if time.time() > deadline:
+                raise TesterBusy("the tester terminal is open (a human may be using it): try again later")
+            time.sleep(30)
+        free = self.launcher.free_mb()
+        if free < float(t["min_free_mb"]):
+            raise TesterBusy(f"only {free:,.0f} MB of memory free (< gold.tester.min_free_mb {t['min_free_mb']})")
+
+    def run(self, spec: RunSpec, lock_wait_s: float = 0.0, compile_only: bool = False) -> RunResult:
+        if not self.lock.acquire(lock_wait_s):
+            raise TesterBusy("another tester job is running (state/fx/gold/tester.lock)")
+        try:
+            try:
+                self.prepare(spec.module)
+            except CompileError as e:
+                return RunResult(spec, "compile_error", message="\n".join(e.errors[:20]))
+            if compile_only:
+                return RunResult(spec, "compiled", message="0 errors")
+            self._wait_free(600)
+            return self._execute(spec)
+        finally:
+            self.lock.release()
+
+    def _execute(self, spec: RunSpec) -> RunResult:
+        g, m = self.g, spec.module
+        write_news_file(self.common, self.cfg, self.data_dir)
+        files = output_files(self.common, spec.run_id)
+        for f in files.values():
+            f.unlink(missing_ok=True)
+        fixed = float(spec.fixed_lots if spec.fixed_lots is not None else g["tester"]["fixed_lots"])
+        set_name = f"botterter_{spec.run_id}.set"
+        write_set(self.mql5, set_name, set_file_text(spec.params, spec.run_id, fixed, probe=spec.kind == "probe"))
+        report_rel = f"reports\\gold_{spec.run_id}"
+        ini = self.p.runs / spec.run_id / "tester.ini"
+        ini.parent.mkdir(parents=True, exist_ok=True)
+        ini.write_text(ini_text(g, f"Botterter\\Gold\\{test_expert_name(m)}.ex5", set_name, m.timeframe,
+                                spec.from_date, spec.to_date, report_rel), encoding="utf-8")
+        t0 = time.time()
+        outcome = self.launcher.run_terminal(Path(g["tester"]["terminal"]), ini, float(g["tester"]["timeout_min"]) * 60)
+        res = RunResult(spec, "done", run_dir=ini.parent)
+        if outcome == "timeout":
+            res.status, res.message = "timeout", f"no result within {g['tester']['timeout_min']} min"
+            return res
+        log.info("tester run %s finished in %.0f s", spec.run_id, time.time() - t0)
+        return self.collect(spec, res)
+
+    def collect(self, spec: RunSpec, res: RunResult | None = None) -> RunResult:
+        """Move the framework's logs of spec.run_id to state/fx/gold/runs/<run>/ and check them."""
+        res = res or RunResult(spec, "done", run_dir=self.p.runs / spec.run_id)
+        res.run_dir = res.run_dir or self.p.runs / spec.run_id
+        res.run_dir.mkdir(parents=True, exist_ok=True)
+        files = output_files(self.common, spec.run_id)
+        if not files["summary"].exists():
+            res.status = "failed"
+            res.message = ("the framework wrote no summary (the EA did not start, or the tester stopped early: see "
+                           "the tester's journal)")
+            return res
+        for k, f in files.items():
+            if f.exists():
+                shutil.move(str(f), res.run_dir / f.name)
+        html = terminal_dir(self.g) / "reports" / f"gold_{spec.run_id}.htm"
+        if html.exists():
+            shutil.copyfile(html, res.run_dir / html.name)
+            res.report_html = str(html)
+        res.summary = read_summary(res.run_dir / files["summary"].name)
+        res.trades = read_trades(res.run_dir / files["trades"].name)
+        res.daily = read_daily(res.run_dir / files["daily"].name)
+        problems = self._check_summary(spec, res.summary)
+        if problems:
+            res.status, res.message = "failed", "; ".join(problems)
+            return res
+        deposit = float(self.g["tester"]["deposit"])
+        res.stats = trade_stats(res.trades, deposit)
+        res.quality = tick_quality(res.daily, spec.from_date, spec.to_date, int(self.g["tester"]["min_ticks_per_day"]))
+        res.mismatch = reconcile(res.trades, res.summary, parse_html_report(res.run_dir / html.name)
+                                 if (res.run_dir / html.name).exists() else {"parsed": False})
+        return res
+
+    def _check_summary(self, spec: RunSpec, s: dict) -> list[str]:
+        out = []
+        if s.get("end") != "1":
+            out.append("the summary is incomplete")
+        if s.get("run_id") != spec.run_id:
+            out.append(f"summary of run {s.get('run_id')!r}, expected {spec.run_id!r}")
+        if s.get("version") != spec.module.version:
+            out.append(f"module version {s.get('version')!r} in the log, expected {spec.module.version}")
+        bh = s.get("build_hash", "")
+        if bh != f"{spec.module.version}/{framework_hash(self.root)}":
+            out.append(f"build {bh!r} is not this module and framework")
+        if s.get("limits_hash") != limits_hash(self.root):
+            out.append("the risk limits in the build differ from config/fx_gold_risk_limits.yaml")
+        return out
+
+
+def reconcile(trades: pd.DataFrame, summary: dict, html: dict) -> str | None:
+    """The trade log against the tester's own count and net profit. None when they agree."""
+    n = len(trades)
+    net = float(trades["net"].sum()) if n else 0.0
+    probs = []
+    try:
+        tn, tt = float(summary.get("tester_net", "nan")), float(summary.get("tester_trades", "nan"))
+    except ValueError:
+        tn = tt = float("nan")
+    tol = max(1.0, 0.005 * abs(net))
+    if np.isfinite(tn) and abs(tn - net) > tol:
+        probs.append(f"net {net:,.0f} in the log vs {tn:,.0f} by the tester")
+    if np.isfinite(tt) and int(tt) != n:
+        probs.append(f"{n} trades in the log vs {int(tt)} by the tester")
+    if html.get("parsed"):
+        if html.get("net") is not None and abs(html["net"] - net) > tol:
+            probs.append(f"net {net:,.0f} in the log vs {html['net']:,.0f} in the HTML report")
+        if html.get("trades") is not None and html["trades"] != n:
+            probs.append(f"{n} trades in the log vs {html['trades']} in the HTML report")
+    return "; ".join(probs) or None
+
+
+# ------------------------------------------------------------------ manual fallback
+def manual_package(t: Tester, m: Module, specs: list[RunSpec], job_id: int, reason: str) -> Path:
+    """state/fx/gold/manual/<job>/: what a human needs to run the job's tests by hand."""
+    d = t.p.manual / str(job_id)
+    d.mkdir(parents=True, exist_ok=True)
+    src = t.p.mql5 / "Include" / "Botterter" / "Gold"
+    inc = d / "MQL5" / "Include" / "Botterter" / "Gold"
+    for f in FRAMEWORK_FILES:
+        _copy_checked(src / f, inc / f)
+    lh = limits_hash(t.root)
+    _write_checked(render_limits_mqh(load_gold_limits(t.root), lh), inc / "GoldRiskLimits.mqh")
+    _copy_checked(m.path, inc / "Modules" / module_file_name(m))
+    expert = test_expert_name(m)
+    _write_checked(render_test_wrapper(m, float(t.g["tester"]["fixed_lots"]), t.root),
+                   d / "MQL5" / "Experts" / "Botterter" / "Gold" / f"{expert}.mq5")
+    tt = t.g["tester"]
+    lines = [f"# 手動バックテストの依頼: {m.name} v{m.version}（ジョブ {job_id}）", "",
+             f"自動で実行できなかった理由: {reason}", "",
+             "1. このフォルダの `MQL5` の中身を、テスター用の端末のデータフォルダの `MQL5` に上書きコピーします。",
+             f"2. MetaEditor で `Experts/Botterter/Gold/{expert}.mq5` をコンパイルします（エラー 0）。",
+             "3. ストラテジーテスターで、次の設定で 1 回ずつ実行します（下の .set を「入力」タブで読み込む）:",
+             f"   - エキスパート: `{expert}`、銘柄 `{t.g['symbol']}`、時間足 `{m.timeframe}`",
+             "   - モデル: 「リアルティックに基づいた全ティック」",
+             f"   - 遅延: {int(tt['delay_ms'])} ms（固定）、入金 {int(tt['deposit']):,} {tt['currency']}、"
+             f"レバレッジ 1:{int(tt['leverage'])}", "",
+             "| run | 期間 | .set |", "|---|---|---|"]
+    for s in specs:
+        name = f"botterter_{s.run_id}.set"
+        (d / name).write_bytes(b"\xff\xfe" + set_file_text(s.params, s.run_id, float(tt["fixed_lots"]))
+                               .replace("\n", "\r\n").encode("utf-16-le"))
+        lines.append(f"| `{s.run_id}` | {s.from_date} .. {s.to_date} | `{name}` |")
+    lines += ["", "4. 全部終わったら運用 PC で `botterter fx gold import " + str(job_id) + "` を実行します"
+              "（フレームワークが Common\\Files\\botterter_gold に書いたログを取り込みます）。"]
+    (d / "README.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return d
+
+
+# ------------------------------------------------------------------ journals
+_TESTING = re.compile(r"testing of (?:Experts\\)?(?P<expert>\S+?)(?:\.ex5)? from (?P<frm>\d{4}\.\d{2}\.\d{2})"
+                      r"[\s\d:]* to (?P<to>\d{4}\.\d{2}\.\d{2})")
+_RUNID = re.compile(r"\bRunId=(\S+)")
+_EXPERT = re.compile(r"GoldTest_(?P<name>gold_[a-z0-9_]+?)_(?P<version>[0-9a-f]{12})$")
+
+
+def journal_runs(term_dir: Path) -> list[dict]:
+    """Every 'testing of ...' line in the tester's journals with the RunId input that follows it."""
+    out = []
+    logs = list((term_dir / "Tester" / "logs").glob("*.log")) + list(term_dir.glob("Tester/Agent-*/logs/*.log"))
+    for p in sorted(logs):
+        try:
+            lines = read_text_any(p).splitlines()
+        except OSError:
+            continue
+        for i, line in enumerate(lines):
+            m = _TESTING.search(line)
+            if not m:
+                continue
+            expert = m.group("expert").replace("/", "\\").split("\\")[-1]
+            run_id = None
+            for nxt in lines[i + 1: i + 80]:
+                if _TESTING.search(nxt):
+                    break
+                r = _RUNID.search(nxt)
+                if r:
+                    run_id = r.group(1)
+                    break
+            out.append({"file": p.name, "expert": expert, "from": m.group("frm"), "to": m.group("to"),
+                        "run_id": run_id})
+    return out
+
+
+def scan_journal(term_dir: Path, known_run_ids: set[str]) -> list[dict]:
+    """Runs of GoldTest_ experts that botterter did not record (name, version, run_id, from, to)."""
+    out, seen = [], set()
+    for r in journal_runs(Path(term_dir)):
+        m = _EXPERT.search(r["expert"])
+        if not m or (r["run_id"] and r["run_id"] in known_run_ids):
+            continue
+        key = (r["expert"], r["run_id"], r["from"], r["to"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({**r, "name": m.group("name"), "version": m.group("version")})
+    return out

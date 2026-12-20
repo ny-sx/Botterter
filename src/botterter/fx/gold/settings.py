@@ -1,0 +1,216 @@
+"""Settings of the GOLD EA lane: `gold:` in config/fx.yaml (human-owned) and the money rules in
+config/fx_gold_risk_limits.yaml (human-only, strict: every key required, unknown keys are an error)."""
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from ...config import PROJECT_ROOT
+
+FAMILIES = ("gold_breakout", "gold_reversion", "gold_session", "gold_trend", "gold_pattern", "gold_other")
+TIMEFRAMES = {"M1": "PERIOD_M1", "M5": "PERIOD_M5", "M15": "PERIOD_M15"}
+MAGIC_BASE = 78000
+MAGIC_MAX = 78999
+LIMITS_FILE = "fx_gold_risk_limits.yaml"
+
+_DEFAULTS: dict[str, Any] = {
+    "symbol": "GOLD",
+    "tester": {"terminal": None, "metaeditor": None, "common_files": None, "deposit": 100000, "currency": "JPY",
+               "leverage": 1000, "delay_ms": 250, "timeout_min": 120, "min_free_mb": 3000, "fixed_lots": 0.10,
+               "history_from": "2020-01-01", "min_ticks_per_day": 2000},
+    "forward_bridge": None,
+    "holdout_days": 365,
+    "gate": {"max_grid": 8, "wfo_folds": 6, "min_trades_oos": 200, "min_positive_folds": 4, "min_dsr": 0.5,
+             "holdout_min_trades": 50, "min_tick_quality": 0.95},
+    "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 2},
+    "forward": {"start_balance": 100000, "max_modules": 10, "min_days": 20, "min_trades": 50, "e_alarm": 20,
+                "fdr_alpha": 0.10, "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20,
+                "max_days": 120},
+}
+
+# key: (lowest, highest, integer)
+LIMIT_KEYS: dict[str, tuple[float, float, bool]] = {
+    "risk_per_trade_pct": (0.01, 5.0, False),
+    "max_open_risk_pct": (0.01, 20.0, False),
+    "module_daily_loss_pct": (0.1, 50.0, False),
+    "account_daily_loss_pct": (0.1, 50.0, False),
+    "account_stop_pct": (1.0, 99.0, False),
+    "max_lots": (0.01, 10.0, False),
+    "spread_guard_mult": (1.0, 20.0, False),
+    "spread_guard_max_points": (1, 10000, True),
+    "news_min_importance": (1, 3, True),
+    "news_before_min": (0, 240, True),
+    "news_after_min": (0, 240, True),
+    "daily_close_hour": (0, 23, True),
+    "daily_close_minute": (0, 59, True),
+    "daily_open_hour": (0, 23, True),
+    "daily_open_minute": (0, 59, True),
+    "eod_flat_min": (0, 240, True),
+    "no_entry_before_close_min": (0, 480, True),
+    "open_quiet_min": (0, 240, True),
+    "friday_flat_hour": (0, 23, True),
+    "max_hold_min": (1, 1440, True),
+}
+
+
+def _merge(d: dict, raw: dict, where: str) -> dict:
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, dict):
+            sec = raw.get(k) or {}
+            if not isinstance(sec, dict):
+                raise ValueError(f"{where}.{k} must be a mapping")
+            unknown = set(sec) - set(v)
+            if unknown:
+                raise ValueError(f"{where}.{k}: unknown keys {sorted(unknown)}")
+            out[k] = {**v, **sec}
+        else:
+            out[k] = raw.get(k, v)
+    unknown = set(raw) - set(d)
+    if unknown:
+        raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
+    return out
+
+
+def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dict:
+    """The `gold:` section with defaults, checked. `cfg` = load_fx_settings() (read when not given)."""
+    if cfg is None:
+        from ..settings import load_fx_settings
+
+        cfg = load_fx_settings(root)
+    g = _merge(_DEFAULTS, cfg.get("gold") or {}, "gold")
+    fb = g["forward_bridge"]
+    if fb is not None:
+        b = (cfg.get("bridges") or {}).get(fb)
+        if b is None:
+            raise ValueError(f"gold.forward_bridge {fb!r} is not one of the bridges")
+        if b.get("role") != "ea_host":
+            raise ValueError(f"gold.forward_bridge {fb!r} must be a bridge with role: ea_host")
+    t = g["tester"]
+    for k in ("deposit", "leverage", "delay_ms", "timeout_min", "min_free_mb", "min_ticks_per_day"):
+        v = t[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            raise ValueError(f"gold.tester.{k} must be a positive number, got {v!r}")
+    if not 0 < float(t["fixed_lots"]) <= 10:
+        raise ValueError("gold.tester.fixed_lots must be in (0, 10]")
+    gt = g["gate"]
+    if not 1 <= int(gt["max_grid"]) <= 8:
+        raise ValueError("gold.gate.max_grid must be 1 .. 8 (human decision 2026-12-20)")
+    if int(gt["min_positive_folds"]) > int(gt["wfo_folds"]):
+        raise ValueError("gold.gate.min_positive_folds must be <= wfo_folds")
+    if not 0 < float(g["forward"]["fdr_alpha"]) < 1:
+        raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
+    g["server_time"] = cfg.get("server_time", "ny_close")
+    return g
+
+
+def limits_path(root: Path | None = None) -> Path:
+    return (root or PROJECT_ROOT) / "config" / LIMITS_FILE
+
+
+def load_gold_limits(root: Path | None = None) -> dict[str, float]:
+    p = limits_path(root)
+    if not p.exists():
+        raise FileNotFoundError(f"{p} is missing: the GOLD lane's money rules must be set by a human")
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    unknown, missing = set(raw) - set(LIMIT_KEYS), set(LIMIT_KEYS) - set(raw)
+    if unknown or missing:
+        raise ValueError(f"{LIMITS_FILE}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}")
+    out: dict[str, float] = {}
+    for k, (lo, hi, integer) in LIMIT_KEYS.items():
+        v = raw[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+            raise ValueError(f"{LIMITS_FILE}: {k} must be a number in [{lo}, {hi}], got {v!r}")
+        if integer and int(v) != v:
+            raise ValueError(f"{LIMITS_FILE}: {k} must be a whole number, got {v!r}")
+        out[k] = int(v) if integer else float(v)
+    if out["daily_open_hour"] * 60 + out["daily_open_minute"] >= out["daily_close_hour"] * 60 + out["daily_close_minute"]:
+        raise ValueError(f"{LIMITS_FILE}: the daily open must come before the daily close on the server clock")
+    return out
+
+
+def limits_hash(root: Path | None = None) -> str:
+    return hashlib.sha256(limits_path(root).read_bytes()).hexdigest()[:12]
+
+
+def render_limits_mqh(limits: dict[str, float], h: str) -> str:
+    """GoldRiskLimits.mqh: the human-only values as #define, with the yaml's hash (written into every log)."""
+    lines = ["// GENERATED by botterter (fx/gold/settings.py) from config/fx_gold_risk_limits.yaml: do not edit.",
+             "#ifndef BOTTERTER_GOLD_RISK_LIMITS_MQH", "#define BOTTERTER_GOLD_RISK_LIMITS_MQH",
+             f'#define BG_LIMITS_HASH "{h}"']
+    for k, (_lo, _hi, integer) in LIMIT_KEYS.items():
+        v = limits[k]
+        lines.append(f"#define BG_{k.upper()} {int(v) if integer else repr(float(v))}")
+    lines += ["#endif", ""]
+    return "\n".join(lines)
+
+
+def common_files(g: dict) -> Path:
+    """MetaQuotes' Common\\Files folder (FILE_COMMON in MQL5): the trade logs, the release file, the kill switch."""
+    p = g["tester"].get("common_files")
+    if p:
+        return Path(p)
+    return Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "MetaQuotes" / "Terminal" / \
+        "Common" / "Files"
+
+
+@dataclass(frozen=True)
+class GoldPaths:
+    root: Path
+
+    @property
+    def state(self) -> Path:
+        return self.root / "state" / "fx" / "gold"
+
+    @property
+    def runs(self) -> Path:            # raw tester output (holdout included): never shown to research agents
+        return self.state / "runs"
+
+    @property
+    def registry(self) -> Path:
+        return self.state / "registry.sqlite"
+
+    @property
+    def comments_db(self) -> Path:
+        return self.state / "comments.sqlite"
+
+    @property
+    def manual(self) -> Path:
+        return self.state / "manual"
+
+    @property
+    def live(self) -> Path:
+        return self.state / "live"
+
+    @property
+    def research_lock(self) -> Path:   # held by the research wrapper during a gold run (the worker waits)
+        return self.state / "research.lock"
+
+    @property
+    def worker_status(self) -> Path:
+        return self.state / "worker_status.json"
+
+    @property
+    def tester_lock(self) -> Path:
+        return self.state / "tester.lock"
+
+    @property
+    def reports(self) -> Path:
+        return self.root / "reports" / "fx_gold"
+
+    @property
+    def strategies(self) -> Path:
+        return self.root / "strategies" / "gold"
+
+    @property
+    def mql5(self) -> Path:
+        return self.root / "mql5"
+
+
+def paths(root: Path | None = None) -> GoldPaths:
+    return GoldPaths(Path(root or PROJECT_ROOT))

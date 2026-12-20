@@ -1,0 +1,90 @@
+# GOLD EA lane (MT5 / XM KIWAMI極) — design
+
+Human decisions 2026-12-20. A lane of the FX domain for **GOLD only**: daily research finds EA ideas → MT5's strategy
+tester judges them on XM's real ticks (automatically; when it cannot run, a human is asked) → a demo account runs the
+passes forward → a human loads approved modules on a real account. It overrides "No MQL5 expert advisors" in
+`wiki/markets/mt5.md` for GOLD only; the Python engine, the demo lab, the FX gate and the sweep are unchanged.
+
+## Why an EA lane, why GOLD
+- The human has traded GOLD by hand for years and can comment on results; GOLD's spread is small against its
+  volatility (median spread 0.63 bps on KIWAMI, 1.38 bps on Standard), which suits scalping EAs.
+- MT5's tester with "every tick based on real ticks" replays XM's recorded ticks one by one with the spread of each
+  moment: a module cannot see the future, and the cost is the real one. That is the validator the earlier "nothing
+  could validate LLM-written MQL5" concern lacked.
+
+## Decisions
+| | |
+|---|---|
+| account type | KIWAMI極 for the tester, the forward demo and live |
+| style | M1 .. M15 scalping to day trading; a stop and a target on every order; never held over the daily break or the weekend (no swaps); H1 .. D1 as filters |
+| research | its own run `botterter agent run --domain gold` (01:00 / 13:00), prompt `agents/prompts/research_gold.md`, 日報 `reports/fx_gold/daily/`, Discord `DISCORD_CHANNEL_GOLD` / `DISCORD_CHANNEL_GOLD_STRATEGY` |
+| comments | the human writes or replies in the GOLD channel; the bot stores admins' messages (`state/fx/gold/comments.sqlite`, insert-only), screenshots under `reports/fx_gold/comments/att/`; the next GOLD run must answer every open comment |
+| forward | one **host EA** on a KIWAMI demo account (¥100,000), attached once by the human; gate passes are added and it is recompiled automatically |
+| live | capital ¥100,000; the system builds the live host of approved modules, a human loads it (the system never places real orders) |
+
+## Pieces
+```
+strategies/gold/gold_<idea>.mqh   one class : CGoldSignal (agent-written; lint: src/botterter/fx/gold/mql.py)
+mql5/Include/Botterter/Gold/      Framework / Context / News / Risk (human-owned, protected)
+config/fx_gold_risk_limits.yaml   money rules (human-only) -> GoldRiskLimits.mqh (#define + hash) in every build
+mql5/Experts/Botterter/Gold/      GoldTest.mq5.tmpl (one module, tester) / GoldHost.mq5.tmpl (many modules, forward / live)
+botterter fx gold test            one tester run (research: end cut at the holdout; 10 per run, 6 per version)
+botterter fx gold gate            the one gate run of a file version -> queued -> the worker
+botterter fx gold worker          (operating PC, every 15 min) journal scan -> taints, gate jobs, forward host, evaluation
+state/fx/gold/                    registry.sqlite (records), runs/ (raw tester logs, holdout included: hidden from agents),
+                                  modules/ (pinned gated files), manual/ (manual test packages), live/ (live builds)
+reports/fx_gold/                  gate/ (reports + the exact gated files), tests/, daily/, profile.md, forward.md, comments.md
+```
+
+## The framework (what a module never does itself)
+- **Sizing**: lots = risk % × balance × conviction ÷ (stop distance × value of 1 lot per price unit); below half the
+  minimum lot → skip, half to one → the minimum lot; capped by `max_lots` and the open-risk cap. In the tester: fixed
+  lots (`gold.tester.fixed_lots`) so every grid point and window is comparable; results are also given in R.
+- **Orders**: market orders with server-side stop and target, magic 78000 + id (the tester: 78000; forward: 78000 + its
+  forward slot), comment `bg:<name>`, filling mode fallback.
+- **Spread guard**: no entry when the spread is above `spread_guard_max_points` or `spread_guard_mult` × the recent median.
+- **US releases**: importance ≥ `news_min_importance`, `news_before_min` / `news_after_min`: no new entries and positions
+  closed when the window starts. The tester reads `Common\Files\botterter_gold_news.tsv` (written by botterter before
+  each run from `fx_calendar` with each release's own server time; the calendar export uses one offset for every row);
+  live uses `CalendarValueHistory`.
+- **Clock**: flat `eod_flat_min` before the daily break, no entries `no_entry_before_close_min` before it or
+  `open_quiet_min` after the open, flat on Friday from `friday_flat_hour`, `max_hold_min` per trade.
+- **Loss limits**: per module per day, per account per day, the account stop (from the start balance, kept in a file
+  so a recompile does not reset it).
+- **Kill switch**: `Common\Files\botterter_gold_kill` (`botterter fx gold kill`) → close everything and stop.
+- **Real accounts refused** unless the build defines `BOTTERTER_GOLD_LIVE` (only `build-live` does, only for approved
+  versions).
+- **Logs**: `Common\Files\botterter_gold\<run>.csv` (one row per closed trade: signal bid / ask, fill, stop, target,
+  reason, profit, R), `<run>_daily.csv` (ticks per server day: the real-tick quality) and `<run>_summary.csv`
+  (hashes, skip counts, the tester's own net and trade count for reconciliation).
+
+## The gate (`fx/gold/gate.py`, values in `config/fx.yaml` `gold.gate`)
+Every grid point over the whole real-tick history (`gold.tester.history_from` .. today; `fx gold probe` shows where
+real ticks begin), fixed lots, 250 ms. Walk-forward on daily P&L before the newest 365 days: 1 + 6 chunks, each test
+window traded with the point whose daily Sharpe was best before it. Pass = all of: out-of-sample net > 0; still > 0
+with one more spread per trade; ≥ 4 of 6 windows positive; ≥ 200 out-of-sample trades; DSR ≥ 0.5 with N = grid +
+earlier GOLD trials of the FAMILY + earlier versions of the file; the newest 365 days > 0 with ≥ 50 trades at the
+point chosen before them; ≥ 95 % real-tick days (else `history`); the trade logs match the tester's own figures. A
+version whose file was run in the tester outside botterter's records (the journal scan) is tainted and refused.
+When the tester cannot run (not installed, MetaEditor gives no result, two timeouts), the job becomes manual: a
+package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `botterter fx gold import <job>`.
+
+## Forward (`fx/gold/forward.py`, `gold.forward`)
+The host runs every gate pass (max 10), each pinned to its file and the parameters chosen before the holdout, on the
+`xm_gold_fwd` demo account (bridge role `ea_host`: the engine and the lab may not use it). Daily, on complete server
+days: P&L from the account's deals (bridge `POST /deals`, read only) ÷ the balance at the day's start → e(edge)
+(`self_scaled_e`); e(R per trade below half the gate's); entry cost vs the tester's. **Live candidate (pre-registered)**:
+≥ 20 trading days, ≥ 50 closes, e ≥ 20, e-BH at 0.10 over every forward version ever, cost ≤ 1.5 × the tester's → one
+question on the GOLD channel (本番候補にする / 見送り, admins). **Removed**: drawdown in R beyond 2 × the gate's, e(far
+below) ≥ 20, no candidacy after 120 days, a 見送り, or an independent reviewer's reject.
+
+## Live
+`botterter fx gold build-live` (never in research sessions) builds a host of the approved versions with
+`BOTTERTER_GOLD_LIVE` into `state/fx/gold/live/<build>/` with a README; approvals count only when the ops service also
+journaled them in `secrets/`. **A human loads it on the real terminal.** Where it runs (MetaQuotes VPS or the operating
+PC) and read-only monitoring are decided when the first candidate appears.
+
+## Open items for the human
+- The proposed values in `config/fx_gold_risk_limits.yaml`.
+- The KIWAMI symbol name (`GOLD` or `GOLD#`): set `gold.symbol`.
+- The production location and monitoring (at the first live candidate).

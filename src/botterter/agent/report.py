@@ -82,6 +82,9 @@ def _warning_ja(w: str) -> str:
     m = re.match(r"(\S+) was written but never recorded through the gate", w)
     if m:
         return f"{m.group(1)} は作成されましたが、ゲートを通していません"
+    m = re.match(r"(\S+) was written but never run through `botterter fx gold test`", w)
+    if m:
+        return f"{m.group(1)} は作成されましたが、テスターで一度も試していません"
     m = re.match(r"wiki page missing: (\S+)", w)
     if m:
         return f"wiki のページがありません: {m.group(1)}"
@@ -116,6 +119,38 @@ def _eq_pipeline_lines() -> list[str]:
 
 FX_STATUS_JA = {"paper": "ゲート合格（デモ口座で取引）", "live_small": "少額で本番運用中", "live": "本番運用中",
                 "rejected": "不合格（取引しない）", "retired": "終了", "candidate": "検証待ち"}
+# GOLD EA lane (2026-12-20): statuses derived by fx/gold/registry.py GoldRegistry.status
+GOLD_STATUS_JA = {"gate queued": "ゲート待ち", "gate running": "ゲート実行中", "gate manual": "手動テスト待ち",
+                  "gate failed": "ゲート不合格", "waiting": "合格（フォワード待ち）", "forward": "フォワード中（デモ）",
+                  "candidate": "本番候補の質問中", "approved": "本番候補（承認済み）", "declined": "見送り",
+                  "removed": "フォワード終了", "tainted": "無効（記録外のテスト実行）", "not gated": "未ゲート"}
+
+
+def _gold_pipeline_lines() -> list[str]:
+    """GOLD EA facts for the GOLD 日報 (never in the HL, equity or FX one)."""
+    from ..fx.gold.comments import open_comments
+    from ..fx.gold.registry import GoldRegistry
+    from ..fx.gold.settings import paths as gold_paths
+
+    by_status: dict[str, int] = {}
+    with GoldRegistry() as reg:
+        for r in reg.gate_calls_since(0):
+            st = reg.status(r["name"], r["version"])
+            by_status[st] = by_status.get(st, 0) + 1
+        n_tests = len(reg.runs(kind="test"))
+        manual = reg.jobs("manual")
+    mods = "、".join(f"{GOLD_STATUS_JA.get(k, k)} {v}本" for k, v in sorted(by_status.items())) or "まだありません"
+    out = [f"- モジュール（ゲートに送ったもの）: {mods}", f"- 探索テスト: これまでに {n_tests} 回"]
+    if manual:
+        out.append(f"- 手動テストの依頼中: " + "、".join(f"ジョブ {j['id']}（{j['name']}）" for j in manual))
+    ws = gold_paths().worker_status
+    if ws.exists():
+        age = (time.time() - json.loads(ws.read_text(encoding="utf-8")).get("ts", 0)) / 60
+        out.append(f"- ワーカー: 最終実行 {age:.0f} 分前")
+    else:
+        out.append("- ワーカー: 未起動（運用 PC の `botterter-fx-gold-worker`）")
+    out.append(f"- 未回答のコメント: {len(open_comments())} 件（reports/fx_gold/comments.md）")
+    return out
 
 
 def _fx_pipeline_lines() -> list[str]:
@@ -167,9 +202,10 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
     path.parent.mkdir(parents=True, exist_ok=True)
     day = datetime.fromtimestamp(rec.started, tz=JST).strftime("%Y-%m-%d %H:%M")
     eq = domain == "eq"
-    ja = domain in ("eq", "fx")                 # the equity and FX 日報 are written in plain Japanese
-    status_ja = FX_STATUS_JA if domain == "fx" else EQ_STATUS_JA
-    title = {"eq": "株（moomoo / 米国株）日報", "fx": "FX（MT5 / XM）日報"}.get(domain, "日報")
+    ja = domain in ("eq", "fx", "gold")         # the equity, FX and GOLD 日報 are written in plain Japanese
+    status_ja = {"fx": FX_STATUS_JA, "gold": GOLD_STATUS_JA}.get(domain, EQ_STATUS_JA)
+    title = {"eq": "株（moomoo / 米国株）日報", "fx": "FX（MT5 / XM）日報",
+             "gold": "GOLD EA（MT5 / XM KIWAMI極）日報"}.get(domain, "日報")
     lines = [f"# {title} {day}（{'実行ID' if ja else 'agent run'} `{rec.run_id}`）", ""]
     if rec.warnings:
         lines += ["## ⚠ 要確認", *[f"- {_warning_ja(w) if ja else w}" for w in rec.warnings], ""]
@@ -197,9 +233,10 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
     lines.append("")
 
     if ja:
-        head = "## 全体の状況（株）" if eq else "## 全体の状況（FX）"
+        head = {"eq": "## 全体の状況（株）", "gold": "## 全体の状況（GOLD EA）"}.get(domain, "## 全体の状況（FX）")
+        fn = {"eq": _eq_pipeline_lines, "gold": _gold_pipeline_lines}.get(domain, _fx_pipeline_lines)
         try:
-            lines += [head, "", *(_eq_pipeline_lines() if eq else _fx_pipeline_lines()), ""]
+            lines += [head, "", *fn(), ""]
         except Exception as e:  # noqa: BLE001 - the report must still be written
             lines += [head, "", f"_集計失敗: {e}_", ""]
     else:
@@ -215,7 +252,8 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
             lines.append("- 過去24hの候補: " + ", ".join(f"{s} {n}件(未処理{u})" for s, n, u in cc))
         lines.append("")
 
-    runs = _runs(30, {"eq": "eq_agent_runs.jsonl", "fx": "fx_agent_runs.jsonl"}.get(domain, "agent_runs.jsonl"))
+    runs = _runs(30, {"eq": "eq_agent_runs.jsonl", "fx": "fx_agent_runs.jsonl",
+                      "gold": "gold_agent_runs.jsonl"}.get(domain, "agent_runs.jsonl"))
     cost = sum(r.get("cost_usd_equiv") or 0 for r in runs)
     tested = sum(len(r.get("strategies", [])) for r in runs)
     passed = sum(1 for r in runs for s in r.get("strategies", []) if s.get("to") == "paper")

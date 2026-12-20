@@ -569,7 +569,8 @@ async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay
         if events is not None:
             await events.put({"kind": "alert", "text": text,
                               **({"domain": "moomoo"} if name.startswith("equity") else
-                                 {"domain": "mt5"} if name.startswith("fx") else {})})
+                                 {"domain": "mt5"} if name.startswith("fx") else
+                                 {"domain": "gold"} if name.startswith("gold") else {})})
         await asyncio.sleep(delay)
         delay = min(max_delay, delay * 2)
 
@@ -602,27 +603,41 @@ async def run_ops(settings: Settings) -> None:
     from .fx_watch import FxWatch
 
     fx_watch = FxWatch(settings, events)                  # MT5 / XM: posts to the FX channels only (reads files)
+    from .gold_watch import GoldWatch
+
+    gold_watch = GoldWatch(settings, events)              # GOLD EA lane (2026-12-20): the GOLD channels only
     from .autofix_watch import AutofixWatch
 
     autofix_watch = AutofixWatch(settings, events)        # 2026-12-19: 日報の懸念 -> fix branches (Merge on Discord)
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
              "live_monitor": live_monitor.run, "venue_watch": venue_watch.run, "event_paper": event_paper.run, "fast_lane": fast.run,
              "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run, "fx_watch": fx_watch.run,
-             "autofix_watch": autofix_watch.run}
+             "gold_watch": gold_watch.run, "autofix_watch": autofix_watch.run}
     try:
         secrets = load_secrets()
         if not secrets.get("DISCORD_BOT_TOKEN"):
             raise SecretsUnavailable("DISCORD_BOT_TOKEN empty")
         from .discord_bot import OpsBot
 
+        gold_comments = {"on": True}
+
         async def discord_bot():
             # a fresh client per (re)start: a crashed discord.Client cannot be started again
-            bot = OpsBot(secrets, events)
+            import discord
+
+            bot = OpsBot(secrets, events, gold_comments=gold_comments["on"])
             bot.live = live
             bot.fast = fast
             bot.eq = eq_runtime
             try:
                 await bot.start(secrets["DISCORD_BOT_TOKEN"])
+            except discord.PrivilegedIntentsRequired:
+                # the GOLD comments need Message Content Intent (Developer Portal); without it run without them
+                gold_comments["on"] = False
+                await events.put({"kind": "alert", "domain": "gold",
+                                  "text": "⚠ Discord の Message Content Intent がオフのため、GOLD チャンネルのコメントを"
+                                          "読み取れません（Developer Portal → Bot でオンにしてください）。"})
+                raise
             finally:
                 if not bot.is_closed():
                     await bot.close()

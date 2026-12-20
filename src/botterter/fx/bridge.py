@@ -13,6 +13,8 @@ Endpoints (JSON; times are the SERVER clock, converted to UTC by the caller thro
   GET  /rates      ?symbol=&tf=M1&from=<server s>&to=<server s>: bars, the forming one included
   POST /specs      {"symbols": [...]}: contract specs, swaps, and margin / notional of 1 lot in the account currency
   GET  /positions  open positions (ticket, magic, comment, ...)
+  POST /deals      {"from": <server s>, "to": <server s>[, "magic_min": n, "magic_max": n]}: the account's deals in
+                   that window (read only; the GOLD lane's forward evaluation reads its host EA's fills with it)
   POST /order      market order with server-side SL / TP, or {"close_ticket": n[, "volume": part]}: DEMO accounts
                    only (stages 1-3)
 
@@ -40,6 +42,9 @@ ACCOUNT_FIELDS = ("balance", "credit", "profit", "equity", "margin", "margin_fre
                   "limit_orders", "company", "server", "trade_allowed", "trade_expert")
 POSITION_FIELDS = ("ticket", "symbol", "type", "volume", "price_open", "sl", "tp", "price_current", "profit", "swap",
                    "magic", "comment", "time_msc")
+DEAL_FIELDS = ("ticket", "order", "position_id", "time", "time_msc", "type", "entry", "reason", "symbol", "volume",
+               "price", "commission", "swap", "fee", "profit", "magic", "comment")
+MAX_DEAL_WINDOW_S = 40 * 86400
 # MetaTrader5 constants (the package's values; read from the module when it has them)
 _CONST = {"ACCOUNT_TRADE_MODE_DEMO": 0, "ORDER_TYPE_BUY": 0, "ORDER_TYPE_SELL": 1, "TRADE_ACTION_DEAL": 1,
           "ORDER_TIME_GTC": 0, "ORDER_FILLING_FOK": 0, "ORDER_FILLING_IOC": 1, "ORDER_FILLING_RETURN": 2,
@@ -198,6 +203,21 @@ class MT5Terminal:
             raise self._err("positions_get")
         return [_pick(p, POSITION_FIELDS) for p in ps]
 
+    def deals(self, from_s: int, to_s: int, magic_min: int | None = None, magic_max: int | None = None) -> list[dict]:
+        """Deals in [from, to] (server seconds), optionally only magic numbers in [magic_min, magic_max]. Read only."""
+        if not 0 <= to_s - from_s <= MAX_DEAL_WINDOW_S:
+            raise ValueError(f"deals: the window must be 0 .. {MAX_DEAL_WINDOW_S // 86400} days")
+        self.ensure()
+        ds = self.mt5.history_deals_get(int(from_s), int(to_s))
+        if ds is None:
+            raise self._err("history_deals_get")
+        out = [_pick(d, DEAL_FIELDS) for d in ds]
+        if magic_min is not None:
+            out = [d for d in out if int(d.get("magic") or 0) >= int(magic_min)]
+        if magic_max is not None:
+            out = [d for d in out if int(d.get("magic") or 0) <= int(magic_max)]
+        return out
+
     # --- orders (demo only)
     def order(self, body: dict) -> dict:
         self.ensure()
@@ -331,6 +351,8 @@ def make_server(term: MT5Terminal, port: int) -> HTTPServer:
                     out = term.specs(list(body["symbols"]))
                 elif route == ("GET", "/positions"):
                     out = term.positions()
+                elif route == ("POST", "/deals"):
+                    out = term.deals(int(body["from"]), int(body["to"]), body.get("magic_min"), body.get("magic_max"))
                 elif route == ("POST", "/order"):
                     out = term.order(body)
                     log.info("order %s -> %s", out["request"], out["result"])

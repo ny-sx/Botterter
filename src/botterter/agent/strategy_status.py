@@ -316,14 +316,56 @@ def fx_lab_lines(root: Path = PROJECT_ROOT) -> list[str]:
     return out
 
 
+# ---- GOLD EA lane (2026-12-20) ------------------------------------------------------------------------------------
+def gold_lines(root: Path = PROJECT_ROOT) -> list[str]:
+    """Every GOLD module version sent to the gate, by its derived status; the forward host; open comments."""
+    from ..fx.gold.comments import open_comments
+    from ..fx.gold.registry import GoldRegistry
+    from .report import GOLD_STATUS_JA
+
+    out = ["**■ ゲートに送ったモジュール**"]
+    fw = _json(root / "state" / "fx" / "gold" / "forward_state.json")
+    rows = {(r["name"], r["version"]): r for r in fw.get("rows") or []}
+    hidden = 0
+    with GoldRegistry(root=root) as reg:
+        calls = reg.gate_calls_since(0)
+        for c in calls:
+            st = reg.status(c["name"], c["version"])
+            if st in ("gate failed", "removed", "declined", "tainted"):
+                hidden += 1
+                continue
+            line = f"- `{c['name']}` v{c['version']}：{GOLD_STATUS_JA.get(st, st)}"
+            r = rows.get((c["name"], c["version"]))
+            if r:
+                line += f"（フォワード {r['days']} 営業日、決済 {r['closes']} 回、e {r['e_edge']:.1f}）"
+            out.append(line)
+        jobs = reg.jobs("manual")
+    if len(out) == 1:
+        out.append("- なし")
+    if hidden:
+        out.append(f"- そのほか：不合格・終了・見送り・無効 {hidden} 本")
+    if jobs:
+        out += ["", "**■ 手動テストの依頼**"] + [f"- ジョブ {j['id']}：`{j['name']}` v{j['version']}（`botterter fx gold "
+                                               f"import {j['id']}` で取り込み）" for j in jobs]
+    host = _json(root / "state" / "fx" / "gold" / "host_fwd.json")
+    out += ["", "**■ フォワード用ホスト EA（KIWAMI デモ）**",
+            f"- ビルド {host.get('build_id', 'まだありません')}、モジュール {len(host.get('modules') or [])} 本"]
+    try:
+        n = len(open_comments(root))
+    except Exception:  # noqa: BLE001
+        n = 0
+    out += ["", f"**■ コメント**", f"- 未回答 {n} 件"]
+    return out
+
+
 # ---- entry point --------------------------------------------------------------------------------------------------
-TITLES = {"hl": "HL（暗号資産）", "eq": "株（moomoo・米国株）", "fx": "FX（MT5・XM）"}
+TITLES = {"hl": "HL（暗号資産）", "eq": "株（moomoo・米国株）", "fx": "FX（MT5・XM）", "gold": "GOLD EA（MT5・XM KIWAMI極）"}
 
 
 def build(domain: str, root: Path = PROJECT_ROOT, now: float | None = None) -> str:
     when = datetime.fromtimestamp(now, tz=JST) if now else datetime.now(JST)
     title = TITLES[domain]
-    body = hl_lines(root) if domain == "hl" else eq_lines(root) if domain == "eq" else fx_lines(root)
+    body = {"hl": hl_lines, "eq": eq_lines, "fx": fx_lines, "gold": gold_lines}[domain](root)
     return "\n".join([f"📋 **戦略の現状：{title}**（{when:%m/%d %H:%M}）", "", *body]) + "\n"
 
 

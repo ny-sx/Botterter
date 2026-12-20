@@ -447,5 +447,5 @@ def test_lab_tasks_cli_and_ignore_rules():
     assert "[switch]$Lab" in ps and '"botterter-fx-engine-lab" "fx engine --lane lab"' in ps
     assert "is not installed yet" in ps and "Test-Path $term" in ps
     cli = (ROOT / "src" / "botterter" / "cli.py").read_text(encoding="utf-8")
-    assert '"sweep", "lab"]' in cli and '"--lane", choices=["main", "lab"]' in cli
+    assert '"sweep", "lab",' in cli and '"--lane", choices=["main", "lab"]' in cli
     assert "strategies/fx/lab/sweep_*.py" in (ROOT / ".gitignore").read_text(encoding="utf-8")

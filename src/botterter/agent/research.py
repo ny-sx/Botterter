@@ -43,12 +43,19 @@ DOMAINS = {
            "report_file": PROJECT_ROOT / "research" / "fx_daily_report.md",
            "report_dir": PROJECT_ROOT / "reports" / "fx_daily",
            "skips_log": PROJECT_ROOT / "state" / "fx_agent_skips.jsonl"},
+    # GOLD EA lane of the FX domain (2026-12-20, human decision): MQL5 modules in strategies/gold/, MT5's tester as the
+    # gate (state/fx/gold/registry.sqlite), the human's Discord comments, its own 日報 and GOLD channels
+    "gold": {"prompt": PROJECT_ROOT / "agents" / "prompts" / "research_gold.md",
+             "runs_log": PROJECT_ROOT / "state" / "gold_agent_runs.jsonl",
+             "report_file": PROJECT_ROOT / "research" / "gold_daily_report.md",
+             "report_dir": PROJECT_ROOT / "reports" / "fx_gold" / "daily",
+             "skips_log": PROJECT_ROOT / "state" / "gold_agent_skips.jsonl"},
 }
 
 
 def domain_cfg(domain: str) -> dict:
     if domain not in DOMAINS:
-        raise ValueError(f"unknown research domain {domain!r} (hl | eq | fx)")
+        raise ValueError(f"unknown research domain {domain!r} (hl | eq | fx | gold)")
     return DOMAINS[domain]
 
 
@@ -327,6 +334,103 @@ def _fx_revalidate(name: str, path: str) -> dict:
             "oos_return": rep.oos["total_return"], "dsr": rep.dsr["dsr"]}
 
 
+# ------------------------------------------------------------------ GOLD EA lane (2026-12-20)
+GOLD_WORKER_TABLES = ("gate_results", "forward_events", "forward_slots", "approvals")
+
+
+def _gold_env(run_id: str, env: dict[str, str]) -> dict[str, str]:
+    """The per-run test budget and the GOLD holdout: tests end gold.holdout_days before now (or earlier)."""
+    from ..data.query import BULK_CUTOFF_ENV
+    from ..fx.gold.gate import RUN_ENV
+    from ..fx.gold.settings import load_gold_settings
+
+    env = dict(env)
+    env[RUN_ENV] = run_id
+    cut = int(time.time() * 1000) - int(float(load_gold_settings()["holdout_days"]) * 86_400_000)
+    cur = env.get(BULK_CUTOFF_ENV)
+    env[BULK_CUTOFF_ENV] = str(min(cut, int(cur)) if cur else cut)
+    return env
+
+
+def _gold_before(run_id: str) -> dict:
+    """Hold state/fx/gold/research.lock (the worker writes no records meanwhile), note the worker-only tables' ids and
+    the open comments, refresh reports/fx_gold/comments.md."""
+    from ..fx.gold.comments import open_comments, render
+    from ..fx.gold.registry import GoldRegistry
+    from ..fx.gold.settings import paths as gold_paths
+
+    lock = gold_paths().research_lock
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(run_id, encoding="utf-8")
+    with GoldRegistry() as reg:
+        max_ids = {t: reg.max_id(t) for t in GOLD_WORKER_TABLES}
+    render()
+    return {"max_ids": max_ids, "open_comments": [int(r["id"]) for r in open_comments()], "started": time.time()}
+
+
+def _gold_after(settings: Settings, a: dict, rec: "RunRecord", ctx: dict, files_before: set[str]) -> None:
+    from ..fx.gold.comments import open_comments, record_answers
+    from ..fx.gold.gate import scan_taints
+    from ..fx.gold.registry import GoldRegistry
+    from ..fx.gold.settings import load_gold_settings, paths as gold_paths
+    from .review import latest_review
+
+    gp = gold_paths()
+    with GoldRegistry() as reg:
+        for t, mx in ctx["max_ids"].items():
+            n = reg.delete_after(t, mx, after_ts=ctx["started"] + 30)
+            if n:
+                rec.warnings.append(f"GOLD RECORDS WRITTEN DURING THE RESEARCH RUN REMOVED: {n} rows of {t} (only the "
+                                    "worker and the ops service write them)")
+        for r in reg.gate_calls_since(rec.started):
+            rec.strategies.append({"name": r["name"], "version": r["version"], "from": None, "to": "gate queued",
+                                   "path": f"strategies/gold/{r['name']}.mqh", "report": None,
+                                   "family": r["family"]})
+        tested = {r["name"] for r in reg.runs(kind="test") if r["research_run"] == rec.run_id}
+        rec.candidates_touched = {"gold_tests": reg.count_tests(research_run=rec.run_id)}
+    ans = record_answers(rec.run_id)
+    if ans["error"]:
+        rec.warnings.append(ans["error"])
+    if ans["unknown"]:
+        rec.warnings.append(f"research/gold_answers.json names unknown comment ids {ans['unknown']}")
+    still = {int(r["id"]) for r in open_comments()}
+    left = [i for i in ctx["open_comments"] if i in still]
+    if left:
+        rec.warnings.append(f"コメント {left} に回答していません（次の GOLD 研究で必ず回答する）")
+    try:
+        for t in scan_taints(load_gold_settings()):
+            rec.warnings.append(f"TAINTED (a tester run botterter did not record; the gate refuses it): {t}")
+    except Exception as e:  # noqa: BLE001
+        rec.warnings.append(f"tester journal scan failed: {e}")
+    if a.get("reviewer_enabled", True):
+        from .review import run_review
+
+        with GoldRegistry() as reg:
+            todo = []
+            for r in reg.gate_results(passed=True):
+                key = f"{r['name']}@{r['version']}"
+                if reg.status(r["name"], r["version"]) in ("waiting", "forward") and \
+                        latest_review(key, "gold") is None and key not in todo:
+                    todo.append(key)
+        for key in todo[:2]:
+            try:
+                rv = run_review(settings, key, domain="gold")
+            except Exception as e:  # noqa: BLE001
+                rv = {"name": key, "verdict": "error", "summary": str(e)}
+            rec.reviews.append({k: rv.get(k) for k in ("name", "verdict", "summary", "file")})
+            if rv.get("verdict") == "reject":
+                rec.warnings.append(f"{key} rejected by the independent reviewer (removed from the forward host): "
+                                    f"{rv.get('file')}")
+            elif rv.get("verdict") == "error":
+                rec.warnings.append(f"review of {key} failed: {rv.get('summary')}")
+    for f in sorted({p.name for p in gp.strategies.glob("gold_*.mqh")} - files_before):
+        if Path(f).stem not in tested:
+            rec.warnings.append(f"strategies/gold/{f} was written but never run through `botterter fx gold test`")
+    for s in rec.strategies:
+        if not (PROJECT_ROOT / "wiki" / "fx_gold" / f"{s['name']}.md").exists():
+            rec.warnings.append(f"wiki page missing: wiki/fx_gold/{s['name']}.md")
+
+
 def run_research(settings: Settings, max_strategies: int | None = None, dry_run: bool = False,
                  claude_cmd: list[str] | None = None, domain: str = "hl") -> RunRecord | None:
     """domain 'hl': the HL / crypto research cycle. domain 'eq': the moomoo US-equity cycle (agents/prompts/
@@ -339,10 +443,12 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
 
     dc = domain_cfg(domain)
     hl = domain == "hl"
-    make_reg = {"hl": Registry, "eq": _eq_registry, "fx": _fx_registry}[domain]
-    revalidate = {"hl": _revalidate, "eq": _eq_revalidate, "fx": _fx_revalidate}[domain]
+    gold = domain == "gold"
+    make_reg = {"hl": Registry, "eq": _eq_registry, "fx": _fx_registry, "gold": None}[domain]
+    revalidate = {"hl": _revalidate, "eq": _eq_revalidate, "fx": _fx_revalidate, "gold": None}[domain]
     sub_dir = "" if hl else domain
     strat_dir = PROJECT_ROOT / "strategies" / sub_dir
+    strat_glob = "gold_*.mqh" if gold else "*.py"
     a = settings.get("agent", {}) or {}
     max_strategies = max_strategies or int(a.get("max_strategies_per_run", 2))
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -365,10 +471,11 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             except Exception as e:
                 rec.warnings.append(f"pre-run scan failed: {e}")
         cstore = CandidateStore()
-        reg = make_reg()
-        before = _registry_snapshot(reg)
+        reg = make_reg() if make_reg else None
+        before = _registry_snapshot(reg) if reg is not None else {}
         new_before = {r["id"] for r in cstore.list("new", 10_000)} if hl else set()
-        strategies_before = {p.name for p in strat_dir.glob("*.py")}
+        strategies_before = {p.name for p in strat_dir.glob(strat_glob)}
+        gold_ctx = _gold_before(run_id) if gold else None
 
         # 2. snapshot protected files
         snap = Snapshot(run_dir)
@@ -384,8 +491,11 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             cmd += ["--model", str(a["model"])]
         (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
         log.info("%sagent run %s starting", "" if hl else f"{domain} ", run_id)
+        env = research_env()
+        if gold:
+            env = _gold_env(run_id, env)
         code, timed_out, data = _run_claude(cmd, prompt, float(a.get("timeout_minutes", 90)) * 60, run_dir,
-                                            env=research_env())
+                                            env=env)
         rec.exit_code, rec.timed_out = code, timed_out
         rec.num_turns = data.get("num_turns")
         rec.cost_usd_equiv = data.get("total_cost_usd")
@@ -429,67 +539,77 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             except Exception as e:
                 rec.warnings.append(f"funnel update failed: {e}")
 
-        # 5. what happened in the registry; re-validate promotions (equity too since 2026-12-17; forward-watch leads
-        #    enter paper without the gate by design and are left out)
-        reg = make_reg()
-        after = _registry_snapshot(reg)
-        for name, status in after.items():
-            if before.get(name) != status or name not in before:
-                row = reg.get(name)
-                rec.strategies.append({"name": name, "from": before.get(name), "to": status, "path": row["path"],
-                                       "report": row["last_report"], "family": row["family"]})
-        for s in rec.strategies:
-            if s["to"] != "paper" or s.get("family") in LEAD_FAMILIES:
-                continue
-            try:
-                rv = revalidate(s["name"], s["path"])
-            except Exception as e:
-                rv = {"name": s["name"], "passed": False, "failed_checks": [f"revalidation error: {e}"]}
-            rec.revalidation.append(rv)
-            if not rv["passed"]:
-                reg.transition(s["name"], "rejected", "gate", f"failed independent re-validation: {rv['failed_checks']}")
-                s["to"] = "rejected"
-                rec.warnings.append(f"{s['name']} reached paper but FAILED re-validation -> rejected")
-
-        # 6. independent reviewer for every strategy still at paper (it may reject with evidence); equity too since
-        #    2026-12-17 (forward-watch leads are not gated, so not reviewed)
-        if a.get("reviewer_enabled", True):
-            from .review import run_review
-
+        if gold:
+            _gold_after(settings, a, rec, gold_ctx, strategies_before)
+        else:
+            # 5. what happened in the registry; re-validate promotions (equity too since 2026-12-17; forward-watch leads
+            #    enter paper without the gate by design and are left out)
+            reg = make_reg()
+            after = _registry_snapshot(reg)
+            for name, status in after.items():
+                if before.get(name) != status or name not in before:
+                    row = reg.get(name)
+                    rec.strategies.append({"name": name, "from": before.get(name), "to": status, "path": row["path"],
+                                           "report": row["last_report"], "family": row["family"]})
             for s in rec.strategies:
                 if s["to"] != "paper" or s.get("family") in LEAD_FAMILIES:
                     continue
                 try:
-                    rv = run_review(settings, s["name"], domain=domain)
+                    rv = revalidate(s["name"], s["path"])
                 except Exception as e:
-                    rv = {"name": s["name"], "verdict": "error", "summary": str(e)}
-                rec.reviews.append({k: rv.get(k) for k in ("name", "verdict", "summary", "file")})
-                if rv.get("verdict") == "reject":
+                    rv = {"name": s["name"], "passed": False, "failed_checks": [f"revalidation error: {e}"]}
+                rec.revalidation.append(rv)
+                if not rv["passed"]:
+                    reg.transition(s["name"], "rejected", "gate", f"failed independent re-validation: {rv['failed_checks']}")
                     s["to"] = "rejected"
-                    rec.warnings.append(f"{s['name']} rejected by the independent reviewer: {rv.get('file')}")
-                elif rv.get("verdict") == "error":
-                    rec.warnings.append(f"review of {s['name']} failed: {rv.get('summary')}")
+                    rec.warnings.append(f"{s['name']} reached paper but FAILED re-validation -> rejected")
 
-        new_files = {p.name for p in strat_dir.glob("*.py")} - strategies_before
-        gated = {Path(s["path"]).name for s in rec.strategies if s.get("path")}
-        for f in sorted(new_files - gated):
-            rec.warnings.append(f"strategies/{sub_dir + '/' if sub_dir else ''}{f} was written but never recorded "
-                                "through the gate")
-        for s in rec.strategies:
-            sub = "edges" if s["to"] == "paper" else "failed"
-            if s.get("family") in LEAD_FAMILIES:          # auto-generated leads have no wiki page of their own
-                continue
-            if not (PROJECT_ROOT / "wiki" / sub / f"{s['name']}.md").exists():
-                rec.warnings.append(f"wiki page missing: wiki/{sub}/{s['name']}.md")
+            # 6. independent reviewer for every strategy still at paper (it may reject with evidence); equity too since
+            #    2026-12-17 (forward-watch leads are not gated, so not reviewed)
+            if a.get("reviewer_enabled", True):
+                from .review import run_review
 
+                for s in rec.strategies:
+                    if s["to"] != "paper" or s.get("family") in LEAD_FAMILIES:
+                        continue
+                    try:
+                        rv = run_review(settings, s["name"], domain=domain)
+                    except Exception as e:
+                        rv = {"name": s["name"], "verdict": "error", "summary": str(e)}
+                    rec.reviews.append({k: rv.get(k) for k in ("name", "verdict", "summary", "file")})
+                    if rv.get("verdict") == "reject":
+                        s["to"] = "rejected"
+                        rec.warnings.append(f"{s['name']} rejected by the independent reviewer: {rv.get('file')}")
+                    elif rv.get("verdict") == "error":
+                        rec.warnings.append(f"review of {s['name']} failed: {rv.get('summary')}")
+
+            new_files = {p.name for p in strat_dir.glob("*.py")} - strategies_before
+            gated = {Path(s["path"]).name for s in rec.strategies if s.get("path")}
+            for f in sorted(new_files - gated):
+                rec.warnings.append(f"strategies/{sub_dir + '/' if sub_dir else ''}{f} was written but never recorded "
+                                    "through the gate")
+            for s in rec.strategies:
+                sub = "edges" if s["to"] == "paper" else "failed"
+                if s.get("family") in LEAD_FAMILIES:          # auto-generated leads have no wiki page of their own
+                    continue
+                if not (PROJECT_ROOT / "wiki" / sub / f"{s['name']}.md").exists():
+                    rec.warnings.append(f"wiki page missing: wiki/{sub}/{s['name']}.md")
         rows = cstore.db.execute("select id, status from candidates where id in ({})".format(
             ",".join(str(i) for i in new_before) or "0")).fetchall()
         touched: dict[str, int] = {}
         for r in rows:
             if r["status"] != "new":
                 touched[r["status"]] = touched.get(r["status"], 0) + 1
-        rec.candidates_touched = touched
+        if not gold:
+            rec.candidates_touched = touched
     finally:
+        if gold:
+            try:
+                from ..fx.gold.settings import paths as gold_paths
+
+                gold_paths().research_lock.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                log.exception("could not remove the GOLD research lock")
         rec.finished = time.time()
         try:      # written before the run-log line: the ops service posts it after the 日報 (human request 2026-12-16)
             from .strategy_status import write as write_status

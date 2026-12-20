@@ -12,6 +12,8 @@
       "Edit(**/config/moomoo_risk_limits.yaml)", "Write(**/config/moomoo_risk_limits.yaml)",
       "Edit(**/config/fx.yaml)", "Write(**/config/fx.yaml)",
       "Edit(**/config/fx_risk_limits.yaml)", "Write(**/config/fx_risk_limits.yaml)",
+      "Edit(**/config/fx_gold_risk_limits.yaml)", "Write(**/config/fx_gold_risk_limits.yaml)",
+      "Read(**/state/fx/gold/**)", "Read(**/MT5/**)", "Read(**/MetaQuotes/Terminal/Common/Files/botterter_gold/**)",
       "Edit(**/mql5/**)", "Write(**/mql5/**)",
       "Edit(**/CLAUDE.md)", "Write(**/CLAUDE.md)",
       "Edit(**/pyproject.toml)", "Write(**/pyproject.toml)",
