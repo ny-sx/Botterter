@@ -174,3 +174,80 @@ def test_concurrent_edits_in_main_are_kept_before_restore(tmp_path):
     (root / "src" / "m.py").write_text("human edit\n")
     assert fixer._keep_overwritten(snap, tmp_path / "kept") == ["src/m.py"]
     assert (tmp_path / "kept" / "src" / "m.py").read_text() == "human edit\n"
+
+
+# ---- decision options (2026-12-20, human request: a question with (a)/(b)/(c) had only 解決済み / 不要) ----------
+def test_parse_options_from_question_styles():
+    stem, opts = fixer.parse_options("過去分を読みますか。(a) 最後まで流す（多い） (b) 待つ / (c) 止める")
+    assert stem == "過去分を読みますか。" and opts == ["最後まで流す（多い）", "待つ", "止める"]
+    stem, opts = fixer.parse_options("どう評価しますか？ A: 中値 / B: 課金する / C: 外す / D: 今のまま")
+    assert stem == "どう評価しますか？" and opts == ["中値", "課金する", "外す", "今のまま"]
+    # no run of markers from (a): no options, and a stray "B:" or a lone "(a)" is not one
+    assert fixer.parse_options("手数料プランを変えますか？") == ("手数料プランを変えますか？", [])
+    assert fixer.parse_options("B2 を入れる？ B: x") == ("B2 を入れる？ B: x", [])
+    assert fixer.parse_options("(a) だけ") == ("(a) だけ", [])
+    # styles are not mixed: "(a) x B: y" is one option, so none
+    assert fixer.parse_options("q (a) x B: y")[1] == []
+
+
+@pytest.fixture
+def queue(tmp_path, monkeypatch):
+    p = tmp_path / "decisions.json"
+    monkeypatch.setattr(fixer, "DECISIONS", p)
+    monkeypatch.setattr(fixer, "DECISIONS_MD", tmp_path / "decisions.md")
+    monkeypatch.setattr(fixer, "OUTCOMES", tmp_path / "outcomes.jsonl")
+    return p
+
+
+def test_option_button_records_the_choice_and_lists_it_as_decided(queue):
+    q = {"kind": "decision", "key": "eq-guidance-backfill", "question": "過去分を読みますか。",
+         "options": ["(a) 最後まで流す", "毎日の分だけで待つ", "止める"]}
+    assert fixer.merge_decisions([q], "eq", "r1") == ["eq-guidance-backfill"]
+    item = fixer.load_decisions()["items"]["eq-guidance-backfill"]
+    assert fixer.decision_options(item) == ["最後まで流す", "毎日の分だけで待つ", "止める"]   # letters stripped
+    md = fixer.render_decisions_md().read_text(encoding="utf-8")
+    assert "  - (b) 毎日の分だけで待つ" in md and "最近の決定" not in md
+
+    from botterter.ops.discord_bot import decision_buttons
+
+    btns = decision_buttons("eq-guidance-backfill")
+    assert [c for _l, c, _s in btns] == ["decpick:eq-guidance-backfill:0", "decpick:eq-guidance-backfill:1",
+                                         "decpick:eq-guidance-backfill:2", "decother:eq-guidance-backfill",
+                                         "decdrop:eq-guidance-backfill"]
+    assert btns[0][0] == "(a) 最後まで流す"
+
+    msg = af.pick_decision("eq-guidance-backfill:0", 7)
+    assert "(a) 最後まで流す" in msg
+    item = fixer.load_decisions()["items"]["eq-guidance-backfill"]
+    assert item["status"] == "resolved" and item["answer"] == "(a) 最後まで流す"
+    out = json.loads(fixer.OUTCOMES.read_text(encoding="utf-8").splitlines()[-1])
+    assert out["answer"] == "(a) 最後まで流す" and out["status"] == "resolved"
+    md = fixer.render_decisions_md().read_text(encoding="utf-8")
+    assert "（なし）" in md and "最近の決定" in md
+    assert "過去分を読みますか。 → **(a) 最後まで流す**" in md
+    # the fixer sees it as settled, and the same question does not come back
+    assert "最後まで流す" in fixer.recent_decided()["eq-guidance-backfill"]["answer"]
+    assert fixer.merge_decisions([q], "eq", "r2", closed=fixer.closed_decisions()) == []
+    # a second click changes the answer and says so; a bad index changes nothing
+    assert "変更" in af.close_decision("eq-guidance-backfill", "resolved", 7, answer="2027 年まで待つ")
+    assert "見つかりません" in af.pick_decision("eq-guidance-backfill:9", 7)
+    assert fixer.load_decisions()["items"]["eq-guidance-backfill"]["answer"] == "2027 年まで待つ"
+
+
+def test_question_without_options_keeps_resolved_and_free_text(queue):
+    fixer.merge_decisions([{"kind": "decision", "key": "k1", "question": "手数料プランを変えますか？"}], "eq", "r1")
+    from botterter.ops.discord_bot import decision_buttons
+
+    assert [c for _l, c, _s in decision_buttons("k1")] == ["decdone:k1", "decother:k1", "decdrop:k1"]
+    af.close_decision("k1", "dismissed", 7)
+    md = fixer.render_decisions_md().read_text(encoding="utf-8")
+    assert "→ **不要（対応しない）**" in md
+
+
+def test_old_question_with_inline_options_gets_buttons(queue):
+    fixer.merge_decisions([{"kind": "decision", "key": "k2", "question": "どれ？ (a) x / (b) y"}], "fx", "r1")
+    from botterter.ops.discord_bot import decision_buttons
+
+    assert [lab for lab, _c, _s in decision_buttons("k2")][:2] == ["(a) x", "(b) y"]
+    md = fixer.render_decisions_md().read_text(encoding="utf-8")
+    assert "- **`k2`** [fx] どれ？（" in md and "  - (a) x" in md

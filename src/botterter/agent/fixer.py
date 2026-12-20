@@ -114,6 +114,55 @@ def open_decisions(path: Path | None = None) -> dict[str, dict]:
     return {k: v for k, v in load_decisions(path)["items"].items() if v.get("status", "open") == "open"}
 
 
+# Choices of a question (2026-12-20, human request: a question with options (a)/(b)/(c) got only Resolved / Not
+# needed buttons, so the human's choice was lost and eq-guidance-backfill was recorded as "dismissed" though (a) was
+# chosen). The fixer now writes `options`; older items carry them inside the question: "(a) .. / (b) .." or "A: ..".
+MAX_OPTIONS = 6
+_OPT_MARK = re.compile(r"[(（]([a-hA-H])[)）]|(?<![A-Za-z0-9])([A-H])[:：]")
+
+
+def _clean_options(opts) -> list[str]:
+    if not isinstance(opts, list):
+        return []
+    out = [re.sub(r"\s+", " ", str(o)).strip() for o in opts]
+    out = [re.sub(r"^[(（]?[a-hA-H][)）:：]\s*", "", o) for o in out]       # the letter is added when shown
+    return [o for o in out if o][:MAX_OPTIONS]
+
+
+def parse_options(question: str) -> tuple[str, list[str]]:
+    """Split "質問？ (a) X / (b) Y" (or "A: X / B: Y") into the question and its options. Only a run of markers in
+    order from a / A counts, so a stray "B:" inside the text does not."""
+    marks: list[tuple[int, int]] = []
+    paren = None                                   # every marker in the style of the first: "(a)" or "A:"
+    for m in _OPT_MARK.finditer(question or ""):
+        letter = (m.group(1) or m.group(2)).lower()
+        style = m.group(1) is not None
+        if len(marks) < MAX_OPTIONS and letter == "abcdefgh"[len(marks)] and paren in (None, style):
+            paren = style
+            marks.append((m.start(), m.end()))
+    if len(marks) < 2:
+        return (question or "").strip(), []
+    opts = []
+    for i, (_s, e) in enumerate(marks):
+        end = marks[i + 1][0] if i + 1 < len(marks) else len(question)
+        opts.append(question[e:end].strip().rstrip("/／、,;；").strip())
+    return question[:marks[0][0]].strip(), _clean_options(opts)
+
+
+def decision_options(item: dict) -> list[str]:
+    return _clean_options(item.get("options")) or parse_options(item.get("question", ""))[1]
+
+
+def decision_stem(item: dict) -> str:
+    """The question without the options written into it (they are listed separately)."""
+    stem, opts = parse_options(item.get("question", ""))
+    return stem if opts else (item.get("question") or "").strip()
+
+
+def option_label(i: int, text: str) -> str:
+    return f"({'abcdefgh'[i]}) {text}"
+
+
 def merge_decisions(items: list[dict], domain: str, run_id: str, path: Path | None = None,
                     closed: dict[str, str] | None = None) -> list[str]:
     """Add the fixer's decision items to the queue (key = its stable slug). Returns the keys that are new.
@@ -135,6 +184,8 @@ def merge_decisions(items: list[dict], domain: str, run_id: str, path: Path | No
                 continue                       # the human closed it: only an explicit reopen with new evidence
             d["items"][key] = {"question": it["question"], "detail": it.get("detail", ""), "domains": [domain],
                                "first_seen": now, "last_seen": now, "times": 1, "runs": [run_id], "status": "open"}
+            if _clean_options(it.get("options")):
+                d["items"][key]["options"] = _clean_options(it.get("options"))
             new.append(key)
         else:
             cur["last_seen"] = now
@@ -144,9 +195,25 @@ def merge_decisions(items: list[dict], domain: str, run_id: str, path: Path | No
                 cur["domains"] = cur.get("domains", []) + [domain]
             if it.get("detail"):
                 cur["detail"] = it["detail"]
+            # the buttons already posted carry the first options' indices: keep them (2026-12-20)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
     return new
+
+
+RECENT_DECIDED_DAYS = 30
+
+
+def recent_decided(path: Path | None = None, days: float = RECENT_DECIDED_DAYS) -> dict[str, dict]:
+    since = time.time() - days * 86400
+    return {k: v for k, v in load_decisions(path)["items"].items()
+            if v.get("status") in ("resolved", "dismissed") and float(v.get("closed_at") or 0) >= since}
+
+
+def decided_text(v: dict) -> str:
+    if v.get("answer"):
+        return v["answer"]
+    return "不要（対応しない）" if v.get("status") == "dismissed" else "解決済み（答えの記録なし）"
 
 
 def render_decisions_md(path: Path | None = None, out: Path | None = None) -> Path:
@@ -154,15 +221,25 @@ def render_decisions_md(path: Path | None = None, out: Path | None = None) -> Pa
     out = out or DECISIONS_MD
     lines = ["# 人間の判断待ち（自動修正できない懸念）", "",
              "日報の懸念のうち、人間にしか決められないものを 1 か所にまとめたものです（HL・株・FX 共通）。"
-             "研究エージェントはここにある項目を日報で繰り返しません。Discord の「解決済み / 不要」ボタンで閉じます。", ""]
+             "研究エージェントはここにある項目を日報で繰り返しません。Discord で選択肢のボタン（またはその他・不要）を"
+             "押して決めます。", ""]
     if not items:
         lines.append("（なし）")
     for k, v in sorted(items.items(), key=lambda kv: kv[1].get("first_seen", 0)):
         since = time.strftime("%Y-%m-%d", time.localtime(v.get("first_seen", 0)))
-        lines.append(f"- **`{k}`** [{'/'.join(v.get('domains', []))}] {v['question']}"
+        lines.append(f"- **`{k}`** [{'/'.join(v.get('domains', []))}] {decision_stem(v)}"
                      f"（{since} から、{v.get('times', 1)} 回）")
+        lines += [f"  - {option_label(i, o)}" for i, o in enumerate(decision_options(v))]
         if v.get("detail"):
-            lines.append(f"  - {v['detail']}")
+            lines.append(f"  - 判断材料: {v['detail']}")
+    # what the human decided (2026-12-20): research runs and the fixer follow these answers and do not ask again
+    done = recent_decided(path)
+    if done:
+        lines += ["", f"## 最近の決定（直近 {RECENT_DECIDED_DAYS} 日。研究エージェントはこの答えに従います）", ""]
+        for k, v in sorted(done.items(), key=lambda kv: kv[1].get("closed_at", 0), reverse=True):
+            day = time.strftime("%Y-%m-%d", time.localtime(v.get("closed_at", 0)))
+            lines.append(f"- **`{k}`** [{'/'.join(v.get('domains', []))}] {decision_stem(v)} → "
+                         f"**{decided_text(v)}**（{day}）")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
@@ -254,6 +331,10 @@ def run_tests(wt: Path, timeout_s: float) -> tuple[bool, str]:
 def render_prompt(domain: str, run_id: str, concerns: str, max_fixes: int) -> str:
     dec = open_decisions()
     dec_text = "\n".join(f"- `{k}`: {v['question']}" for k, v in dec.items()) or "(none)"
+    done = recent_decided()
+    if done:      # decided by the human (2026-12-20): not a new question, and the answer is the plan
+        dec_text += "\n\nDecided (closed by the human; never ask again, treat the answer as settled):\n" + "\n".join(
+            f"- `{k}`: {decision_stem(v)} -> {decided_text(v)}" for k, v in done.items())
     recent = "\n".join(f"- {p['id']} [{p['domain']}] {p['status']}: {'; '.join(t for t in p['items'] if t)}"
                        for p in recent_proposals()) or "(none)"
     from .research import with_domain_rules
