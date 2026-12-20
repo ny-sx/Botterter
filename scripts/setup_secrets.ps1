@@ -30,6 +30,8 @@ DISCORD_CHANNEL_FX_STRATEGY=
 # reads admins' messages in DISCORD_CHANNEL_GOLD: switch on Message Content Intent in the Developer Portal)
 DISCORD_CHANNEL_GOLD=
 DISCORD_CHANNEL_GOLD_STRATEGY=
+# every GOLD research tester run (`fx gold test`): empty = not posted
+DISCORD_CHANNEL_GOLD_BACKTEST=
 # Discord user IDs allowed to press approve / kill buttons (comma-separated)
 DISCORD_ADMIN_USER_IDS=
 # Phase 4b (live). LIVE_ENABLED=1 turns order placement on. HL_NETWORK = testnet | mainnet

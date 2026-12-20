@@ -233,6 +233,8 @@ def route(ev: dict, ch_ids: dict) -> str | None:
     if ev.get("domain") == "gold":       # GOLD EA lane (2026-12-20): its own channels, nowhere else
         if ev.get("kind") == "strategy" and "gold_strategy" in ch_ids:
             return "gold_strategy"
+        if ev.get("kind") == "backtest":   # research tester runs (human request 2026-12-20): their channel or nowhere
+            return "gold_backtest" if "gold_backtest" in ch_ids else None
         return "gold" if "gold" in ch_ids else None
     return HL_ROUTES.get(ev["kind"], "alerts")
 
@@ -280,6 +282,9 @@ class OpsBot(discord.Client):
             self.ch_ids["gold"] = int(secrets["DISCORD_CHANNEL_GOLD"])
         if secrets.get("DISCORD_CHANNEL_GOLD_STRATEGY"):
             self.ch_ids["gold_strategy"] = int(secrets["DISCORD_CHANNEL_GOLD_STRATEGY"])
+        # every GOLD research tester run (`fx gold test`, human request 2026-12-20): dropped (logged) without it
+        if secrets.get("DISCORD_CHANNEL_GOLD_BACKTEST"):
+            self.ch_ids["gold_backtest"] = int(secrets["DISCORD_CHANNEL_GOLD_BACKTEST"])
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
         self.eq = None            # set by run_ops (EqRuntime, moomoo)
@@ -445,7 +450,7 @@ class OpsBot(discord.Client):
                                     view=AutofixView(self, ev["strategy"], ev["kind"]))
                     continue
 
-                if channel in ("fx", "fx_strategy"):                 # FX messages never carry buttons
+                if channel in ("fx", "fx_strategy", "gold_backtest"):    # never carry buttons
                     await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None)
                     continue
                 if channel in ("gold", "gold_strategy"):             # GOLD: live-candidate buttons only

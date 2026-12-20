@@ -17,7 +17,7 @@ passes forward → a human loads approved modules on a real account. It override
 |---|---|
 | account type | KIWAMI極 for the tester, the forward demo and live |
 | style | M1 .. M15 scalping to day trading; a stop and a target on every order; never held over the daily break or the weekend (no swaps); H1 .. D1 as filters |
-| research | its own run `botterter agent run --domain gold` (01:00 / 13:00), prompt `agents/prompts/research_gold.md`, 日報 `reports/fx_gold/daily/`, Discord `DISCORD_CHANNEL_GOLD` / `DISCORD_CHANNEL_GOLD_STRATEGY` |
+| research | its own run `botterter agent run --domain gold` (01:00 / 13:00), prompt `agents/prompts/research_gold.md`, 日報 `reports/fx_gold/daily/`, Discord `DISCORD_CHANNEL_GOLD` / `DISCORD_CHANNEL_GOLD_STRATEGY`; every research tester run → `DISCORD_CHANNEL_GOLD_BACKTEST` (human request 2026-12-20) |
 | comments | the human writes or replies in the GOLD channel; the bot stores admins' messages (`state/fx/gold/comments.sqlite`, insert-only), screenshots under `reports/fx_gold/comments/att/`; the next GOLD run must answer every open comment |
 | forward | one **host EA** on a KIWAMI demo account (¥100,000), attached once by the human; gate passes are added and it is recompiled automatically |
 | live | capital ¥100,000; the system builds the live host of approved modules, a human loads it (the system never places real orders) |

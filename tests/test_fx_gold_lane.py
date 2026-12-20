@@ -284,6 +284,8 @@ def test_gold_events_go_to_the_gold_channels_only():
     assert route({"kind": "strategy", "domain": "gold"}, full) == "gold_strategy"
     assert route({"kind": "alert", "domain": "gold"}, {"alerts": 1, "daily": 2}) is None
     assert route({"kind": "strategy", "domain": "gold"}, {"gold": 4}) == "gold"
+    assert route({"kind": "backtest", "domain": "gold"}, {**full, "gold_backtest": 6}) == "gold_backtest"
+    assert route({"kind": "backtest", "domain": "gold"}, full) is None       # no backtest channel: not posted
     assert route({"kind": "daily", "domain": "mt5"}, full) == "fx" and route({"kind": "alert"}, full) == "alerts"
     assert gold_intents({"DISCORD_CHANNEL_GOLD": "4"}).message_content
     assert not gold_intents({}).message_content
@@ -314,6 +316,38 @@ def test_the_watch_posts_gate_results_manual_requests_alarms_and_taints(tmp_path
     assert "PASS" in texts and "手動" in texts and "無効" in texts
     asyncio.run(w.tick())
     assert events.empty()                                   # nothing twice
+
+
+def test_the_watch_posts_each_research_test_to_the_backtest_channel(tmp_path, root):
+    from botterter.ops.gold_watch import GoldWatch
+
+    with GoldRegistry(root=root) as reg:
+        reg.record_run({"run_id": "t-old", "kind": "test", "name": "gold_a", "version": "v0", "status": "done"})
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)          # runs before the watch started are not posted
+    rep = root / "reports" / "fx_gold" / "tests" / "gold_a_t-1.md"
+    rep.parent.mkdir(parents=True, exist_ok=True)
+    rep.write_text("report", encoding="utf-8")
+    with GoldRegistry(root=root) as reg:
+        reg.record_run({"run_id": "t-1", "kind": "test", "name": "gold_a", "version": "v1", "params_json": {"x": 1},
+                        "from_date": "2025-01-02", "to_date": "2025-06-30", "research_run": "gold-R1",
+                        "status": "done", "trades": 42, "net": 1234.0, "net_r": 3.5, "quality": 1.0,
+                        "result_json": {"symbol": "GOLD_DK", "stats": {"pf": 1.31, "win_rate": 0.45,
+                                                                       "max_dd": 2100.0}}})
+        reg.record_run({"run_id": "g-1", "kind": "gate", "name": "gold_a", "version": "v1", "status": "done"})
+        reg.record_run({"run_id": "t-2", "kind": "test", "name": "gold_b", "version": "v1", "status": "error",
+                        "result_json": {"message": "timeout"}})
+    asyncio.run(w.tick())
+    evs = []
+    while not events.empty():
+        evs.append(events.get_nowait())
+    bt = [e for e in evs if e["kind"] == "backtest"]
+    assert len(bt) == 2 and all(e["domain"] == "gold" for e in bt)
+    assert "gold_a" in bt[0]["text"] and "GOLD_DK" in bt[0]["text"] and "+1,234 円" in bt[0]["text"]
+    assert "PF 1.31" in bt[0]["text"] and "研究 `gold-R1`" in bt[0]["text"] and bt[0]["file"] == str(rep)
+    assert "error" in bt[1]["text"] and "timeout" in bt[1]["text"] and "file" not in bt[1]
+    asyncio.run(w.tick())
+    assert events.empty()
 
 
 # ---------------------------------------------------------------- research wiring

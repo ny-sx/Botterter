@@ -10,6 +10,8 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
 - forward_events                                         entered / alarm (live candidate: buttons) / removed
 - taints                                                 tester runs botterter did not record
 - state/fx/gold/worker_status.json                       the worker not running
+- tester_runs with kind test                             every research tester run (`fx gold test`), to
+                                                         DISCORD_CHANNEL_GOLD_BACKTEST (human request 2026-12-20)
 """
 from __future__ import annotations
 
@@ -29,6 +31,32 @@ WORKER_STALE_MIN = 60          # the worker runs every 15 min
 REALERT_S = 12 * 3600
 
 
+def test_text(r) -> str:
+    """One research tester run (a tester_runs row of kind test) for the backtest channel."""
+    res = json.loads(r["result_json"] or "{}")
+    st = res.get("stats") or {}
+    who = f"研究 `{r['research_run']}`" if r["research_run"] else "手動"
+    lines = [f"🧪 GOLD バックテスト `{r['name']}` v{r['version']}（{who}）",
+             f"期間 {r['from_date']} 〜 {r['to_date']}、銘柄 {res.get('symbol') or '?'}、"
+             f"パラメータ {r['params_json'] or '{}'}"]
+    if r["status"] != "done":
+        lines.append(f"結果: **{r['status']}** {res.get('message') or ''}".rstrip())
+        return "\n".join(lines)
+    parts = [f"取引 {r['trades'] or 0} 回", f"損益 {float(r['net'] or 0):+,.0f} 円（{float(r['net_r'] or 0):+.1f} R）"]
+    if st.get("pf") is not None:
+        parts.append(f"PF {st['pf']:.2f}")
+    if st.get("win_rate") is not None:
+        parts.append(f"勝率 {st['win_rate']:.0%}")
+    if st.get("max_dd") is not None:
+        parts.append(f"最大 DD {float(st['max_dd']):,.0f} 円")
+    if r["quality"] is not None:
+        parts.append(f"実ティック {float(r['quality']):.0%}")
+    lines.append("、".join(parts))
+    if res.get("mismatch"):
+        lines.append(f"⚠ 照合: {res['mismatch']}")
+    return "\n".join(lines)
+
+
 class GoldWatch:
     def __init__(self, settings: Settings, events: asyncio.Queue, root: Path = PROJECT_ROOT):
         self.s = settings
@@ -46,6 +74,7 @@ class GoldWatch:
         self.state.setdefault("gate_id", _max_id(self.db, "gate_results", "id"))
         self.state.setdefault("forward_id", _max_id(self.db, "forward_events", "id"))
         self.state.setdefault("taint_id", _max_id(self.db, "taints", "id"))
+        self.state.setdefault("test_id", _max_id(self.db, "tester_runs", "id"))
         self.state.setdefault("manual_seen", [])
         self.state.setdefault("alerted", {})
 
@@ -106,7 +135,7 @@ class GoldWatch:
             s = json.loads(r["summary_json"] or "{}")
             failed = [k for k, v in json.loads(r["checks_json"] or "{}").items() if not v[0]]
             nums = (f"（検証期間 {s.get('oos_net', 0):+,.0f} 円・{s.get('oos_trades', 0)} 回、DSR {s.get('dsr', 0):.3f}、"
-                    f"直近 365 日 {s.get('holdout_net', 0):+,.0f} 円・{s.get('holdout_trades', 0)} 回）") if s else ""
+                    f"最終確認期間 {s.get('holdout_net', 0):+,.0f} 円・{s.get('holdout_trades', 0)} 回）") if s else ""
             await self.emit(f"🧪 GOLD のゲート `{r['name']}` v{r['version']}: **{'PASS' if r['passed'] else 'FAIL'}**"
                             + nums + (f"\n不合格: {', '.join(failed)}" if failed else
                                       "\n→ フォワード用ホスト EA（KIWAMI デモ）に組み込みます。独立レビューは次の GOLD 研究で行います"),
@@ -147,6 +176,14 @@ class GoldWatch:
             await self.emit(f"🚫 GOLD `{r['name']}` v{r['version']} は無効になりました（ゲート不可）: {r['reason']}",
                             kind="alert")
 
+    async def check_tests(self) -> None:
+        for r in _rows_after(self.db, "select * from tester_runs where id > ? order by id", self.state["test_id"]):
+            self.state["test_id"] = r["id"]
+            if r["kind"] != "test":
+                continue
+            await self.emit(test_text(r), kind="backtest",
+                            file=self._file(f"reports/fx_gold/tests/{r['name']}_{r['run_id']}.md"))
+
     async def check_worker(self) -> None:
         p = self.root / "state" / "fx" / "gold" / "worker_status.json"
         try:
@@ -162,7 +199,7 @@ class GoldWatch:
 
     async def tick(self) -> None:
         for fn in (self.check_agent_runs, self.check_agent_skips, self.check_gate, self.check_manual,
-                   self.check_forward, self.check_taints, self.check_worker):
+                   self.check_forward, self.check_taints, self.check_tests, self.check_worker):
             try:
                 await fn()
             except Exception:
