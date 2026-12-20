@@ -220,7 +220,7 @@ dukascopy:
 # built for the real account (`botterter fx gold build-live`; a human loads it). Account type KIWAMI everywhere, M1 ..
 # M15 scalping to day trading, flat before the daily break. Money rules: config/fx_gold_risk_limits.yaml (human-only).
 gold:
-  symbol: GOLD
+  symbol: "GOLD#"
   # The strategy tester: a portable terminal of its own (C:/MT5/xm_gold_tester, logged in to a KIWAMI demo account,
   # Market Watch = GOLD and USDJPY only). It runs one job at a time and is started and closed by botterter.
   tester:
