@@ -88,6 +88,12 @@ package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `
   script `mql5/Scripts/Botterter/Gold/GoldImportTicks.mq5`. The gate waits until every day is in. Status:
   `botterter fx gold history`. Dry run on the real terminal (2026-12-20, synthetic ticks from XM M1 bars into
   GOLD_DKTEST): import, tester run, journal and reconciliation OK.
+- XM Standard's GOLD was probed too (2026-12-20, the tester terminal briefly on a Standard demo login): real ticks
+  also begin on 2026-07-13, so XM's server keeps about five months whatever the account. The worker therefore keeps
+  XM's own GOLD# tick files (`fx/gold/xm_ticks.py`, worker step `xm ticks`): settled `Bases/*/ticks/GOLD#/*.tkc` are
+  copied to `data/fx_gold_ticks/xm_kiwami/` with SHA256SUMS, never shrunk or deleted, the current month again at
+  most weekly, and the previous month is fetched by one ProbeOnly run when neither place has it. If XM drops July
+  2026, the holdout's tick quality falls: using the kept files then (custom symbol or restore) is a human decision.
 - Caveat: Dukascopy's feed is not XM's. Its ticks are real and its spreads at least KIWAMI's, so costs are
   conservative; the XM holdout is the check that the edge exists on XM's own prices.
 
