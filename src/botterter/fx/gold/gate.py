@@ -39,8 +39,8 @@ from .mql import LintError, Module, load_module, load_pinned, pin_module
 from .registry import GoldRegistry
 from .settings import limits_hash, paths
 from .tester import (RunResult, RunSpec, Tester, TesterBusy, TesterError, TesterUnavailable, _dd, daily_pnl,
-                     manual_package, read_daily, read_trades, scan_journal, slippage, terminal_dir, tick_quality,
-                     trade_stats)
+                     manual_package, read_daily, read_real_from, read_trades, real_ticks_from, scan_journal,
+                     slippage, terminal_dir, tick_quality, trade_stats, write_real_from)
 
 log = logging.getLogger(__name__)
 RUN_ENV = "BOTTERTER_GOLD_RUN"          # set by the research wrapper for a gold run: the per-run budgets
@@ -179,7 +179,9 @@ def test_text(res: RunResult, g: dict, note: str | None = None) -> str:
         lines.append(f"- note: {note}")
     if res.status == "done":
         q = res.quality
-        lines.append(f"- real-tick days: {q:.0%}" if q is not None else "- real-tick days: n/a")
+        lines.append((f"- real-tick days: {q:.0%}" if q is not None else "- real-tick days: n/a")
+                     + (f" (the broker's real ticks begin {res.real_from})" if res.real_from
+                        else " (no real ticks reported in the tester journal)"))
         if res.mismatch:
             lines.append(f"- WARNING: the trade log does not match the tester: {res.mismatch}")
         skips = {k[5:]: v for k, v in res.summary.items() if k.startswith("skip_") and v not in ("0", "")}
@@ -366,7 +368,13 @@ def _load_result(t: Tester, spec: RunSpec) -> RunResult:
     res.trades = read_trades(d / f"{spec.run_id}.csv")
     res.daily = read_daily(d / f"{spec.run_id}_daily.csv")
     res.stats = trade_stats(res.trades, float(t.g["tester"]["deposit"]))
-    res.quality = tick_quality(res.daily, spec.from_date, spec.to_date, int(t.g["tester"]["min_ticks_per_day"]))
+    res.real_from = read_real_from(d)
+    if res.real_from is None:                       # recorded before the journal was read: read it now
+        res.real_from = real_ticks_from(terminal_dir(t.g), spec.run_id, str(t.g["symbol"]))
+        if res.real_from is not None:
+            write_real_from(d, res.real_from)
+    res.quality = tick_quality(res.daily, spec.from_date, spec.to_date, int(t.g["tester"]["min_ticks_per_day"]),
+                               res.real_from)
     html = d / f"gold_{spec.run_id}.htm"
     from .tester import parse_html_report
 

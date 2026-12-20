@@ -106,6 +106,21 @@ def write_outputs(common: Path, run_id: str, version: str, root: Path, trades: p
                                              encoding="utf-8")
 
 
+def write_agent_journal(term_dir: Path, expert: str, run_id: str, from_d: date, to_d: date, symbol: str,
+                        real_from: date | None) -> None:
+    """Append one run to the tester agent's journal as MT5 writes it (UTF-16 LE): the testing line, the RunId input
+    and, when the broker has real ticks, "<symbol> : real ticks begin from"."""
+    p = Path(term_dir) / "Tester" / "Agent-127.0.0.1-3000" / "logs" / "20261220.log"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    old = read_text_any(p) if p.exists() else ""
+    lines = [f"CS\t0\t10:00:00.000\tTester\t{symbol},M5: testing of Experts\\{expert} from {from_d:%Y.%m.%d} 00:00 to "
+             f"{to_d:%Y.%m.%d} 00:00 started with inputs:",
+             f"CS\t0\t10:00:00.000\tTester\t  RunId={run_id}"]
+    if real_from is not None:
+        lines.append(f"CS\t0\t10:00:01.000\tTicks\t{symbol} : real ticks begin from {real_from:%Y.%m.%d} 00:00:00")
+    p.write_bytes(b"\xff\xfe" + (old + "\n".join(lines) + "\n").encode("utf-16-le"))
+
+
 def parse_ini(ini: Path) -> dict:
     out = {}
     for line in Path(ini).read_text(encoding="utf-8").splitlines():
@@ -120,8 +135,12 @@ class FakeLauncher(Launcher):
     the framework's logs from trades_fn(params, from, to)."""
 
     def __init__(self, root: Path, common: Path, trades_fn=None, mode: str = "ok",
-                 compile_out: str = "Result: 0 errors, 0 warnings, 1 ms elapsed", tester_net_delta: float = 0.0):
+                 compile_out: str = "Result: 0 errors, 0 warnings, 1 ms elapsed", tester_net_delta: float = 0.0,
+                 real_from: date | str | None = "window", symbol: str = "GOLD"):
+        """real_from: the first day of real ticks the fake journal reports ("window" = the run's FromDate, None = no
+        "real ticks begin" line, as when the broker has none)."""
         self.root, self.common = root, Path(common)
+        self.real_from, self.symbol = real_from, symbol
         self.trades_fn = trades_fn or (lambda p, f, t: synthetic_trades(f, t, 0.3))
         self.mode, self.compile_out, self.delta = mode, compile_out, tester_net_delta
         self.compiles, self.runs = [], []
@@ -150,6 +169,8 @@ class FakeLauncher(Launcher):
         trades = self.trades_fn(params, f, t)
         net = float(trades["net"].sum()) if len(trades) else 0.0
         write_outputs(self.common, inputs["RunId"], version, self.root, trades, f, t, tester_net=net + self.delta)
+        write_agent_journal(Path(terminal).parent, c["Expert"], inputs["RunId"], f, t, self.symbol,
+                            f if self.real_from == "window" else self.real_from)
         return "ok"
 
     def running(self, terminal):

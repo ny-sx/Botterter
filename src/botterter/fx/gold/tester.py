@@ -362,13 +362,18 @@ def weekdays(from_d: date, to_d: date) -> list[date]:
     return out
 
 
-def tick_quality(daily: pd.DataFrame, from_d: date, to_d: date, min_ticks: int) -> float:
+def tick_quality(daily: pd.DataFrame, from_d: date, to_d: date, min_ticks: int, real_from: date | None) -> float:
+    """Share of the window's trading days replayed from the broker's real ticks.
+
+    The tick count alone cannot tell: before the broker's tick history starts, MT5 "every tick based on real ticks"
+    silently replays ticks it generates from M1 bars, as many per day as real ones (XM GOLD#, 2026-12-20: 2025 median
+    ~250k generated ticks a day vs ~350k real). Only days on or after `real_from` (the journal's "<symbol> : real
+    ticks begin from" line of this run) count; None (no such line) means no proven real tick at all."""
     days = weekdays(from_d, ini_to_date(to_d))         # the ini's ToDate day may not be replayed
-    if not days:
+    if not days or daily.empty or real_from is None:
         return 0.0
-    if daily.empty:
-        return 0.0
-    good = {d.date() for d, n in zip(daily["day"], daily["ticks"]) if pd.notna(d) and n >= min_ticks}
+    good = {d.date() for d, n in zip(daily["day"], daily["ticks"])
+            if pd.notna(d) and n >= min_ticks and d.date() >= real_from}
     return sum(1 for d in days if d in good) / len(days)
 
 
@@ -457,6 +462,7 @@ class RunResult:
     message: str = ""
     report_html: str | None = None
     run_dir: Path | None = None
+    real_from: date | None = None     # first day of the broker's real ticks in this run (tester journal)
 
     def record(self) -> dict:
         s = self.spec
@@ -468,6 +474,7 @@ class RunResult:
                 "net_r": self.stats.get("net_r") if self.stats else None, "quality": self.quality,
                 "result_json": {"message": self.message, "mismatch": self.mismatch, "summary": self.summary,
                                 "report_html": self.report_html,
+                                "real_ticks_from": self.real_from.isoformat() if self.real_from else None,
                                 "stats": {k: v for k, v in (self.stats or {}).items()
                                           if k not in ("by_month",)}}}
 
@@ -614,7 +621,10 @@ class Tester:
             return res
         deposit = float(self.g["tester"]["deposit"])
         res.stats = trade_stats(res.trades, deposit)
-        res.quality = tick_quality(res.daily, spec.from_date, spec.to_date, int(self.g["tester"]["min_ticks_per_day"]))
+        res.real_from = real_ticks_from(terminal_dir(self.g), spec.run_id, str(self.g["symbol"]))
+        write_real_from(res.run_dir, res.real_from)
+        res.quality = tick_quality(res.daily, spec.from_date, spec.to_date, int(self.g["tester"]["min_ticks_per_day"]),
+                                   res.real_from)
         res.mismatch = reconcile(res.trades, res.summary, parse_html_report(res.run_dir / html.name)
                                  if (res.run_dir / html.name).exists() else {"parsed": False})
         return res
@@ -699,10 +709,35 @@ _TESTING = re.compile(r"testing of (?:Experts\\)?(?P<expert>\S+?)(?:\.ex5)? from
                       r"[\s\d:]* to (?P<to>\d{4}\.\d{2}\.\d{2})")
 _RUNID = re.compile(r"\bRunId=(\S+)")
 _EXPERT = re.compile(r"GoldTest_(?P<name>gold_[a-z0-9_]+?)_(?P<version>[0-9a-f]{12})$")
+_REAL = re.compile(r"\t(?P<sym>[^\t]+?)\s*:\s*real ticks begin from (?P<d>\d{4}\.\d{2}\.\d{2})")
+REAL_FROM_FILE = "real_ticks_from.txt"
+
+
+def real_ticks_from(term_dir: Path, run_id: str, symbol: str) -> date | None:
+    """First day of `symbol`'s real ticks in run `run_id`, from the tester agent's journal ("GOLD# : real ticks begin
+    from 2026.07.13 00:00:00" after the run's RunId input). None when the journal has no such line."""
+    found = None
+    for r in journal_runs(Path(term_dir)):
+        if r["run_id"] == run_id and symbol in r["real_from"]:
+            found = r["real_from"][symbol]
+    return datetime.strptime(found, "%Y.%m.%d").date() if found else None
+
+
+def write_real_from(run_dir: Path, d: date | None) -> None:
+    (Path(run_dir) / REAL_FROM_FILE).write_text((d.isoformat() if d else "none") + "\n", encoding="utf-8")
+
+
+def read_real_from(run_dir: Path) -> date | None:
+    p = Path(run_dir) / REAL_FROM_FILE
+    if not p.exists():
+        return None
+    s = p.read_text(encoding="utf-8").strip()
+    return None if s in ("", "none") else date.fromisoformat(s)
 
 
 def journal_runs(term_dir: Path) -> list[dict]:
-    """Every 'testing of ...' line in the tester's journals with the RunId input that follows it."""
+    """Every 'testing of ...' line in the tester's journals with the RunId input that follows it and the first day
+    of real ticks per symbol the run reported (real_from: {symbol: 'YYYY.MM.DD'})."""
     out = []
     logs = list((term_dir / "Tester" / "logs").glob("*.log")) + list(term_dir.glob("Tester/Agent-*/logs/*.log"))
     for p in sorted(logs):
@@ -715,16 +750,18 @@ def journal_runs(term_dir: Path) -> list[dict]:
             if not m:
                 continue
             expert = m.group("expert").replace("/", "\\").split("\\")[-1]
-            run_id = None
-            for nxt in lines[i + 1: i + 80]:
+            run_id, real_from = None, {}
+            for k, nxt in enumerate(lines[i + 1:]):
                 if _TESTING.search(nxt):
                     break
-                r = _RUNID.search(nxt)
+                r = _RUNID.search(nxt) if run_id is None and k < 80 else None
                 if r:
                     run_id = r.group(1)
-                    break
+                rt = _REAL.search(nxt)
+                if rt:
+                    real_from.setdefault(rt.group("sym").strip(), rt.group("d"))
             out.append({"file": p.name, "expert": expert, "from": m.group("frm"), "to": m.group("to"),
-                        "run_id": run_id})
+                        "run_id": run_id, "real_from": real_from})
     return out
 
 

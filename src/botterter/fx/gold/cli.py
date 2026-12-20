@@ -99,9 +99,16 @@ def probe_text(cfg: dict, g: dict, root: Path | None = None) -> str:
         reg.record_run(rec)
     if res.status != "done":
         return f"probe {spec.run_id}: {res.status} {res.message}"
-    good = {d.date() for d, n in zip(res.daily["day"], res.daily["ticks"]) if n >= int(g["tester"]["min_ticks_per_day"])}
-    lines = [f"probe {spec.run_id}: {start} .. {end}, days with >= {g['tester']['min_ticks_per_day']} ticks", "",
-             "| year | trading days | real-tick days | share |", "|---|---:|---:|---:|"]
+    # A day counts only from the broker's first real tick (tester journal): before it MT5 replays ticks generated
+    # from M1 bars, as many per day as real ones, so the tick count alone cannot tell them apart.
+    real_from = res.real_from
+    good = {d.date() for d, n in zip(res.daily["day"], res.daily["ticks"])
+            if n >= int(g["tester"]["min_ticks_per_day"]) and real_from is not None and d.date() >= real_from}
+    lines = [f"probe {spec.run_id}: {start} .. {end}, days with >= {g['tester']['min_ticks_per_day']} ticks on or "
+             f"after the broker's first real tick",
+             f"the tester journal says {g['symbol']} real ticks begin {real_from}" if real_from else
+             f"the tester journal reports no real ticks for {g['symbol']}: every day below is generated from M1 bars",
+             "", "| year | trading days | real-tick days | share |", "|---|---:|---:|---:|"]
     by: dict[int, list[date]] = {}
     for d in weekdays(start, end):
         by.setdefault(d.year, []).append(d)

@@ -491,3 +491,80 @@ def test_the_journal_scan_taints_unrecorded_runs(tmp_path, root):
     with GoldRegistry(root=root) as reg:
         assert reg.tainted("gold_peek", ver) and not reg.tainted("gold_ok", ver)
     assert G.scan_taints(g, root) == []          # once
+
+
+# ------------------------------------------------------------------ real ticks vs ticks generated from M1 (2026-12-20)
+# On the operating PC XM served GOLD# real ticks only from 2026-07-13; before that MT5 replayed ticks it generated from
+# M1 bars, ~250k a day, and the old tick-count rule called 2020 .. 2025 "100 % real".
+_REAL_JOURNAL = (
+    "CS\t0\t17:32:21.425\tTester\tGOLD#,M5 (XMTrading-MT5 3): generating based on real ticks\n"
+    "CS\t0\t17:32:21.425\tTester\tGOLD#,M5: testing of Experts\\Botterter\\Gold\\GoldTest_gold_template_2ca166f90d96.ex5"
+    " from 2020.01.01 00:00 to 2026.12.19 00:00 started with inputs:\n"
+    "CS\t0\t17:32:21.425\tTester\t  RunId=p20261220083144db1c\n"
+    "CS\t0\t17:32:30.155\tTicks\tGOLD# : real ticks begin from 2026.07.13 00:00:00\n"
+    "CS\t0\t17:32:58.394\tTester\tGOLD#,M5: 296640606 ticks, 493787 bars generated.\n"
+    "CS\t0\t17:36:52.082\tTester\tGOLD#,M5: testing of Experts\\Botterter\\Gold\\GoldTest_gold_handoff_check_ba95c06e77eb.ex5"
+    " from 2026.10.01 00:00 to 2026.10.31 00:00 started with inputs:\n"
+    "CS\t0\t17:36:52.082\tTester\t  RunId=t202612200836472a01\n"
+    "CS\t0\t17:36:52.411\tTicks\tGOLD# : real ticks begin from 2026.07.13 00:00:00\n"
+    "CS\t0\t17:36:57.864\tTicks\tUSDJPY : real ticks begin from 2026.10.01 00:00:00\n"
+    "CS\t0\t17:40:00.000\tTester\tGOLD#,M5: testing of Experts\\Botterter\\Gold\\GoldTest_gold_template_2ca166f90d96.ex5"
+    " from 2020.01.01 00:00 to 2020.02.01 00:00 started with inputs:\n"
+    "CS\t0\t17:40:00.000\tTester\t  RunId=t_none\n")
+
+
+def _write_real_journal(term_dir: Path) -> None:
+    p = term_dir / "Tester" / "Agent-127.0.0.1-3000" / "logs" / "20261220.log"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"\xff\xfe" + _REAL_JOURNAL.encode("utf-16-le"))
+    # the terminal's own journal names the same runs without RunId and says "ticks data begins", not "real ticks"
+    t = term_dir / "Tester" / "logs" / "20261220.log"
+    t.parent.mkdir(parents=True, exist_ok=True)
+    t.write_bytes(b"\xff\xfe" + ("DP\t0\t17:32:19.235\tTester\tGOLD#: ticks data begins from 2026.07.13 00:00\n"
+                                 "CN\t0\t17:32:19.965\tTester\tGOLD#,M5 (XMTrading-MT5 3): testing of Experts\\Botterter"
+                                 "\\Gold\\GoldTest_gold_template_2ca166f90d96.ex5 from 2020.01.01 00:00 to 2026.12.19 "
+                                 "00:00\n").encode("utf-16-le"))
+
+
+def test_real_tick_start_is_read_per_run_and_symbol_from_the_agent_journal(tmp_path):
+    _write_real_journal(tmp_path)
+    assert T.real_ticks_from(tmp_path, "p20261220083144db1c", "GOLD#") == date(2026, 7, 13)
+    assert T.real_ticks_from(tmp_path, "t202612200836472a01", "GOLD#") == date(2026, 7, 13)
+    assert T.real_ticks_from(tmp_path, "t202612200836472a01", "USDJPY") == date(2026, 10, 1)
+    assert T.real_ticks_from(tmp_path, "t202612200836472a01", "GOLD") is None        # another symbol name
+    assert T.real_ticks_from(tmp_path, "t_none", "GOLD#") is None                     # no line in its block
+    assert T.real_ticks_from(tmp_path, "unknown", "GOLD#") is None
+    assert T.real_ticks_from(tmp_path / "nowhere", "p20261220083144db1c", "GOLD#") is None
+
+
+def test_tick_quality_counts_only_days_from_the_first_real_tick():
+    f, t = date(2026, 6, 1), date(2026, 9, 1)
+    days = T.weekdays(f, t)
+    daily = pd.DataFrame({"day": pd.to_datetime(days), "ticks": [250_000] * len(days)})   # generated ones look real
+    real = T.weekdays(date(2026, 7, 13), T.ini_to_date(t))
+    q = T.tick_quality(daily, f, t, 2000, date(2026, 7, 13))
+    assert q == pytest.approx(len(real) / len(T.weekdays(f, T.ini_to_date(t))))
+    assert 0.5 < q < 0.75
+    assert T.tick_quality(daily, f, t, 2000, None) == 0.0                 # no real ticks reported: nothing counts
+    assert T.tick_quality(daily, f, t, 2000, date(2026, 1, 1)) == pytest.approx(1.0)
+    assert T.tick_quality(daily, f, t, 300_000, date(2026, 1, 1)) == 0.0   # the count still has to be there
+
+
+def test_a_run_before_the_brokers_real_ticks_fails_the_quality(tmp_path, root):
+    cfg, g = gold_cfg(tmp_path, root)
+    spec = _spec(root)                                   # 2024-01-01 .. 2024-03-01
+    res = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common", real_from=date(2024, 2, 1))).run(spec)
+    assert res.status == "done", res.message
+    assert res.real_from == date(2024, 2, 1)
+    assert 0.4 < res.quality < 0.6
+    assert res.record()["result_json"]["real_ticks_from"] == "2024-02-01"
+    assert (paths(root).runs / spec.run_id / T.REAL_FROM_FILE).read_text(encoding="utf-8").strip() == "2024-02-01"
+    assert "real ticks begin 2024-02-01" in G.test_text(res, g)
+    # reloaded from its files (the gate's resume path) it keeps the same start and quality
+    again = G._load_result(T.Tester(cfg, g, root), spec)
+    assert again.real_from == date(2024, 2, 1) and again.quality == pytest.approx(res.quality)
+
+    spec2 = _spec(root, "gold_ema_two")
+    res2 = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common", real_from=None)).run(spec2)
+    assert res2.status == "done" and res2.real_from is None and res2.quality == 0.0
+    assert "no real ticks reported" in G.test_text(res2, g)
