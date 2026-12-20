@@ -22,12 +22,11 @@ import json
 import logging
 from pathlib import Path
 
-import duckdb
 import numpy as np
 import pandas as pd
 
 from ..config import PROJECT_ROOT
-from ..data.query import range_sql
+from ..data.query import duck, range_sql
 from .ledger import HOUR, MIN, WATCH_PREFIX, SignalLedger
 
 log = logging.getLogger(__name__)
@@ -36,7 +35,7 @@ DAY = 24 * HOUR
 
 def hl_frames(data_dir: Path, start_ms: int, end_ms: int) -> dict[str, pd.DataFrame]:
     """Per coin: HL 1m bars on a complete minute grid with market_ctx columns (known at each bar's close)."""
-    con = duckdb.connect()
+    con = duck()
     try:
         csrc = range_sql(data_dir, "candles", start_ms, end_ms, "hyperliquid")
         if csrc is None:

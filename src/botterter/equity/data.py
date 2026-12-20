@@ -30,11 +30,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import duckdb
 import numpy as np
 import pandas as pd
 
-from ..data.query import bulk_cutoff_ms, research_cutoff_ms
+from ..data.query import bulk_cutoff_ms, duck, research_cutoff_ms
 from . import fundamentals as fundm
 from . import klines, refdata, sessions
 
@@ -89,7 +88,7 @@ class EqMarketData:
         if symbols:
             where.append("symbol in (" + ", ".join(f"'{s}'" for s in symbols) + ")")
         flist = ", ".join(f"'{p.as_posix()}'" for p in files)
-        df = duckdb.connect().execute(
+        df = duck().execute(
             f"select date, symbol, open, high, low, close, volume, turnover, adj_factor "
             f"from read_parquet([{flist}], union_by_name=true) where {' and '.join(where)}").df()
         if df.empty:

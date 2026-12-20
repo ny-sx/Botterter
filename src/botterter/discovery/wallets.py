@@ -15,9 +15,7 @@ import json
 import logging
 from pathlib import Path
 
-import duckdb
-
-from ..data.query import range_sql
+from ..data.query import duck, range_sql
 from .ledger import HOUR, SignalLedger
 
 log = logging.getLogger(__name__)
@@ -53,7 +51,7 @@ def update_wallet_follow(led: SignalLedger, data_dir: Path, now_ms: int) -> int:
         led.db.commit()
         return 0
     addrs = ", ".join("'" + a.replace("'", "''") + "'" for a in flags)
-    con = duckdb.connect()
+    con = duck()
     try:
         df = con.execute(f"""
             select taker, symbol, ts, side, usd from (

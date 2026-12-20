@@ -97,15 +97,13 @@ class PositionsCollector:
         self.name = "positions/hyperliquid"
 
     def top_addresses(self) -> list[str]:
-        import duckdb
-
-        from ..data.query import range_sql
+        from ..data.query import duck, range_sql
 
         end = now_ms()
         src = range_sql(self.data_dir, "trades", end - 86_400_000, end, "hyperliquid")
         if src is None:
             return []
-        rows = duckdb.connect().execute(f"""
+        rows = duck().execute(f"""
             select addr, sum(n) v from (
                 select buyer as addr, px * sz as n from {src} t union all
                 select seller as addr, px * sz as n from {src} t)

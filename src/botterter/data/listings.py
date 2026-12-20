@@ -15,10 +15,10 @@ import logging
 import urllib.request
 from pathlib import Path
 
-import duckdb
 import numpy as np
 import pandas as pd
 from ..fsutil import replace_atomic
+from .query import duck
 
 log = logging.getLogger(__name__)
 EXCHANGE_INFO = "https://fapi.binance.com/fapi/v1/exchangeInfo"
@@ -38,7 +38,7 @@ def hl_first_seen(data_dir: Path) -> tuple[dict[str, int], int | None]:
     src = (data_dir / "candles_1h" / "exchange=hyperliquid").as_posix() + "/*/*.parquet"
     if not list((data_dir / "candles_1h" / "exchange=hyperliquid").glob("*/*.parquet")):
         return {}, None
-    con = duckdb.connect()
+    con = duck()
     try:
         rows = con.execute(f"select symbol, min(ts) from read_parquet('{src}', union_by_name=true) group by 1").fetchall()
     finally:

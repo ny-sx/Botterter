@@ -30,7 +30,7 @@ import pandas as pd
 
 from ..adapters.hyperliquid import HyperliquidAdapter
 from ..config import PROJECT_ROOT, Settings
-from ..data.query import range_sql
+from ..data.query import duck, range_sql
 from ..pipeline.registry import Registry
 from .protected import RUNTIME_DIR, KillSwitch
 
@@ -112,10 +112,8 @@ def tape(data_dir: Path, coins: list[str], start_ms: int, end_ms: int) -> dict[s
     src = range_sql(data_dir, "trades", start_ms, end_ms, "hyperliquid")
     if src is None or not coins:
         return {}
-    import duckdb
-
     quoted = ", ".join("'" + c.replace("'", "''") + "'" for c in coins)
-    df = duckdb.connect().execute(f"select symbol, px, sz from {src} t where symbol in ({quoted})").df()
+    df = duck().execute(f"select symbol, px, sz from {src} t where symbol in ({quoted})").df()
     return {s: g for s, g in df.groupby("symbol")}
 
 
@@ -124,9 +122,7 @@ def aggregate_1h_from_1m(data_dir: Path, hour_open_ms: int, min_bars: int = 55) 
     src = range_sql(data_dir, "candles", hour_open_ms, hour_open_ms + HOUR - 1, "hyperliquid")
     if src is None:
         return []
-    import duckdb
-
-    df = duckdb.connect().execute(f"""
+    df = duck().execute(f"""
         select symbol, arg_min(open, ts) as open, max(high) as high, min(low) as low,
                arg_max(close, ts) as close, sum(volume) as volume, sum(trades) as trades, count(*) as n
         from {src} t group by symbol""").df()

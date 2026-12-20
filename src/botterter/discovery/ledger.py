@@ -31,14 +31,13 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-import duckdb
 import numpy as np
 import pandas as pd
 import yaml
 
 from ..fsutil import replace_atomic
 from ..config import PROJECT_ROOT, load_settings
-from ..data.query import range_sql, research_cutoff_ms
+from ..data.query import duck, range_sql, research_cutoff_ms
 from . import estats
 
 log = logging.getLogger(__name__)
@@ -160,7 +159,7 @@ class PricePanel:
         syms = ", ".join("'" + s.replace("'", "''") + "'" for s in sorted(symbols))
         if not syms:
             return
-        con = duckdb.connect()
+        con = duck()
         try:
             src = range_sql(data_dir, "market_ctx", lo_ms, hi_ms, "hyperliquid")
             if src is not None:

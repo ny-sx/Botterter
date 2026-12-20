@@ -53,14 +53,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
 
-import duckdb
 import numpy as np
 import pandas as pd
 
 from ..backtest.gate import FAMILIES
 from ..config import PROJECT_ROOT, load_settings
 from ..data.bulk import month_file, months_between
-from ..data.query import research_cutoff_ms
+from ..data.query import duck, research_cutoff_ms
 from . import estats
 from .ledger import load_costs, round_trip_cost_bps
 
@@ -230,7 +229,7 @@ def coin_frame(data_dir: Path, coin: str, start_ms: int, end_ms: int, con=None) 
     - btc_close, btc_funding_rate_h: BTC's close and funding rate per hour in the same minute.
     Rows of a decision at bar t may use only columns at rows <= t."""
     own = con is None
-    con = con or duckdb.connect()
+    con = con or duck()
     try:
         k = _read(con, _files(data_dir, "bn_klines", coin, start_ms, end_ms),
                   "ts, open, high, low, close, volume, quote_volume, trades, taker_buy_quote_volume", start_ms, end_ms)
@@ -486,7 +485,7 @@ def market_index(data_dir: Path, coins: list[str], lo: int, hi: int, con=None) -
         return pd.DataFrame()
     ob = onboard_ms(data_dir)
     own = con is None
-    con = con or duckdb.connect()
+    con = con or duck()
     try:
         con.register("_ob", pd.DataFrame({"coin": names + ["BTC"],
                                           "onb": [float(ob.get(c, np.nan)) for c in names] + [np.nan]}))
@@ -543,7 +542,7 @@ def market_points(data_dir: Path, coins: list[str], points_ms, con=None) -> pd.D
         return pd.DataFrame(columns=[0, 1, 2])
     ob = onboard_ms(data_dir)
     own = con is None
-    con = con or duckdb.connect()
+    con = con or duck()
     try:
         con.register("_ob", pd.DataFrame({"coin": names + ["BTC"],
                                           "onb": [float(ob.get(c, np.nan)) for c in names] + [np.nan]}))
@@ -820,7 +819,7 @@ def hl_costs(data_dir: Path, coins: list[str], root: Path = PROJECT_ROOT) -> dic
     if cut is not None:
         end = min(end, cut)
     src = range_sql(data_dir, "market_ctx", end - 2 * DAY, end, "hyperliquid")
-    con = duckdb.connect()
+    con = duck()
     try:
         if src is not None:
             for sym, v in con.execute(f"select symbol, arg_max(day_volume_usd, ts) from {src} t group by 1").fetchall():
@@ -923,7 +922,7 @@ def run_screen(path: Path, confirm: bool = False, coins: list[str] | None = None
         return _run_cross(hyp, led, confirm, horizons, lo, hi, warmup, todo, cost, alpha, data_dir, root, progress,
                           subset=coins is not None)
     parts, violations = [], []
-    con = duckdb.connect()
+    con = duck()
     try:
         for i, coin in enumerate(todo):
             bars = coin_frame(data_dir, coin, max(0, lo - warmup), hi, con)

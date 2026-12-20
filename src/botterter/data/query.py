@@ -50,6 +50,21 @@ BULK_CUT_COLLECTED = ("fx_bars", "fx_quotes")
 # and leverage research needs, but its 6-hourly `price` (and the notional / margin of one lot derived from it) would
 # show the FX holdout year's prices.
 PRICE_COLUMNS_HIDDEN = {"fx_symbols": ("price", "notional_1lot", "margin_1lot")}
+# Thread cap for DuckDB in the resident processes (2026-12-20, operating-PC memory work): `botterter collect`, `signals`,
+# `ops`, `scan` and `fx bridge | collect | engine` set it (cli.RESIDENT_ENV); unset elsewhere (gate, screens, sweeps,
+# research), where DuckDB keeps its default (every core). Fewer threads only cap the per-thread buffers: results are
+# the same (row order of a query without ORDER BY and float sums' last digit already depend on the core count).
+DUCKDB_THREADS_ENV = "BOTTERTER_DUCKDB_THREADS"
+
+
+def duck() -> duckdb.DuckDBPyConnection:
+    """An in-memory DuckDB connection: `duckdb.connect()`, with `threads` = BOTTERTER_DUCKDB_THREADS when that is set
+    (a positive integer). Every connection in src/ is made here."""
+    try:
+        n = int(os.environ.get(DUCKDB_THREADS_ENV, "").strip() or 0)
+    except ValueError:
+        n = 0
+    return duckdb.connect(config={"threads": n}) if n > 0 else duckdb.connect()
 
 
 def _env_ms(name: str) -> int | None:
@@ -150,7 +165,7 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
     if cut is not None:            # never show more than the HL holdout cutoff either
         bcut = cut if bcut is None else min(bcut, cut)
     bwhere = f" where ts <= {int(bcut)}" if bcut is not None else ""
-    con = duckdb.connect()
+    con = duck()
     for ds in SCHEMAS:
         if not has_files(data_dir, ds):
             continue

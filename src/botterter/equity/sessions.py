@@ -93,7 +93,7 @@ def load_ext_fills(data_dir: Path, index: pd.DatetimeIndex, symbols: list[str], 
     """{'pre': frame, 'post': frame} of adjusted fill prices (index = decision day t). Unadjusted bar closes are
     scaled by the daily adjustment factor (close / raw close) of the fill's own trading day. Rows whose fill would be
     after end_ms, half-day post sessions and hours without trades are NaN."""
-    import duckdb
+    from ..data.query import duck
 
     files = sorted((Path(data_dir) / "eq_klines" / f"ktype={EXT_KTYPE}").glob("year=*/*.parquet"))
     out = {}
@@ -102,7 +102,7 @@ def load_ext_fills(data_dir: Path, index: pd.DatetimeIndex, symbols: list[str], 
     factor = (close / raw_close).ffill()
     targets = {p: fill_targets(index, p) for p in ("pre", "post")}
     want = pd.DataFrame({"ts_close": np.unique(np.concatenate(list(targets.values())))})
-    con = duckdb.connect()
+    con = duck()
     con.register("want", want)
     flist = ", ".join(f"'{p.as_posix()}'" for p in files)
     syms = ", ".join(f"'{s}'" for s in symbols)

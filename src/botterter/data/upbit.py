@@ -180,9 +180,9 @@ def markets(data_dir: Path) -> dict[str, dict]:
 def _median_gap(data_dir: Path, coin: str, mult: int) -> float:
     """Median ln(Upbit KRW x mult / (Binance USDT x Upbit BTC/Binance BTC)) over the stored overlap: ~0 for the same
     token (the kimchi premium is a few %), large for a different token that shares the ticker."""
-    import duckdb
+    from .query import duck
 
-    con = duckdb.connect()
+    con = duck()
     try:
         up = (data_dir / "up_klines").as_posix()
         bn = (data_dir / "bn_klines").as_posix()
@@ -295,14 +295,14 @@ def kimchi_frame(data_dir: Path, coin: str, lo: int, hi: int, con=None) -> pd.Da
     """Columns ts_avail (ms, = hour open + 1 h: when the value is known) and UPBIT_COLS (kimchi, kimchi_mkt,
     up_value_usd, korea_share, korea_share_24h; see the module docstring). Empty when the coin has no validated
     Upbit market. For BTC, kimchi is 0 by construction (only kimchi_mkt carries information)."""
-    import duckdb
+    from .query import duck
 
     empty = pd.DataFrame(columns=["ts_avail", *UPBIT_COLS])
     info = markets(data_dir).get(coin)
     if not info or not info.get("ok"):
         return empty
     own = con is None
-    con = con or duckdb.connect()
+    con = con or duck()
     try:
         lo2 = int(lo) - 26 * HOUR                     # 24 h of warm-up for korea_share_24h
         u, ub = _up_hours(con, data_dir, coin, lo2, hi), _up_hours(con, data_dir, "BTC", lo2, hi)

@@ -141,15 +141,15 @@ def eq_fills_frame(path: Path) -> pd.DataFrame:
 def eq_spread_bps(data_dir: Path, codes: list[str], tiers: list[list[float]]) -> dict[str, float]:
     """Per-side spread tier of each stock from its latest 20 daily bars' median dollar volume (the tier the gate would
     charge today; codes without daily bars are left out and get the worst tier)."""
-    import duckdb
+    from ..data.query import duck
 
     files = sorted((Path(data_dir) / "eq_klines" / "ktype=1d").glob("year=*/*.parquet"))
     if not files or not codes:
         return {}
     flist = ", ".join(f"'{p.as_posix()}'" for p in files)
     quoted = ", ".join("'" + c.replace("'", "''") + "'" for c in codes)
-    df = duckdb.connect().execute(f"select symbol, date, turnover from read_parquet([{flist}], union_by_name=true) "
-                                  f"where symbol in ({quoted})").df()
+    df = duck().execute(f"select symbol, date, turnover from read_parquet([{flist}], union_by_name=true) "
+                        f"where symbol in ({quoted})").df()
     if df.empty:
         return {}
     med = df.sort_values("date").groupby("symbol").tail(20).groupby("symbol")["turnover"].median()

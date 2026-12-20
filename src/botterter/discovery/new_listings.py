@@ -21,12 +21,11 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-import duckdb
 import numpy as np
 import pandas as pd
 
 from ..config import PROJECT_ROOT, load_settings
-from ..data.query import range_sql
+from ..data.query import duck, range_sql
 
 DAY = 86_400_000
 REPORT = PROJECT_ROOT / "reports" / "new_listings.md"
@@ -110,7 +109,7 @@ def run(days: int = 7, lookback_days: float = 120, cost_bps: float = 15.0, now_m
         data_dir: Path | None = None, out: Path | None = REPORT) -> pd.DataFrame:
     now = int(now_ms or time.time() * 1000)
     data_dir = data_dir or load_settings().data_dir
-    con = duckdb.connect()
+    con = duck()
     parts, rows = [], []
     try:
         for ex, _, _ in VENUES:

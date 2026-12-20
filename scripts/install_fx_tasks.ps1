@@ -17,17 +17,28 @@
 #   tester journal scan, gate jobs in the tester terminal, the forward host, the daily forward evaluation). Without
 #   -Gold, ea_host bridges are skipped. Test it first by hand: botterter fx gold probe ; botterter fx gold worker
 # A bridge whose terminal64.exe is not installed yet is skipped with a warning (run this script again afterwards).
+# A bridge with `collect: false` that is neither engine.bridge nor lab.bridge and has no role gets no task (2026-12-20):
+# its bridge would start a terminal nothing reads (the KIWAMI terminal stopped on 2026-12-19 came back with every
+# re-run before). ea_host bridges follow -Gold (above).
+# The resident tasks start .venv\Scripts\botterterw.exe (no console, no PowerShell wrapper; since 2026-12-20, after
+# `pip install -e .`): output that is not logged (a crash's traceback) goes to logs\<command>.err.log. Without
+# botterterw.exe they keep the PowerShell wrapper. Re-run this script after `pip install -e .` to switch.
 param([string]$DukaAt = "09:30", [switch]$Engine, [switch]$Lab, [switch]$Gold)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root ".venv\Scripts\botterter.exe"
+$exew = Join-Path $root ".venv\Scripts\botterterw.exe"
 $py = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $exe)) { throw "not found: $exe" }
+if (-not (Test-Path $exew)) { Write-Warning "not found: $exew (run: $py -m pip install -e .); the resident tasks keep the PowerShell wrapper" }
 & $py -c "import MetaTrader5" 2>$null
 if ($LASTEXITCODE -ne 0) { throw "MetaTrader5 is not installed: $py -m pip install -e .[mt5]" }
 # one line per bridge: name|terminal path|role
 $bridges = & $py -c "from botterter.fx.settings import load_fx_settings; print('\n'.join(n + '|' + b['terminal'] + '|' + (b.get('role') or '') for n, b in load_fx_settings()['bridges'].items()))"
 $labBridge = (& $py -c "from botterter.fx.settings import load_fx_settings; print(load_fx_settings()['lab']['bridge'] or '')").Trim()
+# bridges nothing uses: collect false, not the engine's, not the lab's, no role (one name per line)
+$unused = @(& $py -c "from botterter.fx.settings import load_fx_settings as L; c = L(); u = {c['engine']['bridge'], c['lab']['bridge']}; print('\n'.join(n for n, b in c['bridges'].items() if not b.get('collect', True) and n not in u and not b.get('role')))" |
+    ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
@@ -35,8 +46,12 @@ $keepalive = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Executio
     -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries -StartWhenAvailable
 
 function Register-Resident([string]$TaskName, [string]$Arguments, [string]$Description) {
-    $action = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $root `
-        -Argument "-NoProfile -WindowStyle Hidden -Command & '$exe' $Arguments"
+    if (Test-Path $exew) {
+        $action = New-ScheduledTaskAction -Execute $exew -Argument $Arguments -WorkingDirectory $root
+    } else {
+        $action = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $root `
+            -Argument "-NoProfile -WindowStyle Hidden -Command & '$exe' $Arguments"
+    }
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     # the 5-minute repetition restarts a process that died (an instance that still runs is left alone)
     $trigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)).Repetition
@@ -50,6 +65,12 @@ foreach ($line in $bridges) {
     $n, $term, $role = $line.Trim().Split("|", 3)
     if ($role -eq "ea_host" -and -not $Gold) {
         Write-Host "bridge $n skipped (role ea_host: the GOLD EA lane, use -Gold)"
+        continue
+    }
+    if ($unused -contains $n) {
+        Write-Host "bridge $n skipped: collect false and neither the engine's nor the lab's bridge (no terminal is started for it)"
+        $old = Get-ScheduledTask -TaskName "botterter-fx-bridge-$n" -ErrorAction SilentlyContinue
+        if ($old -and $old.State -ne "Disabled") { Write-Warning "task botterter-fx-bridge-$n still exists and is enabled: disable or remove it by hand if its terminal should stay closed" }
         continue
     }
     if (-not (Test-Path $term)) {

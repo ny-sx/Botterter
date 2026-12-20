@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,6 +20,54 @@ from pathlib import Path
 
 from .config import load_settings
 from .logging_setup import setup_logging
+
+# Resident processes (2026-12-20, operating-PC memory work): numpy's OpenBLAS reserves ~27 MB of commit per CPU thread
+# in every process that imports numpy (807 -> 67 MB with pandas, pyarrow and duckdb on a 28-thread PC), and DuckDB keeps
+# buffers per thread. These commands run all day (scan every 15 minutes), so they get one BLAS thread and four DuckDB
+# threads (data/query.duck). Set before numpy is imported (importing this module imports none of numpy, pandas,
+# duckdb); children inherit them (child.py). setdefault: a value set for the service by hand wins. Results do not
+# change: lightgbm keeps its own threads, and BLAS / DuckDB thread counts only move float sums in the last digit, as the
+# PC's core count already does.
+RESIDENT = {"collect", "signals", "ops", "scan"}
+FX_RESIDENT = {"bridge", "collect", "engine"}
+RESIDENT_ENV = {"OPENBLAS_NUM_THREADS": "1", "BOTTERTER_DUCKDB_THREADS": "4"}
+
+
+def is_resident(args) -> bool:
+    return args.cmd in RESIDENT or (args.cmd == "fx" and getattr(args, "action", None) in FX_RESIDENT)
+
+
+def _resident_env(args) -> None:
+    if is_resident(args):
+        for k, v in RESIDENT_ENV.items():
+            os.environ.setdefault(k, v)
+
+
+def _log_name(args) -> str:
+    parts = [args.cmd, getattr(args, "action", None), getattr(args, "arg", None)]
+    if getattr(args, "lane", "main") == "lab":
+        parts.append("lab")
+    return "_".join(str(x) for x in parts if x)
+
+
+def _windowless_stdio(args) -> None:
+    """Started without a console (`botterterw.exe`, pythonw: the FX tasks since 2026-12-20) there is no stdout /
+    stderr; an uncaught exception would leave no trace. Both then go to logs/<command>.err.log (appended)."""
+    if sys.stderr is not None and sys.stdout is not None:
+        return
+    try:
+        d = load_settings().log_dir
+        d.mkdir(parents=True, exist_ok=True)
+        f = open(d / f"{_log_name(args)}.err.log", "a", encoding="utf-8", errors="replace", buffering=1)
+    except OSError:
+        return
+    if sys.stderr is None:
+        sys.stderr = f
+    if sys.stdout is None:
+        sys.stdout = f
+    from . import logging_setup
+
+    logging_setup.CONSOLE = False      # the log file already has every log line
 
 
 def _event_loop_policy() -> None:
@@ -661,10 +710,18 @@ def cmd_signals(args) -> None:
     service, never as SYSTEM). Writes state/signals/<name>.json each hour and weekly re-validations."""
     import time as _t
 
-    from .ops.signals import HOUR, run_signals_once, run_worker
+    from .ops.signals import HOUR, eq_run_child, revalidate_child, run_signals_once, run_worker
 
     s = load_settings()
-    setup_logging(s.log_dir, "signals")
+    child = args.revalidate or args.eq_run is not None
+    # a child of the worker logs to its own file: two processes must not rotate one log file (Windows)
+    setup_logging(s.log_dir, "signals_child" if child else "signals")
+    if args.revalidate:        # started by the worker when a weekly re-validation is due (2026-12-20)
+        print(json.dumps(revalidate_child(s), default=str))
+        return
+    if args.eq_run is not None:    # started by the worker when the equity inputs changed (2026-12-20)
+        print(json.dumps(eq_run_child(args.eq_run), default=str))
+        return
     if args.once:
         hour = (int(_t.time() * 1000) - 11 * 60_000) // HOUR * HOUR - HOUR
         print(json.dumps(run_signals_once(s, hour), indent=1, ensure_ascii=False))
@@ -877,6 +934,9 @@ def main(argv: list[str] | None = None) -> None:
                    ).set_defaults(fn=cmd_autofix_push)
     sg = sub.add_parser("signals")
     sg.add_argument("--once", action="store_true", help="compute this hour's signals once and exit")
+    # internal: the worker's child processes (ops/signals.py, child.py)
+    sg.add_argument("--revalidate", action="store_true", help=argparse.SUPPRESS)
+    sg.add_argument("--eq-run", metavar="STAMP", help=argparse.SUPPRESS)
     sg.set_defaults(fn=cmd_signals)
     sub.add_parser("paper").set_defaults(fn=cmd_paper)
     sub.add_parser("events", help="event-bot paper results (minute-scale runtime, phase 3a)").set_defaults(fn=cmd_events)
@@ -1020,6 +1080,8 @@ def main(argv: list[str] | None = None) -> None:
     fx.add_argument("--budget-min", type=float, default=120, help="duka: stop starting months after this many minutes")
     fx.set_defaults(fn=cmd_fx)
     args = p.parse_args(argv)
+    _resident_env(args)
+    _windowless_stdio(args)
     args.fn(args)
 
 
