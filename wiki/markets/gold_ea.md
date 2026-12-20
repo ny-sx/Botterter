@@ -88,6 +88,11 @@ package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `
   script `mql5/Scripts/Botterter/Gold/GoldImportTicks.mq5`. The gate waits until every day is in. Status:
   `botterter fx gold history`. Dry run on the real terminal (2026-12-20, synthetic ticks from XM M1 bars into
   GOLD_DKTEST): import, tester run, journal and reconciliation OK.
+- **Correction (2026-12-20 21:00)**: XM does serve older GOLD# real ticks. A tester run starting on 2025-07-01
+  downloaded real ticks back to that date, and a probe over 2024-01 .. 2025-06 downloaded them back to **2024-01-02**
+  (36 monthly files, ~1 GB). The probe that started in 2020 got none before 2026-07-13: MT5 seems to fall back when
+  the window starts before the broker's tick history. Probe in windows of a year or two. Plan 1's premise ("XM keeps
+  only 5 months") is therefore wrong; whether the walk-forward should move from GOLD_DK to GOLD# is a human decision.
 - XM Standard's GOLD was probed too (2026-12-20, the tester terminal briefly on a Standard demo login): real ticks
   also begin on 2026-07-13, so XM's server keeps about five months whatever the account. The worker therefore keeps
   XM's own GOLD# tick files (`fx/gold/xm_ticks.py`, worker step `xm ticks`): settled `Bases/*/ticks/GOLD#/*.tkc` are
