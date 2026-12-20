@@ -50,3 +50,12 @@ def test_replace_atomic_waits_for_a_reader_on_windows(tmp_path):
     finally:
         reader.close()
     assert dst.read_text(encoding="utf-8") == "new"
+
+
+def test_write_json_is_atomic_and_read_json_tolerates_missing_or_broken(tmp_path):
+    p = tmp_path / "a" / "b.json"
+    assert fsutil.read_json(p) == {}
+    fsutil.write_json(p, {"x": 1.5, "s": "株"}, ensure_ascii=False)
+    assert fsutil.read_json(p) == {"x": 1.5, "s": "株"} and not (tmp_path / "a" / "b.json.tmp").exists()
+    p.write_text("{broken", encoding="utf-8")
+    assert fsutil.read_json(p) == {}

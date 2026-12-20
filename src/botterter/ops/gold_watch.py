@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
-from .equity_watch import _lines, _max_id, _rows_after
+from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
 
 log = logging.getLogger(__name__)
 
@@ -98,15 +98,7 @@ class GoldWatch:
         self.state["runs_seen"] = len(lines)
 
     async def check_agent_skips(self) -> None:
-        lines = _lines(self.root / "state" / "gold_agent_skips.jsonl")
-        for line in lines[self.state["skips_seen"]:]:
-            try:
-                k = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            when = time.strftime("%m/%d %H:%M", time.localtime(k.get("scheduled", 0)))
-            await self.emit(f"⏭ GOLD の研究 {when} の回をスキップしました（{k.get('reason', '?')}）。")
-        self.state["skips_seen"] = len(lines)
+        await post_agent_skips(self, self.root / "state" / "gold_agent_skips.jsonl", "GOLD の研究")
 
     async def check_gate(self) -> None:
         for r in _rows_after(self.db, "select * from gate_results where id > ? order by id", self.state["gate_id"]):

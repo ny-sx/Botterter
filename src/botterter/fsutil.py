@@ -8,6 +8,7 @@ the move is retried for a few seconds before the error is raised. On other syste
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -26,3 +27,20 @@ def replace_atomic(src: str | os.PathLike, dst: str | os.PathLike, timeout_s: fl
                 raise
             time.sleep(delay)
             delay = min(delay * 2, 0.5)
+
+
+def write_json(p: str | os.PathLike, obj, indent: int | None = 1, default=float, ensure_ascii: bool = True) -> Path:
+    """Write `obj` as JSON atomically (parent folders created, temp file `<name>.tmp` moved over the target)."""
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=indent, default=default, ensure_ascii=ensure_ascii), encoding="utf-8")
+    return replace_atomic(tmp, p)
+
+
+def read_json(p: str | os.PathLike) -> dict:
+    """A JSON file's content, {} when it is missing or not valid JSON."""
+    try:
+        return json.loads(Path(p).read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}

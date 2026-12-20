@@ -120,10 +120,6 @@ def fast_approvals(path: Path | None = None) -> dict[str, dict]:
     return {k: v for k, v in latest.items() if v.get("decision") == "fast_approve"}
 
 
-def approved_strategies() -> set[str]:
-    return set(approvals())
-
-
 def approval_matches(approval: dict | None, code_hash: str, params: dict) -> str | None:
     """None if this code + params is what the human approved, else the reason it is not."""
     if approval is None:

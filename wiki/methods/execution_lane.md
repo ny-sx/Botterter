@@ -1,5 +1,7 @@
 # Execution lane (passive quoting) — stage 1 measurement, stage 2 plan
 
+
+> **Stopped and code removed on 2026-12-20 (human decision, cleanup).** Shelved on 2026-12-17; the daily run, the CLI command and the extra L2 stream (ranks 21-50) are gone. The text below is kept as a record; restore the code from git (`git show 401e906:src/botterter/discovery/quote_sim.py`) if a human reopens it.
 type: reference
 Decided by the human on 2026-12-17 ("収益を高める改善を全て実装"). Code: `src/botterter/discovery/quote_sim.py`;
 report: `reports/quote_sim.md` (daily bulk update, `botterter quotesim`); state: `state/quote_sim/` (daily rows,

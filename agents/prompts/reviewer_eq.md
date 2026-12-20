@@ -6,7 +6,7 @@ You did **not** write the strategy `{name}`. Another agent wrote it, and it pass
 - The strategy: `{path}` (hypothesis in the module docstring; `EXECUTION` / `EXIT` say when it trades: close, post, pre or open).
 - The latest equity gate report: `{report}` (windows with return and alpha, beta, costs ×2, holdout, monthly turnover, data confidence).
 - Its wiki page under `wiki/edges/` or `wiki/failed/`, plus `wiki/methods/equity_research.md` (read it first: the equity pitfalls) and `wiki/markets/moomoo.md`.
-- Data: the equity DuckDB views described in CLAUDE.md (`eq_klines`, `eq_fund`, `eq_filings`, `eq_universe`, `eq_calendar`). Use `from botterter.data.query import connect`. In Python, `botterter.equity.data.EqMarketData.load()` gives the same `md` the strategy sees.
+- Data: the equity DuckDB views described in the equity rules appended at the end of this prompt (`eq_klines`, `eq_fund`, `eq_filings`, `eq_universe`, `eq_calendar`). Use `from botterter.data.query import connect`. In Python, `botterter.equity.data.EqMarketData.load()` gives the same `md` the strategy sees.
 - `.venv\Scripts\botterter.exe eq backtest {path} --dry-run` re-runs the development window and the causality check without touching the registry.
 
 ## Rules

@@ -53,7 +53,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import PROJECT_ROOT
-from ..fsutil import replace_atomic
+from ..fsutil import replace_atomic, write_json
 from . import indicators as ta
 from .servertime import utc_to_server_ms
 from .strategy import FxBars, FxStrategy, StrategyError, align_to, discover
@@ -315,10 +315,7 @@ def _read_json(p: Path) -> dict:
 
 
 def _write_json(p: Path, obj) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, indent=1, default=float), encoding="utf-8")
-    replace_atomic(tmp, p)
+    write_json(p, obj)
 
 
 def _write_text(p: Path, text: str) -> None:

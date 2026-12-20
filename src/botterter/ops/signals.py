@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..fsutil import replace_atomic
+from ..fsutil import write_json
 from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
 
@@ -46,10 +46,7 @@ MAX_ABS_WEIGHT = 3.0          # per coin, fraction of bot capital (risk_limits.m
 
 
 def _write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=1, default=float), encoding="utf-8")
-    replace_atomic(tmp, path)
+    write_json(path, data)
 
 
 # ---- worker side (executes strategy code) -----------------------------------------------------------------------

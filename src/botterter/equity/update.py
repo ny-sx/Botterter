@@ -50,7 +50,7 @@ def run_update(client, data_dir: Path, mcfg: dict, now_ms: int | None = None, sy
     errors: list[str] = []
     kcfg = mcfg.get("klines") or {}
     starts = {k: str(v.get("start", "2015-01-01")) for k, v in kcfg.items()}
-    markets = list(mcfg.get("markets", ["JP", "US"]))
+    markets = list(mcfg.get("markets", ["US"]))
 
     if _age_days(st.get("calendar_refreshed"), today) >= CALENDAR_REFRESH_DAYS:
         try:

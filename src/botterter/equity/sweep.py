@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import PROJECT_ROOT
+from ..discovery.estats import bh
 from . import features as FT
 from . import sessions
 from .costs import per_side_bps
@@ -88,20 +89,6 @@ def t_nonoverlap(s: pd.Series, h: int) -> tuple[float, float, int]:
 
 def p_two_sided(t: float) -> float:
     return math.erfc(abs(t) / math.sqrt(2)) if np.isfinite(t) else 1.0
-
-
-def bh(p: list[float]) -> np.ndarray:
-    """Benjamini-Hochberg q-values."""
-    p = np.asarray(p, dtype=float)
-    n = len(p)
-    if n == 0:
-        return p
-    order = np.argsort(p)
-    q = p[order] * n / np.arange(1, n + 1)
-    q = np.minimum.accumulate(q[::-1])[::-1]
-    out = np.empty(n)
-    out[order] = np.minimum(q, 1.0)
-    return out
 
 
 def year_share(s: pd.Series, sign: float) -> float:

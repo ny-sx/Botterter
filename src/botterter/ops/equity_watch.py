@@ -42,6 +42,19 @@ def _max_id(db: Path, table: str, key: str) -> int:
         con.close()
 
 
+async def post_agent_skips(watch, path: Path, label: str) -> None:
+    """Post each new skipped research run of a domain (state/<domain>_agent_skips.jsonl) once."""
+    lines = _lines(path)
+    for line in lines[watch.state["skips_seen"]:]:
+        try:
+            k = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        when = time.strftime("%m/%d %H:%M", time.localtime(k.get("scheduled", 0)))
+        await watch.emit(f"⏭ {label} {when} の回をスキップしました（{k.get('reason', '?')}）。")
+    watch.state["skips_seen"] = len(lines)
+
+
 def _rows_after(db: Path, sql: str, after: int) -> list[sqlite3.Row]:
     if not db.exists():
         return []
@@ -116,15 +129,7 @@ class EquityWatch:
         self.state["runs_seen"] = len(lines)
 
     async def check_agent_skips(self) -> None:
-        lines = _lines(self.root / "state" / "eq_agent_skips.jsonl")
-        for line in lines[self.state["skips_seen"]:]:
-            try:
-                k = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            when = time.strftime("%m/%d %H:%M", time.localtime(k.get("scheduled", 0)))
-            await self.emit(f"⏭ 株の研究エージェント {when} の回をスキップしました（{k.get('reason', '?')}）。")
-        self.state["skips_seen"] = len(lines)
+        await post_agent_skips(self, self.root / "state" / "eq_agent_skips.jsonl", "株の研究エージェント")
 
     async def check_data(self) -> None:
         d = self._data_state()

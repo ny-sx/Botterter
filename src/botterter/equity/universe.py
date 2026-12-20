@@ -126,7 +126,7 @@ def select(frame: pd.DataFrame, prev: dict[str, dict], ucfg: dict, remain_quota:
 def refresh(client, data_dir: Path, mcfg: dict, now_ms: int, day: str) -> tuple[pd.DataFrame, dict[str, dict]]:
     ucfg = mcfg.get("universe") or {}
     frames, skipped = [], []
-    for mk in mcfg.get("markets", ["JP", "US"]):
+    for mk in mcfg.get("markets", ["US"]):
         try:                                            # a market without API quote rights must not stop the others
             info = listed(client, mk, ucfg)
             if info.empty:

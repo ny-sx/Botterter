@@ -15,7 +15,7 @@ registration, so nothing here was ever searched:
   discovery/cross.periods) is valued on HL prices (entry = HL open of the next bar), HL taker cost per coin on
   turnover and HL funding, for every rebalance decided after start_ms whose exit is known. Each period's net is
   standardized by the sweep's explore SD of that test.
-- detection: a Shiryaev-Roberts statistic per test, R_n = (R_{n-1} + 1) x E_n, E_n = mean over LAMBDAS of
+- detection: a Shiryaev-Roberts statistic per test, R_n = (R_{n-1} + 1) x E_n, E_n = mean over estats.SR_LAMBDAS of
   (1 + l x). Alarm when R >= A_i = periods_per_year_i x W / (budget x w_i), so the expected number of false alarms
   per year across all tests is about `false_alarms_per_year`. candles_1h keeps ~200 days, so a test's statistic
   covers at most the last MAX_WINDOW_DAYS.
@@ -37,7 +37,8 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from ..fsutil import replace_atomic
+from ..fsutil import read_json, write_json
+from .estats import sr_path
 from ..config import PROJECT_ROOT, load_settings
 from . import cross
 from .factors import FACTORS, MIN_COINS, RUNTIME_FACTORS, _liquid
@@ -45,7 +46,6 @@ from .factors import FACTORS, MIN_COINS, RUNTIME_FACTORS, _liquid
 log = logging.getLogger(__name__)
 STATE_FILE = PROJECT_ROOT / "state" / "discovery" / "factor_watch.json"
 EVENTS_FILE = PROJECT_ROOT / "state" / "discovery" / "factor_watch_events.jsonl"
-LAMBDAS = (0.05, 0.1, 0.2, 0.35, 0.5)
 REALARM_DAYS = 60
 WARMUP_DAYS = 35                 # the longest factor window is 30 days
 MAX_WINDOW_DAYS = 180            # candles_1h keeps ~200 days
@@ -60,18 +60,11 @@ def config(settings=None) -> dict:
     return {**DEFAULTS, **(s.get("discovery.factor_watch", {}) or {})}
 
 
-def _load(p: Path) -> dict:
-    try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+_load = read_json
 
 
 def _save(p: Path, d: dict) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=0, default=float), encoding="utf-8")
-    replace_atomic(tmp, p)
+    write_json(p, d, indent=0)
 
 
 def event(text: str, path: Path | None = None, **extra) -> None:
@@ -143,17 +136,6 @@ def register(state: dict, rows: list[dict], now_ms: int, fcfg: dict) -> int:
         elif tests[tid]["start"] == today:
             tests[tid]["w"] = max(float(tests[tid]["w"]), w)
     return added
-
-
-def sr_path(x: np.ndarray) -> np.ndarray:
-    """Shiryaev-Roberts statistic after each standardized observation."""
-    out = np.empty(len(x))
-    r = 0.0
-    for i, v in enumerate(np.clip(x, -1.9, 1.9)):
-        e = float(np.mean([1.0 + lam * v for lam in LAMBDAS]))
-        r = (r + 1.0) * max(e, 0.0)
-        out[i] = r
-    return out
 
 
 def threshold(test: dict, total_w: float, budget: float) -> float:

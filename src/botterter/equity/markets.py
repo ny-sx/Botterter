@@ -42,18 +42,6 @@ def is_extended(ktype: str) -> bool:
     return ktype.endswith("_ext")
 
 
-def us_session(local_close_hhmm: int) -> str:
-    """Session of a US bar from its END time (HHMM, New York): overnight | pre | regular | post."""
-    t = local_close_hhmm
-    if 400 < t <= 930:
-        return "pre"
-    if 930 < t <= 1600:
-        return "regular"
-    if 1600 < t <= 2000:
-        return "post"
-    return "overnight"
-
-
 def market_of(code: str) -> str:
     """'US.AAPL' -> 'US', 'JP.7203' -> 'JP'."""
     mk = code.split(".", 1)[0].upper()

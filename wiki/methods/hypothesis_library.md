@@ -16,8 +16,8 @@ trades taker_buy_quote_volume`, 5m metrics `oi oi_usd taker_buy_sell_ratio top_l
   thresholds tuned to the exploration window are what the confirmation year will punish.
 - At least ~10 events per coin-year, ideally hundreds of events in total across coins.
 - Our runtime trades hourly (signals at HH:11). An event inside the hour is acted on up to an hour later, so
-  horizons of 240–1440 minutes are tradeable now; 5–60 minute effects wait for the event-driven runtime (still
-  worth confirming: they are forward-tracked on HL and queue for it).
+  horizons of 240–1440 minutes are tradeable by strategies; 5–60 minute effects go to the event runtime (paper since
+  2026-12-12, `wiki/methods/event_runtime.md`; still worth confirming: they are forward-tracked on HL).
 - Survivorship: the screen universe is coins listed on both exchanges today; delisted coins are missing. Long-side
   and momentum results are optimistic; fades of collapses are pessimistic.
 - Costs are HL taker round trips (≈ 10–25 bps). An effect smaller than ~2x cost will not survive execution.
