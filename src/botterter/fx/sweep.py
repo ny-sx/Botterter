@@ -23,7 +23,11 @@ Test: the signal at the close of bar t times the return to the close of t + h le
 over the window (a rule must beat holding the instrument: long-only time rules and trend rules would otherwise score
 the drift), on non-overlapping samples (every h-th bar for rules that hold most of the time; for events, a sample
 starts only after the previous one's h bars ended), t-statistic, two-sided p; Benjamini-Hochberg q over every cell. A lead = q <= `q_max`, the mean after a spread round
-trip > 0 and the same sign in >= 2/3 of the calendar years. With this many cells a lead needs |t| of about 5: few
+trip and the swaps > 0 and the same sign in >= 2/3 of the calendar years. Swaps (2026-12-20, human decision after the
+design re-review; before, none were charged and carry / crypto CFD cells held for days looked better than they are)
+as the gate charges them: the newest fx_symbols snapshot of the gate's bridge, paid swaps only unless the gate's
+`swap_credit`, per rollover the h bars cross (the triple-swap day x 3), on the side the rule is traded (`swap_bps`;
+none when fx_symbols has no row for the instrument). With this many cells a lead needs |t| of about 5: few
 leads is the expected result. Leads, not evidence: a lead becomes a strategy file in strategies/fx/ and only the FX
 gate (walk-forward, costs x2, holdout) judges it.
 
@@ -47,7 +51,8 @@ import pandas as pd
 
 from ..config import PROJECT_ROOT
 from . import indicators as ta
-from .backtest import gate_config, guess_class
+from . import xm_history
+from .backtest import gate_config, guess_class, rollover_mult, swap_rates, triple_weekday
 from .history import FxHistory
 from .strategy import align_to
 from .symbols import fx_pair
@@ -199,7 +204,10 @@ def _spaced(idx: np.ndarray, h: int) -> np.ndarray:
     return np.asarray(keep, dtype=int)
 
 
-def _cell(sig: np.ndarray, fwd: np.ndarray, h: int, years: np.ndarray, cost: float) -> dict | None:
+def _cell(sig: np.ndarray, fwd: np.ndarray, h: int, years: np.ndarray, cost: float,
+          swap: tuple[np.ndarray, np.ndarray] | None = None) -> dict | None:
+    """swap: per bar, the swap one unit pays over the h bars after its close if the traded position is long /
+    short (> 0 paid; _swap_paid); the side traded is the signal's sign, flipped when the rule works reversed."""
     with np.errstate(invalid="ignore"):
         m = np.isfinite(sig) & np.isfinite(fwd) & (sig != 0)
     idx = np.flatnonzero(m)
@@ -219,12 +227,66 @@ def _cell(sig: np.ndarray, fwd: np.ndarray, h: int, years: np.ndarray, cost: flo
     p = math.erfc(abs(t) / math.sqrt(2))
     # traded on the side that worked: |mean| less a spread round trip per sample (conservative for slow rules)
     net = abs(mean) - cost * float(np.abs(s).mean())
+    sw = 0.0
+    if swap is not None:                        # and less the swaps of that side
+        pos = np.sign(s) * (1.0 if mean > 0 else -1.0)
+        paid = np.abs(s) * np.where(pos > 0, swap[0][idx], swap[1][idx])
+        sw = float(np.nanmean(paid)) if np.isfinite(paid).any() else 0.0
+        net -= sw
     _, inv = np.unique(years[idx], return_inverse=True)
     ym = np.bincount(inv, weights=x) / np.bincount(inv)
     same = float((np.sign(ym) == np.sign(mean)).mean()) if len(ym) else 0.0
-    return {"n": int(len(x)), "mean_bps": mean * 1e4, "net_bps": net * 1e4,
+    return {"n": int(len(x)), "mean_bps": mean * 1e4, "net_bps": net * 1e4, "swap_bps": sw * 1e4,
             "t": t, "p": p, "years_same_sign": same, "n_years": int(len(ym)),
             "side": "as signed" if mean > 0 else "reversed"}
+
+
+def _swap_paid(row, close: pd.Series, tf: str, rule: str, h: int, credit: bool
+               ) -> tuple[np.ndarray, np.ndarray] | None:
+    """Per bar of `close` (index = bar open UTC ms): the swap one unit decided at that bar's close pays over the next
+    h bars if long / if short (> 0 paid, received swaps only with `credit`), at that close's price; NaN where the h
+    bars run past the data. None when the fx_symbols row has no swap the gate models."""
+    if row is None:
+        return None
+    c = close.to_numpy(dtype=float)
+    rates = swap_rates(row, c)
+    if rates is None:
+        return None
+    n = len(c)
+    roll = rollover_mult(np.asarray(close.index, dtype="int64"), tf, rule, triple_weekday(row))
+    cs = np.concatenate([[0.0], np.cumsum(roll)])          # cs[k] = rollovers of bars 0 .. k-1
+    i = np.arange(n)
+    j = i + h
+    # a position decided at the close of bar i is held during bars i+1 .. i+h
+    nights = np.where(j < n, cs[np.minimum(j, n - 1) + 1] - cs[np.minimum(i + 1, n)], np.nan)
+    lo, sh = (np.broadcast_to(np.asarray(v, dtype=float), (n,)) for v in rates)
+    if not credit:
+        lo, sh = np.clip(lo, 0.0, None), np.clip(sh, 0.0, None)
+    return nights * lo, nights * sh
+
+
+class _Swaps:
+    """The newest fx_symbols row per sweep instrument (Dukascopy names -> XM symbols) and the gate's swap rules."""
+
+    def __init__(self, hist: FxHistory, insts: list[str], cfg: dict):
+        g = gate_config(cfg)
+        self.credit, self.rule = bool(g.get("swap_credit", False)), hist.rule
+        specs = hist.latest_specs(g.get("bridge"))
+        xm_of = {v: k for k, v in hist.xm_map.items()}          # dukascopy.xm_map: XM symbol -> Dukascopy instrument
+        self.rows = {}
+        for s in insts:
+            name = xm_of.get(s) or xm_history.xm_name(s)
+            if len(specs) and name in specs.index:
+                self.rows[s] = specs.loc[name]
+
+    def paid(self, s: str, close: pd.Series, tf: str, h: int) -> tuple[np.ndarray, np.ndarray] | None:
+        return _swap_paid(self.rows.get(s), close, tf, self.rule, h, self.credit)
+
+    def note(self, insts: list[str]) -> str:
+        missing = [s for s in insts if s not in self.rows]
+        return (f"swaps from the newest fx_symbols snapshot for {len(self.rows)} of {len(insts)} instruments"
+                + (f" (none charged for {', '.join(missing)})" if missing else "")
+                + ("; credits counted" if self.credit else "; paid swaps only, credits not counted"))
 
 
 def _excess(fwd: pd.Series) -> np.ndarray:
@@ -238,7 +300,17 @@ def _years(index) -> np.ndarray:
     return pd.to_datetime(np.asarray(index, dtype="int64"), unit="ms").year.to_numpy()
 
 
-def _pairs(hist: FxHistory, insts: list[str], end_ms: int, cost: dict) -> list[dict]:
+def _pair_swap(pa, pb, sign: float, n: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """Swaps of a pair trade: the positive position is long a and (-sign) b, the negative one the mirror."""
+    if pa is None and pb is None:
+        return None
+    z = np.zeros(n)
+    la, sa = pa if pa is not None else (z, z)
+    lb, sb = pb if pb is not None else (z, z)
+    return (la + (sb if sign > 0 else lb)), (sa + (lb if sign > 0 else sb))
+
+
+def _pairs(hist: FxHistory, insts: list[str], end_ms: int, cost: dict, sw: "_Swaps | None" = None) -> list[dict]:
     d1 = {s: hist.symbol_bars(s, "D1") for s in insts}
     close = pd.DataFrame({s: b.set_index("ts")["close"] for s, b in d1.items() if len(b)})
     close = close[close.index < end_ms].sort_index()
@@ -262,14 +334,16 @@ def _pairs(hist: FxHistory, insts: list[str], end_ms: int, cost: dict) -> list[d
             sig = (-z.clip(-3, 3) / 3).reindex(later.index).to_numpy(dtype=float)
             for h in (1, 5):
                 fwd = _excess((later[a].shift(-h) / later[a] - 1) - sign * (later[b].shift(-h) / later[b] - 1))
-                r = _cell(sig, fwd, h, years, cost.get(a, 3e-4) + cost.get(b, 3e-4))
+                swap = None if sw is None else _pair_swap(sw.paid(a, later[a], "D1", h), sw.paid(b, later[b], "D1", h),
+                                                          sign, len(later))
+                r = _cell(sig, fwd, h, years, cost.get(a, 3e-4) + cost.get(b, 3e-4), swap)
                 if r:
                     rows.append({"rule": "pair_spread_contra", "filter": "-", "symbol": f"{a}/{b}", "tf": "D1",
                                  "h": h, "rho_first40": round(float(rho), 2), **r})
     return rows
 
 
-def _strength(hist: FxHistory, insts: list[str], end_ms: int, cost: dict) -> list[dict]:
+def _strength(hist: FxHistory, insts: list[str], end_ms: int, cost: dict, sw: "_Swaps | None" = None) -> list[dict]:
     """Currency strength: long a pair when its base currency was stronger than its quote over 20 bars."""
     pairs = [s for s in insts if fx_pair(s)]
     rows = []
@@ -285,7 +359,7 @@ def _strength(hist: FxHistory, insts: list[str], end_ms: int, cost: dict) -> lis
             sig = np.sign(spread[s]).to_numpy(dtype=float)
             for h in TFS[tf]:
                 fwd = _excess(close[s].shift(-h) / close[s] - 1)
-                r = _cell(sig, fwd, h, years, cost.get(s, 3e-4))
+                r = _cell(sig, fwd, h, years, cost.get(s, 3e-4), None if sw is None else sw.paid(s, close[s], tf, h))
                 if r:
                     rows.append({"rule": "currency_strength_20", "filter": "-", "symbol": s, "tf": tf, "h": h, **r})
     return rows
@@ -304,33 +378,45 @@ class _Baskets:
         return [c, "all"] if c != "other" else ["all"]
 
     def add(self, key: tuple, s: str, pos: np.ndarray, sig: np.ndarray, fwd: np.ndarray, inv_vol: np.ndarray,
-            cost: float) -> None:
+            cost: float, swap: tuple[np.ndarray, np.ndarray] | None = None) -> None:
+        """swap: the instrument's swap per unit if long / short (_swap_paid); kept per basket for both sides the
+        basket may be traded on (as built, or reversed)."""
         with np.errstate(invalid="ignore"):
             m = np.isfinite(sig) & np.isfinite(fwd) & np.isfinite(inv_vol) & (sig != 0)
         if not m.any():
             return
         w = sig[m] * inv_vol[m] * TARGET_VOL
+        if swap is not None:
+            aw, lo, sh = np.abs(w), swap[0][m], swap[1][m]
+            sw_as = np.nan_to_num(aw * np.where(w > 0, lo, sh)).astype(np.float32)
+            sw_rev = np.nan_to_num(aw * np.where(w > 0, sh, lo)).astype(np.float32)
         for bk in self.baskets(s):
             a = self.acc.get(key + (bk,))
             if a is None:
                 n = len(self.grid)
-                a = self.acc[key + (bk,)] = [np.zeros(n, np.float32), np.zeros(n, np.int16), np.zeros(n, np.float32)]
+                a = self.acc[key + (bk,)] = [np.zeros(n, np.float32), np.zeros(n, np.int16), np.zeros(n, np.float32),
+                                             np.zeros(n, np.float32), np.zeros(n, np.float32)]
             np.add.at(a[0], pos[m], (w * fwd[m]).astype(np.float32))
             np.add.at(a[1], pos[m], 1)
             np.add.at(a[2], pos[m], (np.abs(w) * cost).astype(np.float32))
+            if swap is not None:
+                np.add.at(a[3], pos[m], sw_as)
+                np.add.at(a[4], pos[m], sw_rev)
             self.members.setdefault(bk, set()).add(s)
 
     def cells(self) -> list[dict]:
         years = _years(self.grid)
         rows = []
-        for (rule, filt, tf, h, bk), (num, cnt, cst) in self.acc.items():
+        for (rule, filt, tf, h, bk), (num, cnt, cst, sw_as, sw_rev) in self.acc.items():
             m = cnt >= MIN_MEMBERS.get(bk, 3)
             if m.sum() < MIN_SAMPLES:
                 continue
             with np.errstate(invalid="ignore", divide="ignore"):
                 ret = np.where(m, num / np.maximum(cnt, 1), np.nan).astype(float)
                 cost = float(np.nanmean(np.where(m, cst / np.maximum(cnt, 1), np.nan)))
-            r = _cell(m.astype(float), ret, h, years, cost)
+                swap = (np.where(m, sw_as / np.maximum(cnt, 1), np.nan).astype(float),
+                        np.where(m, sw_rev / np.maximum(cnt, 1), np.nan).astype(float))
+            r = _cell(m.astype(float), ret, h, years, cost, swap)
             if r:
                 rows.append({"kind": "portfolio", "rule": rule, "filter": filt, "symbol": f"basket:{bk}", "tf": tf,
                              "h": h, "members": ",".join(sorted(self.members.get(bk, ()))), **r})
@@ -356,6 +442,7 @@ def sweep(cfg: dict, hist: FxHistory, end_ms: int, instruments: list[str] | None
         frac = (h1["spread_price"] / h1["close"]).where(lambda x: x > 0).median() if len(h1) else float("nan")
         cost[s] = max(floor, float(frac) if frac == frac else 0.0) + 2 * float(g["slippage_bps"]) * 1e-4  # round trip
     classes = {s: guess_class(s, s)[0] for s in insts}
+    sw = _Swaps(hist, insts, cfg)
     for tf, horizons in TFS.items():
         bars = {}
         for s in insts:
@@ -373,6 +460,7 @@ def sweep(cfg: dict, hist: FxHistory, end_ms: int, instruments: list[str] | None
             fwd = {h: _excess(close.shift(-h) / close - 1) for h in horizons}
             trend = htf_trend(hist, s, tf, b.index, end_ms)
             vr = ta.vol_ratio(b["high"], b["low"], close, 14, 100).to_numpy(dtype=float)
+            swh = {h: sw.paid(s, close, tf, h) for h in horizons}            # swaps per sample, if long / short
             if bk is not None:
                 pos = np.searchsorted(bk.grid, b.index.to_numpy(dtype="int64"))
                 iv = {h: _inv_vol(close, h) for h in PORT_TFS[tf]}
@@ -381,31 +469,32 @@ def sweep(cfg: dict, hist: FxHistory, end_ms: int, instruments: list[str] | None
                 for f in FILTERS:
                     x = apply_filter(sv, f, trend, vr)
                     for h in horizons:
-                        r = _cell(x, fwd[h], h, years, cost[s])
+                        r = _cell(x, fwd[h], h, years, cost[s], swh[h])
                         if r:
                             rows.append({"rule": name, "filter": f, "symbol": s, "tf": tf, "h": h, **r})
                         if bk is not None and h in PORT_TFS[tf]:
-                            bk.add((name, f, tf, h), s, pos, x, fwd[h], iv[h], cost[s])
+                            bk.add((name, f, tf, h), s, pos, x, fwd[h], iv[h], cost[s], swh[h])
             for name, sig in time_rules(b, tf).items():
                 sv = sig.to_numpy(dtype=float)
                 for h in horizons:
-                    r = _cell(sv, fwd[h], h, years, cost[s])
+                    r = _cell(sv, fwd[h], h, years, cost[s], swh[h])
                     if r:
                         rows.append({"rule": name, "filter": "-", "symbol": s, "tf": tf, "h": h, **r})
                     if bk is not None and h in PORT_TFS[tf]:
-                        bk.add((name, "-", tf, h), s, pos, sv, fwd[h], iv[h], cost[s])
+                        bk.add((name, "-", tf, h), s, pos, sv, fwd[h], iv[h], cost[s], swh[h])
             if tf == "D1" and bk is not None:                 # CTA trend: time-series momentum, vol-scaled
                 lr = np.log(close)
                 for n in TSMOM:
                     sig = np.sign(lr - lr.shift(n)).to_numpy(dtype=float)
                     for h in TSMOM_H:
                         f_h = fwd[h] if h in fwd else _excess(close.shift(-h) / close - 1)
-                        bk.add((f"tsmom_{n}", "-", tf, h), s, pos, sig, f_h, _inv_vol(close, h), cost[s])
+                        s_h = swh[h] if h in swh else sw.paid(s, close, tf, h)
+                        bk.add((f"tsmom_{n}", "-", tf, h), s, pos, sig, f_h, _inv_vol(close, h), cost[s], s_h)
         if bk is not None:
             port += bk.cells()
             del bk
-    rows += _pairs(hist, insts, end_ms, cost)
-    rows += _strength(hist, insts, end_ms, cost)
+    rows += _pairs(hist, insts, end_ms, cost, sw)
+    rows += _strength(hist, insts, end_ms, cost, sw)
     df = pd.DataFrame(rows)
     if df.empty and not port:
         return df
@@ -420,7 +509,9 @@ def sweep(cfg: dict, hist: FxHistory, end_ms: int, instruments: list[str] | None
         d["lead"] = (d["q"] <= Q_MAX) & (d["net_bps"] > 0) & (d["years_same_sign"] >= 2 / 3) & (d["n_years"] >= 3)
         parts.append(d)
     df = pd.concat(parts, ignore_index=True)
-    return df.sort_values(["lead", "q", "t"], ascending=[False, True, False]).reset_index(drop=True)
+    df = df.sort_values(["lead", "q", "t"], ascending=[False, True, False]).reset_index(drop=True)
+    df.attrs["swaps"] = sw.note(insts)                  # the report's header line
+    return df
 
 
 def write_report(df: pd.DataFrame, end_ms: int, path: Path | None = None) -> Path:
@@ -428,11 +519,14 @@ def write_report(df: pd.DataFrame, end_ms: int, path: Path | None = None) -> Pat
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d %H:%M")
     lines = [f"# FX rule sweep ({stamp})", "",
-             f"- data: Dukascopy history up to {pd.Timestamp(end_ms, unit='ms'):%Y-%m-%d} (the FX gate's holdout, the "
-             "newest year, is never used here)",
+             f"- data: Dukascopy history (XM's own bars where Dukascopy has none) up to "
+             f"{pd.Timestamp(end_ms, unit='ms'):%Y-%m-%d} (the FX gate's holdout, the newest year, is never used here)",
              f"- {len(df)} tests (classic rule x filter x instrument x timeframe x horizon; time rules; pairs on the "
              f"later 60 %; currency strength), Benjamini-Hochberg over all; lead = q <= {Q_MAX} and mean after a "
-             "spread round trip > 0 and the same sign in >= 2/3 of the years. Few leads is the expected result.",
+             "spread round trip and the swaps > 0 and the same sign in >= 2/3 of the years. Few leads is the expected "
+             "result.",
+             f"- {df.attrs.get('swaps', 'swaps: not recorded')}; `swap_bps` = swaps paid per sample on the side traded "
+             "(included in net)",
              "- filter: `-` the rule alone, `htf` only with the higher timeframe's trend, `high_vol` / `low_vol` only "
              "while ATR(14) / ATR(100) is above / at most 1",
              "- **Leads, not evidence**: write a strategy (strategies/fx/, fx/indicators.py, FAMILY, PARAM_GRID small) "
@@ -449,13 +543,19 @@ def write_report(df: pd.DataFrame, end_ms: int, path: Path | None = None) -> Pat
     if "kind" not in df.columns:
         df = df.assign(kind="single")
     port, df = df[df["kind"] == "portfolio"], df[df["kind"] != "portfolio"]
-    cols = ["rule", "filter", "symbol", "tf", "h", "side", "n", "mean_bps", "net_bps", "t", "q", "years_same_sign"]
+    cols = ["rule", "filter", "symbol", "tf", "h", "side", "n", "mean_bps", "net_bps", "swap_bps", "t", "q",
+            "years_same_sign"]
+    if "swap_bps" not in df.columns:
+        df = df.assign(swap_bps=0.0)
+    if len(port) and "swap_bps" not in port.columns:
+        port = port.assign(swap_bps=0.0)
 
     def table(d: pd.DataFrame) -> list[str]:
         out = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
         for r in d.itertuples(index=False):
             out.append(f"| {r.rule} | {r.filter} | {r.symbol} | {r.tf} | {r.h} | {r.side} | {r.n} | "
-                       f"{r.mean_bps:+.2f} | {r.net_bps:+.2f} | {r.t:+.2f} | {r.q:.3f} | {r.years_same_sign:.0%} |")
+                       f"{r.mean_bps:+.2f} | {r.net_bps:+.2f} | {r.swap_bps:.2f} | {r.t:+.2f} | {r.q:.3f} | "
+                       f"{r.years_same_sign:.0%} |")
         return out
 
     leads = df[df["lead"]]

@@ -282,10 +282,14 @@ def long_history_check(strategy_cls: type[Strategy], grid: list[dict], md: Marke
         return {"status": "n/a", "reason": f"no {lc['venue']} {md.timeframe} history"}
     pre = mdl.index < md.index[0]
     funding = mdl.funding_paid() if cost.include_funding else None
-    pnls, trades, active = [], [], 0.0
+    pnls, trades, active, first_active = [], [], 0.0, None
     for params in grid:
         w = strategy_cls(**params).weights(mdl).reindex(index=mdl.index)
-        active = max(active, float((w[pre].abs().sum(axis=1) > 0).mean()) if pre.any() else 0.0)
+        nz = (w.abs().sum(axis=1) > 0).to_numpy()
+        active = max(active, float(nz[pre].mean()) if pre.any() else 0.0)
+        if nz.any():                                     # the first bar any parameter set holds a position
+            t0 = mdl.index[int(np.argmax(nz))]
+            first_active = t0 if first_active is None else min(first_active, t0)
         res = run_backtest(w, mdl.close, cost, funding)
         pnls.append(res.pnl)
         trades.append(res.trades)
@@ -297,12 +301,21 @@ def long_history_check(strategy_cls: type[Strategy], grid: list[dict], md: Marke
     idx = mdl.index[start_i:]
     pnls = [p.iloc[start_i:] for p in pnls]
     oos_pnl, folds, tr = walk_forward(pnls, trades, grid, idx, int(lc["folds"]))
-    oos = summarize(oos_pnl, tr, mdl.bars_per_year())
+    bpy = mdl.bars_per_year()
+    oos = summarize(oos_pnl, tr, bpy)
     frac = positive_fold_frac(folds)
     ok = oos["total_return"] > 0 and oos["sharpe"] > 0 and frac >= float(lc["min_positive_fold_frac"])
+    # Evidence (data confidence, live size) counts only the out-of-sample bars from the strategy's first position
+    # (2026-12-20, human decision after the design re-review): a strategy whose input starts late in the long history
+    # (builder fills from 2025-12) passed the min_active_frac test yet was credited with every OOS year (2.5 instead
+    # of ~1). Pass / fail of this reference check is unchanged.
+    act = oos_pnl[oos_pnl.index >= first_active]
+    act_tr = tr[tr["entry"] >= first_active] if len(tr) and "entry" in tr.columns else tr
     return {"status": "ok", "passed": bool(ok), "venue": lc["venue"], "start": str(idx[0]),
-            "years": len(oos_pnl) / mdl.bars_per_year(), "oos": oos, "folds": folds,
-            "positive_fold_frac": frac, "active_frac": active}
+            "years": len(oos_pnl) / bpy, "oos": oos, "folds": folds,
+            "positive_fold_frac": frac, "active_frac": active, "active_start": str(first_active),
+            "evidence_years": len(act) / bpy,
+            "evidence_sharpe": summarize(act, act_tr, bpy)["sharpe"] if len(act) > 1 else 0.0}
 
 
 def stitch(series: list[pd.Series], folds: list[dict]) -> pd.Series:
@@ -506,7 +519,10 @@ def evaluate(strategy_cls: type[Strategy], md: MarketData, cfg: dict | None = No
 
     # --- how much data backs this result (MinBTL) -> data confidence used for live sizing ---
     if long.get("status") == "ok":
-        ev_sharpe, ev_years, ev_src = long["oos"]["sharpe"], long["years"], f"long ({long['venue']})"
+        # only the OOS years since the strategy's first position count (long_history_check, 2026-12-20)
+        ev_sharpe = long.get("evidence_sharpe", long["oos"]["sharpe"])
+        ev_years = long.get("evidence_years", long["years"])
+        ev_src = f"long ({long['venue']}, OOS since the first position {str(long.get('active_start', ''))[:10]})"
     else:
         ev_sharpe, ev_years, ev_src = oos["sharpe"], len(oos_pnl) / bpy, "main (HL)"
     need = min_backtest_years(ev_sharpe, n_eff, float(cfg.get("min_required_t", 1.645)))

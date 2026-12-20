@@ -15,6 +15,15 @@ account automatically and later, after a human approval, to the real margin acco
 5. A confirmed hypothesis becomes `strategies/eq/<name>.py` (template `_template.py`): `botterter eq backtest
    ... --dry-run` for debugging (development window only), then the one recorded run. Record every result,
    including failures, in `wiki/hypotheses.md` (one line, prefix `eq:`) or `wiki/failed/`.
+6. **Gate-direct** (2026-12-20, human decision after the design re-review): hypotheses a human lists in
+   `config/moomoo.yaml` `research.gate_direct` are never confirmed, because the newest year holds too few events for
+   e >= 20 at a monthly effect's size (~200 directional guidance releases a year: t ~ 1.8 at a plausible effect).
+   Once the explore at the pre-registered horizon / side has net > 0 and t >= 2, implement ONE strategy with
+   `hypothesis: <name> gate-direct (unconfirmed)` in its docstring and gate it (the gate's holdout is the newest
+   year). `--confirm` refuses a listed hypothesis and any hypothesis a strategy file names that way (the gate has
+   seen its newest year). `botterter eq screen --status` shows the route. Current list: `eq_guidance_revision_drift`
+   and `eq_guidance_price_disagree` (a subset of the first: gate at most one). Agents never route a hypothesis
+   themselves: ask the human in the 日報's 懸念 with the event count.
 
 ## What the gate counts
 - **Alpha, not return**: return - beta x SPY. A long-only book that just holds stocks has no alpha.

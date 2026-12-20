@@ -8,6 +8,7 @@ Example:
 Research cutoff: when the environment variable BOTTERTER_RESEARCH_CUTOFF_MS is set (the unattended research
 agent runs with it), every view only shows rows with ts <= cutoff. The most recent days are the gate's holdout,
 which nobody looks at while forming an idea. The gate itself (`botterter backtest`) reads past the cutoff.
+The XM datasets fx_bars / fx_quotes are cut like the bulk data (2026-12-20): they hold the FX gate's holdout year.
 """
 from __future__ import annotations
 
@@ -40,6 +41,15 @@ EQ_DATASETS = {
     # history never sees the newest year's releases
     "fx_calendar": ("fx_calendar/calendar.parquet", False),
 }
+# Collected XM datasets (exchange= / date= partitions) shown with the bulk cutoff, not the HL holdout cutoff
+# (2026-12-20, human decision after the design re-review): XM's bars (`fx backfill`: D1 since ~2007, H1 since ~2021-12)
+# and quotes are the FX gate's history and its holdout (the newest year, fx/history.py), so research must not see
+# that year in them either.
+BULK_CUT_COLLECTED = ("fx_bars", "fx_quotes")
+# Collected datasets whose price columns are hidden (NULL) in research sessions: fx_symbols keeps the specs, swaps
+# and leverage research needs, but its 6-hourly `price` (and the notional / margin of one lot derived from it) would
+# show the FX holdout year's prices.
+PRICE_COLUMNS_HIDDEN = {"fx_symbols": ("price", "notional_1lot", "margin_1lot")}
 
 
 def _env_ms(name: str) -> int | None:
@@ -92,6 +102,9 @@ def range_sql(data_dir: Path, dataset: str, start_ms: int, end_ms: int, exchange
     cut = research_cutoff_ms()
     if cut is not None:
         end_ms = min(end_ms, cut)
+    bcut = bulk_cutoff_ms() if dataset in BULK_CUT_COLLECTED else None
+    if bcut is not None:
+        end_ms = min(end_ms, bcut)
     d0 = datetime.fromtimestamp(start_ms / 1000, tz=timezone.utc).date()
     d1 = datetime.fromtimestamp(max(end_ms, start_ms) / 1000, tz=timezone.utc).date()
     ex_dirs = [data_dir / dataset / f"exchange={exchange}"] if exchange else sorted((data_dir / dataset).glob("exchange=*"))
@@ -133,6 +146,10 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
     data_dir = data_dir or load_settings().data_dir
     cut = research_cutoff_ms() if respect_cutoff else None
     where = f" where ts <= {int(cut)}" if cut is not None else ""
+    bcut = bulk_cutoff_ms() if respect_cutoff else None
+    if cut is not None:            # never show more than the HL holdout cutoff either
+        bcut = cut if bcut is None else min(bcut, cut)
+    bwhere = f" where ts <= {int(bcut)}" if bcut is not None else ""
     con = duckdb.connect()
     for ds in SCHEMAS:
         if not has_files(data_dir, ds):
@@ -150,12 +167,15 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
             sql = " union all by name ".join(f"({p})" for p in parts)
         else:
             sql = f"select * from read_parquet('{dataset_glob(data_dir, ds)}', {opts})"
-        con.execute(f"create view {ds} as select * from ({sql}){where}")
+        sel = "select *"
+        hide = PRICE_COLUMNS_HIDDEN.get(ds)
+        if hide and (cut is not None or bcut is not None):        # a research session
+            have = {r[0] for r in con.execute(f"describe select * from ({sql})").fetchall()}
+            nulls = [f"cast(null as double) as {c}" for c in hide if c in have]
+            if nulls:
+                sel = f"select * replace ({', '.join(nulls)})"
+        con.execute(f"create view {ds} as {sel} from ({sql}){bwhere if ds in BULK_CUT_COLLECTED else where}")
     # Binance bulk history: one file per coin-month, written by one process -> no dedup needed
-    bcut = bulk_cutoff_ms() if respect_cutoff else None
-    if cut is not None:            # never show more than the HL holdout cutoff either
-        bcut = cut if bcut is None else min(bcut, cut)
-    bwhere = f" where ts <= {int(bcut)}" if bcut is not None else ""
     for ds in BULK_DATASETS:
         if (data_dir / ds).exists() and any((data_dir / ds).glob("month=*/*.parquet")):
             con.execute(f"create view {ds} as select * from read_parquet('{bulk_glob(data_dir, ds)}', "

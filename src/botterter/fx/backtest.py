@@ -119,6 +119,24 @@ def rollover_mult(index_ms: np.ndarray, tf: str, rule: str, triple_mon0: int) ->
     return out
 
 
+def swap_rates(row, close):
+    """(long, short) swap per unit held per rollover (> 0 paid, < 0 received) of one fx_symbols row; arrays shaped
+    like `close` for swaps in points per lot (price units / price), scalars for % a year; None for other modes. Shared
+    by the gate's cost model and the sweep (fx/sweep.py)."""
+    mode, point = int(row.get("swap_mode") or 0), float(row.get("point") or 0.0)
+    if mode == 1 and point > 0:                            # points per lot: price units per unit held per day
+        return -float(row["swap_long"]) * point / close, -float(row["swap_short"]) * point / close
+    if mode in (5, 6):                                     # % a year of the price
+        return -float(row["swap_long"]) / 100 / 360, -float(row["swap_short"]) / 100 / 360
+    return None
+
+
+def triple_weekday(row) -> int:
+    """Weekday of the triple swap (Monday = 0): MT5's swap_3day counts from Sunday = 0; XM's usual Wednesday when
+    the snapshot has none."""
+    return (int(row["swap_3day"]) + 6) % 7 if pd.notna(row.get("swap_3day")) else 2
+
+
 def _event_frames(hist: FxHistory, bars: FxBars, cls_ccy: dict, limits: dict) -> tuple[pd.DataFrame, pd.DataFrame,
                                                                                          str]:
     idx, cols = bars.index, list(bars.close.columns)
@@ -189,16 +207,10 @@ def build_cost_model(hist: FxHistory, bars: FxBars, cfg: dict, limits: dict) -> 
         triple = 2                                         # Wednesday (Monday = 0), XM's usual
         if len(specs) and s in specs.index:
             row = specs.loc[s]
-            mode, point = int(row.get("swap_mode") or 0), float(row.get("point") or 0.0)
-            if pd.notna(row.get("swap_3day")):
-                triple = (int(row["swap_3day"]) + 6) % 7   # MT5: 0 = Sunday
-            if mode == 1 and point > 0:                    # points per lot: price units per unit held per day
-                swap_l[s] = -float(row["swap_long"]) * point / close[s]
-                swap_s[s] = -float(row["swap_short"]) * point / close[s]
-                swapped.append(s)
-            elif mode in (5, 6):                           # % a year of the price
-                swap_l[s] = -float(row["swap_long"]) / 100 / 360
-                swap_s[s] = -float(row["swap_short"]) / 100 / 360
+            triple = triple_weekday(row)
+            rates = swap_rates(row, close[s])
+            if rates is not None:
+                swap_l[s], swap_s[s] = rates
                 swapped.append(s)
         roll[s] = rollover_mult(idx.to_numpy(dtype="int64"), bars.tf, hist.rule, triple)
     if not g["swap_credit"]:

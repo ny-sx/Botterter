@@ -63,7 +63,12 @@ tests `tests/test_fx.py`, `tests/test_fx_engine.py`, `tests/test_fx_gate.py`, `t
 4. **Real money**: below. Not built; needs the code split, a separate Windows user for the real terminal and Discord
    approval.
 
-## Data (views; HL-collected cut for fx_quotes / fx_bars / fx_symbols, bulk cut for fx_duka)
+## Data (views; bulk cut for fx_duka, fx_calendar and, since 2026-12-20, fx_quotes / fx_bars; HL-collected cut for fx_symbols)
+- (2026-12-20, human decision after the design re-review) Research sessions see `fx_bars` and `fx_quotes` only up to
+  the bulk cutoff (the newest 365 days hidden), like `fx_duka`: XM's backfilled bars (D1 since ~2007) are the FX
+  gate's history and its holdout year, and before this they were visible up to 45 days ago. `fx_symbols` keeps the
+  45-day cut (research needs specs, swaps and leverage) but its price columns (`price`, `notional_1lot`,
+  `margin_1lot`) are NULL in research sessions. The gate, the engine, the lab and the sweep read everything.
 - `fx_quotes(ts, symbol, bid, ask, exchange, date)`: every selected symbol every 10 s (stocks 60 s), a row only when
   the tick changed; `exchange` = the bridge (`xm_std_demo`, `xm_kiwami_demo`). The cost truth: XM's spread by hour,
   around the 00:00 server rollover and news.
@@ -284,8 +289,13 @@ strategies offline; the engine runs only the code (no LLM trade decisions).
   - Test: the rule's return **beyond holding the instrument** (the mean return over the window is subtracted, so a
     long-only rule on a rising market scores nothing), non-overlapping samples (events spaced by the horizon),
     t-statistic, Benjamini-Hochberg over every cell (~60,000). A **lead** = q <= 0.10, positive after a spread round
-    trip, the same sign in >= 2/3 of the years: about |t| >= 5. Few leads is the expected result. Leads, not
-    evidence.
+    trip and the swaps, the same sign in >= 2/3 of the years: about |t| >= 5. Few leads is the expected result. Leads,
+    not evidence.
+  - (2026-12-20, human decision after the design re-review) **Swaps** as the gate charges them: the newest
+    `fx_symbols` snapshot of the gate's bridge, paid swaps only (credits not counted), per rollover the h bars cross
+    (x3 on the triple day), on the side the rule is traded; column `swap_bps`, included in `net`. Before, the sweep
+    charged none, and carry / crypto-CFD cells held for days looked better than they are. The lab's shadow returns
+    still exclude swaps (the gate does not).
 - **The FX gate** (`botterter fx backtest strategies/fx/<name>.py [--dry-run]`; the same principles as the HL and
   equity gates, `gate:` in config/fx.yaml overrides `fx/backtest.py` GATE_DEFAULTS):
   - Walk-forward over PARAM_GRID (at most 24 combinations): 6 test windows, each trading the params with the best
