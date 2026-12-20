@@ -181,3 +181,32 @@ def self_scaled_e(rets, lams: tuple[float, ...] = (0.1, 0.25, 0.5), burn_in: int
         x = float(np.clip(v / sd, -1.9, 1.9))
         wealth *= np.maximum(1 + np.array(lams) * x, 0.0)
     return float(wealth.mean())
+
+
+def bh(p: list[float]) -> np.ndarray:
+    """Benjamini-Hochberg q-values."""
+    p = np.asarray(p, dtype=float)
+    n = len(p)
+    if n == 0:
+        return p
+    order = np.argsort(p)
+    q = p[order] * n / np.arange(1, n + 1)
+    q = np.minimum.accumulate(q[::-1])[::-1]
+    out = np.empty(n)
+    out[order] = np.minimum(q, 1.0)
+    return out
+
+
+SR_LAMBDAS = (0.05, 0.1, 0.2, 0.35, 0.5)
+
+
+def sr_path(x: np.ndarray, lambdas=SR_LAMBDAS) -> np.ndarray:
+    """Shiryaev-Roberts statistic after each standardized observation x (clipped to +-1.9): R_n = (R_{n-1} + 1) x
+    mean over lambdas of (1 + l x). Used by the HL and equity forward watches."""
+    out = np.empty(len(x))
+    r = 0.0
+    for i, v in enumerate(np.clip(x, -1.9, 1.9)):
+        e = float(np.mean([1.0 + lam * v for lam in lambdas]))
+        r = (r + 1.0) * max(e, 0.0)
+        out[i] = r
+    return out

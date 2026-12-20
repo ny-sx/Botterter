@@ -18,7 +18,7 @@ def load_moomoo_settings(root: Path | None = None) -> dict[str, Any]:
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     raw.setdefault("opend", {}).setdefault("host", "127.0.0.1")
     raw["opend"].setdefault("port", 11111)
-    raw.setdefault("markets", ["JP", "US"])
+    raw.setdefault("markets", ["US"])
     raw.setdefault("universe", {})
     raw.setdefault("klines", {"1d": {"start": "2015-01-01"}})
     raw.setdefault("intraday_time_key", "end")

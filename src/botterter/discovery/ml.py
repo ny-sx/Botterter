@@ -321,21 +321,6 @@ def load_pinned_model(path: Path, sha256: str):
     return lgb.Booster(model_str=blob.decode("utf-8"))
 
 
-def predict_frozen(panel: dict[str, pd.DataFrame], booster, cfg: MLConfig, root: Path = PROJECT_ROOT) -> pd.DataFrame:
-    """Scores of a frozen model on the daily rows of a panel (for strategies)."""
-    ref = panel["close"]
-    di = daily_rows(ref.index)
-    _, X, U = feature_matrix(panel, cfg, di, root)
-    X = np.nan_to_num(X, nan=0.0)
-    out = np.full(ref.shape, np.nan)
-    for i, j in enumerate(di):
-        if U[i].sum() >= 10:
-            row = np.full(ref.shape[1], np.nan)
-            row[U[i]] = booster.predict(X[i][U[i]])
-            out[j] = row
-    return pd.DataFrame(out, index=ref.index, columns=ref.columns)
-
-
 def panel_from_md(md, ref: str = "binanceusdm", data_dir: Path | None = None) -> dict[str, pd.DataFrame]:
     """The RUNTIME_FIELDS of a screen panel rebuilt from a strategy's MarketData (1h): Binance bars, Binance funding
     per hour, OI (USD) and premium from market_ctx, days since the Binance listing. quote_volume = volume x close

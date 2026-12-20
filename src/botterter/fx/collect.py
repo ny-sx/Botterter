@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from ..data.store import write_rows
-from ..fsutil import replace_atomic
+from ..fsutil import write_json
 from .client import FxBridge, FxBridgeError
 from .servertime import fmt_offset, measured_offset_s, offset_s, server_to_utc_ms, utc_to_server_s
 from .settings import TIMEFRAMES_S
@@ -42,10 +42,7 @@ def _load_json(p: Path) -> dict:
 
 
 def _write_json(p: Path, obj) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, indent=1, default=str), encoding="utf-8")
-    replace_atomic(tmp, p)
+    write_json(p, obj, default=str)
 
 
 def fx_market_open(utc_ms: int) -> bool:

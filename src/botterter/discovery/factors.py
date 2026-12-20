@@ -168,18 +168,7 @@ def p_one_sided(t: float) -> float:
     return 0.5 * math.erfc(t / math.sqrt(2)) if t is not None and np.isfinite(t) else 1.0
 
 
-def bh(p: list[float]) -> np.ndarray:
-    """Benjamini-Hochberg q-values (as equity/sweep.bh)."""
-    p = np.asarray(p, dtype=float)
-    n = len(p)
-    if n == 0:
-        return p
-    order = np.argsort(p)
-    q = p[order] * n / np.arange(1, n + 1)
-    q = np.minimum.accumulate(q[::-1])[::-1]
-    out = np.empty(n)
-    out[order] = np.minimum(q, 1.0)
-    return out
+from .estats import bh  # noqa: E402,F401  (re-export: fx/sweep and older callers)
 
 
 def is_candidate(r: dict) -> bool:

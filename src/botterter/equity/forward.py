@@ -10,7 +10,7 @@ FORWARD, on data that did not exist when the test was registered, so nothing her
 - each day: the net return of a top-minus-bottom quintile book (as in the sweep, moomoo costs at that point) for
   every decision date since the test's start whose outcome is known, standardized by the test's explore SD.
 - detection: a Shiryaev-Roberts change detector per test, R_n = (R_{n-1} + 1) x E_n with E_n a mixture of bets
-  (1 + l x) over l in LAMBDAS. Without an edge, R stays small; when an edge switches on, R grows geometrically.
+  (1 + l x) over l in estats.SR_LAMBDAS. Without an edge, R stays small; when an edge switches on, R grows geometrically.
   Alarm when R >= A_i. A_i spends the false-alarm budget forward.false_alarms_per_year across tests by weight:
   A_i = obs_per_year_i x W / (budget x w_i), so the expected number of false alarms per year is about the budget.
   With ~1,500 watched tests only strong edges are detected quickly; a prior weight makes supported ones faster.
@@ -31,7 +31,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..fsutil import replace_atomic
+from ..discovery.estats import sr_path
+from ..fsutil import read_json, write_json
 from ..config import PROJECT_ROOT
 from . import features as FT
 from .costs import per_side_bps
@@ -39,22 +40,14 @@ from .costs import per_side_bps
 log = logging.getLogger(__name__)
 STATE_FILE = PROJECT_ROOT / "state" / "eq_forward.json"
 EVENTS_FILE = PROJECT_ROOT / "state" / "eq_discovery.jsonl"
-LAMBDAS = (0.05, 0.1, 0.2, 0.35, 0.5)
 REALARM_DAYS = 60
 
 
-def _load(p: Path) -> dict:
-    try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+_load = read_json
 
 
 def _save(p: Path, d: dict) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=0, default=float), encoding="utf-8")
-    replace_atomic(tmp, p)
+    write_json(p, d, indent=0)
 
 
 def event(kind: str, text: str, path: Path | None = None, **extra) -> None:
@@ -90,17 +83,6 @@ def register(state: dict, rows: list[dict], today: str, fcfg: dict) -> int:
             else:
                 tests[tid]["w"] = max(tests[tid]["w"], w) if tests[tid]["start"] == today else tests[tid]["w"]
     return added
-
-
-def sr_path(x: np.ndarray) -> np.ndarray:
-    """Shiryaev-Roberts statistic after each observation of standardized returns x."""
-    out = np.empty(len(x))
-    r = 0.0
-    for i, v in enumerate(np.clip(x, -1.9, 1.9)):
-        e = float(np.mean([1.0 + lam * v for lam in LAMBDAS]))
-        r = (r + 1.0) * max(e, 0.0)
-        out[i] = r
-    return out
 
 
 def threshold(test: dict, total_w: float, budget: float) -> float:

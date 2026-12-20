@@ -5,7 +5,7 @@ max_drawdown_pct: 20        # total equity drawdown from the high-water mark -> 
 daily_loss_pct: 5           # loss since 00:00 UTC -> kill switch, flatten, notify human
 max_leverage: 3             # account gross notional / equity (also caps backtest gross)
 max_concurrent_bots: 15
-require_human_approval_for_live: true
+# live trading always needs the human's Discord approval (ops/protected.py approval_matches): not a switch here
 min_order_usd: 10           # Hyperliquid minimum order value
 
 # Per-bot sizing by RISK BUDGET (decided 2026-12-07: "take risk to grow the account first; revisit as it grows").
@@ -74,5 +74,4 @@ fast_lane:
   promote_max_cost_ratio: 1.5 # ... and median realised cost <= this x the ledger's cost model
 
 # legacy fixed allocation, used only if a strategy has no recorded OOS drawdown
-per_bot_alloc_pct_min: 2
 per_bot_alloc_pct_max: 5

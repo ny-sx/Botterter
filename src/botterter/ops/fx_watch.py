@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
-from .equity_watch import _lines, _max_id, _rows_after
+from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
 
 log = logging.getLogger(__name__)
 
@@ -119,15 +119,7 @@ class FxWatch:
         self.state["runs_seen"] = len(lines)
 
     async def check_agent_skips(self) -> None:
-        lines = _lines(self.root / "state" / "fx_agent_skips.jsonl")
-        for line in lines[self.state["skips_seen"]:]:
-            try:
-                k = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            when = time.strftime("%m/%d %H:%M", time.localtime(k.get("scheduled", 0)))
-            await self.emit(f"⏭ FX の研究エージェント {when} の回をスキップしました（{k.get('reason', '?')}）。")
-        self.state["skips_seen"] = len(lines)
+        await post_agent_skips(self, self.root / "state" / "fx_agent_skips.jsonl", "FX の研究エージェント")
 
     async def check_gate(self) -> None:
         for r in _rows_after(self.root / "state" / "fx_registry.sqlite",
