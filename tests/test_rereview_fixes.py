@@ -121,6 +121,20 @@ def test_sweep_charges_swaps_where_fx_symbols_has_them(tmp_path):
     assert "none charged for USDJPY" in text and "| swap_bps |" in text
 
 
+def test_swap_rates_charge_money_per_lot_in_the_margin_currency():
+    """auto-fix 2026-12-20: XM's index CFDs quote swaps as money per lot in the margin currency (swap_mode 3) and
+    the gate and the sweep charged them nothing. US500Cash: -1.31 USD a lot a night, 1 lot = 1 x price."""
+    from botterter.fx.backtest import swap_rates
+
+    row = pd.Series({"swap_mode": 3, "swap_long": -1.31, "swap_short": 0.23, "point": 0.01, "contract_size": 1.0,
+                     "currency_margin": "USD", "currency_profit": "USD"})
+    close = pd.Series([6550.0, 6800.0])
+    lo, sh = swap_rates(row, close)
+    assert lo.iloc[0] == pytest.approx(1.31 / 6550) and lo.iloc[1] == pytest.approx(1.31 / 6800)   # ~2 bps paid
+    assert sh.iloc[1] == pytest.approx(-0.23 / 6800)                                                 # received
+    assert swap_rates(pd.Series({**row, "currency_margin": "EUR"}), close) is None     # would need an FX rate
+
+
 # ------------------------------------------------------------------ 3. HL gate: evidence years from the first position
 def test_long_history_evidence_counts_only_the_oos_after_the_first_position(monkeypatch):
     from botterter.backtest.data import MarketData

@@ -121,11 +121,19 @@ def rollover_mult(index_ms: np.ndarray, tf: str, rule: str, triple_mon0: int) ->
 
 def swap_rates(row, close):
     """(long, short) swap per unit held per rollover (> 0 paid, < 0 received) of one fx_symbols row; arrays shaped
-    like `close` for swaps in points per lot (price units / price), scalars for % a year; None for other modes. Shared
-    by the gate's cost model and the sweep (fx/sweep.py)."""
+    like `close` for swaps in points per lot (price units / price) or money per lot in the margin currency, scalars
+    for % a year; None for other modes. Shared by the gate's cost model and the sweep (fx/sweep.py)."""
     mode, point = int(row.get("swap_mode") or 0), float(row.get("point") or 0.0)
     if mode == 1 and point > 0:                            # points per lot: price units per unit held per day
         return -float(row["swap_long"]) * point / close, -float(row["swap_short"]) * point / close
+    # auto-fix 2026-12-20: XM's index CFDs (35 of 45, e.g. US500Cash -1.31 a lot a night), 3 energy and 1 crypto
+    # symbol quote swaps as money per lot in the margin currency (MT5 SYMBOL_SWAP_MODE_CURRENCY_MARGIN = 3) and were
+    # charged nothing. One lot is contract_size x price in the profit currency; only when the margin currency is the
+    # profit currency (true for all of them on 2026-12-20) is no FX conversion needed.
+    size = float(row.get("contract_size") or 0.0)
+    if mode == 3 and size > 0 and row.get("currency_margin") and \
+            row.get("currency_margin") == row.get("currency_profit"):
+        return -float(row["swap_long"]) / (size * close), -float(row["swap_short"]) / (size * close)
     if mode in (5, 6):                                     # % a year of the price
         return -float(row["swap_long"]) / 100 / 360, -float(row["swap_short"]) / 100 / 360
     return None
@@ -216,7 +224,8 @@ def build_cost_model(hist: FxHistory, bars: FxBars, cfg: dict, limits: dict) -> 
     if not g["swap_credit"]:
         swap_l, swap_s = swap_l.clip(lower=0.0), swap_s.clip(lower=0.0)
     notes.append("swaps from the newest fx_symbols snapshot for " + (", ".join(swapped) if swapped else
-                 "no symbol (fx_symbols missing): swaps NOT charged (optimistic for multi-day holds)")
+                 "no symbol (fx_symbols missing or swap modes not modelled): swaps NOT charged (optimistic for "
+                 "multi-day holds)")
                  + ("; credits counted" if g["swap_credit"] else "; credits not counted"))
     ev_r, ev_n, note = _event_frames(hist, bars, cls_ccy, limits)
     notes.append(note)

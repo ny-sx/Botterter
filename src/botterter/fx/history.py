@@ -188,14 +188,28 @@ class FxHistory:
 
     # ------------------------------------------------------------------ point-in-time XM data, when collected
     def latest_specs(self, bridge: str | None = None) -> pd.DataFrame:
-        """The newest fx_symbols row per symbol (swaps, point, currencies); empty when XM was never collected."""
+        """The newest fx_symbols row per symbol (swaps, point, currencies); empty when XM was never collected.
+        auto-fix 2026-12-20: read WITHOUT the research cut, like _xm_points: through the cut view fx_symbols
+        (collected since 2026-12-18) was empty in research sessions, so `fx backtest --dry-run` charged no swaps at
+        all ("fx_symbols missing"). Specs and swaps are not market data (the rules keep them visible); the price
+        columns stay NULL when this history is cut."""
+        from ..data.query import PRICE_COLUMNS_HIDDEN, dataset_glob, has_files
+
+        src, params = "fx_symbols", []
+        if self.data_dir is not None and has_files(Path(self.data_dir), "fx_symbols"):
+            src = "read_parquet(?, hive_partitioning=true, union_by_name=true)"
+            params = [dataset_glob(Path(self.data_dir), "fx_symbols")]
         try:
             d = self.con.execute(
                 "select * exclude (rn) from (select *, row_number() over (partition by symbol order by ts desc) rn "
-                "from fx_symbols" + (" where exchange = ?" if bridge else "") + ") where rn = 1",
-                [bridge] if bridge else []).df()
+                f"from {src}" + (" where exchange = ?" if bridge else "") + ") where rn = 1",
+                params + ([bridge] if bridge else [])).df()
         except duckdb.Error:
             return pd.DataFrame()
+        if self.end_ms is not None:
+            for c in PRICE_COLUMNS_HIDDEN["fx_symbols"]:
+                if c in d.columns:
+                    d[c] = np.nan
         return d.set_index("symbol") if len(d) else pd.DataFrame()
 
     def xm_spread_frac(self, symbols: list[str], bridge: str | None = None) -> dict[str, float]:
