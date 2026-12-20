@@ -359,9 +359,18 @@ def _gold_env(run_id: str, env: dict[str, str]) -> dict[str, str]:
 
     env = dict(env)
     env[RUN_ENV] = run_id
-    cut = int(time.time() * 1000) - int(float(load_gold_settings()["holdout_days"]) * 86_400_000)
+    g = load_gold_settings()
+    cut = int(time.time() * 1000) - int(float(g["holdout_days"]) * 86_400_000)
     cur = env.get(BULK_CUTOFF_ENV)
     env[BULK_CUTOFF_ENV] = str(min(cut, int(cur)) if cur else cut)
+    x = g["history"].get("xm_real_from")
+    if x:
+        # human decision 2026-12-20 ("gold-python-data-cutoff" (b)): XAUUSD and the calendar up to the holdout's start;
+        # 3 h before its UTC midnight = the server day's start in summer (UTC+3), so no holdout hour shows
+        from datetime import datetime as _dt
+        from ..data.query import GOLD_CUTOFF_ENV
+
+        env[GOLD_CUTOFF_ENV] = str(int(_dt.fromisoformat(f"{x}T00:00:00+00:00").timestamp() * 1000) - 3 * 3_600_000)
     return env
 
 

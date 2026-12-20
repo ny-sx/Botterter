@@ -74,6 +74,9 @@ package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `
   research tests end at 2026-07-13 (`gold.history.source: xm`, `from`, `xm_real_from`; `gold.tester.history_from`
   2024-01-01 is the earliest test day). Reason: XM serves them back to 2024-01 (correction below), and the human
   wants only the last one to two years. Plan 1 below is superseded; its code stays (`source: dukascopy`).
+- Python's data in GOLD research runs (human decision 2026-12-20, "gold-python-data-cutoff" (b)): `fx_duka` XAUUSD
+  and `fx_calendar` end where the holdout starts (2026-07-13 00:00 UTC − 3 h), like the tester, instead of at the
+  365-day bulk cut; other instruments keep the bulk cut (`BOTTERTER_GOLD_CUTOFF_MS`, `data/query.py`).
 
 ### Superseded: Dukascopy for the walk-forward, XM for the holdout (plan 1, human decisions 2026-12-20)
 - Found on the operating PC (handoff Step 5, 2026-12-20): XM serves GOLD# real ticks to the tester only from

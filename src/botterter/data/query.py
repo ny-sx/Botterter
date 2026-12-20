@@ -41,6 +41,12 @@ EQ_DATASETS = {
     # history never sees the newest year's releases
     "fx_calendar": ("fx_calendar/calendar.parquet", False),
 }
+# GOLD EA lane research runs only (human decision 2026-12-20, "gold-python-data-cutoff" (b)): fx_duka's XAUUSD rows
+# and fx_calendar end where the GOLD gate's holdout starts (gold.history.xm_real_from) instead of at the bulk cut,
+# so Python sees the same days as the tester. Set by agent/research.py for `--domain gold` only; never longer than
+# the HL research cutoff when that is set too.
+GOLD_CUTOFF_ENV = "BOTTERTER_GOLD_CUTOFF_MS"
+GOLD_INSTRUMENTS = ("XAUUSD",)
 # Collected XM datasets (exchange= / date= partitions) shown with the bulk cutoff, not the HL holdout cutoff
 # (2026-12-20, human decision after the design re-review): XM's bars (`fx backfill`: D1 since ~2007, H1 since ~2021-12)
 # and quotes are the FX gate's history and its holdout (the newest year, fx/history.py), so research must not see
@@ -136,6 +142,17 @@ def _split_partitions(data_dir: Path, dataset: str) -> tuple[list[Path], list[Pa
     return clean, dirty
 
 
+def _gold_where(ds: str, gcut: int, bcut: int | None) -> str:
+    """The view filter of a GOLD research run: XAUUSD in fx_duka and fx_calendar end before gcut, the rest as usual."""
+    other = f"ts <= {int(bcut)}" if bcut is not None else "true"
+    if ds == "fx_duka":
+        names = ", ".join(f"'{s}'" for s in GOLD_INSTRUMENTS)
+        return f" where (symbol in ({names}) and ts < {int(gcut)}) or (symbol not in ({names}) and {other})"
+    if ds == "fx_calendar":
+        return f" where ts < {int(gcut)}"
+    return f" where {other}" if bcut is not None else ""
+
+
 def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bool = True) -> duckdb.DuckDBPyConnection:
     """In-memory DuckDB with one view per dataset that has data.
 
@@ -150,6 +167,9 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
     if cut is not None:            # never show more than the HL holdout cutoff either
         bcut = cut if bcut is None else min(bcut, cut)
     bwhere = f" where ts <= {int(bcut)}" if bcut is not None else ""
+    gcut = _env_ms(GOLD_CUTOFF_ENV) if respect_cutoff else None
+    if gcut is not None and cut is not None:
+        gcut = min(gcut, cut)
     con = duckdb.connect()
     for ds in SCHEMAS:
         if not has_files(data_dir, ds):
@@ -183,8 +203,9 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
     for ds, (pattern, hive) in EQ_DATASETS.items():
         if any(data_dir.glob(pattern)):
             src = (data_dir / pattern).as_posix()
+            w = _gold_where(ds, gcut, bcut) if gcut is not None else bwhere
             con.execute(f"create view {ds} as select * from read_parquet('{src}', hive_partitioning={str(hive).lower()}, "
-                        f"union_by_name=true){bwhere}")
+                        f"union_by_name=true){w}")
     # HL builder-code fills (data/builder_fills.py): cut like the HL-collected data (the research holdout), not like
     # the bulk data: the files start ~2025-12, so a reserved newest year would leave research nothing (human
     # decision 2026-12-16). Hypotheses on them are judged by the gate holdout, the forward ledger and paper.

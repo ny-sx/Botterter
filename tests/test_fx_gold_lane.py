@@ -499,3 +499,44 @@ def test_the_bridge_serves_deals_read_only_filtered_by_magic():
     assert [d["magic"] for d in out] == [78001, 78002] and set(out[0]) >= {"profit", "entry", "position_id"}
     with pytest.raises(ValueError):
         term.deals(0, 100 * 86400)
+
+
+# ---------------------------------------------------------------- Python data cut of GOLD research runs (2026-12-20)
+def test_gold_runs_see_xauusd_and_the_calendar_up_to_the_holdout(tmp_path, monkeypatch):
+    import pandas as pd
+    from botterter.data.query import GOLD_CUTOFF_ENV, connect
+
+    def ms(s):
+        return int(pd.Timestamp(s, tz="UTC").value // 1_000_000)
+
+    for sym in ("XAUUSD", "EURUSD"):
+        d = tmp_path / "fx_duka" / "tf=M1" / f"symbol={sym}"
+        d.mkdir(parents=True)
+        pd.DataFrame({"ts": [ms("2025-06-01"), ms("2026-03-01"), ms("2026-08-01")], "bid_close": [1.0, 2.0, 3.0]}
+                     ).to_parquet(d / "2026-01.parquet", index=False)
+    (tmp_path / "fx_calendar").mkdir()
+    pd.DataFrame({"ts": [ms("2025-06-01"), ms("2026-03-01"), ms("2026-08-01")], "event": ["a", "b", "c"]}
+                 ).to_parquet(tmp_path / "fx_calendar" / "calendar.parquet", index=False)
+    monkeypatch.delenv("BOTTERTER_RESEARCH_CUTOFF_MS", raising=False)
+    monkeypatch.setenv("BOTTERTER_BULK_CUTOFF_MS", str(ms("2025-12-20")))
+    monkeypatch.delenv(GOLD_CUTOFF_ENV, raising=False)
+    con = connect(tmp_path)                                   # any other run: the bulk cut for everything
+    assert con.execute("select count(*) from fx_duka where symbol = 'XAUUSD'").fetchone()[0] == 1
+    assert con.execute("select count(*) from fx_calendar").fetchone()[0] == 1
+    monkeypatch.setenv(GOLD_CUTOFF_ENV, str(ms("2026-07-13") - 3 * 3_600_000))
+    con = connect(tmp_path)                                   # a GOLD run: XAUUSD and the calendar to the holdout
+    assert con.execute("select count(*) from fx_duka where symbol = 'XAUUSD'").fetchone()[0] == 2
+    assert con.execute("select count(*) from fx_duka where symbol = 'EURUSD'").fetchone()[0] == 1
+    assert con.execute("select count(*) from fx_calendar").fetchone()[0] == 2
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", str(ms("2026-01-01")))
+    con = connect(tmp_path)                                   # never past the HL research cut either
+    assert con.execute("select count(*) from fx_duka where symbol = 'XAUUSD'").fetchone()[0] == 1
+
+
+def test_the_gold_research_env_carries_the_python_cut():
+    from botterter.agent import research
+    from botterter.data.query import GOLD_CUTOFF_ENV
+
+    env = research._gold_env("RID", {})
+    assert int(env[GOLD_CUTOFF_ENV]) == 1783900800000 - 3 * 3_600_000          # 2026-07-13 00:00 UTC - 3 h
+    assert GOLD_CUTOFF_ENV not in research._fx_env("RID", {}) if hasattr(research, "_fx_env") else True
