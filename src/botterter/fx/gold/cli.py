@@ -13,6 +13,8 @@
   build-live           the live host of the approved versions (a human loads it on the real terminal)
   comments             rewrite reports/fx_gold/comments.md
   kill [--off]         the kill switch file every GOLD EA on this PC reads (Common\\Files\\botterter_gold_kill)
+  history [status | download | import]   the Dukascopy tick history of the custom symbol (plan 1, fx/gold/history.py):
+                       coverage; fetch missing days now (--budget-min); import downloaded days into the tester
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ from .settings import common_files, load_gold_settings, paths
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward",
-           "build-live", "comments", "kill")
+           "build-live", "comments", "kill", "history")
 OPERATING_ONLY = ("worker", "import", "probe", "forward", "build-live", "kill")
 KILL_FILE = "botterter_gold_kill"
 
@@ -126,7 +128,10 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .forward import evaluate_forward, update_host
 
     out: list[str] = []
-    for what, fn in (("taints", lambda: scan_taints(g, root)), ("gate", lambda: run_gate_jobs(cfg, g, root)),
+    from .history import worker_step
+
+    for what, fn in (("taints", lambda: scan_taints(g, root)), ("history", lambda: worker_step(cfg, g, root)),
+                     ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("host", lambda: [update_host(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)), ("comments", lambda: [str(render(root))])):
         try:
@@ -189,6 +194,19 @@ def run(args, cfg: dict, data_dir=None) -> None:
         elif action == "comments":
             from .comments import open_comments, render
             print(f"{render(root)}: {len(open_comments(root))} open")
+        elif action == "history":
+            from . import history as H
+            sub = arg2 or "status"
+            if sub not in ("status", "download", "import"):
+                raise SystemExit("usage: botterter fx gold history [status | download | import]")
+            if sub != "status" and research_session():
+                raise SystemExit("`fx gold history download / import` is for the operating PC, not research sessions")
+            if sub == "download":
+                bm = getattr(args, "budget_min", None)
+                print(H.download(g, root, budget_files=10 ** 9, budget_s=float(bm) * 60 if bm else None))
+            elif sub == "import":
+                print(H.import_days(cfg, g, root, max_days=10 ** 6, lock_wait_s=600))
+            print(H.status_text(g, root), end="")
         elif action == "kill":
             p = common_files(g) / KILL_FILE
             if getattr(args, "off", False):

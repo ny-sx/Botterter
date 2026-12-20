@@ -39,7 +39,7 @@ from .mql import LintError, Module, load_module, load_pinned, pin_module
 from .registry import GoldRegistry
 from .settings import limits_hash, paths
 from .tester import (RunResult, RunSpec, Tester, TesterBusy, TesterError, TesterUnavailable, _dd, daily_pnl,
-                     manual_package, read_daily, read_real_from, read_trades, real_ticks_from, scan_journal,
+                     manual_package, read_daily, read_real_from, read_trades, run_real_from, scan_journal,
                      slippage, terminal_dir, tick_quality, trade_stats, write_real_from)
 
 log = logging.getLogger(__name__)
@@ -85,8 +85,44 @@ def research_lock_held(root: Path | None = None) -> bool:
 
 
 # ------------------------------------------------------------------ exploration test
-def test_window(g: dict, from_d: date | None, to_d: date | None) -> tuple[date, date, str | None]:
-    """[from, to) of an exploration test and a note when the end was cut for the research session."""
+def test_window(g: dict, from_d: date | None, to_d: date | None,
+                root: Path | None = None) -> tuple[date, date, str | None, str]:
+    """[from, to) of an exploration test, a note when the end was cut for the research session, and the symbol.
+
+    With the Dukascopy history (gold.history.source dukascopy) a window before gold.history.xm_real_from runs on the
+    custom symbol and one from it on on XM's GOLD#; research sessions end at xm_real_from (the XM period is the
+    gate's holdout) and so always test on the custom symbol."""
+    from .history import dukascopy_on, imported_range, xm_real_from
+
+    if dukascopy_on(g):
+        h, x = g["history"], xm_real_from(g)
+        note = None
+        research = end_cap() is not None
+        end = _d(to_d) if to_d else (x if research else today())
+        if research and end > x:
+            note = (f"end date cut to {x} (research sessions see only the Dukascopy history {h['custom_symbol']}: "
+                    f"XM's real ticks from {x} are the gate's holdout)")
+            end = x
+        start = _d(from_d) if from_d else end - timedelta(days=TEST_DEFAULT_DAYS)
+        if not from_d and start < x < end:                 # a default window stays on one side
+            start = x
+        if end <= x:
+            symbol, first = str(h["custom_symbol"]), _d(h["from"])
+            rng = imported_range(root)
+            if rng is None:
+                raise GoldRefused(f"the Dukascopy history is not in the tester yet ({h['custom_symbol']}: "
+                                  "`botterter fx gold history`)")
+            first = max(first, rng[0])
+            end = min(end, rng[1] + timedelta(days=1))
+        elif start >= x:
+            symbol, first = str(g["symbol"]), x
+        else:
+            raise GoldRefused(f"a test window must lie before {x} ({h['custom_symbol']}, Dukascopy) or from {x} on "
+                              f"({g['symbol']}, XM): split it")
+        start = max(start, first)
+        if start >= end:
+            raise GoldRefused(f"empty test window {start} .. {end}")
+        return start, end, note, symbol
     cap = end_cap()
     note = None
     end = _d(to_d) if to_d else (cap or today())
@@ -100,7 +136,7 @@ def test_window(g: dict, from_d: date | None, to_d: date | None) -> tuple[date, 
         start = first
     if start >= end:
         raise GoldRefused(f"empty test window {start} .. {end}")
-    return start, end, note
+    return start, end, note, str(g["symbol"])
 
 
 def check_test_budget(reg: GoldRegistry, m: Module, g: dict) -> None:
@@ -125,9 +161,9 @@ def run_test(path: str | Path, params_spec: str | None, from_d, to_d, cfg: dict,
             raise GoldRefused(f"{m.name} v{m.version} is tainted: {why}")
         check_test_budget(reg, m, g)
         params = parse_params(params_spec, m)
-        start, end, note = test_window(g, from_d, to_d)
+        start, end, note, symbol = test_window(g, from_d, to_d, root)
         t = tester or Tester(cfg, g, root)
-        spec = RunSpec("test", m, params, start, end, research_run=research_run_id())
+        spec = RunSpec("test", m, params, start, end, research_run=research_run_id(), symbol=symbol)
         try:
             res = t.run(spec, lock_wait_s=20 * 60)
         except TesterUnavailable as e:
@@ -224,12 +260,13 @@ def gate_window(g: dict, end: date | None = None) -> tuple[date, date]:
 
 
 def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, n_versions: int,
-             from_d: date, to_d: date) -> tuple[bool, dict, dict]:
+             from_d: date, to_d: date, h_start: date | None = None) -> tuple[bool, dict, dict]:
     """The pass rule on the trade lists of every grid point (same window, fixed lots). Returns (passed, checks,
-    summary); checks map name -> (ok, message)."""
+    summary); checks map name -> (ok, message). h_start: the holdout's first day (default: the newest
+    gold.holdout_days; with the Dukascopy history, XM's first real-tick day)."""
     gg, deposit = g["gate"], float(g["tester"]["deposit"])
     k = int(gg["wfo_folds"])
-    h_start = to_d - timedelta(days=int(g["holdout_days"]))
+    h_start = h_start or to_d - timedelta(days=int(g["holdout_days"]))
     trades = [r.trades.copy() for r in results]
     for t in trades:
         # walk_forward picks a window's trades by "entry" against the daily index: the close day, as in daily_pnl
@@ -312,7 +349,7 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
                                  f"DSR {dsr['dsr']:.3f} >= {gg['min_dsr']:g} (N={n_eff} = grid {len(grid)} + earlier "
                                  f"GOLD trials in the family {n_prior} + earlier versions {n_versions})")
     checks["holdout"] = (h_net > 0 and h_n >= int(gg["holdout_min_trades"]),
-                         f"newest {g['holdout_days']} days at the params chosen before them: {h_net:+,.0f} JPY > 0, "
+                         f"holdout from {h_start} at the params chosen before it: {h_net:+,.0f} JPY > 0, "
                          f"{h_n} trades >= {gg['holdout_min_trades']}")
     passed = all(ok for ok, _ in checks.values())
     return passed, checks, summary
@@ -327,6 +364,9 @@ def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dic
              f"{summary.get('holdout_start')}; real ticks, delay {g['tester']['delay_ms']} ms, fixed "
              f"{g['tester']['fixed_lots']} lots, deposit {deposit:,.0f} {g['tester']['currency']}",
              f"- risk limits {limits_hash(root)}, framework {results[0].summary.get('build_hash', '?') if results else '?'}",
+             *([f"- data: " + "; ".join(f"{sym} {f} .. {t}" for sym, f, t in summary["segments"])
+                + " (walk-forward on the Dukascopy custom symbol, holdout on XM's real ticks)"]
+               if len(summary.get("segments") or []) > 1 else []),
              "", "| check | ok | detail |", "|---|---|---|"]
     lines += [f"| {k} | {'yes' if ok else 'NO'} | {msg} |" for k, (ok, msg) in checks.items()]
     if summary.get("folds"):
@@ -351,11 +391,45 @@ def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dic
 
 
 # ------------------------------------------------------------------ the worker
+def _segments(state: dict, g: dict) -> list[tuple[str, date, date]]:
+    """The job's data segments [(symbol, from, to)]; jobs queued before plan 1 have one, on gold.symbol."""
+    if "segments" in state:
+        return [(s, date.fromisoformat(f), date.fromisoformat(t)) for s, f, t in state["segments"]]
+    f, t = (date.fromisoformat(x) for x in state["window"])
+    return [(str(g["symbol"]), f, t)]
+
+
 def _job_specs(m: Module, job_id: int, state: dict, g: dict) -> list[RunSpec]:
-    """One spec per grid point, with run ids fixed in the job state (a manual import needs them)."""
-    from_d, to_d = (date.fromisoformat(x) for x in state["window"])
-    run_ids = state["run_ids"]
-    return [RunSpec("gate", m, p, from_d, to_d, run_id=run_ids[i], job_id=job_id) for i, p in enumerate(m.grid())]
+    """One spec per grid point and data segment (segment-major: index = segment x points + point), with run ids
+    fixed in the job state (a manual import needs them)."""
+    grid, run_ids, out = m.grid(), state["run_ids"], []
+    for k, (sym, f, t) in enumerate(_segments(state, g)):
+        for i, p in enumerate(grid):
+            out.append(RunSpec("gate", m, p, f, t, run_id=run_ids[k * len(grid) + i], job_id=job_id, symbol=sym))
+    return out
+
+
+def combine_points(results: list[RunResult], n_points: int) -> list[RunResult]:
+    """Per grid point, its segments' runs as one: trades and days concatenated, the lowest tick quality, every
+    mismatch. The first segment's run carries the spec and the build hash."""
+    out = []
+    for i in range(n_points):
+        parts = results[i::n_points]
+        if len(parts) == 1:
+            out.append(parts[0])
+            continue
+        r = RunResult(parts[0].spec, "done", run_dir=parts[0].run_dir)
+        tr = [p.trades for p in parts if len(p.trades)]
+        r.trades = (pd.concat(tr, ignore_index=True).sort_values("close_time", kind="stable").reset_index(drop=True)
+                    if tr else parts[0].trades)
+        r.daily = pd.concat([p.daily for p in parts], ignore_index=True)
+        r.summary = parts[0].summary
+        r.quality = min((p.quality if p.quality is not None else 0.0) for p in parts)
+        bad = [f"{p.spec.symbol or 'xm'}: {p.mismatch}" for p in parts if p.mismatch]
+        r.mismatch = "; ".join(bad) or None
+        r.report_html = parts[-1].report_html
+        out.append(r)
+    return out
 
 
 def _load_result(t: Tester, spec: RunSpec) -> RunResult:
@@ -370,7 +444,7 @@ def _load_result(t: Tester, spec: RunSpec) -> RunResult:
     res.stats = trade_stats(res.trades, float(t.g["tester"]["deposit"]))
     res.real_from = read_real_from(d)
     if res.real_from is None:                       # recorded before the journal was read: read it now
-        res.real_from = real_ticks_from(terminal_dir(t.g), spec.run_id, str(t.g["symbol"]))
+        res.real_from = run_real_from(t.g, spec, t.root)
         if res.real_from is not None:
             write_real_from(d, res.real_from)
     res.quality = tick_quality(res.daily, spec.from_date, spec.to_date, int(t.g["tester"]["min_ticks_per_day"]),
@@ -424,10 +498,19 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
         return "done"
     state = json.loads(job["state_json"] or "{}")
     if "window" not in state:
-        f, t = gate_window(g)
+        from .history import plan, readiness
         from .tester import new_run_id
 
-        state = {"window": [f.isoformat(), t.isoformat()], "run_ids": [new_run_id("gate") for _ in m.grid()],
+        why = readiness(g, root)
+        if why:
+            log.info("gold gate job %s waits: %s", jid, why)
+            return "waiting"
+        pl = plan(g, today())
+        segs = pl["segments"]
+        state = {"window": [segs[0][1].isoformat(), segs[-1][2].isoformat()],
+                 "segments": [[s, f.isoformat(), t.isoformat()] for s, f, t in segs],
+                 "holdout_start": pl["holdout_start"].isoformat(),
+                 "run_ids": [new_run_id("gate") for _ in range(len(segs) * len(m.grid()))],
                  "done": [], "timeouts": 0}
         reg.update_job(jid, "running", state)
     specs = _job_specs(m, jid, state, g)
@@ -476,10 +559,12 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
 def finish_job(reg: GoldRegistry, job, m: Module, family: str, g: dict, root: Path | None, tester: Tester) -> str:
     state = json.loads(job["state_json"] or "{}")
     specs = _job_specs(m, int(job["id"]), state, g)
-    results = [_load_result(tester, s) for s in specs]
+    results = combine_points([_load_result(tester, s) for s in specs], len(m.grid()))
     from_d, to_d = (date.fromisoformat(x) for x in state["window"])
+    hs = date.fromisoformat(state["holdout_start"]) if state.get("holdout_start") else None
     passed, checks, summary = evaluate(results, m.grid(), g, reg.prior_family_trials(m.name, family),
-                                       reg.prior_versions(m.name, m.version), from_d, to_d)
+                                       reg.prior_versions(m.name, m.version), from_d, to_d, hs)
+    summary["segments"] = [list(s) for s in state.get("segments", [])]
     _finish(reg, job, m, passed, checks, summary, results, g, root)
     return "done"
 
@@ -535,6 +620,11 @@ def run_gate_jobs(cfg: dict, g: dict, root: Path | None = None, tester: Tester |
     with GoldRegistry(root=root) as reg:
         for job in reg.jobs(("queued", "running")):
             st = process_job(reg, job, cfg, g, root, t, budget_s)
+            if st == "waiting":
+                from .history import readiness
+
+                out.append(f"job {job['id']} {job['name']} v{job['version']}: waits ({readiness(g, root)})")
+                break
             out.append(f"job {job['id']} {job['name']} v{job['version']}: {st}")
             if st == "running":
                 break

@@ -69,6 +69,28 @@ version whose file was run in the tester outside botterter's records (the journa
 When the tester cannot run (not installed, MetaEditor gives no result, two timeouts), the job becomes manual: a
 package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `botterter fx gold import <job>`.
 
+### Data: Dukascopy for the walk-forward, XM for the holdout (plan 1, human decisions 2026-12-20)
+- Found on the operating PC (handoff Step 5, 2026-12-20): XM serves GOLD# real ticks to the tester only from
+  **2026-07-13** (tester journal "GOLD# : real ticks begin from 2026.07.13"; ticks files 202607 .. 202612, ~190 MB,
+  backed up to `data/fx_gold_ticks/xm_kiwami/`). Before that MT5 silently replays ticks generated from M1 bars, about
+  as many per day as real ones (2025 median ~250k vs ~350k real), so the old tick-count rule called 2020 .. 2025
+  "100 % real". Fixed: a day counts as real only from the run's "real ticks begin from" date (`tester.real_ticks_from`;
+  probe 2020 .. 2026 → 6.4 %).
+- The human: only the last one to two years of gold matter (its moves are much larger than before). So
+  (`gold.history`, `fx/gold/history.py`): the walk-forward runs on **GOLD_DK**, a tester custom symbol of Dukascopy
+  XAUUSD real ticks 2025-01-01 .. 2026-07-12 (+ 14 days of warm-up before: the tester spends a symbol's first day
+  as warm-up), times on the server clock, prices rounded outwards to 0.01, spread widened to at least KIWAMI's
+  median of 23 points (Dukascopy's own when wider); contract, tick value, margin and sessions copied from GOLD#. The
+  holdout is GOLD# on XM's own real ticks from 2026-07-13 to the gate day, at the point chosen on GOLD_DK. Research
+  tests run on GOLD_DK only (end cut at 2026-07-13).
+- The worker downloads Dukascopy slowly (one request per 3 s, ≤ 6 min per run; the datafeed blocked this PC's IP
+  on 2026-12-20 after the daily H1 download) and imports finished days into the tester terminal with the [StartUp]
+  script `mql5/Scripts/Botterter/Gold/GoldImportTicks.mq5`. The gate waits until every day is in. Status:
+  `botterter fx gold history`. Dry run on the real terminal (2026-12-20, synthetic ticks from XM M1 bars into
+  GOLD_DKTEST): import, tester run, journal and reconciliation OK.
+- Caveat: Dukascopy's feed is not XM's. Its ticks are real and its spreads at least KIWAMI's, so costs are
+  conservative; the XM holdout is the check that the edge exists on XM's own prices.
+
 ## Forward (`fx/gold/forward.py`, `gold.forward`)
 The host runs every gate pass (max 10), each pinned to its file and the parameters chosen before the holdout, on the
 `xm_gold_fwd` demo account (bridge role `ea_host`: the engine and the lab may not use it). Daily, on complete server
@@ -85,6 +107,6 @@ journaled them in `secrets/`. **A human loads it on the real terminal.** Where i
 PC) and read-only monitoring are decided when the first candidate appears.
 
 ## Open items for the human
-- The proposed values in `config/fx_gold_risk_limits.yaml`.
-- The KIWAMI symbol name (`GOLD` or `GOLD#`): set `gold.symbol`.
+- ~~The KIWAMI symbol name~~: `GOLD#` (2026-12-20).
+- ~~The risk limits~~: accepted as proposed (2026-12-20; XM's GOLD break is 23:59 .. 01:00 server time).
 - The production location and monitoring (at the first live candidate).

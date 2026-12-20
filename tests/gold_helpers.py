@@ -20,7 +20,7 @@ def make_root(tmp: Path) -> Path:
     root = tmp / "proj"
     (root / "config").mkdir(parents=True)
     shutil.copy(ROOT / "config" / "fx_gold_risk_limits.yaml", root / "config")
-    for sub in ("Include", "Experts"):
+    for sub in ("Include", "Experts", "Scripts"):
         shutil.copytree(ROOT / "mql5" / sub / "Botterter" / "Gold", root / "mql5" / sub / "Botterter" / "Gold")
     (root / "strategies" / "gold").mkdir(parents=True)
     shutil.copy(ROOT / "strategies" / "gold" / "_template.mqh", root / "strategies" / "gold")
@@ -141,6 +141,7 @@ class FakeLauncher(Launcher):
         "real ticks begin" line, as when the broker has none)."""
         self.root, self.common = root, Path(common)
         self.real_from, self.symbol = real_from, symbol
+        self.symbols, self.created, self.imported_files = [], [], []
         self.trades_fn = trades_fn or (lambda p, f, t: synthetic_trades(f, t, 0.3))
         self.mode, self.compile_out, self.delta = mode, compile_out, tester_net_delta
         self.compiles, self.runs = [], []
@@ -159,6 +160,8 @@ class FakeLauncher(Launcher):
         self.runs.append(Path(ini))
         if self.mode == "timeout":
             return "timeout"
+        if "[StartUp]" in Path(ini).read_text(encoding="utf-8"):
+            return self._import(Path(terminal).parent, parse_ini(ini))
         c = parse_ini(ini)
         set_path = Path(terminal).parent / "MQL5" / "Profiles" / "Tester" / c["ExpertParameters"]
         inputs = dict(l.split("=", 1) for l in read_text_any(set_path).splitlines() if "=" in l)
@@ -169,8 +172,33 @@ class FakeLauncher(Launcher):
         trades = self.trades_fn(params, f, t)
         net = float(trades["net"].sum()) if len(trades) else 0.0
         write_outputs(self.common, inputs["RunId"], version, self.root, trades, f, t, tester_net=net + self.delta)
-        write_agent_journal(Path(terminal).parent, c["Expert"], inputs["RunId"], f, t, self.symbol,
+        self.symbols.append(c.get("Symbol"))
+        write_agent_journal(Path(terminal).parent, c["Expert"], inputs["RunId"], f, t, c.get("Symbol", self.symbol),
                             f if self.real_from == "window" else self.real_from)
+        return "ok"
+
+    def _import(self, term_dir: Path, c: dict) -> str:
+        """GoldImportTicks.mq5, faked: reads the manifest and each day file's tick count, writes the result."""
+        from botterter.fx.gold.history import IMPORT_DIR
+
+        sp = term_dir / "MQL5" / "Presets" / c["ScriptParameters"]
+        manifest = dict(l.split("=", 1) for l in read_text_any(sp).splitlines() if "=" in l)["Manifest"]
+        d = self.common / IMPORT_DIR.replace("\\", "/")
+        out = []
+        for line in (d / manifest).read_text(encoding="ascii").splitlines():
+            f = line.split("\t")
+            if f[0] == "SYMBOL":
+                self.created.append((f[1], f[2]))
+            elif f[0] == "DAY":
+                raw = (d / f[1]).read_bytes()
+                n = int(np.frombuffer(raw[:4], "<i4")[0])
+                ticks = np.frombuffer(raw[4:4 + 8 * n], "<i8")
+                assert ticks[0] == int(f[2]) and ticks[-1] == int(f[3])
+                self.imported_files.append(f[1])
+                out.append(f"OK\t{f[1]}\t{n if self.mode != 'short_import' else n - 1}\t10")
+        if self.mode != "no_end":
+            out.append("END")
+        (d / manifest.replace(".txt", ".result.txt")).write_text("\r\n".join(out) + "\r\n", encoding="ascii")
         return "ok"
 
     def running(self, terminal):

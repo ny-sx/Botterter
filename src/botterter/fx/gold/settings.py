@@ -25,6 +25,11 @@ _DEFAULTS: dict[str, Any] = {
                "history_from": "2020-01-01", "min_ticks_per_day": 2000},
     "forward_bridge": None,
     "holdout_days": 365,
+    # plan 1 (human decision 2026-12-20, fx/gold/history.py): source dukascopy = walk-forward on a custom symbol of
+    # Dukascopy real ticks from `from` to xm_real_from, holdout on XM's own real ticks (GOLD#) from xm_real_from
+    "history": {"source": "xm", "custom_symbol": "GOLD_DK", "instrument": "XAUUSD", "scale": 1000,
+                "from": "2025-01-01", "prehistory_days": 14, "xm_real_from": None, "spread_floor_points": 23, "sleep_s": 3.0,
+                "files_per_run": 480, "download_budget_min": 6, "import_min_days": 20, "import_timeout_min": 30},
     "gate": {"max_grid": 8, "wfo_folds": 6, "min_trades_oos": 200, "min_positive_folds": 4, "min_dsr": 0.5,
              "holdout_min_trades": 50, "min_tick_quality": 0.95},
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 2},
@@ -103,6 +108,21 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.gate.max_grid must be 1 .. 8 (human decision 2026-12-20)")
     if int(gt["min_positive_folds"]) > int(gt["wfo_folds"]):
         raise ValueError("gold.gate.min_positive_folds must be <= wfo_folds")
+    h = g["history"]
+    if h["source"] not in ("xm", "dukascopy"):
+        raise ValueError("gold.history.source must be xm or dukascopy")
+    if h["source"] == "dukascopy":
+        from datetime import date as _date
+
+        if not h["xm_real_from"]:
+            raise ValueError("gold.history.xm_real_from is required with source dukascopy (the first day of XM's "
+                             "real ticks: `botterter fx gold probe`)")
+        if _date.fromisoformat(str(h["from"])) >= _date.fromisoformat(str(h["xm_real_from"])):
+            raise ValueError("gold.history.from must be before gold.history.xm_real_from")
+        if str(h["custom_symbol"]) == str(g["symbol"]):
+            raise ValueError("gold.history.custom_symbol must differ from gold.symbol")
+        if not 0 <= float(h["spread_floor_points"]) <= 1000:
+            raise ValueError("gold.history.spread_floor_points must be 0 .. 1000")
     if not 0 < float(g["forward"]["fdr_alpha"]) < 1:
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
     g["server_time"] = cfg.get("server_time", "ny_close")

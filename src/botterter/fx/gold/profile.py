@@ -155,7 +155,9 @@ def build(cfg: dict, g: dict, years: float = 3.0, root: Path | None = None, hist
                   + ", ".join(f"{k} {v:+.3f}" for k, v in corr.items())]
         lines += ["", "## 米国の重要指標（重要度 3）の前後: 中値の平均の絶対変化とスプレッド", ""] + \
             _md(release_table(m1, h.calendar()))
-    xs = xm_spreads(h.con, rule, g["symbol"])
+    from ..symbols import canonical
+
+    xs = xm_spreads(h.con, rule, canonical(str(g["symbol"])))     # the lake keeps canonical names (GOLD# -> GOLD)
     lines += ["", f"## XM の記録したスプレッド（{g['symbol']}、時間帯ごとの中央値）", ""] + _md(xs)
     out = paths(root).reports / "profile.md"
     out.parent.mkdir(parents=True, exist_ok=True)

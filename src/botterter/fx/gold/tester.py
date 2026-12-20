@@ -199,8 +199,14 @@ def parse_compile_log(text: str) -> tuple[bool | None, list[str]]:
 
 def compile_expert(text: str, expert: str, g: dict, launcher: Launcher, sources_hash: str) -> Path:
     """Write <MQL5>/Experts/Botterter/Gold/<expert>.mq5 and compile it unless the .ex5 of the same sources exists."""
+    return compile_mq5(text, terminal_dir(g) / "MQL5" / "Experts" / "Botterter" / "Gold", expert, g, launcher,
+                       sources_hash)
+
+
+def compile_mq5(text: str, folder: Path, name: str, g: dict, launcher: Launcher, sources_hash: str) -> Path:
+    """Write <folder>/<name>.mq5 (inside the terminal's MQL5) and compile it unless the same sources' .ex5 exists."""
     mql5 = terminal_dir(g) / "MQL5"
-    mq5 = mql5 / "Experts" / "Botterter" / "Gold" / f"{expert}.mq5"
+    mq5 = Path(folder) / f"{name}.mq5"
     ex5, stamp = mq5.with_suffix(".ex5"), mq5.with_suffix(".sources")
     if ex5.exists() and stamp.exists() and stamp.read_text(encoding="utf-8").strip() == sources_hash \
             and mq5.exists() and mq5.read_text(encoding="utf-8") == text:
@@ -229,14 +235,14 @@ def ini_to_date(to_date: date) -> date:
 
 
 def ini_text(g: dict, expert_rel: str, set_name: str, timeframe: str, from_date: date, to_date: date,
-             report_rel: str) -> str:
+             report_rel: str, symbol: str | None = None) -> str:
     t = g["tester"]
     return "\n".join([
         "[Experts]", "AllowLiveTrading=0", "AllowDllImport=0", "Enabled=1", "",
         "[Tester]",
         f"Expert={expert_rel}",
         f"ExpertParameters={set_name}",
-        f"Symbol={g['symbol']}",
+        f"Symbol={symbol or g['symbol']}",
         f"Period={timeframe}",
         "Optimization=0",
         "Model=4",
@@ -444,6 +450,7 @@ class RunSpec:
     research_run: str | None = None
     job_id: int | None = None
     fixed_lots: float | None = None
+    symbol: str | None = None         # None = gold.symbol (XM's GOLD#); the custom symbol for Dukascopy history
 
     def __post_init__(self):
         self.run_id = self.run_id or new_run_id(self.kind)
@@ -475,6 +482,7 @@ class RunResult:
                 "result_json": {"message": self.message, "mismatch": self.mismatch, "summary": self.summary,
                                 "report_html": self.report_html,
                                 "real_ticks_from": self.real_from.isoformat() if self.real_from else None,
+                                "symbol": s.symbol,
                                 "stats": {k: v for k, v in (self.stats or {}).items()
                                           if k not in ("by_month",)}}}
 
@@ -585,7 +593,7 @@ class Tester:
         ini = self.p.runs / spec.run_id / "tester.ini"
         ini.parent.mkdir(parents=True, exist_ok=True)
         ini.write_text(ini_text(g, f"Botterter\\Gold\\{test_expert_name(m)}.ex5", set_name, m.timeframe,
-                                spec.from_date, spec.to_date, report_rel), encoding="utf-8")
+                                spec.from_date, spec.to_date, report_rel, spec.symbol), encoding="utf-8")
         t0 = time.time()
         outcome = self.launcher.run_terminal(Path(g["tester"]["terminal"]), ini, float(g["tester"]["timeout_min"]) * 60)
         res = RunResult(spec, "done", run_dir=ini.parent)
@@ -622,7 +630,7 @@ class Tester:
             return res
         deposit = float(self.g["tester"]["deposit"])
         res.stats = trade_stats(res.trades, deposit)
-        res.real_from = real_ticks_from(terminal_dir(self.g), spec.run_id, str(self.g["symbol"]))
+        res.real_from = run_real_from(self.g, spec, self.root)
         write_real_from(res.run_dir, res.real_from)
         res.quality = tick_quality(res.daily, spec.from_date, spec.to_date, int(self.g["tester"]["min_ticks_per_day"]),
                                    res.real_from)
@@ -689,16 +697,16 @@ def manual_package(t: Tester, m: Module, specs: list[RunSpec], job_id: int, reas
              "1. このフォルダの `MQL5` の中身を、テスター用の端末のデータフォルダの `MQL5` に上書きコピーします。",
              f"2. MetaEditor で `Experts/Botterter/Gold/{expert}.mq5` をコンパイルします（エラー 0）。",
              "3. ストラテジーテスターで、次の設定で 1 回ずつ実行します（下の .set を「入力」タブで読み込む）:",
-             f"   - エキスパート: `{expert}`、銘柄 `{t.g['symbol']}`、時間足 `{m.timeframe}`",
+             f"   - エキスパート: `{expert}`、時間足 `{m.timeframe}`、銘柄は下の表の通り",
              "   - モデル: 「リアルティックに基づいた全ティック」",
              f"   - 遅延: {int(tt['delay_ms'])} ms（固定）、入金 {int(tt['deposit']):,} {tt['currency']}、"
              f"レバレッジ 1:{int(tt['leverage'])}", "",
-             "| run | 期間 | .set |", "|---|---|---|"]
+             "| run | 銘柄 | 期間 | .set |", "|---|---|---|---|"]
     for s in specs:
         name = f"botterter_{s.run_id}.set"
         (d / name).write_bytes(b"\xff\xfe" + set_file_text(s.params, s.run_id, float(tt["fixed_lots"]))
                                .replace("\n", "\r\n").encode("utf-16-le"))
-        lines.append(f"| `{s.run_id}` | {s.from_date} .. {s.to_date} | `{name}` |")
+        lines.append(f"| `{s.run_id}` | `{s.symbol or t.g['symbol']}` | {s.from_date} .. {s.to_date} | `{name}` |")
     lines += ["", "4. 全部終わったら運用 PC で `botterter fx gold import " + str(job_id) + "` を実行します"
               "（フレームワークが Common\\Files\\botterter_gold に書いたログを取り込みます）。"]
     (d / "README.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -722,6 +730,19 @@ def real_ticks_from(term_dir: Path, run_id: str, symbol: str) -> date | None:
         if r["run_id"] == run_id and symbol in r["real_from"]:
             found = r["real_from"][symbol]
     return datetime.strptime(found, "%Y.%m.%d").date() if found else None
+
+
+def run_real_from(g: dict, spec: RunSpec, root: Path | None = None) -> date | None:
+    """First real-tick day of a run: the journal's line for the run's symbol; for the Dukascopy custom symbol, when
+    the journal has no such line, the first day the import put into it (its ticks are all real)."""
+    sym = spec.symbol or str(g["symbol"])
+    d = real_ticks_from(terminal_dir(g), spec.run_id, sym)
+    h = g.get("history") or {}
+    if d is None and h.get("source") == "dukascopy" and sym == h.get("custom_symbol"):
+        from .history import first_imported
+
+        d = first_imported(g, root)
+    return d
 
 
 def write_real_from(run_dir: Path, d: date | None) -> None:
