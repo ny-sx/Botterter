@@ -822,6 +822,33 @@ public:
       return INIT_SUCCEEDED;
      }
 
+   // Reads the kill file; true when it was just switched on. Shared by Tick and Timer.
+   bool              CheckKill(void)
+     {
+      bool k = FileIsExist(BG_KILL_FILE, FILE_COMMON);
+      bool turned_on = k && !m_killed;
+      if(turned_on)
+         Print("botterter gold: KILL SWITCH on: closing every position");
+      if(!k && m_killed)
+         Print("botterter gold: kill switch released");
+      m_killed = k;
+      return turned_on;
+     }
+
+   // OnTimer of the host (every 5 s on a live chart, 2026-12-20): the kill switch also works without ticks (a quiet
+   // or closed market). Closing is tried once when it turns on; Tick keeps closing on every tick while it stays on.
+   void              Timer(void)
+     {
+      if(m_tester || m_probe)
+         return;
+      if(CheckKill())
+        {
+         for(int i = 0; i < ArraySize(m_slots); i++)
+            Sync(m_slots[i]);
+         CloseAll("kill");
+        }
+     }
+
    void              Tick(void)
      {
       datetime now = TimeCurrent();
@@ -835,12 +862,7 @@ public:
       if(!m_tester && now - m_kill_checked >= 5)
         {
          m_kill_checked = now;
-         bool k = FileIsExist(BG_KILL_FILE, FILE_COMMON);
-         if(k && !m_killed)
-            Print("botterter gold: KILL SWITCH on: closing every position");
-         if(!k && m_killed)
-            Print("botterter gold: kill switch released");
-         m_killed = k;
+         CheckKill();
         }
       for(int i = 0; i < ArraySize(m_slots); i++)
          Sync(m_slots[i]);

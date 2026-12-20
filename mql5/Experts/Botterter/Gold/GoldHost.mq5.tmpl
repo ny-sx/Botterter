@@ -23,7 +23,10 @@ CGoldFramework g_fw;
 int OnInit()
   {
 {{ADD_MODULES}}
-   return g_fw.Init("{{BUILD_ID}}", 0.0, false, BG_BUILD_HASH);
+   int r = g_fw.Init("{{BUILD_ID}}", 0.0, false, BG_BUILD_HASH);
+   if(r == INIT_SUCCEEDED && !MQLInfoInteger(MQL_TESTER))
+      EventSetTimer(5);              // the kill switch is checked without ticks too
+   return r;
   }
 
 void OnTick()
@@ -31,8 +34,14 @@ void OnTick()
    g_fw.Tick();
   }
 
+void OnTimer()
+  {
+   g_fw.Timer();
+  }
+
 void OnDeinit(const int reason)
   {
+   EventKillTimer();
    g_fw.Deinit(reason);
   }
 //+------------------------------------------------------------------+

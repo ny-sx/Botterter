@@ -51,7 +51,7 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
   `open_quiet_min` after the open, flat on Friday from `friday_flat_hour`, `max_hold_min` per trade.
 - **Loss limits**: per module per day, per account per day, the account stop (from the start balance, kept in a file
   so a recompile does not reset it).
-- **Kill switch**: `Common\Files\botterter_gold_kill` (`botterter fx gold kill`) → close everything and stop.
+- **Kill switch**: `Common\Files\botterter_gold_kill` (`botterter fx gold kill`) → close everything and stop. Checked every 5 s on ticks and, since 2026-12-20, on a 5 s timer too (a quiet or closed market sends no ticks; found in handoff Step 7-5).
 - **Real accounts refused** unless the build defines `BOTTERTER_GOLD_LIVE` (only `build-live` does, only for approved
   versions).
 - **Logs**: `Common\Files\botterter_gold\<run>.csv` (one row per closed trade: signal bid / ask, fill, stop, target,
