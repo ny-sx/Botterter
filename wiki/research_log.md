@@ -810,3 +810,9 @@ Dated notes per agent run. Newest at the bottom.
   GBPUSD, GOLD 1.4 bps, US500 1.1, GER40 1.1, JP225 1.5): e.g. the London 16:00 fix reversal, the NY-session
   reversal of the London move, index overnight gap fade; (3) KIWAMI's lower spreads would change the gotobi
   arithmetic (USDJPY 0.8 bps) but the human decided Standard only (2026-12-19).
+## 2026-12-20 [eq] run eq-20261220-010103
+- [eq] **2 hypotheses explored, 0 confirmations, 0 gate runs.** `eq_preannouncement_follow` (off-cycle 8-K 2.02 = pre-announcements, follow 21 d: 83 positions, follow t −1.20, fade leaning) and `eq_buyback_accel_drift` (actual buyback acceleration / cut at the 10-Q, follow 21 d: t −1.63, gross −15) both dropped. A third idea (10-Q filed late vs the firm's habit) was dropped on its event count (253, ~23 / year) before any return was read.
+- [eq] Guidance trigger not reached: the research view holds 228 releases with dir != 0 (149 raised / 79 lowered; 12-19: 32), so `eq_guidance_revision_drift` / `eq_guidance_price_disagree` stay unexplored (trigger 500, `research/eq_run/guid_events_count_20261219.py`). The backfill grows it fast: re-count first thing next run.
+- [eq] Sweep (2026-12-18) unchanged: candidates are size / liquidity / volatility / beta (survivor signature), accruals (failed gate), share_change high (issuers win = survivor). No forward-watch alarms.
+- [eq] Learned: off-cycle earnings releases are rare in large caps once monthly-sales reporters are removed (~50 / year before the σ filter, ~8 / year with a >2 σ move); a 2 σ threshold cuts event studies here by ~8x, so plan counts with it. Buyback amounts are in `buybacks_q` (positive USD; GS has no `revenue` field at all).
+- [eq] Next: (a) re-run the guidance count; at >= 500 explore both pre-registered guidance files unchanged; (b) otherwise nothing new merits a trial until `eq_universe` has history.
