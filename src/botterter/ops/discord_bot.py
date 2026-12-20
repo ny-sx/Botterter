@@ -174,17 +174,53 @@ class EqView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
+def decision_buttons(key: str) -> list[tuple[str, str, str]]:
+    """(label, custom_id, style) for a decision-queue item: one button per option, then その他 (free text) and 不要;
+    解決済み in place of the options when the question has none (2026-12-20, human request: the choice was lost when
+    every question had only 解決済み / 不要). Indices refer to the item's stored options, so they survive restarts."""
+    from ..agent import fixer
+
+    item = fixer.load_decisions()["items"].get(key) or {}
+    opts = fixer.decision_options(item)
+    out = [(fixer.option_label(i, o)[:80], f"decpick:{key}:{i}", "primary") for i, o in enumerate(opts)]
+    if not opts:
+        out.append(("解決済み", f"decdone:{key}", "success"))
+    out += [("その他（答えを書く）", f"decother:{key}", "secondary"), ("不要", f"decdrop:{key}", "secondary")]
+    return out
+
+
+class DecisionAnswerModal(discord.ui.Modal):
+    """その他: the human writes the answer; it closes the item as resolved with those words (2026-12-20)."""
+
+    def __init__(self, key: str):
+        super().__init__(title="判断の答え"[:45], timeout=600)
+        self.key = key
+        self.answer = discord.ui.TextInput(label=f"{key} の答え"[:45], style=discord.TextStyle.paragraph,
+                                           max_length=1000, required=True)
+        self.add_item(self.answer)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from . import autofix_watch as af
+
+        try:
+            text = af.close_decision(self.key, "resolved", interaction.user.id, answer=str(self.answer.value))
+        except Exception as e:
+            log.exception("decision answer %s failed", self.key)
+            text = f"失敗しました: {type(e).__name__}: {e}"
+        await interaction.response.send_message(text[:MAX_MSG])
+
+
 class AutofixView(discord.ui.View):
-    """Merge / Discard for an auto-fix branch, or Resolved / Not needed for a decision-queue item (2026-12-19)."""
+    """Merge / Discard for an auto-fix branch, or the option buttons of a decision-queue item (2026-12-19, options
+    2026-12-20)."""
 
     def __init__(self, bot: OpsBot, key: str, kind: str):
         super().__init__(timeout=None)
         self.bot = bot
-        buttons = ([("Merge", "afmerge", "success"), ("Discard", "afdrop", "secondary")] if kind == "autofix"
-                   else [("解決済み", "decdone", "success"), ("不要", "decdrop", "secondary")])
-        for label, action, style in buttons:
-            b = discord.ui.Button(label=label, style=getattr(discord.ButtonStyle, style),
-                                  custom_id=f"{action}:{key}"[:100])
+        buttons = ([("Merge", f"afmerge:{key}", "success"), ("Discard", f"afdrop:{key}", "secondary")]
+                   if kind == "autofix" else decision_buttons(key))
+        for label, cid, style in buttons:
+            b = discord.ui.Button(label=label, style=getattr(discord.ButtonStyle, style), custom_id=cid[:100])
             b.callback = self._cb
             self.add_item(b)
 
@@ -480,7 +516,7 @@ class OpsBot(discord.Client):
             return await interaction.response.send_message("権限がありません", ephemeral=True)
         if action in ("fastgo", "fastno", "faststop"):
             return await self._fast_button(interaction, action, strategy)
-        if action in ("afmerge", "afdrop", "decdone", "decdrop"):
+        if action in ("afmerge", "afdrop", "decdone", "decdrop", "decpick", "decother"):
             return await self._autofix_button(interaction, action, strategy)
         if action in GOLD_ACTIONS:
             return await self._gold_button(interaction, action, strategy)
@@ -620,9 +656,13 @@ class OpsBot(discord.Client):
     async def _autofix_button(self, interaction: discord.Interaction, action: str, key: str) -> None:
         from . import autofix_watch as af
 
+        if action == "decother":              # a modal must be the first response (no defer before it)
+            return await interaction.response.send_modal(DecisionAnswerModal(key))
         await interaction.response.defer(thinking=True)
         try:
-            if action == "afmerge":
+            if action == "decpick":
+                text = af.pick_decision(key, interaction.user.id)
+            elif action == "afmerge":
                 text = await asyncio.to_thread(af.merge, key, interaction.user.id)
             elif action == "afdrop":
                 text = await asyncio.to_thread(af.discard, key, interaction.user.id)

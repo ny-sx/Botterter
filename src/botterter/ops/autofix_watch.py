@@ -8,7 +8,9 @@ the ops service, posts it to the domain's channel (HL: approvals, equity / FX: t
   later change to the branch cannot slip into the merge. Merge runs `git merge --no-ff <pinned sha>` in the main
   checkout only when no research run holds the lock, after checking the file policy again. Nothing merges unasked.
 - a failed branch (tests, policy, error): a notice, no buttons.
-- new questions for the human (decision queue): one message each with Resolved / Not needed buttons.
+- new questions for the human (decision queue): one message each with a button per option ((a), (b), ...), その他
+  (a free-text answer) and 不要; a question without options gets 解決済み instead of option buttons (2026-12-20,
+  human request: the choice is recorded and shown under 最近の決定 in reports/decisions.md).
 
 After a merge (2026-12-20, human request) ops pushes main and restarts the processes that keep old code
 (ops/post_merge.py: push through the user's scheduled task, NSSM services, MT5 resident tasks, ops itself at a quiet
@@ -164,16 +166,37 @@ def discard(fix_id: str, user_id: int, store: AutofixStore | None = None) -> str
     return f"🗑 自動修正 `{fix_id}` を破棄しました（次の修正エージェントは同じ修正をしません）。"
 
 
-def close_decision(key: str, status: str, user_id: int) -> str:
+def close_decision(key: str, status: str, user_id: int, answer: str | None = None) -> str:
+    """Close a queue item. `answer` is the chosen option ("(a) ...") or the human's own words (その他); research
+    runs and the fixer read it from reports/decisions.md (2026-12-20). A second click changes the answer."""
     dec = fixer.load_decisions()
     item = dec["items"].get(key)
     if item is None:
         return f"判断項目 {key} は見つかりません"
+    before = fixer.decided_text(item) if item.get("status") in ("resolved", "dismissed") else None
     item.update(status=status, closed_by=user_id, closed_at=time.time())
+    if answer:
+        item["answer"] = answer.strip()[:1000]
+    else:
+        item.pop("answer", None)
     fixer.DECISIONS.write_text(json.dumps(dec, ensure_ascii=False, indent=1), encoding="utf-8")
     fixer.render_decisions_md()
-    _append_outcome({"type": "decision", "key": key, "status": status, "user": user_id})
-    return f"☑ 判断項目 `{key}` を「{'解決済み' if status == 'resolved' else '不要'}」で閉じました。"
+    _append_outcome({"type": "decision", "key": key, "status": status, "answer": item.get("answer"),
+                     "user": user_id})
+    msg = f"☑ 判断項目 `{key}` を「{fixer.decided_text(item)}」で閉じました。"
+    if before is not None and before != fixer.decided_text(item):
+        msg += f"（前の答え「{before}」から変更）"
+    return msg
+
+
+def pick_decision(key_idx: str, user_id: int) -> str:
+    """An option button: custom_id decpick:<key>:<index into the item's options>."""
+    key, _, idx = key_idx.rpartition(":")
+    item = fixer.load_decisions()["items"].get(key)
+    opts = fixer.decision_options(item) if item else []
+    if not idx.isdigit() or int(idx) >= len(opts):
+        return f"判断項目 {key or key_idx} の選択肢が見つかりません"
+    return close_decision(key, "resolved", user_id, answer=fixer.option_label(int(idx), opts[int(idx)]))
 
 
 class AutofixWatch:
@@ -221,9 +244,13 @@ class AutofixWatch:
                     continue
                 dom = (v.get("domains") or ["hl"])[0]
                 text = (f"❓ 人間の判断待ち `{k}` [{'/'.join(DOMAIN_JA.get(x, x) for x in v.get('domains', []))}]\n"
-                        f"{v['question']}")
+                        f"{fixer.decision_stem(v)}")
+                opts = fixer.decision_options(v)
+                text += "".join(f"\n{fixer.option_label(i, o)}" for i, o in enumerate(opts))
                 if v.get("detail"):
-                    text += f"\n{v['detail']}"
+                    text += f"\n判断材料: {v['detail']}"
+                text += ("\n下のボタンで選んでください（どれでもなければ「その他」で答えを書けます）。" if opts
+                         else "\n下のボタンで閉じてください（答えを残すときは「その他」）。")
                 await self._emit(dom, "decision", text, key=k)
                 posted.add(k)
             d["decisions_posted"] = sorted(posted)

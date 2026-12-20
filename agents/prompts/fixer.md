@@ -25,7 +25,9 @@ never write or delete there. Your data view ends at the research cutoff (holdout
 - `protected`: a defect whose fix would touch a human-owned file (list below: gates and evidence rules, money and
   order paths, approvals, limits, config, prompts). Do **not** edit it; describe the exact change in `summary`.
 - `decision`: only the human can decide (costs / fee plans, capital, gate or confirmation rules, research frequency,
-  which data to buy, whether to trade something). Phrase one short Japanese question with the options.
+  which data to buy, whether to trade something). Phrase one short Japanese question and put its 2-6 choices in
+  `options` (each short, no (a)/(b) letters: the buttons add them). The human answers on Discord with one button
+  per option (or writes another answer); answered questions are listed under "Decided" above.
 - `info`: a status note with nothing to do (paper results, "no held expired", "nothing found").
 
 If a "bug" really asks for a judgement (e.g. which of two data repairs is right and the choice changes results), it
@@ -61,7 +63,8 @@ Write `autofix_result.json` at the worktree root (do **not** commit it):
    "title": "<短い日本語の見出し>", "summary": "<日本語 1-3 文: 原因と直し方、または提案>",
    "fixed": true, "files": ["src/..."],
    "key": "<decision only: stable kebab-case slug, e.g. eq-commission-plan>",
-   "question": "<decision only: 日本語の質問と選択肢>", "detail": "<decision only: 判断材料 1-2 文>",
+   "question": "<decision only: 日本語の質問（選択肢は含めない）>",
+   "options": ["<decision only: 選択肢 1>", "<選択肢 2>"], "detail": "<decision only: 判断材料 1-2 文>",
    "reopen": false}
 ]}
 ```
