@@ -112,6 +112,26 @@ def test_xm_spread_point_ignores_the_research_cut(tmp_path, monkeypatch):
     monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", str(utc(2026, 3, 10)))         # specs after the cut
     monkeypatch.setenv("BOTTERTER_BULK_CUTOFF_MS", str(utc(2026, 3, 10)))
     hist = FxHistory.load(cfg, data, respect_cutoff=True)
-    assert hist.latest_specs("xm_std_demo").empty                                    # the cut view: nothing
+    assert hist.con.execute("select count(*) from fx_symbols").fetchone()[0] == 0     # the cut view: nothing
     h1 = hist.symbol_bars("USDJPY", "H1")
     assert len(h1) and h1["spread_price"].iloc[0] == pytest.approx(0.012)            # 12 points x 0.001
+
+
+def test_latest_specs_ignore_the_research_cut_but_hide_prices(tmp_path, monkeypatch):
+    """auto-fix 2026-12-20: the cut view left latest_specs empty in research sessions, so `fx backtest --dry-run`
+    charged no swaps ("fx_symbols missing"). Specs and swaps are read without the cut; the price columns stay NULL."""
+    cfg = _cfg(tmp_path)
+    data = tmp_path / "data"
+    spec = data / "fx_symbols" / "exchange=xm_std_demo" / "date=2026-03-20"
+    spec.mkdir(parents=True)
+    pd.DataFrame({"ts": [utc(2026, 3, 19), utc(2026, 3, 20)], "symbol": ["US500Cash", "US500Cash"],
+                  "swap_mode": [3, 3], "swap_long": [-1.0, -1.31], "swap_short": [0.2, 0.23],
+                  "price": [6800.0, 6810.0], "notional_1lot": [6800.0, 6810.0]}
+                 ).to_parquet(spec / "part-1.parquet", index=False)
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", str(utc(2026, 3, 10)))         # specs after the cut
+    monkeypatch.setenv("BOTTERTER_BULK_CUTOFF_MS", str(utc(2026, 3, 10)))
+    s = FxHistory.load(cfg, data, respect_cutoff=True).latest_specs("xm_std_demo")
+    assert list(s.index) == ["US500Cash"] and s.loc["US500Cash", "swap_long"] == -1.31     # the newest row
+    assert pd.isna(s.loc["US500Cash", "price"]) and pd.isna(s.loc["US500Cash", "notional_1lot"])
+    g = FxHistory.load(cfg, data, respect_cutoff=False).latest_specs("xm_std_demo")      # the gate: prices kept
+    assert g.loc["US500Cash", "price"] == 6810.0
