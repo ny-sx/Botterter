@@ -224,3 +224,16 @@ def test_quarters_from_year_to_date_cash_flow():
     known: list[Fact] = [(0, 90, 10.0), (0, 181, 25.0), (0, 273, 45.0), (0, 364, 70.0)]
     q = _quarters(known)
     assert [round(q[e], 6) for e in sorted(q)] == [10.0, 15.0, 20.0, 25.0]
+
+
+def test_revenue_falls_back_to_net_of_interest_expense():
+    # banks / brokers (GS) report revenue only as RevenuesNetOfInterestExpense (2026-12-20 auto-fix)
+    cf = {"facts": {"us-gaap": {
+        "RevenuesNetOfInterestExpense": {"units": {"USD": [
+            _fact("2023-01-01", "2023-03-31", 12000, "g1", filed="2023-05-01"),
+            _fact("2023-04-01", "2023-06-30", 11000, "g2", filed="2023-08-01")]}},
+        "Revenues": {"units": {"USD": [_fact("2023-04-01", "2023-06-30", 10500, "g2", filed="2023-08-01")]}},
+    }}}
+    rev = F.parse_facts(cf, {}).query("field == 'revenue'").set_index("accn")["value"]
+    assert rev["g1"] == 12000                                   # only the net-revenue tag: used
+    assert rev["g2"] == 10500                                   # Revenues present: it keeps priority
