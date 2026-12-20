@@ -136,7 +136,8 @@ class FakeLauncher(Launcher):
 
     def __init__(self, root: Path, common: Path, trades_fn=None, mode: str = "ok",
                  compile_out: str = "Result: 0 errors, 0 warnings, 1 ms elapsed", tester_net_delta: float = 0.0,
-                 real_from: date | str | None = "window", symbol: str = "GOLD"):
+                 real_from: date | str | None = "window", symbol: str = "GOLD", fail_runs: int = 0,
+                 compile_outs: list[str] | None = None):
         """real_from: the first day of real ticks the fake journal reports ("window" = the run's FromDate, None = no
         "real ticks begin" line, as when the broker has none)."""
         self.root, self.common = root, Path(common)
@@ -145,6 +146,8 @@ class FakeLauncher(Launcher):
         self.trades_fn = trades_fn or (lambda p, f, t: synthetic_trades(f, t, 0.3))
         self.mode, self.compile_out, self.delta = mode, compile_out, tester_net_delta
         self.compiles, self.runs = [], []
+        self.fail_runs = fail_runs                 # the first n runs: the tester agent never starts (no outputs)
+        self.compile_outs = list(compile_outs or [])   # successive compile outputs before compile_out
 
     def compile(self, metaeditor, mq5, inc, log_path, timeout_s):
         if not Path(metaeditor).exists():
@@ -152,9 +155,11 @@ class FakeLauncher(Launcher):
 
             raise TesterUnavailable(f"MetaEditor not found: {metaeditor}")
         self.compiles.append(Path(mq5))
-        if re.search(r"Result:\s*0 errors", self.compile_out):
+        out = self.compile_outs.pop(0) if self.compile_outs else self.compile_out
+        self.last_rc = 4 if not out else 1
+        if re.search(r"Result:\s*0 errors", out):
             Path(mq5).with_suffix(".ex5").write_bytes(b"ex5")
-        return self.compile_out
+        return out
 
     def run_terminal(self, terminal, ini, timeout_s):
         self.runs.append(Path(ini))
@@ -162,6 +167,14 @@ class FakeLauncher(Launcher):
             return "timeout"
         if "[StartUp]" in Path(ini).read_text(encoding="utf-8"):
             return self._import(Path(terminal).parent, parse_ini(ini))
+        if self.fail_runs > 0:
+            self.fail_runs -= 1
+            logs = Path(terminal).parent / "Tester" / "logs"
+            logs.mkdir(parents=True, exist_ok=True)
+            now = datetime.now()
+            with open(logs / f"{now:%Y%m%d}.log", "a", encoding="utf-8") as fh:
+                fh.write(f"JI\t2\t{now:%H:%M:%S}.129\tCore 01\ttester agent authorization error\n")
+            return "ok"
         c = parse_ini(ini)
         set_path = Path(terminal).parent / "MQL5" / "Profiles" / "Tester" / c["ExpertParameters"]
         inputs = dict(l.split("=", 1) for l in read_text_any(set_path).splitlines() if "=" in l)

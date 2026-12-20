@@ -71,6 +71,36 @@ class CompileError(TesterError):
         self.log_text = log_text
 
 
+NOT_RUN = "not_run"          # the tester agent never started (memory pressure, 2026-12-20): not counted as a test
+COMPILE_RETRY_S = 30
+RUN_RETRY_S = 60
+
+
+def tester_errors(term_dir: Path, t0: float, t1: float) -> list[str]:
+    """Error lines of the tester manager's log (`Tester/logs/YYYYMMDD.log`) between t0 and t1 (local clock), without
+    their prefix. Only lines MT5 marks as errors (level != 0) or that say "error": never prices or test dates."""
+    out: list[str] = []
+    days = sorted({time.strftime("%Y%m%d", time.localtime(t)) for t in (t0, t1)})
+    for day in days:
+        p = Path(term_dir) / "Tester" / "logs" / f"{day}.log"
+        if not p.exists():
+            continue
+        for line in read_text_any(p).splitlines():
+            parts = line.split("\t")
+            if len(parts) < 5:
+                continue
+            try:
+                ts = time.mktime(time.strptime(f"{day} {parts[2][:8]}", "%Y%m%d %H:%M:%S"))
+            except ValueError:
+                continue
+            if not (t0 - 2 <= ts <= t1 + 2):
+                continue
+            msg = "\t".join(parts[3:]).strip()
+            if parts[1].strip() not in ("", "0") or "error" in msg.lower():
+                out.append(msg)
+    return out
+
+
 # ------------------------------------------------------------------ the machine
 class Launcher:
     """What touches the operating system. Tests pass a fake with the same methods."""
@@ -79,8 +109,9 @@ class Launcher:
         if not Path(metaeditor).exists():
             raise TesterUnavailable(f"MetaEditor not found: {metaeditor}")
         try:
-            subprocess.run([str(metaeditor), "/portable", f"/compile:{mq5}", f"/inc:{inc}", f"/log:{log_path}"],
-                           timeout=timeout_s, capture_output=True)
+            r = subprocess.run([str(metaeditor), "/portable", f"/compile:{mq5}", f"/inc:{inc}", f"/log:{log_path}"],
+                               timeout=timeout_s, capture_output=True)
+            self.last_rc = r.returncode
         except subprocess.TimeoutExpired:
             raise TesterUnavailable(f"MetaEditor did not finish within {timeout_s:.0f} s") from None
         except OSError as e:
@@ -218,7 +249,17 @@ def compile_mq5(text: str, folder: Path, name: str, g: dict, launcher: Launcher,
     out = launcher.compile(Path(g["tester"]["metaeditor"]), mq5, mql5, log_path, 300)
     ok, errs = parse_compile_log(out)
     if ok is None:
-        raise TesterUnavailable(f"MetaEditor gave no 'Result:' line for {mq5.name} (log {log_path})")
+        # 2026-12-20: under memory pressure MetaEditor sometimes exits (code 4) without writing anything; the same
+        # source compiled fine minutes later. One more try after a pause, then the reason in plain words.
+        time.sleep(COMPILE_RETRY_S)
+        log_path.unlink(missing_ok=True)
+        out = launcher.compile(Path(g["tester"]["metaeditor"]), mq5, mql5, log_path, 300)
+        ok, errs = parse_compile_log(out)
+    if ok is None:
+        rc = getattr(launcher, "last_rc", None)
+        raise TesterUnavailable(f"MetaEditor wrote no result for {mq5.name} twice (exit code {rc}, "
+                                f"{launcher.free_mb():,.0f} MB of memory free; the PC was probably short of memory, "
+                                "not a compile error): try again later")
     if not ok:
         raise CompileError(errs or ["(see the compile log)"], out)
     if not ex5.exists():
@@ -568,6 +609,8 @@ class Tester:
         if not self.lock.acquire(lock_wait_s):
             raise TesterBusy("another tester job is running (state/fx/gold/tester.lock)")
         try:
+            if not compile_only:
+                self._wait_free(600)          # MetaEditor fails silently when memory is short too (2026-12-20)
             try:
                 self.prepare(spec.module)
             except CompileError as e:
@@ -575,7 +618,13 @@ class Tester:
             if compile_only:
                 return RunResult(spec, "compiled", message="0 errors")
             self._wait_free(600)
-            return self._execute(spec)
+            res = self._execute(spec)
+            if res.status == NOT_RUN:         # the tester agent never started: once more after a pause
+                log.warning("tester run %s did not start (%s); one retry", spec.run_id, res.message)
+                time.sleep(RUN_RETRY_S)
+                self._wait_free(600)
+                res = self._execute(spec)
+            return res
         finally:
             self.lock.release()
 
@@ -601,7 +650,17 @@ class Tester:
             res.status, res.message = "timeout", f"no result within {g['tester']['timeout_min']} min"
             return res
         log.info("tester run %s finished in %.0f s", spec.run_id, time.time() - t0)
-        return self.collect(spec, res)
+        res = self.collect(spec, res)
+        if res.status == "failed" and not output_files(self.common, spec.run_id)["summary"].exists() \
+                and not (res.run_dir / output_files(self.common, spec.run_id)["summary"].name).exists():
+            errs = tester_errors(terminal_dir(g), t0, time.time())
+            if any("agent authorization error" in e for e in errs):
+                res.status = NOT_RUN
+                res.message = (f"the tester agent did not start ({errs[-1]}; {self.launcher.free_mb():,.0f} MB of "
+                               "memory free: the PC was probably short of memory). Not counted as a test")
+            elif errs:
+                res.message += "; tester journal: " + " | ".join(errs[-3:])
+        return res
 
     def collect(self, spec: RunSpec, res: RunResult | None = None) -> RunResult:
         """Move the framework's logs of spec.run_id to state/fx/gold/runs/<run>/ and check them."""

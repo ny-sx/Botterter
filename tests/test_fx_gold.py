@@ -225,7 +225,7 @@ def test_a_run_with_the_fake_terminal_is_collected_and_checked(tmp_path, root):
     assert rec["kind"] == "test" and rec["version"] == spec.module.version and rec["trades"] == res.stats["trades"]
 
 
-def test_mismatch_timeout_compile_error_and_missing_tester(tmp_path, root):
+def test_mismatch_timeout_compile_error_and_missing_tester(tmp_path, root, no_retry_pause):
     cfg, g = gold_cfg(tmp_path, root)
     res = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common", tester_net_delta=5000)).run(_spec(root))
     assert res.status == "done" and "by the tester" in res.mismatch
@@ -236,7 +236,7 @@ def test_mismatch_timeout_compile_error_and_missing_tester(tmp_path, root):
     res = T.Tester(cfg, g, root, launcher=fl).run(_spec(root, "gold_ema_three"))
     assert res.status == "compile_error" and "bad" in res.message
     fl = FakeLauncher(root, tmp_path / "common", compile_out="nothing")
-    with pytest.raises(T.TesterUnavailable, match="Result"):
+    with pytest.raises(T.TesterUnavailable, match="wrote no result"):
         T.Tester(cfg, g, root, launcher=fl).run(_spec(root, "gold_ema_four"))
     (tmp_path / "x").mkdir()
     cfg2, g2 = gold_cfg(tmp_path / "x", root, install=False)
@@ -569,3 +569,51 @@ def test_a_run_before_the_brokers_real_ticks_fails_the_quality(tmp_path, root):
     res2 = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common", real_from=None)).run(spec2)
     assert res2.status == "done" and res2.real_from is None and res2.quality == 0.0
     assert "no real ticks reported" in G.test_text(res2, g)
+
+
+# ---------------------------------------------------------------- memory pressure (2026-12-20)
+@pytest.fixture
+def no_retry_pause(monkeypatch):
+    monkeypatch.setattr(T, "COMPILE_RETRY_S", 0)
+    monkeypatch.setattr(T, "RUN_RETRY_S", 0)
+
+
+def test_a_run_whose_tester_agent_did_not_start_is_retried_once(tmp_path, root, no_retry_pause):
+    cfg, g = gold_cfg(tmp_path, root)
+    p = write_module(root)
+    fl = FakeLauncher(root, tmp_path / "common", fail_runs=1)
+    res, _ = G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=T.Tester(cfg, g, root, launcher=fl))
+    assert res.status == "done" and len(fl.runs) == 2
+
+
+def test_a_run_that_never_starts_says_why_and_does_not_count(tmp_path, root, no_retry_pause):
+    cfg, g = gold_cfg(tmp_path, root)
+    p = write_module(root)
+    m = load_module(p, root)
+    fl = FakeLauncher(root, tmp_path / "common", fail_runs=2)
+    res, text = G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root,
+                           tester=T.Tester(cfg, g, root, launcher=fl))
+    assert res.status == T.NOT_RUN and "authorization error" in res.message and "Not counted" in res.message
+    with GoldRegistry(root=root) as reg:
+        assert reg.count_tests(version=m.version) == 0 and len(reg.runs(kind="test")) == 1
+
+
+def test_a_gate_point_that_never_starts_waits_instead_of_failing(tmp_path, root, no_retry_pause):
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    fl.fail_runs = 2
+    assert "running" in G.run_gate_jobs(cfg, g, root, tester=tst)[0]
+    with GoldRegistry(root=root) as reg:
+        assert reg.gate_result(m.name, m.version) is None and reg.job(jid)["status"] == "running"
+    assert "done" in G.run_gate_jobs(cfg, g, root, tester=tst)[0]
+
+
+def test_metaeditor_writing_nothing_is_retried_then_explained(tmp_path, root, no_retry_pause):
+    cfg, g = gold_cfg(tmp_path, root)
+    p = write_module(root)
+    fl = FakeLauncher(root, tmp_path / "common", compile_outs=[""])
+    res, _ = G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=T.Tester(cfg, g, root, launcher=fl))
+    assert res.status == "done" and len(fl.compiles) == 2
+    write_module(root, slow_grid=(60, 100))
+    fl2 = FakeLauncher(root, tmp_path / "common", compile_outs=["", ""])
+    with pytest.raises(G.GoldRefused, match="short of memory, not a compile error"):
+        G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=T.Tester(cfg, g, root, launcher=fl2))

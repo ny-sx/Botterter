@@ -99,7 +99,8 @@ class GoldRegistry:
         return self._all(q + " order by id", a)
 
     def count_tests(self, version: str | None = None, research_run: str | None = None) -> int:
-        q, a = "select count(*) from tester_runs where kind = 'test'", []
+        # runs whose tester agent never started (status not_run, 2026-12-20) give no information: not counted
+        q, a = "select count(*) from tester_runs where kind = 'test' and coalesce(status, '') != 'not_run'", []
         if version is not None:
             q += " and version = ?"
             a.append(version)

@@ -536,6 +536,9 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
         if res.status == "compile_error":
             _fail_job(reg, job, m, name, version, family, "compile", res.message[:500], g, root)
             return "done"
+        if res.status == "not_run":     # the tester agent never started (memory): the next worker run tries again
+            log.info("gold gate job %s point %s did not start: %s", jid, i, res.message)
+            return "running"
         if res.status == "timeout":
             rec = res.record()          # recorded, or the journal scan would taint the version
             rec["started"] = t0
