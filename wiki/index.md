@@ -47,6 +47,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [fade_pump_top2](failed/fade_pump_top2.md) — rejected — short the top-2 winners vs BTC: OOS −15.2%, DSR 0.38, DD −72%. Wins 63% of trades but squeezes kill it; the reversal edge does not survive concentration.
 - [tsmom_majors](failed/tsmom_majors.md) — rejected — BTC/ETH time-series momentum: OOS −5.7%, SR −0.04, DSR 0.17. IS +43%, but the best lookback keeps changing, so WFO picks the wrong one.
 
+- [fx_us_preholiday](failed/fx_us_preholiday.md) — rejected 2026-12-21 — FX: 米国指数 CFD 3 本を米国の祝日前の最後の営業日だけ買う。OOS +3.2 %（レバレッジなし）、SR 0.13、DSR 0.68、5/6 期間、369 回、ランダム売買比較 p 0.005 だが、コスト 2 倍で −11.3 %、直近1年 −0.08 % で不合格（1 回 約 15 bps の値上がりをスプレッドとスワップ 約 12 bps が食う）
 ## Sources
 - [Qiita Advent Calendar 2026 botter](sources/qiita_advent_2026.md) — read 2026-12-12 — 21 articles checked against our record; one new screen (`funding_spike_follow`, dropped); maker-fill adverse selection and placebo-date ideas; S2-22 quarterly anomaly pending
 - [Edge-source survey of botters (report 2026-12-15)](sources/edge_report_2026-12-15.md) — read 2026-12-15 — 10 ideas checked against our record: funding×OI, naive MM and carry not adopted (dead); HL constants ledger written; mark–oracle dead; H1b, W3 and W4 pre-registered for `positions`; do-not-re-propose index added to hypotheses.md
