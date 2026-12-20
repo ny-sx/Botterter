@@ -70,6 +70,10 @@ def test_host_renders_each_version_with_its_own_class_magic_and_params(root):
     live = FW.render_host(entries, "live-x", "live", root)
     assert "#define BOTTERTER_GOLD_LIVE" in live.split("#include <Botterter/Gold/Framework.mqh>")[0]
     assert FW.build_hash(entries, root) == FW.build_hash(list(reversed(entries)), root)
+    # the kill switch is also checked on a timer, without ticks (2026-12-20)
+    assert "EventSetTimer(5)" in live and "g_fw.Timer();" in live and "EventKillTimer();" in live
+    fw = (root / "mql5" / "Include" / "Botterter" / "Gold" / "Framework.mqh").read_text(encoding="utf-8")
+    assert "void              Timer(void)" in fw and fw.count("CheckKill()") == 2 and "bool              CheckKill(void)" in fw
     with pytest.raises(ValueError):
         FW.render_host([{**entries[0], "magic": 78000}], "x", "forward", root)
 
