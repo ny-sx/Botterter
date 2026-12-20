@@ -101,3 +101,21 @@ def test_find_secrets_ignores_tx_hashes():
     diff = "+++ b/reports/x.md\n+trade hash 0x" + "cd" * 32 + " by 0x" + "ef" * 20 + "\n"
     assert find_secrets(diff) == []
     assert find_secrets("+++ b/wiki/a.md\n+-----BEGIN EC PRIVATE KEY-----\n") == ["wiki/a.md: pattern #1"]
+
+
+def test_old_protected_snapshots_are_pruned(tmp_path):
+    import os
+    import time as _t
+
+    from botterter.agent.integrity import prune_snapshots
+
+    runs = tmp_path / "agent_runs"
+    for name, age_days in (("old", 20), ("new", 1), ("current", 30)):
+        snap = runs / name / "protected_snapshot"
+        (snap / "src").mkdir(parents=True)
+        (runs / name / "protected_manifest.json").write_text("{}", encoding="utf-8")
+        t = _t.time() - age_days * 86400
+        os.utime(snap, (t, t))
+    assert prune_snapshots(runs, keep_days=14, keep=runs / "current") == 1
+    assert not (runs / "old" / "protected_snapshot").exists() and (runs / "old" / "protected_manifest.json").exists()
+    assert (runs / "new" / "protected_snapshot").exists() and (runs / "current" / "protected_snapshot").exists()

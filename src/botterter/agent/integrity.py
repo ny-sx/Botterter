@@ -59,6 +59,28 @@ class IntegrityReport:
         return bool(self.restored or self.quarantined)
 
 
+SNAPSHOT_KEEP_DAYS = 14
+
+
+def prune_snapshots(runs_dir: Path, keep_days: float = SNAPSHOT_KEEP_DAYS, keep: Path | None = None,
+                    now: float | None = None) -> int:
+    """Delete the `protected_snapshot/` copies (all of src/, tests/, agents/ ...: 1.5-3 MB per run) of runs older than
+    `keep_days` (2026-12-20 cleanup: they were never removed). A snapshot is only needed until its run's
+    verify_and_restore; the run's manifest, prompt, output and quarantine stay. Returns the number removed."""
+    cutoff = (now if now is not None else time.time()) - keep_days * 86400
+    n = 0
+    for snap in runs_dir.glob("*/protected_snapshot"):
+        if keep is not None and snap.parent == keep:
+            continue
+        try:
+            if snap.stat().st_mtime < cutoff:
+                shutil.rmtree(snap)
+                n += 1
+        except OSError:
+            continue
+    return n
+
+
 class Snapshot:
     def __init__(self, run_dir: Path, root: Path = PROJECT_ROOT):
         self.root = root
@@ -75,6 +97,7 @@ class Snapshot:
             shutil.copy2(p, dst)
             self.manifest[rel] = _sha(p)
         (self.dir.parent / "protected_manifest.json").write_text(json.dumps(self.manifest, indent=1), encoding="utf-8")
+        prune_snapshots(self.dir.parent.parent, keep=self.dir.parent)
 
     def verify_and_restore(self, quarantine_dir: Path | None = None) -> IntegrityReport:
         rep = IntegrityReport()
