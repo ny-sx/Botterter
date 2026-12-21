@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from datetime import datetime, timezone
 
@@ -10,7 +11,6 @@ from .. import memstat
 from ..adapters.ccxt_ref import CcxtRefAdapter
 from ..adapters.hyperliquid import HyperliquidAdapter
 from ..config import Settings
-from ..data.compact import compact_all
 from ..data.query import connect
 from ..data.store import ParquetSink
 from .hip3 import Hip3Collector
@@ -66,6 +66,7 @@ class CollectorApp:
         self.hl = HyperliquidAdapter(weight_per_minute=hl_weight_per_minute)
         self.refs = [CcxtRefAdapter(x) for x in settings.get("exchanges.reference", [])]
         self._compacted_for: str | None = None
+        self._compact_task: asyncio.Task | None = None
 
     async def _refresh_universe_once(self) -> None:
         u = self.s.get("universe")
@@ -109,17 +110,30 @@ class CollectorApp:
                                  written=dict(self.sink.written), buffered=self.sink.buffered(),
                                  mem=memstat.snapshot())
                 last_status = loop.time()
-            # daily compaction of finished UTC days, once per day after 00:15 UTC
+            # daily compaction of finished UTC days, once per day after 00:15 UTC. Since 2026-12-20 a child process
+            # (`botterter compact`) running beside this loop: the flushes go on meanwhile (they paused for the whole
+            # compaction before) and the memory of sorting a day of l2 goes away with the child. Parts written during
+            # the compaction survive it (compact.py), as they did when maybe_flush ran meanwhile.
             now = datetime.now(timezone.utc)
             today = now.strftime("%Y-%m-%d")
-            if self._compacted_for != today and (now.hour, now.minute) >= (0, 15):
-                try:
-                    done = await asyncio.to_thread(compact_all, self.s.data_dir)
-                    self.status.ok("compact", rows=done)
-                except Exception as e:
-                    self.status.error("compact", e)
-                    log.exception("compaction failed")
-                self._compacted_for = today
+            if self._compacted_for != today and (now.hour, now.minute) >= (0, 15) and (
+                    self._compact_task is None or self._compact_task.done()):
+                self._compacted_for = today            # once a day; a failure is retried the next day
+                self._compact_task = asyncio.create_task(self.compact_child())
+
+    async def compact_child(self) -> None:
+        from ..child import failure, run_child
+
+        timeout = float(self.s.get("collect.compact_timeout_min", 240) or 240) * 60
+        try:
+            rc, tail = await asyncio.to_thread(run_child, ["compact"], timeout, "compact_child", self.s.log_dir)
+            if rc != 0:
+                raise ChildProcessError(failure("compaction child", rc, timeout, tail))
+            m = re.search(r"compacted (\d+) partitions", tail)
+            self.status.ok("compact", rows=int(m.group(1)) if m else 0)
+        except Exception as e:
+            self.status.error("compact", e)
+            log.exception("compaction failed")
 
     async def run(self) -> None:
         c = self.s.get("collect")

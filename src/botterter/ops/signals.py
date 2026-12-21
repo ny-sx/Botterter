@@ -182,24 +182,44 @@ def run_signals_once(settings: Settings, hour_open_ms: int) -> dict[str, str]:
     return out
 
 
+def _reval_ts(p: Path) -> float:
+    try:
+        return json.loads(p.read_text(encoding="utf-8")).get("ts", 0)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return 0
+
+
+def _reval_rows(settings: Settings, now: float) -> list[dict]:
+    """Live strategies whose weekly re-validation is due (the registry and the result files only: cheap)."""
+    days = float(((settings.get("signals", {}) or {}).get("reval_days")) or 7)
+    return [r for r in Registry().list() if r["status"] in ("live_small", "live")
+            and now - _reval_ts(REVAL_DIR / f"{r['name']}.json") >= days * 86400]
+
+
+def revalidate_names_due(settings: Settings, now: float | None = None) -> list[str]:
+    return [r["name"] for r in _reval_rows(settings, now or time.time())]
+
+
+def write_reval_error(name: str, msg: str, now: float) -> None:
+    """The record a failed re-validation leaves (the same as an exception inside revalidate_due): the next try is a
+    week later, not every hour."""
+    from ..backtest.gate import rules_hash
+
+    _write_json(REVAL_DIR / f"{name}.json", {"name": name, "passed": False, "failed_checks": [f"error: {msg}"],
+                                             "oos_return": float("nan"), "dsr": float("nan"), "ts": now,
+                                             "rules": rules_hash()})
+
+
 def revalidate_due(settings: Settings, now: float | None = None) -> list[dict]:
-    """Weekly gate re-run for live strategies (heavy: runs here, not in the trading process)."""
+    """Weekly gate re-run for live strategies (heavy: never in the trading process; since 2026-12-20 in a child of the
+    signal worker, `botterter signals --revalidate`)."""
     from ..agent.research import _revalidate
     from ..backtest.gate import rules_hash
 
     now = now or time.time()
-    days = float(((settings.get("signals", {}) or {}).get("reval_days")) or 7)
     done = []
-    for r in Registry().list():
-        if r["status"] not in ("live_small", "live"):
-            continue
+    for r in _reval_rows(settings, now):
         p = REVAL_DIR / f"{r['name']}.json"
-        try:
-            last = json.loads(p.read_text(encoding="utf-8")).get("ts", 0)
-        except (FileNotFoundError, json.JSONDecodeError):
-            last = 0
-        if now - last < days * 86400:
-            continue
         try:
             res = _revalidate(r["name"], r["path"])
         except Exception as e:
@@ -209,6 +229,89 @@ def revalidate_due(settings: Settings, now: float | None = None) -> list[dict]:
         _write_json(p, res)
         done.append(res)
     return done
+
+
+def revalidate_child(settings: Settings) -> dict:
+    """`botterter signals --revalidate`, started by the worker when a re-validation is due: the weekly re-gates of
+    live HL and equity strategies, each part on its own as the worker ran them before (2026-12-20)."""
+    out: dict = {"hl": [], "eq": []}
+    try:
+        with memstat.job(log, "revalidation"):
+            for r in revalidate_due(settings):
+                log.info("revalidated %s: passed=%s", r["name"], r["passed"])
+                out["hl"].append(r["name"])
+    except Exception:
+        log.exception("revalidation failed")
+    try:                       # equity: weekly re-gate of live strategies (2026-12-17)
+        from ..equity.signals import revalidate_due as eq_revalidate_due
+
+        with memstat.job(log, "equity revalidation"):
+            for r in eq_revalidate_due():
+                log.info("equity revalidated %s: passed=%s", r["name"], r["passed"])
+                out["eq"].append(r["name"])
+    except Exception:
+        log.exception("equity revalidation failed")
+    out["mem"] = memstat.snapshot()
+    return out
+
+
+def eq_run_child(stamp: str) -> dict:
+    """`botterter signals --eq-run STAMP`, started by the worker when the equity inputs changed: one run_once."""
+    from ..equity.signals import run_once
+
+    with memstat.job(log, "equity signals"):
+        res = run_once(inputs=stamp)
+    return {"result": res, "mem": memstat.snapshot()}
+
+
+def _timeout_s(settings: Settings, key: str, default_min: float) -> float:
+    return float(((settings.get("signals", {}) or {}).get(key)) or default_min) * 60
+
+
+def _child_mem(d: dict | None) -> str:
+    return memstat.fmt((d or {}).get("mem") or {})
+
+
+def _revalidation(settings: Settings) -> None:
+    """Weekly re-validation (HL and equity): when one is due, a child process runs it; the worker only checks the
+    dates (2026-12-20, operating-PC memory work: a re-gate left this long-running process GBs larger for good). A child
+    that crashes or times out leaves, for every due strategy it did not finish, the record an exception leaves."""
+    from ..child import failure, last_json, run_child
+
+    now = time.time()
+    hl, eq = [], []
+    try:
+        hl = revalidate_names_due(settings, now)
+    except Exception:
+        log.exception("revalidation failed")
+    try:
+        from ..equity.signals import revalidate_names_due as eq_names_due
+
+        eq = eq_names_due(now=now)
+    except Exception:
+        log.exception("equity revalidation failed")
+    if not hl and not eq:
+        return
+    timeout = _timeout_s(settings, "revalidate_timeout_min", 360)
+    log.info("revalidation due (HL %s, equity %s): child process", hl, eq)
+    rc, tail = run_child(["signals", "--revalidate"], timeout, "signals_child_reval", settings.log_dir)
+    if rc == 0:
+        d = last_json(tail)
+        log.info("revalidation child done: HL %s, equity %s; child %s", (d or {}).get("hl"), (d or {}).get("eq"),
+                 _child_mem(d))
+        return
+    msg = "ChildProcessError: " + failure("revalidation child", rc, timeout, tail)
+    log.error("%s\n%s", msg, tail[-2000:])
+    end = time.time()
+    for name in hl:
+        if _reval_ts(REVAL_DIR / f"{name}.json") < now:
+            write_reval_error(name, msg, end)
+    if eq:
+        from ..equity.signals import reval_ts, write_reval_error as eq_write_error
+
+        for name in eq:
+            if reval_ts(name) < now:
+                eq_write_error(name, msg, end)
 
 
 def run_worker(settings: Settings) -> None:
@@ -231,20 +334,7 @@ def run_worker(settings: Settings) -> None:
                                                       "mem": memstat.snapshot()})
         except Exception:
             log.exception("signal cycle failed")
-        try:
-            with memstat.job(log, "revalidation"):
-                for r in revalidate_due(settings):
-                    log.info("revalidated %s: passed=%s", r["name"], r["passed"])
-        except Exception:
-            log.exception("revalidation failed")
-        try:                       # equity: weekly re-gate of live strategies (2026-12-17)
-            from ..equity.signals import revalidate_due as eq_revalidate_due
-
-            with memstat.job(log, "equity revalidation"):
-                for r in eq_revalidate_due():
-                    log.info("equity revalidated %s: passed=%s", r["name"], r["passed"])
-        except Exception:
-            log.exception("equity revalidation failed")
+        _revalidation(settings)    # HL + equity weekly re-gates, in a child process when due
         next_run = hour_open + 2 * HOUR + delay_ms
         while True:                # moomoo equities: checked every minute (post-market trades the same evening)
             _equity_signals(settings, eq_state)
@@ -255,16 +345,27 @@ def run_worker(settings: Settings) -> None:
 
 
 def _equity_signals(settings, eq_state: dict) -> None:
-    """Once per new daily bar or new filings (state/signals/eq/, 2026-12-15)."""
+    """Once per new daily bar or new filings (state/signals/eq/, 2026-12-15). The run itself is a child process
+    (`botterter signals --eq-run STAMP`, 2026-12-20): the panel and the models go away with it. As before, the stamp
+    counts as done only when the run succeeded."""
     try:
-        from ..equity.signals import run_if_due
+        from ..child import failure, last_json, run_child
+        from ..equity.signals import due_stamp
 
-        before = memstat.snapshot()
-        r = run_if_due(settings, eq_state)
-        if r:
-            log.info("equity signals: %s", r)
-        if r is not None and before:              # it ran (not merely checked): what did it cost
-            log.info("mem equity signals: before %s | after %s", memstat.fmt(before), memstat.fmt(memstat.snapshot()))
+        stamp = due_stamp(settings, eq_state)
+        if stamp is None:
+            return
+        timeout = _timeout_s(settings, "eq_timeout_min", 120)
+        rc, tail = run_child(["signals", "--eq-run", stamp], timeout, "signals_child_eq", settings.log_dir)
+        if rc != 0:
+            log.error("equity signals failed: %s\n%s", failure("equity signals child", rc, timeout, tail),
+                      tail[-2000:])
+            return
+        eq_state["eq_data_update"] = stamp
+        d = last_json(tail)
+        if (d or {}).get("result"):
+            log.info("equity signals: %s", d["result"])
+        log.info("equity signals child done: %s", _child_mem(d))
     except Exception:
         log.exception("equity signals failed")
 

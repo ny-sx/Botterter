@@ -7,13 +7,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
-import duckdb
 import numpy as np
 import pandas as pd
 import yaml
 
 from ..config import PROJECT_ROOT, load_settings
-from ..data.query import range_sql
+from ..data.query import duck, range_sql
 
 log = logging.getLogger(__name__)
 HOUR = 3_600_000
@@ -38,7 +37,7 @@ class ScanContext:
     def __init__(self, data_dir: Path | None = None, now_ms: int | None = None):
         self.data_dir = data_dir or load_settings().data_dir
         self.now_ms = now_ms or int(time.time() * 1000)
-        self.con = duckdb.connect()
+        self.con = duck()
         self._cache: dict = {}
 
     def query(self, dataset: str, hours: float, sql_tail: str = "", exchange: str | None = None,

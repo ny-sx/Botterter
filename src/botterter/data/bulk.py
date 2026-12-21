@@ -334,11 +334,11 @@ async def sync_unit(f: Fetcher, man: Manifest, data_dir: Path, dataset: str, coi
 def lake_coins(data_dir: Path) -> dict[str, tuple[int, float, int, int]]:
     """Coins with Binance 1h history in the lake: coin -> (reference ts, close there, first ts, last ts). The
     reference hour is the latest one at least 2 days old, so Binance's daily archive for it is published."""
-    import duckdb
+    from .query import duck
 
     src = (data_dir / "candles_1h" / "exchange=binanceusdm").as_posix() + "/*/*.parquet"
     ref_before = int(time.time() * 1000) - 2 * 86_400_000
-    con = duckdb.connect()
+    con = duck()
     try:
         rows = con.execute(f"""select symbol, max(ts) filter (where ts < {ref_before}),
                                       arg_max(close, ts) filter (where ts < {ref_before}), min(ts), max(ts)

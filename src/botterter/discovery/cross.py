@@ -25,10 +25,10 @@ from __future__ import annotations
 
 import math
 
-import duckdb
 import numpy as np
 import pandas as pd
 
+from ..data.query import duck
 from . import estats
 
 MIN = 60_000
@@ -135,7 +135,7 @@ def build_panel(data_dir, coins: list[str], bar: int, lo: int, hi: int, progress
     from ..data.upbit import kimchi_frame
     from .screen import _files
 
-    con = duckdb.connect()
+    con = duck()
     cols: dict[str, dict[str, pd.Series]] = {f: {} for f in (*PANEL_FIELDS, "first_close", "n", "funding_paid")}
     try:
         for i, c in enumerate(coins):

@@ -46,7 +46,10 @@ class CcxtRefAdapter(MarketAdapter):
         self.name = exchange_id
         opts = {"enableRateLimit": True, "timeout": 30000}
         if exchange_id == "bybit":
-            opts["options"] = {"defaultType": "swap"}
+            # load() keeps linear USDT swaps only: loading Bybit's spot, inverse and option markets as well only held
+            # thousands of unused market dicts in the collector all day (2026-12-20). ccxt deep-merges this into its
+            # defaults (fetchMarkets.types = spot, linear, inverse, option).
+            opts["options"] = {"defaultType": "swap", "fetchMarkets": {"types": ["linear"]}}
         self.ex = getattr(ccxt_async, exchange_id)(opts)
         self.symbol_map: dict[str, str] = {}  # canonical coin -> ccxt symbol (set by Universe)
 

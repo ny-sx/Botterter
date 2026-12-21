@@ -395,6 +395,16 @@ strategies offline; the engine runs only the code (no LLM trade decisions).
    - XM may close a demo account after a period without activity: the engines trade daily, but check XM's
      current rule and the bridges' status if one stops logging in.
 
+Resident tasks and memory (2026-12-20, operating-PC memory work; HANDOFF_MEMORY.md): the bridges, the collector and the
+engines start `.venv\Scripts\botterterw.exe` directly (no console, no PowerShell wrapper; `pip install -e .` creates
+it, then re-run `install_fx_tasks.ps1` with the same switches); output that is not logged (a crash's traceback) goes to
+`logs\<command>.err.log`. A bridge with `collect: false` that is neither `engine.bridge` nor `lab.bridge` (and has no
+`role`) gets no task, so a re-run no longer starts a terminal nothing reads (KIWAMI, stopped 2026-12-19). These
+processes run with one BLAS thread and four DuckDB threads (`cli.RESIDENT_ENV`). `scripts\mem_watch.ps1` measures
+every process (terminals labelled by folder); `fx engine-status` shows the engine process's memory. Not changed, for a
+human decision with the measurements: "Max bars in chart" (Unlimited), M1 bars of the stock CFDs, stock CFDs in Market
+Watch.
+
 ## Caveats and things to verify in stage 1
 - **Server clock rule**: `ny_close` (New York + 7 h) is the usual broker convention; XM's is not verified. `fx check`
   confirms today's offset; the weeks where US and EU DST differ (March, Oct/Nov) decide between ny_close and eet:

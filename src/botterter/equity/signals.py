@@ -122,30 +122,57 @@ def _hibernating(reg, root: Path | None = None) -> dict[str, float]:
     return hibernating(reg, _limit("hibernate_days", root))
 
 
+def _reval_dir(out_dir: Path | None = None) -> Path:
+    from ..ops.eq_monitor import EQ_REVAL_DIR
+
+    return out_dir or EQ_REVAL_DIR
+
+
+def reval_ts(name: str, out_dir: Path | None = None) -> float:
+    """Time of the strategy's last re-validation record (0 = none)."""
+    try:
+        return float(json.loads((_reval_dir(out_dir) / f"{name}.json").read_text(encoding="utf-8")).get("ts", 0))
+    except (FileNotFoundError, json.JSONDecodeError, ValueError):
+        return 0.0
+
+
+def _reval_rows(reg, now: float, out_dir: Path | None, root: Path | None) -> list[dict]:
+    days = _limit("reval_days", root)
+    return [r for r in reg.list() if r["status"] in ("live_small", "live")
+            and now - reval_ts(r["name"], out_dir) >= days * 86400]
+
+
+def revalidate_names_due(reg=None, now: float | None = None, out_dir: Path | None = None,
+                         root: Path | None = None) -> list[str]:
+    """Live equity strategies whose weekly re-gate is due (the registry and the result files only: the signal worker
+    checks this before it starts the child that re-gates, 2026-12-20)."""
+    from .gate import registry
+
+    reg = reg if reg is not None else registry()
+    return [r["name"] for r in _reval_rows(reg, now or time.time(), out_dir, root)]
+
+
+def write_reval_error(name: str, msg: str, now: float, out_dir: Path | None = None) -> None:
+    """The record a failed re-gate leaves (the same as an exception inside revalidate_due): next try a week later."""
+    _write_json(_reval_dir(out_dir) / f"{name}.json",
+                {"passed": False, "failed_checks": [f"error: {msg}"[:300]], "name": name, "ts": now})
+
+
 def revalidate_due(reg=None, now: float | None = None, out_dir: Path | None = None, root: Path | None = None,
                    fn=None) -> list[dict]:
     """Weekly gate re-run of live equity strategies on the newest data (2026-12-17, the HL weekly re-validation).
-    Heavy, so it runs here in the signal worker; writes state/revalidation/eq/<name>.json, which the equity runtime
-    reports (a FAIL asks the human; nothing changes automatically)."""
-    from ..ops.eq_monitor import EQ_REVAL_DIR
+    Heavy, so it runs in the signal worker's child process (`botterter signals --revalidate`, 2026-12-20); writes
+    state/revalidation/eq/<name>.json, which the equity runtime reports (a FAIL asks the human; nothing changes
+    automatically)."""
     from .gate import registry, revalidate
 
     reg = reg if reg is not None else registry()
     now = now or time.time()
-    days = _limit("reval_days", root)
-    out_dir = out_dir or EQ_REVAL_DIR
+    out_dir = _reval_dir(out_dir)
     fn = fn or revalidate
     done = []
-    for r in reg.list():
-        if r["status"] not in ("live_small", "live"):
-            continue
+    for r in _reval_rows(reg, now, out_dir, root):
         p = out_dir / f"{r['name']}.json"
-        try:
-            last = float(json.loads(p.read_text(encoding="utf-8")).get("ts", 0))
-        except (FileNotFoundError, json.JSONDecodeError, ValueError):
-            last = 0.0
-        if now - last < days * 86400:
-            continue
         try:
             res = fn(r["path"])
         except Exception as e:  # noqa: BLE001
@@ -157,8 +184,9 @@ def revalidate_due(reg=None, now: float | None = None, out_dir: Path | None = No
     return done
 
 
-def run_if_due(settings, state: dict) -> dict | None:
-    """Called by the signal worker every hour: recompute when the equity data update finished since the last run."""
+def due_stamp(settings, state: dict) -> str | None:
+    """The inputs stamp when the equity data update finished since the last run (state["eq_data_update"]), else None.
+    Cheap (two state files): the signal worker checks it every minute and runs `signals --eq-run STAMP` when due."""
     from .update import load_state
 
     from . import fundamentals
@@ -172,7 +200,14 @@ def run_if_due(settings, state: dict) -> dict | None:
     except Exception:  # noqa: BLE001
         fund = None
     stamp = f"{daily}|{fund}"           # new daily bars, or new filings (the pre-market refresh before pre / open)
-    if state.get("eq_data_update") == stamp:
+    return None if state.get("eq_data_update") == stamp else stamp
+
+
+def run_if_due(settings, state: dict) -> dict | None:
+    """In-process form of the worker's equity step: recompute when the equity data update finished since the last
+    run."""
+    stamp = due_stamp(settings, state)
+    if stamp is None:
         return None
     out = run_once(inputs=stamp)
     state["eq_data_update"] = stamp

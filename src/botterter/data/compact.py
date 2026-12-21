@@ -7,9 +7,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-import duckdb
-
 from ..fsutil import replace_atomic
+from .query import duck
 from .schemas import DEDUP_KEYS, SCHEMAS
 
 log = logging.getLogger(__name__)
@@ -31,7 +30,7 @@ def compact_partition(part_dir: Path, dataset: str) -> tuple[int, int] | None:
         query = f"select * exclude (filename) from {src} order by ts"
     out = part_dir / f"compact-{uuid.uuid4().hex[:8]}.parquet"
     tmp = out.with_suffix(".parquet.tmp")
-    con = duckdb.connect()
+    con = duck()
     try:
         con.execute(f"copy ({query}) to '{tmp.as_posix()}' (format parquet, compression zstd)")
         n_out = con.execute(f"select count(*) from read_parquet('{tmp.as_posix()}')").fetchone()[0]

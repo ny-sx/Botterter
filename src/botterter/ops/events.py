@@ -73,9 +73,7 @@ def _numeric_metrics(m: dict | None) -> dict[str, float]:
 
 def model_costs(data_dir: Path, symbols: set[str], now_ms: int) -> dict[str, float]:
     """The forward ledger's round-trip cost model (taker fee + volume-tier slippage, gate.yaml) at now."""
-    import duckdb
-
-    from ..data.query import range_sql
+    from ..data.query import duck, range_sql
     from ..discovery.ledger import load_costs, round_trip_cost_bps
 
     if not symbols:
@@ -85,7 +83,7 @@ def model_costs(data_dir: Path, symbols: set[str], now_ms: int) -> dict[str, flo
     vols: dict[str, float] = {}
     if src is not None:
         syms = ", ".join("'" + s.replace("'", "''") + "'" for s in sorted(symbols))
-        con = duckdb.connect()
+        con = duck()
         try:
             for sym, v in con.execute(f"select symbol, arg_max(day_volume_usd, ts) from {src} t "
                                       f"where symbol in ({syms}) group by 1").fetchall():
@@ -270,10 +268,10 @@ def tape_ts(data_dir: Path, coins: list[str], start_ms: int, end_ms: int) -> dic
     src = range_sql(data_dir, "trades", start_ms, end_ms, "hyperliquid")
     if src is None or not coins:
         return {}
-    import duckdb
+    from ..data.query import duck
 
     quoted = ", ".join("'" + c.replace("'", "''") + "'" for c in coins)
-    con = duckdb.connect()
+    con = duck()
     try:
         df = con.execute(f"select symbol, ts, px, sz from {src} t where symbol in ({quoted}) "
                          f"and ts between {int(start_ms)} and {int(end_ms)} order by ts").df()

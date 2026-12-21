@@ -402,6 +402,32 @@ def _max_dd(r: np.ndarray) -> float:
     return float((eq / np.maximum.accumulate(np.r_[1.0, eq])[1:] - 1).min())
 
 
+def _daily(ts_ms: list[int], rets: list[float], rule: str) -> np.ndarray:
+    """One version's hourly shadow sums -> its daily sums on the server clock (oldest first)."""
+    day = utc_to_server_ms(np.array(ts_ms, dtype="int64"), rule) // DAY_MS
+    return pd.Series(rets).groupby(day).sum().sort_index().to_numpy(dtype=float)
+
+
+def daily_returns(con: sqlite3.Connection, rule: str) -> dict[tuple, np.ndarray]:
+    """(name, version) -> daily shadow returns. The hourly sums come from SQL in (name, version, hour) order and are
+    read as a stream, one version at a time (2026-12-20, operating-PC memory work: the lab engine fetched the hours of
+    every version ever run at once, every hour). The sums and their order are those of before, so the e-values are
+    identical (tests/test_memory_light.py)."""
+    out: dict[tuple, np.ndarray] = {}
+    key, ts_l, r_l = None, [], []
+    for n, v, h, r in con.execute("select name, version, ts / 3600000, sum(ret) from shadow group by 1, 2, 3 "
+                                  "order by 1, 2, 3"):
+        if (n, v) != key:
+            if key is not None:
+                out[key] = _daily(ts_l, r_l, rule)
+            key, ts_l, r_l = (n, v), [], []
+        ts_l.append(int(h) * 3_600_000)
+        r_l.append(float(r or 0.0))
+    if key is not None:
+        out[key] = _daily(ts_l, r_l, rule)
+    return out
+
+
 def evaluate(con: sqlite3.Connection, cfg: dict, now_ms: int | None = None, current: dict | None = None) -> dict:
     """Every strategy version of the lab ledger (state/fx/lab/engine.sqlite): days, trades, daily mean, Sharpe,
     cumulative return, max drawdown, the e-value, alarm and e-BH. current: name -> version the lab runs now."""
@@ -411,20 +437,13 @@ def evaluate(con: sqlite3.Connection, cfg: dict, now_ms: int | None = None, curr
     now = int(now_ms or time.time() * 1000)
     current = current or {}
     strat = con.execute("select name, version, status, started_ms, reason, trades from strategies").fetchall()
-    hourly = con.execute("select name, version, ts / 3600000, sum(ret) from shadow group by 1, 2, 3").fetchall()
     tfs = dict(((n, v), tf) for n, v, tf in con.execute(
         "select name, version, max(tf) from decisions group by 1, 2").fetchall())
-    by: dict[tuple, list] = {}
-    for n, v, h, r in hourly:
-        by.setdefault((n, v), []).append((int(h) * 3_600_000, float(r or 0.0)))
+    by = daily_returns(con, cfg["server_time"])
     rows = []
     for n, v, status, started, reason, trades in strat:
-        pts = by.get((n, v), [])
-        if pts:
-            ts = np.array([p[0] for p in pts], dtype="int64")
-            day = utc_to_server_ms(ts, cfg["server_time"]) // DAY_MS
-            daily = pd.Series([p[1] for p in pts]).groupby(day).sum().sort_index().to_numpy(dtype=float)
-        else:
+        daily = by.get((n, v))
+        if daily is None:
             daily = np.array([], dtype=float)
         k = len(daily)
         sd = float(daily.std(ddof=1)) if k >= 2 else 0.0

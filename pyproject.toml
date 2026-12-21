@@ -28,6 +28,10 @@ mt5 = ["MetaTrader5>=5.0.45"]  # MT5 / XM domain (botterter fx bridge; Windows o
 [project.scripts]
 botterter = "botterter.cli:main"
 
+[project.gui-scripts]
+# the same command without a console (pythonw): the FX scheduled tasks start it directly (scripts/install_fx_tasks.ps1)
+botterterw = "botterter.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
