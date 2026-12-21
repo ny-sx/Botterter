@@ -13,7 +13,10 @@ unique name + version), pins the file (state/fx/gold/modules/) and queues a job.
   3. walk-forward on the trade lists: the history before the newest `holdout_days` in 1 + wfo_folds chunks, each
      test window traded with the point whose daily Sharpe was best on everything before it;
   4. the checks below (values in gold.gate), a report in reports/fx_gold/gate/<name>_<ver>.md and one gate_results
-     row. A pass enters the forward lane (fx/gold/forward.py) and the independent reviewer reads it.
+     row. A pass enters the forward lane (fx/gold/forward.py) and the independent reviewer reads it. Since
+     2026-12-21 (human decision: weigh the recent past, send more to the forward demo) a pass needs only
+     gold.gate.required (the newest `recent_folds` windows, also with one more spread, and the holdout, besides the
+     data checks); the older windows and the DSR are reported. The forward lane's e-value rule judges live candidacy.
 The raw trade logs (holdout included) stay in state/fx/gold/runs/, which research agents cannot read.
 
 The worker writes nothing while state/fx/gold/research.lock exists (a gold research run is going on): the research
@@ -123,10 +126,18 @@ def test_window(g: dict, from_d: date | None, to_d: date | None,
         if start >= end:
             raise GoldRefused(f"empty test window {start} .. {end}")
         return start, end, note, symbol
+    from ...data.query import GOLD_CUTOFF_ENV
+
     cap = end_cap()
     hx = g["history"].get("xm_real_from")
-    if cap is not None and hx:                       # plan A (2026-12-20): the holdout starts on a fixed day
-        cap = _d(hx)                                 # research sees everything before it, as with plan 1
+    if cap is not None:
+        # research sees everything before the holdout start the research wrapper set for Python too (a fixed day,
+        # plan A, or since 2026-12-21 the newest holdout_days, rolling): 3 h before its UTC midnight
+        gc = os.environ.get(GOLD_CUTOFF_ENV)
+        if gc:
+            cap = (datetime.fromtimestamp((int(gc) + 3 * 3_600_000) / 1000, tz=timezone.utc)).date()
+        elif hx:
+            cap = _d(hx)
     note = None
     end = _d(to_d) if to_d else (cap or today())
     if cap is not None and end > cap:
@@ -354,8 +365,35 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
     checks["holdout"] = (h_net > 0 and h_n >= int(gg["holdout_min_trades"]),
                          f"holdout from {h_start} at the params chosen before it: {h_net:+,.0f} JPY > 0, "
                          f"{h_n} trades >= {gg['holdout_min_trades']}")
-    passed = all(ok for ok, _ in checks.values())
+    # (human decision 2026-12-21) the newest walk-forward windows weigh most: gold's regime changes, so a module only
+    # has to work in the recent past (and the holdout); the older windows and the DSR are shown, not required
+    n_rec = min(int(gg.get("recent_folds") or len(folds)), len(folds))
+    rec = folds[-n_rec:] if n_rec else []
+    rec_ret = float(sum(f["test_return"] for f in rec))
+    rec_n = int(sum(int(f["test_trades"]) for f in rec))
+    rec_s = float(sum(float(x.sum()) for x in s_parts[-n_rec:])) * deposit if n_rec else 0.0
+    rec_from = rec[0]["test_start"][:10] if rec else "?"
+    summary.update({"recent_folds": n_rec, "recent_from": rec_from, "recent_net": rec_ret * deposit,
+                    "recent_net_stressed": rec_s, "recent_trades": rec_n})
+    checks["recent_windows"] = (rec_ret > 0, f"the newest {n_rec} windows (from {rec_from}): {rec_ret * deposit:+,.0f} "
+                                             f"JPY > 0 ({rec_n} trades)")
+    checks["recent_costs_stressed"] = (rec_s > 0, f"the newest {n_rec} windows with one more spread round trip per "
+                                                  f"trade: {rec_s:+,.0f} JPY > 0")
+    req = required_checks(g)
+    passed = all(ok for k, (ok, _) in checks.items() if req is None or k in req)
+    summary["required"] = sorted(checks) if req is None else [k for k in checks if k in req]
     return passed, checks, summary
+
+
+ALWAYS_REQUIRED = ("history", "log_matches_tester", "walk_forward", "holdout")
+CHECK_NAMES = ("history", "log_matches_tester", "walk_forward", "oos_net", "costs_stressed", "window_consistency",
+               "min_trades_oos", "deflated_sharpe", "holdout", "recent_windows", "recent_costs_stressed")
+
+
+def required_checks(g: dict) -> set[str] | None:
+    """The checks a pass needs (gold.gate.required; None = every check). The data, log and holdout checks always."""
+    req = g["gate"].get("required")
+    return None if req is None else set(req) | set(ALWAYS_REQUIRED)
 
 
 def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dict, results: list[RunResult],
@@ -371,8 +409,10 @@ def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dic
                 + (" (walk-forward on the Dukascopy custom symbol, holdout on XM's real ticks)"
                    if len(summary["segments"]) > 1 else " (XM's real ticks)")]
                if summary.get("segments") else []),
-             "", "| check | ok | detail |", "|---|---|---|"]
-    lines += [f"| {k} | {'yes' if ok else 'NO'} | {msg} |" for k, (ok, msg) in checks.items()]
+             "", "| check | needed for a pass | ok | detail |", "|---|---|---|---|"]
+    req = required_checks(g)
+    lines += [f"| {k} | {'yes' if req is None or k in req else 'shown only'} | {'yes' if ok else 'NO'} | {msg} |"
+              for k, (ok, msg) in checks.items()]
     if summary.get("folds"):
         lines += ["", "| window | params | trades | return (of deposit) |", "|---|---|---:|---:|"]
         lines += [f"| {f['test_start'][:10]} .. {f['test_end'][:10]} | {json.dumps(f['params'], sort_keys=True)} | "

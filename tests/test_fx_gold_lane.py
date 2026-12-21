@@ -541,6 +541,10 @@ def test_the_gold_research_env_carries_the_python_cut():
     from botterter.agent import research
     from botterter.data.query import GOLD_CUTOFF_ENV
 
+    from datetime import datetime, timedelta, timezone
+
     env = research._gold_env("RID", {})
-    assert int(env[GOLD_CUTOFF_ENV]) == 1783900800000 - 3 * 3_600_000          # 2026-07-13 00:00 UTC - 3 h
+    d = datetime.now(timezone.utc).date() - timedelta(days=90)     # rolling holdout (human decision 2026-12-21)
+    assert int(env[GOLD_CUTOFF_ENV]) == int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp()
+                                            * 1000) - 3 * 3_600_000
     assert GOLD_CUTOFF_ENV not in research._fx_env("RID", {}) if hasattr(research, "_fx_env") else True

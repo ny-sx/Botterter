@@ -66,10 +66,24 @@ with one more spread per trade; ≥ 4 of 6 windows positive; ≥ 200 out-of-samp
 earlier GOLD trials of the FAMILY + earlier versions of the file; the newest 365 days > 0 with ≥ 50 trades at the
 point chosen before them; ≥ 95 % real-tick days (else `history`); the trade logs match the tester's own figures. A
 version whose file was run in the tester outside botterter's records (the journal scan) is tainted and refused.
+**Since 2026-12-21 (human decision: weigh the recent past, send more modules to the forward demo)** a pass needs
+only `gold.gate.required`: the newest 2 walk-forward windows positive in sum (`recent_windows`), still positive with
+one more spread (`recent_costs_stressed`), the holdout positive with ≥ 50 trades, real-tick quality and matching
+logs. The whole walk-forward, ≥ 4 of 6 windows, ≥ 200 trades and the DSR are still computed and shown in the report
+("shown only"), not required. Reason: gold's volatility in 2026 is several times 2024's, so rules that work now
+often lost in calm 2024 (gold_level_break_hv: 2024H2 −6.3 R, 2026H1 +42.8 R). Live candidacy stays with the forward
+lane's pre-registered e-value rule (e-BH over every version that ever entered, so more entries raise its bar).
 When the tester cannot run (not installed, MetaEditor gives no result, two timeouts), the job becomes manual: a
 package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `botterter fx gold import <job>`.
 
-### Data now: plan A (human decision 2026-12-20 21:10) — XM's own real ticks for everything
+### Data now: rolling holdout (human decision 2026-12-21)
+- The holdout is the newest 90 days before the gate day (`gold.holdout_days: 90`, `xm_real_from: null`); research
+  tests and Python's GOLD data end at today's holdout start (90 days before today), so research now sees the
+  high-volatility months after 2026-07-13 up to then. Gate jobs started before the change keep the holdout they
+  stored (job 3: from 2026-07-13). The 2026-07-13 .. 2026-09 days were earlier gates' holdout; research had seen
+  only their pass / fail, a small leak the human accepted.
+
+### Plan A (human decision 2026-12-20 21:10) — XM's own real ticks for everything
 - GOLD# real ticks from 2025-01-01: walk-forward on the days before 2026-07-13, holdout 2026-07-13 .. the gate day;
   research tests end at 2026-07-13 (`gold.history.source: xm`, `from`, `xm_real_from`; `gold.tester.history_from`
   2024-01-01 is the earliest test day). Reason: XM serves them back to 2024-01 (correction below), and the human

@@ -31,7 +31,7 @@ _DEFAULTS: dict[str, Any] = {
                 "from": "2025-01-01", "prehistory_days": 14, "xm_real_from": None, "spread_floor_points": 23, "sleep_s": 3.0,
                 "files_per_run": 480, "download_budget_min": 6, "import_min_days": 20, "import_timeout_min": 30},
     "gate": {"max_grid": 8, "wfo_folds": 6, "min_trades_oos": 200, "min_positive_folds": 4, "min_dsr": 0.5,
-             "holdout_min_trades": 50, "min_tick_quality": 0.95},
+             "holdout_min_trades": 50, "min_tick_quality": 0.95, "recent_folds": 2, "required": None},
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 2},
     "forward": {"start_balance": 100000, "max_modules": 10, "min_days": 20, "min_trades": 50, "e_alarm": 20,
                 "fdr_alpha": 0.10, "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20,
@@ -108,6 +108,16 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.gate.max_grid must be 1 .. 8 (human decision 2026-12-20)")
     if int(gt["min_positive_folds"]) > int(gt["wfo_folds"]):
         raise ValueError("gold.gate.min_positive_folds must be <= wfo_folds")
+    if not 1 <= int(gt["recent_folds"]) <= int(gt["wfo_folds"]):
+        raise ValueError("gold.gate.recent_folds must be 1 .. wfo_folds")
+    if gt["required"] is not None:
+        from .gate import CHECK_NAMES
+
+        bad = [k for k in gt["required"] if k not in CHECK_NAMES]
+        if not isinstance(gt["required"], list) or bad:
+            raise ValueError(f"gold.gate.required must be a list of {', '.join(CHECK_NAMES)} (unknown: {bad})")
+    if not 30 <= int(g["holdout_days"]) <= 730:
+        raise ValueError("gold.holdout_days must be 30 .. 730 (the holdout needs holdout_min_trades)")
     h = g["history"]
     if h["source"] not in ("xm", "dukascopy"):
         raise ValueError("gold.history.source must be xm or dukascopy")

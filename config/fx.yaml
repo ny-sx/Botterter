@@ -239,11 +239,14 @@ gold:
     history_from: "2024-01-01"  # earliest test day: XM serves GOLD# real ticks from 2024-01-02 (probe 2026-12-20)
     min_ticks_per_day: 2000     # a server day with fewer ticks counts as missing real ticks (quality)
   forward_bridge: xm_gold_fwd
-  holdout_days: 365             # only when gold.history.xm_real_from is empty: the newest days held out
+  # (human decision 2026-12-21: weigh the recent past) the holdout is the newest 90 days before the gate day, rolling;
+  # research runs see everything before today's holdout start (tester tests and Python's fx_gold_m1 / XAUUSD rows)
+  holdout_days: 90              # used when gold.history.xm_real_from is empty
   # Plan A (human decision 2026-12-20, replaces plan 1 the same day): XM does serve GOLD# real ticks back to 2024-01
   # (plan 1 assumed only 2026-07-13 on, from a probe that started in 2020). The human wants the last one to two
   # years: the gate runs on XM's own real ticks from `from` (2025-01-01); the walk-forward uses the days before
   # xm_real_from, the holdout the days from it (2026-07-13 .. the gate day); research tests end at xm_real_from.
+  # Since 2026-12-21 (human decision) xm_real_from is null: the holdout is the newest holdout_days (rolling).
   # source dukascopy (plan 1: a GOLD_DK custom symbol of Dukascopy ticks for the walk-forward) stays available.
   history:
     source: xm
@@ -252,7 +255,8 @@ gold:
     scale: 1000
     from: "2025-01-01"
     prehistory_days: 14         # imported before `from` too: the tester's warm-up (it skips a symbol's first day)
-    xm_real_from: "2026-07-13"  # the holdout's first day (source xm) / XM's part (source dukascopy)
+    xm_real_from: null          # a fixed holdout start (plan A had "2026-07-13" until 2026-12-21; null = rolling
+                                # holdout_days) / XM's part (source dukascopy, required there)
     spread_floor_points: 23     # KIWAMI GOLD# median spread, fx_quotes 2026-12-18 .. 19 (p90 24, p99 70)
     sleep_s: 3.0                # between Dukascopy requests: it blocks an IP that asks too fast (2026-12-20)
     files_per_run: 480          # hourly files per worker run at most (20 days)
@@ -263,14 +267,20 @@ gold:
     max_grid: 8
     wfo_folds: 6
     min_trades_oos: 200
-    min_positive_folds: 4
-    min_dsr: 0.5
+    min_positive_folds: 4       # shown only since 2026-12-21 (not in `required`)
+    min_dsr: 0.5                # shown only since 2026-12-21 (not in `required`)
+    # (human decision 2026-12-21) recent-weighted gate: a pass needs only the checks below (the data checks and the
+    # holdout always): the newest `recent_folds` walk-forward windows positive, also with one more spread round trip.
+    # The older windows, the whole walk-forward, its trade count and the DSR are reported but no longer fail a
+    # module; the forward demo (gold.forward: e-value rule with e-BH over every version that entered) judges live.
+    recent_folds: 2
+    required: [history, log_matches_tester, recent_windows, recent_costs_stressed, holdout]
     holdout_min_trades: 50
     min_tick_quality: 0.95
   budget:
     tests_per_run: 10           # `fx gold test` per research run
     tests_per_version: 6        # `fx gold test` per file version
-    gates_per_run: 2
+    gates_per_run: 3            # human decision 2026-12-21 (was 2)
   forward:
     start_balance: 100000       # the forward demo account's starting balance (JPY)
     max_modules: 10             # modules in the host EA at once (more wait for a slot)

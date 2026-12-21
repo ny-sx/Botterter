@@ -58,13 +58,23 @@ def xm_real_from(g: dict) -> date:
     return _d(g["history"]["xm_real_from"])
 
 
+def holdout_start(g: dict, end: date) -> date:
+    """The holdout's first day for a gate run ending at `end` (or a research session on that day: it sees the days
+    before it). A fixed xm_real_from (plan A, 2026-12-20) or, without one, the newest gold.holdout_days (rolling,
+    human decision 2026-12-21: research sees the recent past, the gate judges the newest days)."""
+    if g["history"].get("xm_real_from"):
+        return xm_real_from(g)
+    return end - timedelta(days=int(g["holdout_days"]))
+
+
 def plan(g: dict, end: date) -> dict:
     """The gate's data: segments [(symbol, from, to)] (to exclusive) and the holdout's first day."""
     if not dukascopy_on(g):
         if g["history"].get("xm_real_from"):        # plan A (2026-12-20): XM's own ticks, holdout from a fixed day
             return {"segments": [(g["symbol"], _d(g["history"]["from"]), end)], "holdout_start": xm_real_from(g)}
-        f = _d(g["tester"]["history_from"])
-        return {"segments": [(g["symbol"], f, end)], "holdout_start": end - timedelta(days=int(g["holdout_days"]))}
+        # 2026-12-21: XM's own ticks from gold.history.from, the holdout the newest holdout_days (rolling)
+        f = max(_d(g["tester"]["history_from"]), _d(g["history"]["from"]))
+        return {"segments": [(g["symbol"], f, end)], "holdout_start": holdout_start(g, end)}
     h = g["history"]
     x = xm_real_from(g)
     return {"segments": [(h["custom_symbol"], _d(h["from"]), x), (g["symbol"], x, end)], "holdout_start": x}
@@ -377,7 +387,9 @@ def status_text(g: dict, root: Path | None = None) -> str:
             return (f"XM's own real ticks on {g['symbol']}: walk-forward {g['history']['from']} .. "
                     f"{g['history']['xm_real_from']}, holdout from {g['history']['xm_real_from']} (plan A, "
                     "human decision 2026-12-20); research tests end at the holdout")
-        return "gold.history.source is xm: the tester uses XM's own history only"
+        return (f"XM's own real ticks on {g['symbol']} from {g['history']['from']}: the holdout is the newest "
+                f"{g['holdout_days']} days before the gate day (rolling, human decision 2026-12-21); research sees "
+                "the days before today's holdout start")
     h = g["history"]
     want = wanted_days(g)
     n_dl = sum(1 for d in want if day_path(g, d, root).exists())

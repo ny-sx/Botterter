@@ -352,7 +352,8 @@ GOLD_WORKER_TABLES = ("gate_results", "forward_events", "forward_slots", "approv
 
 
 def _gold_env(run_id: str, env: dict[str, str]) -> dict[str, str]:
-    """The per-run test budget and the GOLD holdout: tests end gold.holdout_days before now (or earlier)."""
+    """The per-run test budget and the GOLD holdout: tests and GOLD's Python data end at the holdout start (a fixed
+    xm_real_from or, since 2026-12-21, gold.holdout_days before today, rolling); the bulk cut stays a year."""
     from ..data.query import BULK_CUTOFF_ENV
     from ..fx.gold.gate import RUN_ENV
     from ..fx.gold.settings import load_gold_settings
@@ -360,16 +361,20 @@ def _gold_env(run_id: str, env: dict[str, str]) -> dict[str, str]:
     env = dict(env)
     env[RUN_ENV] = run_id
     g = load_gold_settings()
-    cut = int(time.time() * 1000) - int(float(g["holdout_days"]) * 86_400_000)
+    # the bulk year stays hidden for the other instruments; GOLD's own holdout (rolling since 2026-12-21) is the
+    # GOLD cut below
+    cut = int(time.time() * 1000) - int(max(float(g["holdout_days"]), 365.0) * 86_400_000)
     cur = env.get(BULK_CUTOFF_ENV)
     env[BULK_CUTOFF_ENV] = str(min(cut, int(cur)) if cur else cut)
-    x = g["history"].get("xm_real_from")
-    if x:
-        # human decision 2026-12-20 ("gold-python-data-cutoff" (b)): XAUUSD and the calendar up to the holdout's start;
-        # 3 h before its UTC midnight = the server day's start in summer (UTC+3), so no holdout hour shows
-        from datetime import datetime as _dt
+    if g["history"]["source"] == "xm" or g["history"].get("xm_real_from"):
+        # human decision 2026-12-20 ("gold-python-data-cutoff" (b)): XAUUSD and the calendar up to the holdout's start
+        # (a fixed xm_real_from, or since 2026-12-21 the newest holdout_days, rolling); 3 h before its UTC midnight =
+        # the server day's start in summer (UTC+3), so no holdout hour shows
+        from datetime import datetime as _dt, timezone as _tz
         from ..data.query import GOLD_CUTOFF_ENV
+        from ..fx.gold.history import holdout_start
 
+        x = holdout_start(g, _dt.now(_tz.utc).date())
         env[GOLD_CUTOFF_ENV] = str(int(_dt.fromisoformat(f"{x}T00:00:00+00:00").timestamp() * 1000) - 3 * 3_600_000)
     return env
 
