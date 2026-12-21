@@ -71,6 +71,7 @@ class CompileError(TesterError):
         self.log_text = log_text
 
 
+NO_SUMMARY = "the framework wrote no summary"   # a failed run without results: not counted (decision 2026-12-21)
 NOT_RUN = "not_run"          # the tester agent never started (memory pressure, 2026-12-20): not counted as a test
 COMPILE_RETRY_S = 30
 RUN_RETRY_S = 60
@@ -670,8 +671,8 @@ class Tester:
         files = output_files(self.common, spec.run_id)
         if not files["summary"].exists():
             res.status = "failed"
-            res.message = ("the framework wrote no summary (the EA did not start, or the tester stopped early: see "
-                           "the tester's journal)")
+            res.message = (f"{NO_SUMMARY} (the EA did not start, or the tester stopped early: see "
+                           "the tester's journal). Not counted as a test")
             return res
         for k, f in files.items():
             if f.exists():

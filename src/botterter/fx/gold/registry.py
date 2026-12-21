@@ -99,8 +99,11 @@ class GoldRegistry:
         return self._all(q + " order by id", a)
 
     def count_tests(self, version: str | None = None, research_run: str | None = None) -> int:
-        # runs whose tester agent never started (status not_run, 2026-12-20) give no information: not counted
-        q, a = "select count(*) from tester_runs where kind = 'test' and coalesce(status, '') != 'not_run'", []
+        # runs whose tester agent never started (status not_run, 2026-12-20) and failed runs for which the framework
+        # wrote no summary (human decision gold-nosummary-test-budget (a), 2026-12-21) give no information: not counted
+        q = ("select count(*) from tester_runs where kind = 'test' and coalesce(status, '') != 'not_run' and not "
+             "(status = 'failed' and coalesce(result_json, '') like '%the framework wrote no summary%')")
+        a: list = []
         if version is not None:
             q += " and version = ?"
             a.append(version)

@@ -629,6 +629,28 @@ def test_a_run_that_never_starts_says_why_and_does_not_count(tmp_path, root, no_
         assert reg.count_tests(version=m.version) == 0 and len(reg.runs(kind="test")) == 1
 
 
+def test_a_run_without_a_summary_is_recorded_but_not_counted(tmp_path, root, monkeypatch):
+    """Human decision gold-nosummary-test-budget (a), 2026-12-21."""
+    cfg, g = gold_cfg(tmp_path, root)
+    p = write_module(root)
+    m = load_module(p, root)
+    monkeypatch.setenv(G.RUN_ENV, "R9")
+    bad = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common", mode="no_output"))
+    res, _text = G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=bad)
+    assert res.status == "failed" and T.NO_SUMMARY in res.message and "Not counted" in res.message
+    good = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=good)
+    with GoldRegistry(root=root) as reg:
+        assert len(reg.runs(kind="test")) == 2
+        assert reg.count_tests(version=m.version) == 1 and reg.count_tests(research_run="R9") == 1
+        reg.record_run({"run_id": "old1", "kind": "test", "name": m.name, "version": m.version, "status": "failed",
+                        "research_run": "R9", "result_json": {"message": "the framework wrote no summary (the EA "
+                                                              "did not start, or the tester stopped early)"}})
+        reg.record_run({"run_id": "old2", "kind": "test", "name": m.name, "version": m.version, "status": "failed",
+                        "research_run": "R9", "result_json": {"message": "trade log does not match"}})
+        assert reg.count_tests(research_run="R9") == 2        # a run recorded before the change is left out too
+
+
 def test_a_gate_point_that_never_starts_waits_instead_of_failing(tmp_path, root, no_retry_pause):
     cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
     fl.fail_runs = 2

@@ -165,6 +165,8 @@ class FakeLauncher(Launcher):
         self.runs.append(Path(ini))
         if self.mode == "timeout":
             return "timeout"
+        if self.mode == "no_output":          # the tester ran but the EA never wrote its logs
+            return "ok"
         if "[StartUp]" in Path(ini).read_text(encoding="utf-8"):
             return self._import(Path(terminal).parent, parse_ini(ini))
         if self.fail_runs > 0:
