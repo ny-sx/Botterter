@@ -313,3 +313,24 @@ Explore = `botterter eq screen` on 2015-01 .. 2025-12-16 (moomoo costs: 0.132 % 
 - gold: 2026-12-21 | M15 4 h / 8 h Donchian close break in the H1 trend, optional squeeze (range < 4 / 6 ATR), SL 1 / TP 1.5-2 ATR | -40 .. +9 R over 400-2,600 trades, PF 0.96-1.01 | dropped
 - gold: 2026-12-21 | **M15 trend extension follow** (first close > k ATR(14, SMA) from EMA20 in the H1 EMA50 direction, follow; SL 1.5 / TP 2 ATR, 240 min, server 2-21) | k2: 1,377 trades +62 R PF 1.09; + H1 EMA50>EMA200: 867 +65 R PF 1.15; k1.75 1,618 +71 R; k2.1 +9 R, k2.25 +36 R; all hours / no trend filter -57 R; every half from 2024H2 positive, 2024H1 -17..-27 R | built `gold_trend_extension`, tester matches (2025H2 164 trades +30.6 R; 2024H1 -13 R; 2026H1 k1.75 +10.6 R), gated
 - gold: 2026-12-21 | baseline: enter in the H1 EMA50 direction at fixed clock times (every 2 h), SL 1.5 / TP 2-3 ATR | 3,000-4,800 trades, -0.003 .. -0.028 R per trade | the trend filter alone is no edge; triggers add ~0.05 R
+- gold: 2026-12-21 (interactive session, human request "backtest many strategies beyond my feedback"; research/gold_wide_20261221.py, Python on fx_gold_m1 2024-01..2026-07-10 with the holdout cut, next-M1-open entry, bar spread + 0.05, US release windows out; halves 2024H1/H2/2025H1/H2/2026H1) | broad screen of 19 backlog ideas, ~45 pre-chosen variants | results in the lines below | 2 worth a module (round-number break, prior-day break), the rest dropped
+- gold: 2026-12-21 | **$50 round-number break follow** (M5 bar opens below a $50 multiple, closes > 0.3 ATR beyond; SL 1.5 / TP 2 ATR, 120 min, server 2-21) | 1,776 trades +127 R PF 1.14 (+20/+15/+41/+41/+4); + H4 EMA50 trend 1,037 +136 R PF 1.28 (+22/+19/+35/+13/+47); $100 871 +75 R; $25 +8 R; placebo (same rule $25 / $13 off the grid) -120 R / -144 R | built `gold_round_break` v7a1e80bbb00a (lint ok, grid step 50/100 x trend 0/1); tester not run yet (gate job 2 held the tester)
+- gold: 2026-12-21 | prior-day high / low first close-break on M15 (server 2-21), optional D1 EMA20 trend | no filter 526 +31 R PF 1.12 (+0/-5/+28/-3/+11); D1 trend 315 +40 R PF 1.23 (-4/+5/+16/+1/+23), 0.48/day | candidate; alone under the gate's 200-trade floor with the filter, lumpy (2025H1 carries it); fade of the poke back inside -49 R
+- gold: 2026-12-21 | NR7 day -> break of the next day's first 3 h range (M15) | NR7 144 -17 R; all days 886 +4 R | dropped
+- gold: 2026-12-21 | M15 squeeze (BB(20,2) inside Keltner 1.5 ATR) release | 1,514 -23 R; with H4 trend 806 +15 R PF 1.04 (2026H1 -20) | dropped
+- gold: 2026-12-21 | $50 round-number touch-and-reject fade (M5) | 2,514 -134 R PF 0.91 | dropped (levels break more than they hold)
+- gold: 2026-12-21 | Tokyo-hours (server 3-9) M5 fade of a 2 / 3 ATR deviation from the session typical-price mean | 2,346 -312 R; 1,696 -234 R, every half negative | dropped
+- gold: 2026-12-21 | M5 BB 2.5 sigma fade when the M15 efficiency ratio < 0.3 (range regime) | 2,102 -229 R PF 0.80 | dropped
+- gold: 2026-12-21 | London AM fix (~server 12:30) follow / fade the prior 1 h move > 0.5 ATR | follow 379 -39 R; fade -2 R | dropped
+- gold: 2026-12-21 | COMEX open (server 15:20): follow the first 15 / 30 min move | 15 min 233 +22 R PF 1.16 (-5/+9/+7/+10/-3), 0.36/day; 30 min 420 +8 R | weak; possible second trigger with the PM fix follow
+- gold: 2026-12-21 | NY pre-close (server 20:00): fade / follow the 15-20 h move > 2 / 4 ATR, exit by 23:00 | -2 .. -11 R over 92-300 trades | dropped
+- gold: 2026-12-21 | Friday 17:00 fade of the week's move > 0.5 / 1 daily ATR | 91 -20 R; 59 -12 R | dropped
+- gold: 2026-12-21 | hour-of-day drift (long at each server hour, 60 min) | every hour within -0.017 .. +0.015 R per trade | no clock drift to trade
+- gold: 2026-12-21 | intraday momentum (01:00 -> 16:00 move > 0.3 / 0.6 daily ATR, ride to 22:30) | 320 -9 R; 137 +7.5 R (0.2/day) | dropped
+- gold: 2026-12-21 | London first hour (server 10-11) move > 1 / 2 ATR, ride to NY | 309 -28 R; 90 -4 R | dropped
+- gold: 2026-12-21 | M15 Keltner (EMA20 +- 2 ATR) close break in the H4 EMA50 trend | 1,126 +45 R PF 1.08 (-15/+22/+5/+13/+21) | same family as gold_trend_extension (gate job 2); not a separate module
+- gold: 2026-12-21 | M15 EMA 9/21 cross in the H4 trend | 1,016 -61 R | dropped
+- gold: 2026-12-21 | H1 inside-bar break on M15 (optional H4 trend) | 658 -15 R; 344 -9 R | dropped
+- gold: 2026-12-21 | 5 same-colour M5 bars: follow / fade | -216 R / -366 R (4,000+ trades) | dropped
+- gold: 2026-12-21 | M15 pin bar (wick > 2/3, range > 1.2 ATR), optional H4 trend | 991 -78 R; 540 -26 R | dropped
+- gold: 2026-12-21 | M5 tick-volume spike (> 3x median) with a > 1 ATR body: follow / fade | -33 R / -111 R | dropped
