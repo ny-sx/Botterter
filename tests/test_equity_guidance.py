@@ -126,6 +126,25 @@ def test_run_records_versions_and_skips_done_releases(tmp_path):
     assert G.run(tmp_path, "claude", caller=caller, deadline=0)["extracted"] == 0
 
 
+def test_run_stops_at_the_usage_limit_and_keeps_the_rest_pending(tmp_path):
+    # 2026-12-21 auto-fix: after "usage_limit_reached" no new call starts, so the backfill stays oldest first
+    _filings(tmp_path)
+    FT.update(tmp_path, fetcher=FakeFetcher())
+    calls = []
+    lim = 'exit 1: {"api_error":"usage_limit_reached","result":"You\'ve hit your 5-hour limit"}'
+
+    def caller(cmd, text):
+        calls.append(text)
+        return (ANS, "m", None) if len(calls) == 1 else (None, None, lim)
+
+    r = G.run(tmp_path, "claude", caller=caller, workers=1)
+    assert len(calls) == 2 and r["extracted"] == 2 and r["errors"] == 1 and r["pending"] == 1
+    assert r["stopped"] == "usage limit"
+    assert G.USAGE_LIMIT.search("You've hit your 5-hour limit") and not G.USAGE_LIMIT.search("timeout")
+    r2 = G.run(tmp_path, "claude", caller=lambda c, t: (ANS, "m", None))
+    assert r2["extracted"] == 2 and "stopped" not in r2                  # the errored and the skipped one
+
+
 def test_table_scores_direction_change_and_drops_growth_rates(tmp_path):
     _filings(tmp_path, n=1)
     FT.update(tmp_path, fetcher=FakeFetcher())

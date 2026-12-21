@@ -26,6 +26,7 @@ import math
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -159,6 +160,11 @@ def claude_cmd(claude: str, model: str) -> list[str]:
             "--json-schema", json.dumps(SCHEMA)]
 
 
+# the Claude CLI's answer when the plan's usage window is used up (seen 2026-12-19: "api_error":"usage_limit_reached",
+# "You've hit your 5-hour limit"); every call fails at once until the window resets
+USAGE_LIMIT = re.compile(r"usage_limit_reached|hit your [\w-]+ limit", re.I)
+
+
 def call_llm(cmd: list[str], text: str, timeout_s: float = 300) -> tuple[dict | None, str | None, str | None]:
     """(answer, model id, error). Runs from an empty temporary folder so no project file is read."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -249,15 +255,21 @@ def run(data_dir: Path, claude: str, model: str = "haiku", accns: list[str] | No
     rows: list[dict] = []
     n_err = 0
     t0 = time.monotonic()
+    # 2026-12-21 auto-fix: once the CLI reports its usage limit, start no new call. Before, the run kept going and
+    # wrote an instant error for every remaining release (12-19: all of 2019-2021) until the limit reset mid-run,
+    # so later years were read before earlier ones and "oldest first" broke. The skipped ones stay pending.
+    stop = threading.Event()
 
     def one(r) -> dict | None:
-        if deadline is not None and time.time() > deadline:
+        if stop.is_set() or (deadline is not None and time.time() > deadline):
             return None
         year = pd.Timestamp(int(r.ts), unit="ms").year
         ticker = str(r.symbol).split(".", 1)[-1]
         body = mask(r.text, year, getattr(r, "company", None), ticker)
         trunc = len(body) > MAX_CHARS
         ans, mid, err = caller(cmd, body[:MAX_CHARS])
+        if err and USAGE_LIMIT.search(err):
+            stop.set()
         return {"accn": r.accn, "symbol": r.symbol, "ts": int(r.ts), **flatten(ans), "model": mid,
                 "model_alias": model, "prompt_sha": sha, "extracted_ms": int(time.time() * 1000), "truncated": trunc,
                 "error": err, "raw": json.dumps(ans, ensure_ascii=False) if ans is not None else None}
@@ -281,7 +293,8 @@ def run(data_dir: Path, claude: str, model: str = "haiku", accns: list[str] | No
     flush()
     done_n = sum(1 for f in futs if f.result() is not None)
     return {"extracted": done_n, "pending": len(texts) - done_n, "errors": n_err,
-            "seconds": round(time.monotonic() - t0), "prompt_sha": sha}
+            "seconds": round(time.monotonic() - t0), "prompt_sha": sha,
+            **({"stopped": "usage limit"} if stop.is_set() else {})}
 
 
 def daily(data_dir: Path, cfg: dict | None = None, claude: str | None = None) -> dict:
