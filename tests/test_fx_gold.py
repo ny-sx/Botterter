@@ -493,6 +493,37 @@ def test_the_journal_scan_taints_unrecorded_runs(tmp_path, root):
     assert G.scan_taints(g, root) == []          # once
 
 
+def test_the_worker_journal_scan_waits_while_another_process_holds_the_tester(tmp_path, root):
+    # 2026-12-21 auto-fix: a test records its run only after the tester ends; the worker's scan during the run
+    # tainted a recorded test (t202612210412478b5d)
+    from botterter.fx.gold import cli as gcli
+
+    cfg, g = gold_cfg(tmp_path, root)
+    logs = tmp_path / "MT5" / "Tester" / "logs"
+    logs.mkdir(parents=True)
+    ver = "0123456789ab"
+    text = ("CS\t0\t10:00:00.000\tTester\tGoldTest_gold_run_" + ver + ",M5 (GOLD): testing of Experts\\Botterter\\Gold\\"
+            f"GoldTest_gold_run_{ver}.ex5 from 2025.01.01 00:00 to 2025.02.01 00:00 started with inputs:\n"
+            "CS\t0\t10:00:00.000\tTester\t  RunId=inflight\n")
+    (logs / "20261221.log").write_bytes(b"\xff\xfe" + text.encode("utf-16-le"))
+    lock = paths(root).tester_lock
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text('{"pid": 1}', encoding="utf-8")
+    assert "waits" in gcli.taint_step(g, root)[0]
+    with GoldRegistry(root=root) as reg:
+        assert not reg.tainted("gold_run", ver)
+    research = paths(root).research_lock
+    research.write_text("run", encoding="utf-8")
+    lock.unlink()
+    assert "waits" in gcli.taint_step(g, root)[0]
+    research.unlink()
+    with GoldRegistry(root=root) as reg:       # the test ends and is recorded: the next scan finds nothing
+        reg.record_run({"run_id": "inflight", "kind": "test", "name": "gold_run", "version": ver})
+    assert gcli.taint_step(g, root) == []
+    with GoldRegistry(root=root) as reg:
+        assert not reg.tainted("gold_run", ver)
+
+
 # ------------------------------------------------------------------ real ticks vs ticks generated from M1 (2026-12-20)
 # On the operating PC XM served GOLD# real ticks only from 2026-07-13; before that MT5 replayed ticks it generated from
 # M1 bars, ~250k a day, and the old tick-count rule called 2020 .. 2025 "100 % real".

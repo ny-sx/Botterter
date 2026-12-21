@@ -25,8 +25,8 @@ from datetime import date
 from pathlib import Path
 
 from ...config import PROJECT_ROOT
-from .gate import (GoldRefused, import_manual, request_gate, research_session, run_gate_jobs, run_test,
-                   scan_taints, today)
+from .gate import (GoldRefused, import_manual, request_gate, research_lock_held, research_session, run_gate_jobs,
+                   run_test, scan_taints, today)
 from .mql import LintError, load_module
 from .registry import GoldRegistry
 from .settings import common_files, load_gold_settings, paths
@@ -123,6 +123,25 @@ def probe_text(cfg: dict, g: dict, root: Path | None = None) -> str:
     return "\n".join(lines)
 
 
+def taint_step(g: dict, root: Path | None = None) -> list[str]:
+    """The worker's journal scan, unless another process may be between starting a tester run and recording it.
+    2026-12-21 auto-fix: `fx gold test` records its run only after the tester finishes, so a scan during the run
+    (test t202612210412478b5d, started 13:12:47 JST, scanned 13:15:47) tainted a recorded test. The scan now waits
+    while the tester lock is fresh (same stale age as TesterLock) or a gold research run holds its lock; the journal
+    keeps the lines, so a really unrecorded run is still tainted at the next scan."""
+    if research_lock_held(root):
+        return ["a gold research run is going on: the journal scan waits"]
+    t = g.get("tester") or {}
+    stale_s = float(t.get("timeout_min", 60)) * 60 * 2 + 1800
+    try:
+        busy = time.time() - paths(root).tester_lock.stat().st_mtime < stale_s
+    except FileNotFoundError:
+        busy = False
+    if busy:
+        return ["the tester is in use (tester.lock): the journal scan waits"]
+    return scan_taints(g, root)
+
+
 def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .comments import render
     from .forward import evaluate_forward, update_host
@@ -132,7 +151,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .m1 import update as m1_update
     from .xm_ticks import worker_step as keep_xm_ticks
 
-    for what, fn in (("taints", lambda: scan_taints(g, root)), ("history", lambda: worker_step(cfg, g, root)),
+    for what, fn in (("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("host", lambda: [update_host(cfg, g, root)]),
