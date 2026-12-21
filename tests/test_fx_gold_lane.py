@@ -465,7 +465,7 @@ def test_cli_parses_gold_actions_and_refuses_operating_commands_in_research(root
 
 def test_install_scripts_take_the_gold_lane():
     ps = (ROOT / "scripts" / "install_agent_task.ps1").read_text(encoding="utf-8")
-    assert '"hl", "eq", "fx", "gold"' in ps and '"gold" = @("01:00", "13:00")' in ps
+    assert '"hl", "eq", "fx", "gold"' in ps and '"gold" = @("01:00", "13:00", "19:00")' in ps
     fx = (ROOT / "scripts" / "install_fx_tasks.ps1").read_text(encoding="utf-8")
     assert "[switch]$Gold" in fx and '"fx gold worker"' in fx and "botterter-fx-gold-worker" in fx
     assert '$role -eq "ea_host" -and -not $Gold' in fx

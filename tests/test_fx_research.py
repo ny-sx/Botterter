@@ -178,7 +178,7 @@ def test_agent_cli_and_tasks_take_the_fx_domain():
     cli = (ROOT / "src" / "botterter" / "cli.py").read_text(encoding="utf-8")
     assert '"--domain", choices=["hl", "eq", "fx", "gold"], default="hl"' in cli
     ps = (ROOT / "scripts" / "install_agent_task.ps1").read_text(encoding="utf-8")
-    assert '"hl", "eq", "fx", "gold"' in ps and '"fx" = @("07:00", "19:00")' in ps
+    assert '"hl", "eq", "fx", "gold"' in ps and '"fx" = @("07:00")' in ps
     fx = (ROOT / "scripts" / "install_fx_tasks.ps1").read_text(encoding="utf-8")
     assert '"fx sweep"' in fx and "-Action @($da, $sw)" in fx
 
