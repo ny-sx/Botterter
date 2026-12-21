@@ -19,6 +19,9 @@ RATIONALE: >
   high reached it, closed more than 0.3 ATR beyond) or (b) the latest confirmed H1 5-bar fractal high / low
   (previous M5 close on the other side); a buy wins over a sell on the same bar; the last closed H4 bar is on the
   same side of H4 EMA(50). Stop 1.5 ATR(14), target 2 ATR, at most 120 minutes.
+  Note (gold-20261221-160108): rules unchanged. Resubmitted because gate job 5 (vd11ecc68eab3) stopped without any
+  evaluation ("the framework wrote no summary", a tester flake). Python on the newly visible months (to 2026-09-21):
+  1,048 trades +156 R PF 1.32; newest 180 days +15 R / 206 trades PF 1.14; 2026-07..09 -4 R / 93 trades.
 PARAMS:
   vol: {default: 1.5, grid: [1.5, 2.0]}
 */
