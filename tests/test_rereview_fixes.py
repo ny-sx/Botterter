@@ -129,10 +129,44 @@ def test_swap_rates_charge_money_per_lot_in_the_margin_currency():
     row = pd.Series({"swap_mode": 3, "swap_long": -1.31, "swap_short": 0.23, "point": 0.01, "contract_size": 1.0,
                      "currency_margin": "USD", "currency_profit": "USD"})
     close = pd.Series([6550.0, 6800.0])
-    lo, sh = swap_rates(row, close)
-    assert lo.iloc[0] == pytest.approx(1.31 / 6550) and lo.iloc[1] == pytest.approx(1.31 / 6800)   # ~2 bps paid
-    assert sh.iloc[1] == pytest.approx(-0.23 / 6800)                                                 # received
+    lo, sh = swap_rates(row, close)                                  # no snapshot price: the newest close
+    assert lo == pytest.approx(1.31 / 6800) and sh == pytest.approx(-0.23 / 6800)      # ~2 bps paid / received
     assert swap_rates(pd.Series({**row, "currency_margin": "EUR"}), close) is None     # would need an FX rate
+
+
+@pytest.mark.parametrize("spec", [
+    {"swap_mode": 3, "swap_long": -1.31, "swap_short": -0.5, "contract_size": 1.0, "currency_margin": "USD",
+     "currency_profit": "USD"},
+    {"swap_mode": 1, "swap_long": -131.0, "swap_short": -50.0, "point": 0.01}])
+def test_swaps_are_one_fraction_of_the_snapshot_price_for_the_whole_history(tmp_path, spec):
+    """auto-fix 2026-12-22 (human decision 2026-12-21, fx-swap-historical-scaling (a)): today's swap was divided by each
+    bar's close, so US500Cash paid 10.4 bps a night in 2011 (price 1258) instead of today's 1.9 (6800)."""
+    from botterter.fx.backtest import build_cost_model, swap_rates
+    from botterter.fx.history import FxHistory
+    from botterter.fx.settings import load_fx_limits
+    from botterter.fx.strategy import FxBars
+    from botterter.fx.sweep import _swap_paid
+    from test_fx_gate import _cfg
+
+    idx = _weekday_d1_index(10)
+    close = pd.Series(np.linspace(1258.0, 6000.0, 10), index=idx)
+    row = pd.Series({**spec, "swap_3day": 3, "price": 6800.0})
+    assert swap_rates(row, close) == pytest.approx((1.31 / 6800, 0.5 / 6800))
+    hidden = pd.Series({**row, "price": np.nan})                    # a research session: the newest visible close
+    assert swap_rates(hidden, close) == pytest.approx((1.31 / 6000, 0.5 / 6000))
+    assert swap_rates(hidden, close * np.nan) is None
+
+    lo, sh = _swap_paid(row, close, "D1", "ny_close", 1, credit=False)              # the sweep: Tue, then Wed (x3)
+    assert lo[:2] == pytest.approx([1.31 / 6800, 3 * 1.31 / 6800]) and sh[0] == pytest.approx(0.5 / 6800)
+
+    cfg = _cfg(tmp_path)                                                              # the gate's cost model
+    hist = FxHistory.load(cfg, tmp_path / "data", respect_cutoff=False)
+    hist.latest_specs = lambda bridge=None: row.to_frame("US500Cash").T
+    rows = pd.DataFrame({"ts": idx, "open": close.to_numpy(), "high": close.to_numpy(), "low": close.to_numpy(),
+                         "close": close.to_numpy(), "spread_price": 0.5, "volume": 1.0})
+    cm = build_cost_model(hist, FxBars.from_rows("D1", {"US500Cash": rows}, {}), cfg, load_fx_limits())
+    assert cm.swap_long["US500Cash"].to_numpy() == pytest.approx(np.full(10, 1.31 / 6800))
+    assert cm.swap_short["US500Cash"].to_numpy() == pytest.approx(np.full(10, 0.5 / 6800))
 
 
 # ------------------------------------------------------------------ 3. HL gate: evidence years from the first position

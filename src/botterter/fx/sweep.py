@@ -244,8 +244,8 @@ def _cell(sig: np.ndarray, fwd: np.ndarray, h: int, years: np.ndarray, cost: flo
 def _swap_paid(row, close: pd.Series, tf: str, rule: str, h: int, credit: bool
                ) -> tuple[np.ndarray, np.ndarray] | None:
     """Per bar of `close` (index = bar open UTC ms): the swap one unit decided at that bar's close pays over the next
-    h bars if long / if short (> 0 paid, received swaps only with `credit`), at that close's price; NaN where the h
-    bars run past the data. None when the fx_symbols row has no swap the gate models."""
+    h bars if long / if short (> 0 paid, received swaps only with `credit`), at one rate for the whole history
+    (backtest.swap_rates); NaN where the h bars run past the data. None when the fx_symbols row has no swap the gate models."""
     if row is None:
         return None
     c = close.to_numpy(dtype=float)
