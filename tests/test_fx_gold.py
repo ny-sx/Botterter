@@ -270,10 +270,40 @@ def test_the_release_file_uses_each_releases_own_server_time(tmp_path):
                   "time_mode": [0, 0, 0]}).to_parquet(data / "fx_calendar" / "calendar.parquet")
     n = T.write_news_file(tmp_path / "common", {"server_time": "ny_close", "bridges": {}}, data)
     lines = (tmp_path / "common" / T.NEWS_FILE).read_text(encoding="utf-8").splitlines()
-    assert n == 2 and lines[0] == "time_server\tcurrency\timportance"
+    assert n == 2 and lines[0] == "time_server\tcurrency\timportance\tevent_code"
     srv = [int(x.split("\t")[0]) for x in lines[1:]]
     assert srv[0] - winter // 1000 == 2 * 3600 and srv[1] - summer // 1000 == 3 * 3600
     assert srv == [int(v) // 1000 for v in utc_to_server_ms(pd.Series([winter, summer]).to_numpy(), "ny_close")]
+
+
+def test_the_release_file_is_in_time_order_with_event_codes(tmp_path):
+    """(2026-12-22) News.mqh gives the major releases (their event code) the wider window: the file carries it."""
+    data = tmp_path / "data"
+    (data / "fx_calendar").mkdir(parents=True)
+    a = int(pd.Timestamp("2024-07-05 12:30", tz="UTC").value // 1_000_000)
+    b = int(pd.Timestamp("2024-01-12 13:30", tz="UTC").value // 1_000_000)
+    pd.DataFrame({"ts": [a, b], "currency": ["USD", "USD"], "importance": [3, 3], "time_mode": [0, 0],
+                  "event_code": ["nonfarm-payrolls", None]}).to_parquet(data / "fx_calendar" / "calendar.parquet")
+    T.write_news_file(tmp_path / "common", {"server_time": "ny_close", "bridges": {}}, data)
+    rows = [x.split("\t") for x in (tmp_path / "common" / T.NEWS_FILE).read_text(encoding="utf-8").splitlines()[1:]]
+    assert [r[3] for r in rows] == ["", "nonfarm-payrolls"] and int(rows[0][0]) < int(rows[1][0])
+
+
+def test_the_limits_carry_the_major_releases_and_the_live_halts(root):
+    from botterter.fx.gold.settings import load_gold_limits, limits_path, render_limits_mqh
+
+    lim = load_gold_limits(root)
+    assert "nonfarm-payrolls" in lim["news_major_codes"] and lim["news_major_after_min"] >= lim["news_after_min"]
+    mqh = render_limits_mqh(lim, "h")
+    for k in ("BG_LIVE_WEEK_LOSS_PCT", "BG_LIVE_MONTH_LOSS_PCT", "BG_LIVE_PEAK_DD_PCT", "BG_LIVE_ACCOUNT_STOP_PCT",
+              "BG_NEWS_MAJOR_BEFORE_MIN", "BG_NEWS_CALENDAR_STALE_MIN"):
+        assert f"#define {k} " in mqh
+    assert '#define BG_NEWS_MAJOR_CODES "nonfarm-payrolls,' in mqh
+    p = limits_path(root)
+    p.write_text(p.read_text(encoding="utf-8").replace("news_major_codes: [", "news_major_codes: [Bad Code, "),
+                 encoding="utf-8")
+    with pytest.raises(ValueError, match="news_major_codes"):
+        load_gold_limits(root)
 
 
 # ---------------------------------------------------------------- exploration tests: research cut and budgets

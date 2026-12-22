@@ -1,0 +1,338 @@
+"""GOLD EA lane, the live account (human decision 2026-12-22): the worker builds the approved versions into the live
+terminal, retires versions that fall far below their backtest, the live kill / resume files, the live host's status
+file on Discord (approvals channel, buttons), and the framework's live halts and release rules."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, write_module
+
+from botterter.fx.gold import live as L
+from botterter.fx.gold.forward import server_date
+from botterter.fx.gold.gate import GoldRefused
+from botterter.fx.gold.mql import load_module, pin_module
+from botterter.fx.gold.registry import GoldRegistry
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    r = make_root(tmp_path)
+    monkeypatch.setattr("botterter.fx.gold.settings.PROJECT_ROOT", r)
+    for k in ("BOTTERTER_RESEARCH_CUTOFF_MS", "BOTTERTER_BULK_CUTOFF_MS", "BOTTERTER_GOLD_RUN"):
+        monkeypatch.delenv(k, raising=False)
+    return r
+
+
+def _live_cfg(tmp_path, root, install: bool = True, restart: bool = False):
+    term = tmp_path / "LIVE"
+    term.mkdir(exist_ok=True)
+    if install:
+        (term / "terminal64.exe").write_text("", encoding="utf-8")
+        (term / "MetaEditor64.exe").write_text("", encoding="utf-8")
+    return gold_cfg(tmp_path, root, gold={"live": {"terminal": str(term / "terminal64.exe"), "restart": restart}})
+
+
+def _approved(root, name="gold_ema_cross", summary=None, **kw):
+    """A version that passed the gate, entered the forward host, met the rule and was approved on Discord."""
+    m = load_module(write_module(root, name, **kw), root)
+    pin_module(m, root)
+    with GoldRegistry(root=root) as reg:
+        jid = reg.request_gate(m.name, m.version, m.family, len(m.grid()), None)
+        s = {"params": m.grid()[0], "tester_slippage": 0.15, "avg_r_per_trade": 0.3, "sd_r_per_trade": 1.0,
+             "oos_max_dd_r": -10.0, **(summary or {})}
+        reg.record_gate_result(jid, m.name, m.version, m.family, True, {"x": (True, "")}, s, "r.md")
+        magic = reg.slot(m.name, m.version)
+        reg.forward_event(m.name, m.version, "entered", {"magic": magic})
+        reg.forward_event(m.name, m.version, "alarm", {"why": "test"})
+        reg.approve(m.name, m.version, "approve", 42, m.sha256)
+    return m
+
+
+def _status(g, login="123", **kw):
+    d = L.host_dir(g)
+    d.mkdir(parents=True, exist_ok=True)
+    s = {"kind": "live", "build": "live-x", "ts_utc": str(int(time.time())), "server_time": str(int(time.time())),
+         "login": login, "trade_mode": "real", "currency": "JPY", "connected": "1", "terminal_trade_allowed": "1",
+         "ea_trade_allowed": "1", "modules": "1", "positions": "0", "balance": "100000", "equity": "100000",
+         "start_balance": "100000", "peak": "100000", "day_start_balance": "100000", "week_net": "0",
+         "month_net": "0", "killed": "0", "halt": "", "news_ok": "1", **kw, "end": "1"}
+    (d / f"status_{login}.txt").write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
+
+
+# ---------------------------------------------------------------- the live build
+def test_the_live_host_is_built_after_an_approval_and_entered_once(tmp_path, root):
+    cfg, g = gold_cfg(tmp_path, root)
+    assert "not set up" in L.update_live_host(cfg, g, root)
+    cfg, g = _live_cfg(tmp_path, root)
+    fl = FakeLauncher(root, tmp_path / "common")
+    assert "no approved" in L.update_live_host(cfg, g, root, launcher=fl)
+    assert "0 modules" in L.update_live_host(cfg, g, root, launcher=fl, force=True)    # the first setup: empty host
+    mq5 = tmp_path / "LIVE" / "MQL5" / "Experts" / "Botterter" / "Gold" / "GoldHostLive.mq5"
+    assert mq5.exists() and "#define BOTTERTER_GOLD_LIVE" in mq5.read_text(encoding="utf-8")
+    m = _approved(root)
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "approved"
+    out = L.update_live_host(cfg, g, root, launcher=fl)
+    assert "1 modules" in out, out
+    text = mq5.read_text(encoding="utf-8")
+    assert m.version in text and mq5.with_suffix(".ex5").exists()
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "live"
+        assert [e["event"] for e in reg.forward_events(m.name, m.version)].count("live_entered") == 1
+    assert "up to date" in L.update_live_host(cfg, g, root, launcher=fl)
+    st = json.loads(L.live_state_path(root).read_text(encoding="utf-8"))
+    assert st["modules"][0]["magic"] == 78001 and st["build_id"].startswith("live-")
+    # the forward demo keeps running a live version
+    from botterter.fx.gold.forward import ACTIVE
+
+    assert "live" in ACTIVE
+
+
+def test_a_new_module_waits_until_the_live_host_is_flat_but_a_removal_does_not(tmp_path, root):
+    cfg, g = _live_cfg(tmp_path, root)
+    fl = FakeLauncher(root, tmp_path / "common")
+    a = _approved(root, "gold_one_aa")
+    L.update_live_host(cfg, g, root, launcher=fl)
+    b = _approved(root, "gold_two_bb")
+    _status(g, positions="1")
+    out = L.update_live_host(cfg, g, root, launcher=fl)
+    assert "wait until the live host is flat" in out and b.name in out
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(b.name, b.version) == "approved"
+    _status(g, positions="1", ts_utc=str(int(time.time()) - 3600))      # stale: the host is not running
+    assert "2 modules" in L.update_live_host(cfg, g, root, launcher=fl)
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(b.name, b.version) == "live"
+    _status(g, positions="1")
+    assert L.retire_by_human(a.name, a.version, 7, root) == "retired"
+    assert L.retire_by_human(a.name, a.version, 7, root) == "already retired"
+    out = L.update_live_host(cfg, g, root, launcher=fl)
+    assert "1 modules" in out, out
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(a.name, a.version) == "retired"
+        assert [e["event"] for e in reg.forward_events(a.name, a.version)].count("live_retired") == 1
+
+
+def test_the_live_host_needs_a_journaled_approval_and_no_research_session(tmp_path, root, monkeypatch):
+    cfg, g = _live_cfg(tmp_path, root)
+    m = _approved(root)
+    with GoldRegistry(root=root) as reg:
+        reg.db.execute("delete from approvals")
+        reg.db.commit()
+        reg.db.execute("insert into approvals (ts, name, version, decision, user_id, module_hash) values (?, ?, ?, ?, "
+                       "?, ?)", (time.time(), m.name, m.version, "approve", "1", m.sha256))
+        reg.db.commit()
+    (root / "secrets" / "gold_approvals.jsonl").unlink()
+    fl = FakeLauncher(root, tmp_path / "common")
+    assert "no approved" in L.update_live_host(cfg, g, root, launcher=fl)
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
+    with pytest.raises(GoldRefused, match="research"):
+        L.update_live_host(cfg, g, root, launcher=fl)
+
+
+def test_the_live_terminal_must_be_its_own(tmp_path, root):
+    with pytest.raises(ValueError, match="tester"):
+        gold_cfg(tmp_path, root, gold={"live": {"terminal": str(tmp_path / "MT5" / "terminal64.exe")}})
+    fwd = tmp_path / "FWD"
+    bridges = {"f": {"terminal": str(fwd / "terminal64.exe"), "role": "ea_host", "port": 1}}
+    with pytest.raises(ValueError, match="forward"):
+        gold_cfg(tmp_path, root, gold={"forward_bridge": "f", "live": {"terminal": str(fwd / "terminal64.exe")}},
+                 bridges=bridges)
+
+
+# ---------------------------------------------------------------- the daily live evaluation
+def _live_trades(magic: int, start: date, days: int, r_mean: float, seed: int = 0) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    rows, d, n = [], start, 0
+    while n < days:
+        d += timedelta(days=1)
+        if d.weekday() >= 5:
+            continue
+        n += 1
+        for k in range(3):
+            r = float(rng.normal(r_mean, 1.0))
+            rows.append({"run_id": "live-abc", "magic": magic, "close_time": pd.Timestamp(datetime(d.year, d.month,
+                                                                                                    d.day, 9 + 3 * k)),
+                         "r": r, "net": r * 1000.0})
+    return pd.DataFrame(rows)
+
+
+def test_a_live_version_far_below_its_backtest_is_retired(tmp_path, root):
+    cfg, g = _live_cfg(tmp_path, root)
+    m = _approved(root)
+    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    with GoldRegistry(root=root) as reg:
+        reg.db.execute("update forward_events set ts = ? where event = 'live_entered'", (time.time() - 90 * 86400,))
+        reg.db.commit()
+    start = server_date(time.time() - 89 * 86400, "ny_close")
+    good = _live_trades(78001, start, 40, 0.3)
+    assert L.evaluate_live(g, root, force=True, trades=good) == []
+    bad = _live_trades(78001, start, 40, -0.8, seed=1)
+    out = L.evaluate_live(g, root, force=True, trades=bad)
+    assert out and "live_retired" in out[0]
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "retired"
+    assert L.evaluate_live(g, root, trades=bad) == []                 # once per server day
+    rows = json.loads(L.live_eval_path(root).read_text(encoding="utf-8"))["rows"]
+    assert rows and rows[0]["trades"] == 120
+
+
+def test_a_version_removed_from_the_forward_demo_leaves_live(tmp_path, root):
+    cfg, g = _live_cfg(tmp_path, root)
+    m = _approved(root)
+    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    with GoldRegistry(root=root) as reg:
+        reg.forward_event(m.name, m.version, "removed", {"why": "forward drawdown"})
+    out = L.evaluate_live(g, root, force=True, trades=pd.DataFrame())
+    assert out and "removed" in out[0]
+    assert "0 modules" in L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+
+
+# ---------------------------------------------------------------- kill / resume
+def test_live_kill_and_resume_files(tmp_path, root):
+    cfg, g = _live_cfg(tmp_path, root)
+    assert L.resume_live(g) == ["nothing was stopped"]
+    p = L.kill_live(g, True, "7")
+    assert p.name == "botterter_gold_kill_live" and p.exists()
+    _status(g, login="555")
+    d = L.host_dir(g)
+    (d / "halt_555.txt").write_text("week_loss: -8100 this week\t2026.12.22 10:00:00\n", encoding="utf-8")
+    for f in ("host_555_start.txt", "peak_555.txt", "host_999_start.txt"):
+        (d / f).write_text("100000", encoding="utf-8")
+    assert L.halts(g)[0]["login"] == "555" and "week_loss" in L.halts(g)[0]["reason"]
+    out = L.resume_live(g, "7")
+    assert any("kill" in x for x in out) and any("555" in x for x in out)
+    assert not p.exists() and not (d / "halt_555.txt").exists()
+    assert not (d / "host_555_start.txt").exists() and not (d / "peak_555.txt").exists()
+    assert (d / "host_999_start.txt").exists()                        # another account (the demo) is untouched
+    assert (d / "resume_555.txt").read_text(encoding="utf-8").strip() == "0"
+    txt = L.status_text(g, root)
+    assert "LIVE KILL SWITCH ON" not in txt and "HALTED" not in txt and "login 555 real JPY" in txt
+
+
+# ---------------------------------------------------------------- Discord
+def test_promotion_and_live_events_go_to_the_gold_approvals_channel():
+    from botterter.ops.discord_bot import GOLD_ACTIONS, route
+
+    full = {"alerts": 1, "approvals": 2, "gold": 4, "gold_approvals": 7}
+    assert route({"kind": "gold_candidate", "domain": "gold"}, full) == "gold_approvals"
+    assert route({"kind": "gold_live", "domain": "gold"}, full) == "gold_approvals"
+    assert route({"kind": "daily", "domain": "gold"}, full) == "gold"
+    no = {"alerts": 1, "approvals": 2, "gold": 4}
+    assert route({"kind": "gold_live", "domain": "gold"}, no) == "gold"        # never the HL approvals channel
+    assert route({"kind": "gold_live", "domain": "gold"}, {"approvals": 2}) is None
+    assert {"goldcand", "goldskip", "goldresume", "goldkill", "goldretire"} <= set(GOLD_ACTIONS)
+    src = (ROOT / "src" / "botterter" / "ops" / "discord_bot.py").read_text(encoding="utf-8")
+    assert '"本番に昇格"' in src and "DISCORD_CHANNEL_GOLD_APPROVALS" in src
+    assert "DISCORD_CHANNEL_GOLD_APPROVALS=" in (ROOT / "scripts" / "setup_secrets.ps1").read_text(encoding="utf-8")
+
+
+def _drain(q: asyncio.Queue) -> list[dict]:
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+def test_the_watch_posts_live_entries_halts_kills_and_a_dead_live_host(tmp_path, root):
+    from botterter.ops.gold_watch import GoldWatch
+
+    cfg, g = _live_cfg(tmp_path, root)
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    m = _approved(root)
+    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    asyncio.run(w.tick())
+    evs = _drain(events)
+    live = [e for e in evs if e["kind"] == "gold_live"]
+    entered = next(e for e in live if "組み込みました" in e["text"])
+    assert entered["view"] == "module" and entered["strategy"] == f"{m.name}@{m.version}"
+    assert any("状態ファイルがありません" in e["text"] for e in live)           # built but not running
+    _status(g, login="555", terminal_trade_allowed="0")
+    asyncio.run(w.tick())
+    texts = [e["text"] for e in _drain(events)]
+    assert any("自動売買" in t for t in texts)
+    (L.host_dir(g) / "halt_555.txt").write_text("peak_dd: equity 79000\t2026.12.22\n", encoding="utf-8")
+    L.kill_live(g, True)
+    asyncio.run(w.tick())
+    evs = _drain(events)
+    halt = next(e for e in evs if "自動停止" in e["text"])
+    assert halt["view"] == "halt" and "peak_dd" in halt["text"]
+    assert any("停止スイッチが入りました" in e["text"] for e in evs)
+    asyncio.run(w.tick())
+    assert not any("自動停止" in e["text"] for e in _drain(events))           # once
+    L.resume_live(g)
+    asyncio.run(w.tick())
+    texts = [e["text"] for e in _drain(events)]
+    assert any("解除" in t for t in texts) and any("切れました" in t for t in texts)
+    # a new server day: yesterday's summary
+    w.state["live_day"] = "2000-01-01"
+    asyncio.run(w.tick())
+    assert any("📊 GOLD 本番" in e["text"] for e in _drain(events))
+
+
+# ---------------------------------------------------------------- the framework (static checks; compiled on the PC)
+def test_the_framework_has_the_live_halts_and_the_wider_release_windows():
+    fw = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "Framework.mqh").read_text(encoding="utf-8")
+    news = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "News.mqh").read_text(encoding="utf-8")
+    live_part = fw.split("#ifdef BOTTERTER_GOLD_LIVE\n   // positions with a GOLD-lane magic")[1].split("#endif")[0]
+    for name in ("void              CloseOrphans(void)", "void              Halt(string reason)",
+                 "void              LiveGuard(datetime now, double equity)"):
+        assert name in live_part
+    for k in ("BG_LIVE_PEAK_DD_PCT", "BG_LIVE_WEEK_LOSS_PCT", "BG_LIVE_MONTH_LOSS_PCT"):
+        assert k in live_part
+    assert 'BG_KILL_FILE_LIVE "botterter_gold_kill_live"' in fw and 'AcctFile("halt")' in fw
+    assert "#define BG_STOP_PCT BG_LIVE_ACCOUNT_STOP_PCT" in fw
+    assert "m_news.InWindow(now) || m_news.Blocked(now)" in fw                # no entries without a calendar
+    assert "LoadDay(TimeCurrent());" in fw and 'AcctFile("status")' in fw
+    assert "BG_NEWS_MAJOR_CODES" in news and "ev.event_code" in news and "BG_NEWS_CALENDAR_STALE_MIN" in news
+
+
+# ---------------------------------------------------------------- reloading: restart the live terminal
+def test_a_new_live_build_restarts_the_live_terminal_and_the_load_is_checked(tmp_path, root):
+    cfg, g = _live_cfg(tmp_path, root, restart=True)
+    calls = []
+    _approved(root)
+    out = L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+                             restarter=lambda term: calls.append(term) or "live terminal restarted")
+    assert calls == [tmp_path / "LIVE"] and out.endswith("live terminal restarted")
+    assert L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+                              restarter=lambda term: calls.append(term) or "x").startswith("live host up to date")
+    assert len(calls) == 1                                           # no build, no restart
+    want = json.loads(L.live_state_path(root).read_text(encoding="utf-8"))["build_id"]
+    assert L.load_state(g, root)[0] == "waiting"
+    _status(g, build="live-old")
+    assert L.load_state(g, root, now_s=time.time() + 20 * 60)[0] == "failed"
+    _status(g, build=want)
+    assert L.load_state(g, root)[0] == "ok"
+
+
+def test_restart_closes_only_the_live_terminal_gracefully_then_starts_it(tmp_path, monkeypatch):
+    cmds, started = [], []
+    pids = [[4242], []]
+
+    def fake_ps(cmd, timeout_s=60):
+        cmds.append(cmd)
+        if cmd.startswith("Get-CimInstance"):
+            return "\n".join(map(str, pids.pop(0) if pids else []))
+        return ""
+
+    monkeypatch.setattr(L, "_ps", fake_ps)
+    monkeypatch.setattr(L.time, "sleep", lambda s: None)
+    monkeypatch.setattr(L.subprocess, "Popen", lambda args, **kw: started.append(args))
+    assert L.restart_terminal(tmp_path / "LIVE") == "live terminal restarted"
+    assert str((tmp_path / "LIVE" / "terminal64.exe").resolve()) in cmds[0]
+    assert any("CloseMainWindow" in c and "4242" in c for c in cmds) and not any("Stop-Process" in c for c in cmds)
+    assert started == [[str(tmp_path / "LIVE" / "terminal64.exe"), "/portable"]]
+    monkeypatch.setattr(L, "terminal_pids", lambda exe: [4242])         # never closes: no force, no start
+    started.clear()
+    assert L.restart_terminal(tmp_path / "LIVE", close_wait_s=0.01).startswith("FAILED") and started == []

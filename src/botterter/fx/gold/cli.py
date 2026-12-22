@@ -10,9 +10,13 @@
   probe                which days of the tester's history have real ticks
   profile              reports/fx_gold/profile.md
   forward              the forward host and evaluation now (--force: evaluate again today)
-  build-live           the live host of the approved versions (a human loads it on the real terminal)
+  build-live           a standalone copy of the live host with a procedure (e.g. for a VPS)
+  live                 (2026-12-22) build GoldHostLive into the live terminal now (also with no module: the first
+                       setup), evaluate the live versions (--force: again today) and show the live status
+  resume               lift the live kill switch and the live host's halts (Discord 再開 does the same)
   comments             rewrite reports/fx_gold/comments.md
-  kill [--off]         the kill switch file every GOLD EA on this PC reads (Common\\Files\\botterter_gold_kill)
+  kill [--off] [--live]  the kill switch file every GOLD EA on this PC reads (Common\\Files\\botterter_gold_kill);
+                       --live: only the live host (botterter_gold_kill_live)
   history [status | download | import]   the Dukascopy tick history of the custom symbol (plan 1, fx/gold/history.py):
                        coverage; fetch missing days now (--budget-min); import downloaded days into the tester
 """
@@ -33,8 +37,8 @@ from .settings import common_files, load_gold_settings, paths
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward",
-           "build-live", "comments", "kill", "history")
-OPERATING_ONLY = ("worker", "import", "probe", "forward", "build-live", "kill")
+           "build-live", "live", "resume", "comments", "kill", "history")
+OPERATING_ONLY = ("worker", "import", "probe", "forward", "build-live", "live", "resume", "kill")
 KILL_FILE = "botterter_gold_kill"
 
 
@@ -145,6 +149,7 @@ def taint_step(g: dict, root: Path | None = None) -> list[str]:
 def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .comments import render
     from .forward import check_host_loaded, evaluate_forward, update_host
+    from .live import evaluate_live, update_live_host
 
     out: list[str] = []
     from .history import worker_step
@@ -156,7 +161,9 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("host", lambda: [update_host(cfg, g, root)]),
                      ("host load", lambda: [check_host_loaded(cfg, g, root)]),
-                     ("forward", lambda: evaluate_forward(cfg, g, root)), ("comments", lambda: [str(render(root))])):
+                     ("forward", lambda: evaluate_forward(cfg, g, root)),
+                     ("live eval", lambda: evaluate_live(g, root)), ("live host", lambda: [update_live_host(cfg, g, root)]),
+                     ("comments", lambda: [str(render(root))])):
         try:
             out += [f"{what}: {x}" for x in fn()]
         except Exception as e:  # noqa: BLE001 - one failing step must not stop the others
@@ -214,6 +221,14 @@ def run(args, cfg: dict, data_dir=None) -> None:
         elif action == "build-live":
             from .forward import build_live
             print(f"live build in {build_live(cfg, g, root)} (README.md: the steps for the human)")
+        elif action == "live":
+            from .live import evaluate_live, status_text as live_status_text, update_live_host
+            print(update_live_host(cfg, g, root, force=True))
+            print("\n".join(evaluate_live(g, root, force=bool(getattr(args, "force", False)))) or "live evaluated")
+            print(live_status_text(g, root), end="")
+        elif action == "resume":
+            from .live import resume_live
+            print("\n".join(resume_live(g, "cli")))
         elif action == "comments":
             from .comments import open_comments, render
             print(f"{render(root)}: {len(open_comments(root))} open")
@@ -230,6 +245,12 @@ def run(args, cfg: dict, data_dir=None) -> None:
             elif sub == "import":
                 print(H.import_days(cfg, g, root, max_days=10 ** 6, lock_wait_s=600))
             print(H.status_text(g, root), end="")
+        elif action == "kill" and getattr(args, "live", False):
+            from .live import kill_live
+            off = bool(getattr(args, "off", False))
+            p = kill_live(g, not off, "cli")
+            print(f"live kill switch {'off' if off else 'ON'}: {p}" + (
+                "" if off else " (the live host closes its positions and stops within seconds; the demo keeps going)"))
         elif action == "kill":
             p = common_files(g) / KILL_FILE
             if getattr(args, "off", False):

@@ -311,7 +311,8 @@ def write_set(mql5_dir: Path, name: str, text: str) -> Path:
 
 def write_news_file(common: Path, cfg: dict, data_dir: Path | None) -> int:
     """USD releases with each release's OWN server time (the calendar export uses the offset at export time for
-    every row: fx/calendar.py read_tsv), so summer releases are not an hour off in the tester."""
+    every row: fx/calendar.py read_tsv), so summer releases are not an hour off in the tester. In time order, with the
+    event code (2026-12-22: the major releases' wider window)."""
     from ..servertime import utc_to_server_ms
 
     cal = None
@@ -327,13 +328,15 @@ def write_news_file(common: Path, cfg: dict, data_dir: Path | None) -> int:
             if cal is not None and len(cal):
                 break
     common.mkdir(parents=True, exist_ok=True)
-    rows = ["time_server\tcurrency\timportance"]
+    rows = ["time_server\tcurrency\timportance\tevent_code"]
     n = 0
     if cal is not None and len(cal):
-        c = cal[(cal["currency"] == "USD") & (cal["time_mode"] == 0)]
+        c = cal[(cal["currency"] == "USD") & (cal["time_mode"] == 0)].sort_values("ts")
         srv = utc_to_server_ms(c["ts"].to_numpy(dtype="int64"), cfg["server_time"]) // 1000
-        for t, imp in zip(srv, c["importance"].to_numpy()):
-            rows.append(f"{int(t)}\tUSD\t{int(imp)}")
+        codes = c["event_code"].fillna("").astype(str).to_numpy() if "event_code" in c else [""] * len(c)
+        for t, imp, code in zip(srv, c["importance"].to_numpy(), codes):
+            # the code decides the major releases' wider window (News.mqh, news_major_codes)
+            rows.append(f"{int(t)}\tUSD\t{int(imp)}\t{code.replace(chr(9), ' ')}")
             n += 1
     tmp = common / (NEWS_FILE + ".tmp")
     tmp.write_text("\n".join(rows) + "\n", encoding="utf-8")

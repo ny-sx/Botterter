@@ -217,7 +217,7 @@ dukascopy:
 # only): agent-written MQL5 modules (strategies/gold/gold_<idea>.mqh) are tested in MT5's strategy tester on XM's real
 # ticks (a validator that cannot look ahead), gated (`botterter fx gold gate`, one run per file version, worker task),
 # traded forward by the host EA on the KIWAMI demo account (`forward_bridge`) and, after a human approval on Discord,
-# built for the real account (`botterter fx gold build-live`; a human loads it). Account type KIWAMI everywhere, M1 ..
+# built into the real account's terminal by the worker (`live`, since 2026-12-22). Account type KIWAMI everywhere, M1 ..
 # M15 scalping to day trading, flat before the daily break. Money rules: config/fx_gold_risk_limits.yaml (human-only).
 gold:
   symbol: "GOLD#"
@@ -226,7 +226,10 @@ gold:
   tester:
     terminal: "C:/MT5/xm_gold_tester/terminal64.exe"
     metaeditor: "C:/MT5/xm_gold_tester/MetaEditor64.exe"
-    common_files: null          # MetaQuotes' Common\Files (null = %APPDATA%/MetaQuotes/Terminal/Common/Files)
+    # MetaQuotes' Common\Files (null = %APPDATA%/MetaQuotes/Terminal/Common/Files). Set explicitly since 2026-12-22: the
+    # ops service runs as LocalSystem, whose %APPDATA% is not the user's, and it reads the live host's status and
+    # writes the live kill / resume files there
+    common_files: "C:/Users/akate/AppData/Roaming/MetaQuotes/Terminal/Common/Files"
     deposit: 100000             # JPY: the planned real capital (human decision 2026-12-20)
     currency: JPY
     leverage: 1000
@@ -239,6 +242,14 @@ gold:
     history_from: "2024-01-01"  # earliest test day: XM serves GOLD# real ticks from 2024-01-02 (probe 2026-12-20)
     min_ticks_per_day: 2000     # a server day with fewer ticks counts as missing real ticks (quality)
   forward_bridge: xm_gold_fwd
+  # (human decision 2026-12-22, fx/gold/live.py) the real KIWAMI account: a portable terminal of its own that only runs
+  # GoldHostLive (a human logs in and attaches it once; the worker rebuilds it when approvals change). No bridge:
+  # Python never connects to the real account, it reads the host's status file and trade log in Common\Files.
+  live:
+    terminal: "C:/MT5/xm_gold_live/terminal64.exe"
+    stale_min: 5
+    restart: true               # after a new build: close the live terminal gracefully and start it again (it does
+                                # not reload a recompiled EA; its charts come back with the new build)
   # (human decision 2026-12-21: weigh the recent past) the holdout is the newest 90 days before the gate day, rolling;
   # research runs see everything before today's holdout start (tester tests and Python's fx_gold_m1 / XAUUSD rows)
   holdout_days: 90              # used when gold.history.xm_real_from is empty

@@ -14,6 +14,18 @@
 //|  - loss limits: module per day, account per day, account stop    |
 //|  - the kill switch: Common\Files\botterter_gold_kill -> close    |
 //|    everything and trade nothing while the file exists            |
+//|  - (2026-12-22) live builds only: botterter_gold_kill_live and   |
+//|    botterter_gold\halt_<login>.txt do the same (the live account |
+//|    only); the host writes the halt file itself when the account  |
+//|    loses BG_LIVE_WEEK_LOSS_PCT in a server week, _MONTH_ in a    |
+//|    month, BG_LIVE_PEAK_DD_PCT from its balance peak or falls     |
+//|    below BG_LIVE_ACCOUNT_STOP_PCT of its start; only a human     |
+//|    removes it (Discord 再開 / `botterter fx gold resume`). A live  |
+//|    host closes positions with a GOLD-lane magic that none of its |
+//|    modules owns (a module removed from the build).               |
+//|  - (2026-12-22) on a chart: the day's loss is rebuilt from the   |
+//|    deal history after a reload, and botterter_gold\status_<login>|
+//|    .txt is written every 30 s (the ops service reads it)         |
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
 //|    BOTTERTER_GOLD_LIVE (only `botterter fx gold build-live`      |
 //|    does, for human-approved modules)                             |
@@ -36,6 +48,16 @@
 #define BG_DIR "botterter_gold"
 #define BG_KILL_FILE "botterter_gold_kill"
 #define BG_DEVIATION 30
+#define BG_KILL_FILE_LIVE "botterter_gold_kill_live"
+#define BG_STATUS_S 30
+#define BG_GUARD_S 30
+#ifdef BOTTERTER_GOLD_LIVE
+#define BG_STOP_PCT BG_LIVE_ACCOUNT_STOP_PCT
+#define BG_KIND "live"
+#else
+#define BG_STOP_PCT BG_ACCOUNT_STOP_PCT
+#define BG_KIND "forward"
+#endif
 
 //--- the base class of every signal module
 class CGoldSignal
@@ -158,6 +180,13 @@ private:
    int               m_skip_lots;
    int               m_skip_invalid;
    int               m_send_failed;
+   // live account guard and the status file (charts only, 2026-12-22)
+   double            m_peak;          // the balance's high-water mark since the start or the last resume
+   double            m_week_net;      // closed trades this server week (since a resume), account currency
+   double            m_month_net;
+   datetime          m_guard_checked;
+   datetime          m_status_written;
+   string            m_halt;          // why the live host halted itself ("" = not halted by itself)
 
    string            T(datetime t) { return TimeToString(t, TIME_DATE | TIME_SECONDS); }
    string            D(double v, int digits) { return DoubleToString(v, digits); }
@@ -200,31 +229,135 @@ private:
          PrintFormat("botterter gold: cannot open the trade log (%d)", GetLastError());
      }
 
+   string            Login(void) { return IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)); }
+   // a per-account file in Common\Files\botterter_gold
+   string            AcctFile(string what) { return BG_DIR + "\\" + what + "_" + Login() + ".txt"; }
+
+   double            ReadNumber(string f)
+     {
+      if(!FileIsExist(f, FILE_COMMON))
+         return 0.0;
+      int h = FileOpen(f, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ, '\t', CP_UTF8);
+      if(h == INVALID_HANDLE)
+         return 0.0;
+      double v = StringToDouble(FileReadString(h));
+      FileClose(h);
+      return v;
+     }
+
+   bool              WriteText(string f, string text)
+     {
+      int w = FileOpen(f, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ, '\t', CP_UTF8);
+      if(w == INVALID_HANDLE)
+        {
+         PrintFormat("botterter gold: cannot write %s (%d)", f, GetLastError());
+         return false;
+        }
+      FileWriteString(w, text);
+      FileClose(w);
+      return true;
+     }
+
    // the balance the account stop is measured from: kept in a file so a reload (recompile) does not reset it
+   // (a resume on Discord removes the file: measured from the balance at the resume then)
    double            StartBalance(void)
      {
       double bal = AccountInfoDouble(ACCOUNT_BALANCE);
       if(m_tester)
          return bal;
-      string f = BG_DIR + "\\host_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "_start.txt";
-      if(FileIsExist(f, FILE_COMMON))
-        {
-         int h = FileOpen(f, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON, '\t', CP_UTF8);
-         if(h != INVALID_HANDLE)
-           {
-            double v = StringToDouble(FileReadString(h));
-            FileClose(h);
-            if(v > 0.0)
-               return v;
-           }
-        }
-      int w = FileOpen(f, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON, '\t', CP_UTF8);
-      if(w != INVALID_HANDLE)
-        {
-         FileWriteString(w, D(bal, 2));
-         FileClose(w);
-        }
+      string f = BG_DIR + "\\host_" + Login() + "_start.txt";
+      double v = ReadNumber(f);
+      if(v > 0.0)
+         return v;
+      WriteText(f, D(bal, 2));
       return bal;
+     }
+
+   // net of the account's closed trades (buy / sell deals: profit, commission, swap, fee) since `from`, one magic
+   // or every magic (-1); deposits and withdrawals are not trades
+   double            TradeNet(datetime from, long magic)
+     {
+      if(!HistorySelect(from, TimeCurrent() + 86400))
+         return 0.0;
+      double net = 0.0;
+      int n = HistoryDealsTotal();
+      for(int i = 0; i < n; i++)
+        {
+         ulong d = HistoryDealGetTicket(i);
+         if(d == 0)
+            continue;
+         long type = HistoryDealGetInteger(d, DEAL_TYPE);
+         if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL)
+            continue;
+         if(magic >= 0 && HistoryDealGetInteger(d, DEAL_MAGIC) != magic)
+            continue;
+         net += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_COMMISSION) +
+                HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_FEE);
+        }
+      return net;
+     }
+
+   // after a reload on a chart: today's losses from the deal history, so a recompile does not reset the daily
+   // limits (the account's and each module's)
+   void              LoadDay(datetime now)
+     {
+      long day = (long)now / 86400;
+      datetime d0 = (datetime)(day * 86400);
+      m_day = day;
+      m_day_balance = AccountInfoDouble(ACCOUNT_BALANCE) - TradeNet(d0, -1);
+      m_day_equity = m_day_balance;
+      m_day_halted = false;
+      for(int i = 0; i < ArraySize(m_slots); i++)
+        {
+         m_slots[i].day = day;
+         m_slots[i].day_pnl = TradeNet(d0, m_slots[i].magic);
+         m_slots[i].day_halted = false;
+        }
+     }
+
+   // the time of the last resume: botterter writes resume_<login>.txt = 0 (fx/gold/live.py resume_live), the host
+   // stamps its server time into it the first time it reads it
+   datetime          Resumed(void)
+     {
+      string f = AcctFile("resume");
+      if(!FileIsExist(f, FILE_COMMON))
+         return 0;
+      double v = ReadNumber(f);
+      if(v <= 0.0)
+        {
+         v = (double)(long)TimeCurrent();
+         WriteText(f, IntegerToString((long)v));
+        }
+      return (datetime)(long)v;
+     }
+
+   // a resume asked for and not stamped yet
+   bool              ResumeRequested(void)
+     {
+      string f = AcctFile("resume");
+      return FileIsExist(f, FILE_COMMON) && ReadNumber(f) <= 0.0;
+     }
+
+   // the server week (from Monday 00:00) and month of `now`, never before the last resume
+
+   datetime          WeekStart(datetime now)
+     {
+      MqlDateTime d;
+      TimeToStruct(now, d);
+      int back = (d.day_of_week + 6) % 7;            // days since Monday
+      datetime w = (datetime)(((long)now / 86400 - back) * 86400);
+      return MathMax(w, Resumed());
+     }
+
+   datetime          MonthStart(datetime now)
+     {
+      MqlDateTime d;
+      TimeToStruct(now, d);
+      d.day = 1;
+      d.hour = 0;
+      d.min = 0;
+      d.sec = 0;
+      return MathMax(StructToTime(d), Resumed());
      }
 
    ENUM_ORDER_TYPE_FILLING Filling(int attempt)
@@ -313,6 +446,160 @@ private:
          if(m_slots[i].pos_ticket != 0)
             return true;
       return false;
+     }
+
+   int               Positions(void)
+     {
+      int n = 0;
+      for(int i = 0; i < ArraySize(m_slots); i++)
+         if(m_slots[i].pos_ticket != 0)
+            n++;
+      return n;
+     }
+
+#ifdef BOTTERTER_GOLD_LIVE
+   // positions with a GOLD-lane magic that no module of this build owns (a module the worker removed from the
+   // live build, or retired): closed at market (their server-side stops stay until then)
+   void              CloseOrphans(void)
+     {
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong t = PositionGetTicket(i);
+         if(t == 0)
+            continue;
+         long mg = PositionGetInteger(POSITION_MAGIC);
+         if(mg <= BG_MAGIC_BASE || mg > BG_MAGIC_BASE + 999 || PositionGetString(POSITION_SYMBOL) != m_symbol)
+            continue;
+         bool owned = false;
+         for(int k = 0; k < ArraySize(m_slots); k++)
+            if(m_slots[k].magic == mg)
+              {
+               owned = true;
+               break;
+              }
+         if(owned)
+            continue;
+         MqlTradeRequest req;
+         MqlTradeResult res;
+         ZeroMemory(req);
+         long type = PositionGetInteger(POSITION_TYPE);
+         req.action = TRADE_ACTION_DEAL;
+         req.position = t;
+         req.symbol = m_symbol;
+         req.volume = PositionGetDouble(POSITION_VOLUME);
+         req.type = (type == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+         req.price = (type == POSITION_TYPE_BUY) ? SymbolInfoDouble(m_symbol, SYMBOL_BID)
+                                                 : SymbolInfoDouble(m_symbol, SYMBOL_ASK);
+         req.deviation = BG_DEVIATION;
+         req.magic = (ulong)mg;
+         req.comment = "bg:orphan";
+         PrintFormat("botterter gold: closing position %I64u of magic %I64d: no module of this build owns it", t, mg);
+         Send(req, res);
+        }
+     }
+
+   void              LoadPeak(void)
+     {
+      double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+      m_peak = ReadNumber(AcctFile("peak"));
+      if(m_peak <= 0.0)
+        {
+         m_peak = bal;
+         WriteText(AcctFile("peak"), D(m_peak, 2));
+        }
+     }
+
+   // the live host stops itself: every position closed, nothing new until a human removes the halt file
+   void              Halt(string reason)
+     {
+      m_halt = reason;
+      WriteText(AcctFile("halt"), reason + "\t" + T(TimeCurrent()) + "\n");
+      PrintFormat("botterter gold: LIVE HALT (%s): every position is closed; a human resumes (Discord)", reason);
+      m_killed = true;
+      CloseAll("halt");
+     }
+
+   // the account's loss limits beyond the day (human decision 2026-12-22), every BG_GUARD_S of server time
+   void              LiveGuard(datetime now, double equity)
+     {
+      if(m_killed || now - m_guard_checked < BG_GUARD_S)
+         return;
+      m_guard_checked = now;
+      double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+      if(m_peak <= 0.0)
+         LoadPeak();
+      if(balance > m_peak)
+        {
+         m_peak = balance;
+         WriteText(AcctFile("peak"), D(m_peak, 2));
+        }
+      double floating = equity - balance;
+      m_week_net = TradeNet(WeekStart(now), -1);
+      m_month_net = TradeNet(MonthStart(now), -1);
+      double wk_base = balance - m_week_net;
+      double mo_base = balance - m_month_net;
+      if(m_peak > 0.0 && equity < m_peak * (1.0 - BG_LIVE_PEAK_DD_PCT / 100.0))
+         Halt(StringFormat("peak_dd: equity %.0f is %.1f%% below the balance peak %.0f", equity,
+                           100.0 * (1.0 - equity / m_peak), m_peak));
+      else
+         if(wk_base > 0.0 && m_week_net + floating < -wk_base * BG_LIVE_WEEK_LOSS_PCT / 100.0)
+            Halt(StringFormat("week_loss: %.0f this week (%.1f%% of %.0f)", m_week_net + floating,
+                              100.0 * (m_week_net + floating) / wk_base, wk_base));
+         else
+            if(mo_base > 0.0 && m_month_net + floating < -mo_base * BG_LIVE_MONTH_LOSS_PCT / 100.0)
+               Halt(StringFormat("month_loss: %.0f this month (%.1f%% of %.0f)", m_month_net + floating,
+                                 100.0 * (m_month_net + floating) / mo_base, mo_base));
+     }
+#endif
+
+   // botterter_gold\status_<login>.txt (charts only): what the ops service shows and alerts on
+   void              WriteStatus(bool force)
+     {
+      if(m_tester || m_probe)
+         return;
+      datetime gmt = TimeGMT();
+      if(!force && m_status_written != 0 && gmt - m_status_written < BG_STATUS_S)
+         return;
+      m_status_written = gmt;
+      datetime now = TimeCurrent();
+      long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
+      datetime nf = 0, nt = 0;
+      bool nm = false;
+      bool has_next = m_news.NextWindow(now, nf, nt, nm);
+      string s = "kind=" + BG_KIND + "\n" +
+                 "build=" + m_run_id + "\n" +
+                 "build_hash=" + m_build_hash + "\n" +
+                 "limits=" + BG_LIMITS_HASH + "\n" +
+                 "ts_utc=" + IntegerToString((long)gmt) + "\n" +
+                 "server_time=" + IntegerToString((long)now) + "\n" +
+                 "login=" + Login() + "\n" +
+                 "trade_mode=" + (mode == ACCOUNT_TRADE_MODE_DEMO ? "demo" : (mode == ACCOUNT_TRADE_MODE_REAL ? "real" : "contest")) + "\n" +
+                 "currency=" + AccountInfoString(ACCOUNT_CURRENCY) + "\n" +
+                 "connected=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "\n" +
+                 "terminal_trade_allowed=" + (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ? "1" : "0") + "\n" +
+                 "ea_trade_allowed=" + (MQLInfoInteger(MQL_TRADE_ALLOWED) ? "1" : "0") + "\n" +
+                 "modules=" + IntegerToString(ArraySize(m_slots)) + "\n" +
+                 "positions=" + IntegerToString(Positions()) + "\n" +
+                 "balance=" + D(AccountInfoDouble(ACCOUNT_BALANCE), 2) + "\n" +
+                 "equity=" + D(AccountInfoDouble(ACCOUNT_EQUITY), 2) + "\n" +
+                 "start_balance=" + D(m_start_balance, 2) + "\n" +
+                 "peak=" + D(m_peak, 2) + "\n" +
+                 "day_start_balance=" + D(m_day_balance, 2) + "\n" +
+                 "week_net=" + D(m_week_net, 2) + "\n" +
+                 "month_net=" + D(m_month_net, 2) + "\n" +
+                 "killed=" + (m_killed ? "1" : "0") + "\n" +
+                 "halt=" + m_halt + "\n" +
+                 "stopped=" + (m_stopped ? "1" : "0") + "\n" +
+                 "day_halted=" + (m_day_halted ? "1" : "0") + "\n" +
+                 "news_ok=" + (m_news.Blocked(now) ? "0" : "1") + "\n" +
+                 "news_window=" + (m_news.InWindow(now) ? "1" : "0") + "\n" +
+                 "next_news_from=" + (has_next ? IntegerToString((long)nf) : "") + "\n" +
+                 "next_news_to=" + (has_next ? IntegerToString((long)nt) : "") + "\n" +
+                 "next_news_major=" + (has_next && nm ? "1" : "0") + "\n" +
+                 "end=1\n";
+      string f = AcctFile("status");
+      if(WriteText(f + ".tmp", s))
+         FileMove(f + ".tmp", FILE_COMMON, f, FILE_COMMON | FILE_REWRITE);
      }
 
    // the open risk of every module (money lost if every stop is hit now)
@@ -596,7 +883,7 @@ private:
          m_skip_clock++;
          return false;
         }
-      if(m_news.InWindow(now))
+      if(m_news.InWindow(now) || m_news.Blocked(now))
         {
          m_skip_news++;
          return false;
@@ -758,6 +1045,12 @@ public:
       m_skip_lots = 0;
       m_skip_invalid = 0;
       m_send_failed = 0;
+      m_peak = 0.0;
+      m_week_net = 0.0;
+      m_month_net = 0.0;
+      m_guard_checked = 0;
+      m_status_written = 0;
+      m_halt = "";
      }
 
    // takes ownership of sig (deleted in Deinit, or here when false is returned)
@@ -817,20 +1110,50 @@ public:
          s.last_bar = iTime(m_symbol, s.tf, 0);
          Sync(s);                         // a position left from before a reload is adopted
         }
+      if(!m_tester && !m_probe)
+        {
+         LoadDay(TimeCurrent());          // a reload keeps today's losses (2026-12-22)
+#ifdef BOTTERTER_GOLD_LIVE
+         LoadPeak();
+         if(FileIsExist(AcctFile("halt"), FILE_COMMON))
+            m_halt = "halted before this start (halt file)";
+#endif
+         CheckKill();
+         WriteStatus(true);
+        }
       PrintFormat("botterter gold: %d module(s), run %s, limits %s, %s", ArraySize(m_slots), m_run_id,
                   BG_LIMITS_HASH, m_tester ? "strategy tester" : "live chart");
       return INIT_SUCCEEDED;
      }
 
-   // Reads the kill file; true when it was just switched on. Shared by Tick and Timer.
+   // Reads the kill file (live builds: also the live kill file and this account's halt file); true when it was
+   // just switched on. Shared by Tick and Timer.
    bool              CheckKill(void)
      {
       bool k = FileIsExist(BG_KILL_FILE, FILE_COMMON);
+#ifdef BOTTERTER_GOLD_LIVE
+      k = k || FileIsExist(BG_KILL_FILE_LIVE, FILE_COMMON) || FileIsExist(AcctFile("halt"), FILE_COMMON);
+      // a halt of this session is lifted only by a resume (Discord / `fx gold resume`), even if its file could not be
+      // written or was deleted by hand
+      if(!k && m_halt != "" && !ResumeRequested())
+         k = true;
+#endif
       bool turned_on = k && !m_killed;
       if(turned_on)
          Print("botterter gold: KILL SWITCH on: closing every position");
       if(!k && m_killed)
+        {
          Print("botterter gold: kill switch released");
+         m_halt = "";
+#ifdef BOTTERTER_GOLD_LIVE
+         // a resume (Discord / `fx gold resume`) removed the start and peak files: measured from now on
+         m_stopped = false;
+         m_start_balance = StartBalance();
+         LoadPeak();
+         Resumed();                       // stamps the resume: the week and the month count from now
+         m_guard_checked = 0;
+#endif
+        }
       m_killed = k;
       return turned_on;
      }
@@ -847,6 +1170,7 @@ public:
             Sync(m_slots[i]);
          CloseAll("kill");
         }
+      WriteStatus(false);
      }
 
    void              Tick(void)
@@ -863,9 +1187,13 @@ public:
         {
          m_kill_checked = now;
          CheckKill();
+#ifdef BOTTERTER_GOLD_LIVE
+         CloseOrphans();
+#endif
         }
       for(int i = 0; i < ArraySize(m_slots); i++)
          Sync(m_slots[i]);
+      WriteStatus(false);
       if(m_killed)
         {
          CloseAll("kill");
@@ -879,14 +1207,24 @@ public:
       if(day != m_day)
          NewDay(day, now);
       double equity = AccountInfoDouble(ACCOUNT_EQUITY);
-      if(equity < m_start_balance * BG_ACCOUNT_STOP_PCT / 100.0)
+      if(equity < m_start_balance * BG_STOP_PCT / 100.0)
         {
+#ifdef BOTTERTER_GOLD_LIVE
+         Halt(StringFormat("account_stop: equity %.0f < %.0f%% of the start balance %.0f", equity, BG_STOP_PCT,
+                           m_start_balance));
+#else
          CloseAll("account_stop");
          m_stopped = true;
          PrintFormat("botterter gold: ACCOUNT STOP: equity %.0f < %.0f%% of %.0f; restart the EA to resume", equity,
-                     BG_ACCOUNT_STOP_PCT, m_start_balance);
+                     BG_STOP_PCT, m_start_balance);
+#endif
          return;
         }
+#ifdef BOTTERTER_GOLD_LIVE
+      LiveGuard(now, equity);
+      if(m_killed)
+         return;
+#endif
       if(!m_day_halted && equity < m_day_equity * (1.0 - BG_ACCOUNT_DAILY_LOSS_PCT / 100.0))
         {
          m_day_halted = true;

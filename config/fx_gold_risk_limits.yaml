@@ -5,7 +5,7 @@
 # below; agent-written modules never size, send or close orders themselves.
 # `botterter fx gold` writes these values into GoldRiskLimits.mqh (#define) for every build and records this file's
 # hash in the build and the gate report. Every key is required: a missing or misspelled key stops the build.
-# PROPOSED VALUES (2026-12-20): confirm them with the human on the operating PC (HANDOFF_GOLD.md).
+# Accepted by the human 2026-12-20; news_major_* and live_* added at the human's request 2026-12-22.
 
 # Size of one trade: risk_per_trade_pct % of the balance is lost if the stop loss is hit, at conviction 1 (a module
 # may ask for less, conviction 0 .. 1). Lots below half the minimum lot are skipped; half .. 1 minimum lot trade the
@@ -30,6 +30,14 @@ spread_guard_max_points: 80
 news_min_importance: 3
 news_before_min: 15
 news_after_min: 15
+# (human decision 2026-12-22) the major releases: calendar event codes starting with one of these (payrolls, CPI and
+# its core / y/y variants, the Fed's rate decision, the FOMC press conference) block from news_major_before_min
+# before to news_major_after_min after (the wider of the two windows applies)
+news_major_codes: [nonfarm-payrolls, consumer-price-index, fed-interest-rate-decision, fomc-press-conference]
+news_major_before_min: 30
+news_major_after_min: 60
+# on a chart (forward and live), a calendar that could not be read for this long blocks new entries (fails closed)
+news_calendar_stale_min: 360
 # The daily break on the server clock (XM GOLD: check the contract specification on the operating PC): positions are
 # closed eod_flat_min before the close, no entry no_entry_before_close_min before it, and no order in the first
 # open_quiet_min after the open (wide spreads at the rollover)
@@ -44,3 +52,14 @@ open_quiet_min: 15
 friday_flat_hour: 22
 # Longest holding time any module may ask for, in minutes (within the day anyway)
 max_hold_min: 720
+# The live account only (live builds, human decision 2026-12-22). Each one closes every position and halts the live
+# host (Common\Files\botterter_gold\halt_<login>.txt) until a human resumes it on Discord (再開) or with
+# `botterter fx gold resume`; the measurements start again from the resume. The daily limit above stays (5 %).
+# Equity below this % of the live start balance (replaces account_stop_pct on the live account)
+live_account_stop_pct: 80.0
+# Closed trades this server week (from Monday 00:00 server time) plus the open ones, % of the week's start balance
+live_week_loss_pct: 8.0
+# The same for the calendar month
+live_month_loss_pct: 15.0
+# Equity this % below the highest balance since the live start (or the last resume)
+live_peak_dd_pct: 20.0

@@ -2,7 +2,8 @@
 
 Human decisions 2026-12-20. A lane of the FX domain for **GOLD only**: daily research finds EA ideas → MT5's strategy
 tester judges them on XM's real ticks (automatically; when it cannot run, a human is asked) → a demo account runs the
-passes forward → a human loads approved modules on a real account. It overrides "No MQL5 expert advisors" in
+passes forward → a human approves a live candidate on Discord → the worker builds it into the live host on the real
+account (since 2026-12-22; before, a human loaded each build). It overrides "No MQL5 expert advisors" in
 `wiki/markets/mt5.md` for GOLD only; the Python engine, the demo lab, the FX gate and the sweep are unchanged.
 
 ## Why an EA lane, why GOLD
@@ -20,7 +21,7 @@ passes forward → a human loads approved modules on a real account. It override
 | research | its own run `botterter agent run --domain gold` (01:00 / 13:00 / 19:00 since 2026-12-21), prompt `agents/prompts/research_gold.md`, 日報 `reports/fx_gold/daily/`, Discord `DISCORD_CHANNEL_GOLD` / `DISCORD_CHANNEL_GOLD_STRATEGY`; every research tester run → `DISCORD_CHANNEL_GOLD_BACKTEST` (human request 2026-12-20) |
 | comments | the human writes or replies in the GOLD channel; the bot stores admins' messages (`state/fx/gold/comments.sqlite`, insert-only), screenshots under `reports/fx_gold/comments/att/`; the next GOLD run must answer every open comment |
 | forward | one **host EA** on a KIWAMI demo account (¥100,000), attached once by the human; gate passes are added and it is recompiled automatically, but the running terminal does not reload it: the human attaches GoldHostFwd again (the worker's "host load" step alerts on the GOLD channel 30 min after a build the EA has not loaded; found 2026-12-22) |
-| live | capital ¥100,000; the system builds the live host of approved modules, a human loads it (the system never places real orders) |
+| live | capital ¥100,000; (human decision 2026-12-22) one host EA `GoldHostLive` on a portable terminal of the real KIWAMI account (`gold.live.terminal`), attached once by the human; approvals on `DISCORD_CHANNEL_GOLD_APPROVALS` go in automatically (`fx/gold/live.py`). Python never sends an order and never connects to the real account |
 
 ## Pieces
 ```
@@ -44,16 +45,29 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
   forward slot), comment `bg:<name>`, filling mode fallback.
 - **Spread guard**: no entry when the spread is above `spread_guard_max_points` or `spread_guard_mult` × the recent median.
 - **US releases**: importance ≥ `news_min_importance`, `news_before_min` / `news_after_min`: no new entries and positions
-  closed when the window starts. The tester reads `Common\Files\botterter_gold_news.tsv` (written by botterter before
-  each run from `fx_calendar` with each release's own server time; the calendar export uses one offset for every row);
-  live uses `CalendarValueHistory`.
+  closed when the window starts. (2026-12-22, human decision) The major releases — event codes starting with
+  `news_major_codes` (nonfarm-payrolls, consumer-price-index*, fed-interest-rate-decision, fomc-press-conference) —
+  block from `news_major_before_min` (30) before to `news_major_after_min` (60) after. On a chart a calendar that could
+  not be read for `news_calendar_stale_min` (6 h) blocks new entries (fails closed; before, the rule switched off).
+  The tester reads `Common\Files\botterter_gold_news.tsv` (written by botterter before each run from `fx_calendar`
+  with each release's own server time and its event code; the calendar export uses one offset for every row); charts
+  use `CalendarValueHistory`.
 - **Clock**: flat `eod_flat_min` before the daily break, no entries `no_entry_before_close_min` before it or
   `open_quiet_min` after the open, flat on Friday from `friday_flat_hour`, `max_hold_min` per trade.
 - **Loss limits**: per module per day, per account per day, the account stop (from the start balance, kept in a file
-  so a recompile does not reset it).
-- **Kill switch**: `Common\Files\botterter_gold_kill` (`botterter fx gold kill`) → close everything and stop. Checked every 5 s on ticks and, since 2026-12-20, on a 5 s timer too (a quiet or closed market sends no ticks; found in handoff Step 7-5).
-- **Real accounts refused** unless the build defines `BOTTERTER_GOLD_LIVE` (only `build-live` does, only for approved
-  versions).
+  so a recompile does not reset it). Since 2026-12-22 a reload on a chart rebuilds today's losses from the deal
+  history. Live builds only (human decision 2026-12-22): the week (−8 %), the month (−15 %), the balance peak (−20 %)
+  and the start balance (80 %, `live_account_stop_pct`) **halt** the live host: `botterter_gold\halt_<login>.txt`,
+  every position closed, no entry until a human presses 再開 (Discord) or runs `fx gold resume`; the measurements
+  start again from the resume.
+- **Kill switch**: `Common\Files\botterter_gold_kill` (`botterter fx gold kill`) → close everything and stop; live
+  builds also read `botterter_gold_kill_live` (`fx gold kill --live`, Discord 本番を全停止: the live account only). Checked every 5 s on ticks and, since 2026-12-20, on a 5 s timer too (a quiet or closed market sends no ticks; found in handoff Step 7-5).
+- **Real accounts refused** unless the build defines `BOTTERTER_GOLD_LIVE` (only the live builds do, only for approved
+  versions). A live host closes positions with a GOLD-lane magic that none of its modules owns (a module dropped from
+  the build).
+- **Status file** (charts, 2026-12-22): `botterter_gold\status_<login>.txt` every 30 s (on the timer, so also without
+  ticks): build, login, demo / real, algo trading switches, balance, equity, day / week / month, peak, halts, calendar
+  state, the next release window. The ops service alerts on it.
 - **Logs**: `Common\Files\botterter_gold\<run>.csv` (one row per closed trade: signal bid / ask, fill, stop, target,
   reason, profit, R), `<run>_daily.csv` (ticks per server day: the real-tick quality) and `<run>_summary.csv`
   (hashes, skip counts, the tester's own net and trade count for reconciliation).
@@ -137,16 +151,31 @@ The host runs every gate pass (max 10), each pinned to its file and the paramete
 days: P&L from the account's deals (bridge `POST /deals`, read only) ÷ the balance at the day's start → e(edge)
 (`self_scaled_e`); e(R per trade below half the gate's); entry cost vs the tester's. **Live candidate (pre-registered)**:
 ≥ 5 trading days (one week, human decision 2026-12-20; was 20), ≥ 50 closes, e ≥ 20, e-BH at 0.10 over every forward version ever, cost ≤ 1.5 × the tester's → one
-question on the GOLD channel (本番候補にする / 見送り, admins). **Removed**: drawdown in R beyond 2 × the gate's, e(far
+question on the GOLD approvals channel (本番に昇格 / 見送り, admins; the GOLD channel when it is not set). **Removed**: drawdown in R beyond 2 × the gate's, e(far
 below) ≥ 20, no candidacy after 120 days, a 見送り, or an independent reviewer's reject.
 
-## Live
-`botterter fx gold build-live` (never in research sessions) builds a host of the approved versions with
-`BOTTERTER_GOLD_LIVE` into `state/fx/gold/live/<build>/` with a README; approvals count only when the ops service also
-journaled them in `secrets/`. **A human loads it on the real terminal.** Where it runs (MetaQuotes VPS or the operating
-PC) and read-only monitoring are decided when the first candidate appears.
+## Live (`fx/gold/live.py`, `gold.live`; human decision 2026-12-22: automatic management)
+- **Setup (human, once)**: a portable MT5 at `C:/MT5/xm_gold_live` logged in to the real KIWAMI account (nothing
+  else runs on that account), `botterter fx gold live` (builds `GoldHostLive`, also with no module), `GoldHostLive`
+  on one GOLD# M1 chart, algo trading on, DLLs off. `DISCORD_CHANNEL_GOLD_APPROVALS` in the secrets.
+- **Promotion**: 本番に昇格 on Discord (journaled in `secrets/gold_approvals.jsonl` by the ops service: only such
+  approvals count) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
+  the forward magic) into the live terminal and recompiles. A running terminal does not reload a recompiled EA
+  (found on the forward terminal 2026-12-22), so the worker then closes the live terminal gracefully and starts it
+  again (`gold.live.restart`); its chart comes back with the new build. Ops alerts when the status file does not
+  show the new build within 15 min. A build that adds a module waits while
+  the live host holds a position (status file); a removal goes ahead. `live_entered` / `live_retired` in
+  `forward_events`; statuses `approved` → `live` → `retired`.
+- **Retirement (daily, on the host's own trade log, builds `live-*`)**: drawdown in R beyond `remove_dd_mult` × the
+  gate's, or e(far below the backtest) ≥ `remove_e_short` (the forward rules); a version removed from the forward
+  demo; a human's このモジュールを外す. The live version keeps running on the forward demo meanwhile.
+- **Discord (approvals channel)**: 本番に昇格 / 見送り; live entries (このモジュールを外す / 本番を全停止); the host's
+  halts (再開); alerts when the status file is stale (> `stale_min`), algo trading is off, the terminal is
+  disconnected, the calendar cannot be read or the host runs on a demo login; a daily summary.
+- `botterter fx gold build-live` still writes a standalone copy with a README into `state/fx/gold/live/<build>/` (a
+  VPS would need it; automatic management needs the operating PC).
 
 ## Open items for the human
 - ~~The KIWAMI symbol name~~: `GOLD#` (2026-12-20).
 - ~~The risk limits~~: accepted as proposed (2026-12-20; XM's GOLD break is 23:59 .. 01:00 server time).
-- The production location and monitoring (at the first live candidate).
+- ~~The production location and monitoring~~: the operating PC, managed automatically (2026-12-22).
