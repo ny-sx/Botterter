@@ -36,6 +36,11 @@ XM_FOR_DUKA = {"XAUUSD": "GOLD", "XAGUSD": "SILVER", "USA500IDXUSD": "US500Cash"
                "USA30IDXUSD": "US30Cash", "JPNIDXJPY": "JP225Cash", "DEUIDXEUR": "GER40Cash", "GBRIDXGBP": "UK100Cash",
                "FRAIDXEUR": "FRA40Cash", "EUSIDXEUR": "EU50Cash", "HKGIDXHKD": "HK50Cash", "AUSIDXAUD": "AUS200Cash",
                "BRENTCMDUSD": "BRENTCash", "LIGHTCMDUSD": "OILCash", "GASCMDUSD": "NGASCash"}
+# auto-fix 2026-12-23: XM symbol -> first usable bar (UTC ms). XM's BTCUSD D1 follows another price source until
+# 2014-02-24 (it falls to ~103-164 USD in the last week, the shape of the Mt. Gox collapse) and resumes on 2014-03-03
+# (server date) at ~672 USD: a +426 % "day" that no position could earn and that lifted every hold baseline. The two
+# parts are not one price series, so the older one is dropped on reading (the files keep all of XM's bars).
+FIRST_TS = {"BTCUSD": int(pd.Timestamp("2014-03-01", tz="UTC").timestamp() * 1000)}
 
 
 def xm_name(sym: str) -> str:
@@ -115,11 +120,14 @@ def build(data_dir: Path, bridge: str, symbols: list[str], tfs=TFS, full: bool =
 
 
 def load(data_dir: Path, bridge: str, tf: str, sym: str, end_ms: int | None = None) -> pd.DataFrame:
-    """One symbol's XM bars (ts = bar open UTC ms, bid OHLC, spread in points, tick_volume); empty when absent."""
+    """One symbol's XM bars (ts = bar open UTC ms, bid OHLC, spread in points, tick_volume); empty when absent.
+    Bars before FIRST_TS (another price source) are left out."""
     p = path(data_dir, bridge, tf, sym)
     if not p.exists():
         return pd.DataFrame(columns=[c for c in COLS if c not in ("symbol", "tf")])
     d = pd.read_parquet(p)
+    if sym in FIRST_TS:
+        d = d[d["ts"] >= FIRST_TS[sym]]
     if end_ms is not None:
         d = d[d["ts"] <= end_ms]
     return d.reset_index(drop=True)

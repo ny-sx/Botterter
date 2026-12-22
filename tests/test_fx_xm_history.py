@@ -135,3 +135,19 @@ def test_latest_specs_ignore_the_research_cut_but_hide_prices(tmp_path, monkeypa
     assert pd.isna(s.loc["US500Cash", "price"]) and pd.isna(s.loc["US500Cash", "notional_1lot"])
     g = FxHistory.load(cfg, data, respect_cutoff=False).latest_specs("xm_std_demo")      # the gate: prices kept
     assert g.loc["US500Cash", "price"] == 6810.0
+
+
+def test_btcusd_history_starts_after_the_price_source_change(tmp_path):
+    """auto-fix 2026-12-23: XM's BTCUSD jumps +426 % from 2014-02-24 to 2014-03-02 22:00 UTC (another price source)."""
+    data = tmp_path / "data"
+    ts = [utc(2014, 2, 20, 22), utc(2014, 2, 24, 22), utc(2014, 3, 2, 22), utc(2014, 3, 3, 22)]
+    closes = [109.47, 127.70, 671.60, 666.15]
+    for sym in ("BTCUSD", "EURUSD"):
+        p = X.path(data, "xm_std_demo", "D1", sym)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"ts": ts, "open": closes, "high": closes, "low": closes, "close": closes, "tick_volume": 1,
+                      "spread": 0}).to_parquet(p, index=False)
+    d = X.load(data, "xm_std_demo", "D1", "BTCUSD")
+    assert d["ts"].tolist() == ts[2:] and d.index.tolist() == [0, 1]
+    assert X.load(data, "xm_std_demo", "D1", "BTCUSD", end_ms=ts[2])["close"].tolist() == [671.60]
+    assert X.load(data, "xm_std_demo", "D1", "EURUSD")["close"].tolist() == closes      # others untouched
