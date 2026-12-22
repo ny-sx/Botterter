@@ -107,6 +107,11 @@ public:
    long              day;
    double            day_pnl;
    bool              day_halted;
+   // the live trial (live builds, human decision 2026-12-22): this magic's first BG_LIVE_TRIAL_TRADES closes on the
+   // account, from the deal history (a reload recounts them)
+   int               trial_closes;
+   double            trial_net;       // closed net of the trial's trades (and the open one's entry costs)
+   bool              trial_failed;
 
                      CGoldSlot(void)
      {
@@ -119,6 +124,9 @@ public:
       day = 0;
       day_pnl = 0.0;
       day_halted = false;
+      trial_closes = 0;
+      trial_net = 0.0;
+      trial_failed = false;
       ClearTrade();
      }
    void              ClearTrade(void)
@@ -177,6 +185,7 @@ private:
    int               m_skip_clock;
    int               m_skip_loss;
    int               m_skip_risk;
+   int               m_skip_trial;     // live trial: risk above BG_LIVE_TRIAL_MAX_RISK_PCT
    int               m_skip_lots;
    int               m_skip_invalid;
    int               m_send_failed;
@@ -185,6 +194,7 @@ private:
    double            m_week_net;      // closed trades this server week (since a resume), account currency
    double            m_month_net;
    datetime          m_guard_checked;
+   datetime          m_trial_checked;
    datetime          m_status_written;
    string            m_halt;          // why the live host halted itself ("" = not halted by itself)
 
@@ -567,6 +577,89 @@ private:
                Halt(StringFormat("month_loss: %.0f this month (%.1f%% of %.0f)", m_month_net + floating,
                                  100.0 * (m_month_net + floating) / mo_base, mo_base));
      }
+
+   // the live trial (human decision 2026-12-22): each module's first BG_LIVE_TRIAL_TRADES closes on this account,
+   // recounted from the deal history every BG_GUARD_S (so a reload or a restart keeps it). The deals are in time
+   // order; the trial's net stops at its last close
+   void              TrialLoad(datetime now)
+     {
+      if(now - m_trial_checked < BG_GUARD_S && m_trial_checked != 0)
+         return;
+      m_trial_checked = now;
+      if(!HistorySelect(0, now + 86400))
+         return;
+      int n = HistoryDealsTotal();
+      for(int k = 0; k < ArraySize(m_slots); k++)
+        {
+         CGoldSlot *s = m_slots[k];
+         int closes = 0;
+         double net = 0.0;
+         for(int i = 0; i < n && closes < BG_LIVE_TRIAL_TRADES; i++)
+           {
+            ulong d = HistoryDealGetTicket(i);
+            if(d == 0 || HistoryDealGetInteger(d, DEAL_MAGIC) != s.magic)
+               continue;
+            long type = HistoryDealGetInteger(d, DEAL_TYPE);
+            if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL)
+               continue;
+            net += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_COMMISSION) +
+                   HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_FEE);
+            long entry = HistoryDealGetInteger(d, DEAL_ENTRY);
+            if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY || entry == DEAL_ENTRY_INOUT)
+               closes++;
+           }
+         s.trial_closes = closes;
+         s.trial_net = net;
+        }
+     }
+
+   bool              InTrial(CGoldSlot *s) { return s.trial_closes < BG_LIVE_TRIAL_TRADES; }
+
+   // the trial's loss budget: BG_LIVE_TRIAL_LOSS_PCT of the balance without this module's trial trades
+   double            TrialLimit(CGoldSlot *s)
+     {
+      return (AccountInfoDouble(ACCOUNT_BALANCE) - s.trial_net) * BG_LIVE_TRIAL_LOSS_PCT / 100.0;
+     }
+
+   // every tick: a module in its trial whose closed trial net plus its open trade lost the budget is stopped (its
+   // position closed, no new trade); the worker reads the status file and retires it
+   void              TrialGuard(datetime now)
+     {
+      TrialLoad(now);
+      for(int k = 0; k < ArraySize(m_slots); k++)
+        {
+         CGoldSlot *s = m_slots[k];
+         if(s.trial_failed || !InTrial(s))
+            continue;
+         double floating = 0.0;
+         if(s.pos_ticket != 0 && PositionSelectByTicket(s.pos_ticket))
+            floating = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+         double limit = TrialLimit(s);
+         if(limit > 0.0 && s.trial_net + floating <= -limit)
+           {
+            s.trial_failed = true;
+            PrintFormat("botterter gold: LIVE TRIAL FAILED %s v%s: %.0f in its first %d closes (limit -%.0f): the "
+                        "module is stopped and retired", s.name, s.version, s.trial_net + floating, s.trial_closes,
+                        limit);
+            if(s.pos_ticket != 0)
+               Close(s, "trial_loss");
+           }
+        }
+     }
+
+   // magic:closes:net:limit:state;... for the status file (state trial | passed | failed)
+   string            TrialText(void)
+     {
+      string out = "";
+      for(int k = 0; k < ArraySize(m_slots); k++)
+        {
+         CGoldSlot *s = m_slots[k];
+         string st = s.trial_failed ? "failed" : (InTrial(s) ? "trial" : "passed");
+         out += (k > 0 ? ";" : "") + IntegerToString(s.magic) + ":" + IntegerToString(s.trial_closes) + ":" +
+                D(s.trial_net, 2) + ":" + D(TrialLimit(s), 2) + ":" + st;
+        }
+      return out;
+     }
 #endif
 
    // botterter_gold\status_<login>.txt (charts only): what the ops service shows and alerts on
@@ -613,6 +706,10 @@ private:
                  "next_news_from=" + (has_next ? IntegerToString((long)nf) : "") + "\n" +
                  "next_news_to=" + (has_next ? IntegerToString((long)nt) : "") + "\n" +
                  "next_news_major=" + (has_next && nm ? "1" : "0") + "\n" +
+#ifdef BOTTERTER_GOLD_LIVE
+                 "trial=" + TrialText() + "\n" +
+                 "skip_trial=" + IntegerToString(m_skip_trial) + "\n" +
+#endif
                  "end=1\n";
       string f = AcctFile("status");
       if(WriteText(f + ".tmp", s))
@@ -845,6 +942,13 @@ private:
          m_skip_risk++;
          return;
         }
+#ifdef BOTTERTER_GOLD_LIVE
+      if(InTrial(s) && risk > balance * BG_LIVE_TRIAL_MAX_RISK_PCT / 100.0)
+        {
+         m_skip_trial++;                      // the minimum lot risks more than the trial allows
+         return;
+        }
+#endif
       double px = (dir > 0) ? ask : bid;
       MqlTradeRequest req;
       MqlTradeResult res;
@@ -890,7 +994,7 @@ private:
          m_skip_invalid++;
          return false;
         }
-      if(m_day_halted || s.day_halted)
+      if(m_day_halted || s.day_halted || s.trial_failed)
         {
          m_skip_loss++;
          return false;
@@ -1059,6 +1163,7 @@ public:
       m_skip_clock = 0;
       m_skip_loss = 0;
       m_skip_risk = 0;
+      m_skip_trial = 0;
       m_skip_lots = 0;
       m_skip_invalid = 0;
       m_send_failed = 0;
@@ -1066,6 +1171,7 @@ public:
       m_week_net = 0.0;
       m_month_net = 0.0;
       m_guard_checked = 0;
+      m_trial_checked = 0;
       m_status_written = 0;
       m_halt = "";
      }
@@ -1132,6 +1238,7 @@ public:
          LoadDay(TimeCurrent());          // a reload keeps today's losses (2026-12-22)
 #ifdef BOTTERTER_GOLD_LIVE
          LoadPeak();
+         TrialLoad(TimeCurrent());
          if(FileIsExist(AcctFile("halt"), FILE_COMMON))
             m_halt = "halted before this start (halt file)";
 #endif
@@ -1242,6 +1349,7 @@ public:
       LiveGuard(now, equity);
       if(m_killed)
          return;
+      TrialGuard(now);
 #endif
       if(!m_day_halted && equity < m_day_equity * (1.0 - BG_ACCOUNT_DAILY_LOSS_PCT / 100.0))
         {

@@ -22,6 +22,10 @@ Stops:
   - In the EA (Framework.mqh, config/fx_gold_risk_limits.yaml): per trade, open risk, module / account per day, the
     release windows (major releases wider, a calendar it cannot read blocks entries), and on the live account the
     week / month / peak-drawdown / start-balance halts (halt_<login>.txt: only a human lifts it).
+  - The live trial (human decision 2026-12-22, live_trial_* in the limits): a module's first live_trial_trades closes
+    on the live account; a loss of live_trial_loss_pct of the balance in them makes the host stop it at once, and
+    `check_trials` (every worker cycle, from the status file's trial=) retires it; a finished trial is recorded once
+    (`live_trial_passed`). During the trial the host skips trades risking more than live_trial_max_risk_pct.
   - Here, once per server day: a live version whose drawdown in R passes remove_dd_mult x the gate's, or whose
     e(far below the backtest) reaches remove_e_short, is retired (`live_retired`; the next build drops it). A version
     removed from the forward demo leaves the live build too. A human can retire one on Discord.
@@ -325,6 +329,47 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
     return msg
 
 
+# ------------------------------------------------------------------ the live trial (human decision 2026-12-22)
+def parse_trials(s: dict | None) -> dict[int, dict]:
+    """magic -> {closes, net, limit, state} from the status file's trial= (state trial | passed | failed)."""
+    out = {}
+    for part in ((s or {}).get("trial") or "").split(";"):
+        f = part.split(":")
+        if len(f) != 5 or not f[0].isdigit():
+            continue
+        try:
+            out[int(f[0])] = {"closes": int(f[1]), "net": float(f[2]), "limit": float(f[3]), "state": f[4]}
+        except ValueError:
+            continue
+    return out
+
+
+def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) -> list[str]:
+    """Every worker cycle: a module whose live trial failed (the live host already stopped it) is retired, so the next
+    build drops it; one that finished its trial gets a `live_trial_passed` record (once)."""
+    s = live_status(g)
+    age = status_age_min(s, now_s)
+    if s is None or age is None or age > float(g["live"]["stale_min"]):
+        return []
+    trials = parse_trials(s)
+    out = []
+    with GoldRegistry(root=root) as reg:
+        for magic, (name, version) in sorted(reg.slots().items()):
+            t = trials.get(magic)
+            if t is None or reg.status(name, version) != "live":
+                continue
+            evs = {e["event"] for e in reg.forward_events(name, version)}
+            if t["state"] == "failed":
+                why = (f"live trial failed: {t['net']:+,.0f} in its first {t['closes']} live closes (budget "
+                       f"-{t['limit']:,.0f})")
+                reg.forward_event(name, version, "live_retired", {"why": why, **t})
+                out.append(f"{name} v{version}: live_retired ({why})")
+            elif t["state"] == "passed" and "live_trial_passed" not in evs:
+                reg.forward_event(name, version, "live_trial_passed", t)
+                out.append(f"{name} v{version}: live trial passed ({t['closes']} closes, {t['net']:+,.0f})")
+    return out
+
+
 # ------------------------------------------------------------------ the daily live evaluation
 def live_eval_path(root: Path | None = None) -> Path:
     return paths(root).state / "live_eval.json"
@@ -338,11 +383,12 @@ def evaluate_live(g: dict, root: Path | None = None, now_s: float | None = None,
         return ["a gold research run is going on: the live evaluation waits"]
     rule = g.get("server_time", "ny_close")
     now_s = time.time() if now_s is None else now_s
+    trial = check_trials(g, root, now_s)              # every cycle, not once a day: the host already stopped it
     today_srv = server_date(now_s, rule)
     sp = live_eval_path(root)
     st = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
     if not force and st.get("day") == today_srv.isoformat():
-        return []
+        return trial
     fw = g["forward"]
     trades = host_trades(g, "live-") if trades is None else trades
     out, rows = [], []
@@ -384,7 +430,7 @@ def evaluate_live(g: dict, root: Path | None = None, now_s: float | None = None,
     sp.parent.mkdir(parents=True, exist_ok=True)
     sp.write_text(json.dumps({"day": today_srv.isoformat(), "ts": time.time(), "rows": rows}, indent=1,
                              default=float), encoding="utf-8")
-    return out
+    return trial + out
 
 
 def retire_by_human(name: str, version: str, user_id, root: Path | None = None) -> str:
@@ -425,7 +471,12 @@ def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -
         lines.append(f"LIVE KILL SWITCH ON ({live_kill_path(g)})")
     for h in halts(g):
         lines.append(f"HALTED {h['login']}: {h['reason']}")
+    trials = parse_trials(s)
     with GoldRegistry(root=root) as reg:
+        slots = {v: k for k, v in reg.slots().items()}
         for a in reg.approved():
-            lines.append(f"  approved {a['name']} v{a['version']}: {reg.status(a['name'], a['version'])}")
+            t = trials.get(slots.get((a["name"], a["version"]), -1))
+            tt = (f", trial {t['state']} ({t['closes']} closes, {t['net']:+,.0f}, budget -{t['limit']:,.0f})"
+                  if t else "")
+            lines.append(f"  approved {a['name']} v{a['version']}: {reg.status(a['name'], a['version'])}{tt}")
     return "\n".join(lines) + "\n"

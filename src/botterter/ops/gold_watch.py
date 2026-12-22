@@ -175,12 +175,16 @@ class GoldWatch:
             elif r["event"] == "alarm":
                 await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
                                 f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
-                                "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます）",
-                                kind="gold_candidate", strategy=key)
+                                "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
+                                f"{self._trial_text()}）", kind="gold_candidate", strategy=key)
             elif r["event"] == "live_entered":
                 await self.emit(f"🟢 GOLD `{r['name']}` v{r['version']} を本番ホスト EA に組み込みました（magic "
                                 f"{d.get('magic')}、ビルド {d.get('build')}、パラメータ {json.dumps(d.get('params') or {})}）",
                                 kind="gold_live", view="module", strategy=key)
+            elif r["event"] == "live_trial_passed":
+                await self.emit(f"✅ GOLD `{r['name']}` v{r['version']} が本番の試用期間を終えました（決済 "
+                                f"{d.get('closes')} 回、{float(d.get('net') or 0):+,.0f} 円）。これからは通常のルールで動きます",
+                                kind="gold_live")
             elif r["event"] == "live_retired":
                 await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} を本番から外します: {d.get('why', '')}"
                                 "（次の GOLD ワーカーで本番ホストを作り直し、ポジションは決済されます）", kind="gold_live")
@@ -214,6 +218,18 @@ class GoldWatch:
         failed = [x for x in st.get("lines", []) if "FAILED" in x]
         if failed:
             await self._once("worker_failed:" + failed[0][:80], "⚠ GOLD のワーカー: " + "; ".join(failed)[:1500])
+
+    def _trial_text(self) -> str:
+        """The live trial in words (live_trial_* of config/fx_gold_risk_limits.yaml), for the promotion question."""
+        try:
+            from ..fx.gold.settings import load_gold_limits
+
+            lim = load_gold_limits(root=self.root)
+            return (f"最初の決済 {int(lim['live_trial_trades'])} 回は試用期間で、その損失が残高の "
+                    f"{lim['live_trial_loss_pct']:g}% に達したら自動で外し、1 回のリスクが "
+                    f"{lim['live_trial_max_risk_pct']:g}% を超える取引は見送ります")
+        except Exception:                   # noqa: BLE001 - the question goes out without the numbers
+            return "最初の決済の一定回数は試用期間で、損失の枠を超えたら自動で外します"
 
     def _gold_settings(self) -> dict | None:
         try:

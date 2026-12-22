@@ -394,3 +394,76 @@ def test_an_account_funded_after_the_start_gets_its_stops():
     assert "m_day_balance <= 0.0" in body and "m_day_equity = equity;" in body and "m_tester" in body
     tick = fw.split("double equity = AccountInfoDouble(ACCOUNT_EQUITY);\n      Funded(equity);")
     assert len(tick) == 2 and tick[1].lstrip().startswith("if(equity < m_start_balance * BG_STOP_PCT")
+
+
+# ---------------------------------------------------------------- the live trial (human decision 2026-12-22, option A)
+def test_the_live_trial_retires_a_module_that_lost_its_budget_and_records_a_pass(tmp_path, root):
+    cfg, g = _live_cfg(tmp_path, root)
+    a = _approved(root)
+    b = _approved(root, name="gold_two_bb")
+    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    with GoldRegistry(root=root) as reg:
+        ma, mb = reg.slot(a.name, a.version), reg.slot(b.name, b.version)
+        assert reg.status(a.name, a.version) == reg.status(b.name, b.version) == "live"
+    assert L.parse_trials({"trial": f"{ma}:12:-5100.00:5000.00:failed;{mb}:3:200.00:5000.00:trial;x:1"}) == {
+        ma: {"closes": 12, "net": -5100.0, "limit": 5000.0, "state": "failed"},
+        mb: {"closes": 3, "net": 200.0, "limit": 5000.0, "state": "trial"}}
+    _status(g, trial=f"{ma}:12:-5100.00:5000.00:failed;{mb}:3:200.00:5000.00:trial")
+    out = L.check_trials(g, root)
+    assert len(out) == 1 and "live trial failed" in out[0] and a.name in out[0]
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(a.name, a.version) == "retired" and reg.status(b.name, b.version) == "live"
+    assert L.check_trials(g, root) == []                                     # once
+    built = L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    assert "1 modules" in built                                              # the next build drops it
+    _status(g, trial=f"{mb}:30:900.00:5000.00:passed")
+    assert "live trial passed" in L.check_trials(g, root)[0]
+    assert L.check_trials(g, root) == []
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(b.name, b.version) == "live"                       # a pass changes nothing else
+    _status(g, trial=f"{mb}:30:900.00:5000.00:passed", ts_utc=str(int(time.time()) - 3600))
+    assert L.check_trials(g, root) == []                                     # a stale status file is not read
+    assert "trial passed (30 closes, +900, budget -5,000)" in L.status_text(g, root)
+
+
+def test_the_watch_posts_a_finished_trial_and_the_promotion_question_names_the_trial(tmp_path, root):
+    from botterter.ops.gold_watch import GoldWatch
+
+    cfg, g = _live_cfg(tmp_path, root)
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    m = _approved(root)
+    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    with GoldRegistry(root=root) as reg:
+        reg.forward_event(m.name, m.version, "live_trial_passed", {"closes": 30, "net": 1234.0})
+    asyncio.run(w.tick())
+    evs = _drain(events)
+    passed = [e for e in evs if "試用期間を終えました" in e["text"]]
+    assert len(passed) == 1 and passed[0]["kind"] == "gold_live" and "+1,234" in passed[0]["text"]
+    ask = next(e for e in evs if e["kind"] == "gold_candidate")
+    assert "試用期間" in ask["text"] and "30 回" in ask["text"] and "5%" in ask["text"]
+
+
+def test_the_framework_has_the_live_trial():
+    fw = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "Framework.mqh").read_text(encoding="utf-8")
+    live_part = fw.split("#ifdef BOTTERTER_GOLD_LIVE\n   // positions with a GOLD-lane magic")[1].split("#endif")[0]
+    for name in ("void              TrialLoad(datetime now)", "void              TrialGuard(datetime now)",
+                 "string            TrialText(void)", "BG_LIVE_TRIAL_LOSS_PCT", "BG_LIVE_TRIAL_TRADES"):
+        assert name in live_part, name
+    assert 'Close(s, "trial_loss")' in live_part and "s.trial_net + floating <= -limit" in live_part
+    opening = fw.split("void              Open(CGoldSlot *s")[1].split("req.action = TRADE_ACTION_DEAL")[0]
+    assert "#ifdef BOTTERTER_GOLD_LIVE\n      if(InTrial(s) && risk > balance * BG_LIVE_TRIAL_MAX_RISK_PCT" in opening
+    assert "if(m_day_halted || s.day_halted || s.trial_failed)" in fw
+    assert '"trial=" + TrialText()' in fw and "TrialLoad(TimeCurrent());" in fw
+    tick = fw.split("LiveGuard(now, equity);\n      if(m_killed)\n         return;\n")[1]
+    assert tick.lstrip().startswith("TrialGuard(now);")
+
+
+def test_the_live_trial_limits_are_in_the_limits_file_and_the_build():
+    from botterter.fx.gold.settings import load_gold_limits, render_limits_mqh
+
+    lim = load_gold_limits(root=ROOT)
+    assert (lim["live_trial_trades"], lim["live_trial_loss_pct"], lim["live_trial_max_risk_pct"]) == (30, 5.0, 1.0)
+    text = render_limits_mqh(lim, "h")
+    assert "#define BG_LIVE_TRIAL_TRADES 30" in text and "#define BG_LIVE_TRIAL_LOSS_PCT 5.0" in text

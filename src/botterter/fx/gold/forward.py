@@ -15,10 +15,13 @@ Daily (first worker cycle of a server day), per version, on complete server days
   - e(edge) = self_scaled_e of those daily returns; e(far below the backtest) = sequential test that its R per trade
     is below half the gate's out-of-sample R per trade (days with closes, scaled by the gate's R volatility);
   - real entry cost (fill vs the signal's mid, the host's trade log) / the tester's.
-Live candidate (pre-registered, gold.forward): >= min_days trading days, >= min_trades closes, e(edge) >= e_alarm,
-e-BH at fdr_alpha over every version that ever entered the forward host, cost <= max_cost_ratio x the tester's ->
-one `alarm` record; the ops service asks once on the GOLD approvals channel (本番に昇格 / 見送り, admins only;
-since 2026-12-22 an approval goes live automatically: fx/gold/live.py).
+Live candidate (pre-registered, gold.forward; human decision 2026-12-22: the forward confirms the gate instead of
+proving the edge again): >= min_days trading days, >= min_trades closes, cost <= max_cost_ratio x the tester's,
+drawdown in R within the gate's out-of-sample maximum, e(far below the backtest) < confirm_e_short_max -> one `alarm`
+record (e(edge) and e-BH are still computed and stored, no longer part of the rule; the live trial guards the rest:
+the first live_trial_trades live closes under a loss budget, config/fx_gold_risk_limits.yaml); the ops service asks
+once on the GOLD approvals channel (本番に昇格 / 見送り, admins only; since 2026-12-22 an approval goes live
+automatically: fx/gold/live.py).
 Removal: drawdown in R beyond remove_dd_mult x the gate's, e(far below) >= remove_e_short, no candidacy after
 max_days, or a human's 見送り -> `removed`; the next host build drops it.
 
@@ -388,6 +391,7 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
             "e_edge": self_scaled_e(rets), "e_short": _e_short(r_days, summ.get("avg_r_per_trade"),
                                                                  summ.get("sd_r_per_trade")),
             "slippage": slip, "tester_slippage": t_slip, "cost_ratio": ratio, "dd_r": dd_r,
+            "r": float(tt["r"].sum()) if len(tt) else 0.0,
             "gate_dd_r": summ.get("oos_max_dd_r"), "calendar_days": (d1 - d0).days,
             "removed": bool(removed), "log_trades": int(len(tt))})
     if rows:
@@ -409,11 +413,19 @@ def decide(row: dict, g: dict) -> tuple[str | None, str]:
     if row["e_short"] >= float(fw["remove_e_short"]):
         return "removed", f"e(far below the backtest) {row['e_short']:.1f} >= {fw['remove_e_short']:g}"
     if row["status"] == "forward":
+        # (human decision 2026-12-22) the forward demo confirms the gate, it does not prove the edge again: an
+        # e-value on a few months of a ~0.1 R edge almost never reached 20 before max_days (simulated: 13 % for the
+        # best module at its backtest's strength). The live trial (first live_trial_trades closes, loss budget,
+        # fx_gold_risk_limits.yaml) guards what this lets through.
         ok_cost = row["cost_ratio"] is not None and row["cost_ratio"] <= float(fw["max_cost_ratio"])
+        gdd = row.get("gate_dd_r")
+        ok_dd = gdd is None or gdd >= 0 or row["dd_r"] >= gdd
+        ok_short = row["e_short"] < float(fw["confirm_e_short_max"])
         if (row["days"] >= int(fw["min_days"]) and row["closes"] >= int(fw["min_trades"])
-                and row["e_edge"] >= float(fw["e_alarm"]) and row.get("e_bh") and ok_cost):
-            return "alarm", (f"{row['days']} days, {row['closes']} closes, e {row['e_edge']:.1f}, e-BH at "
-                             f"{fw['fdr_alpha']:g}, cost {row['cost_ratio']:.2f} x the tester's")
+                and ok_cost and ok_dd and ok_short):
+            return "alarm", (f"{row['days']} days, {row['closes']} closes, {row['r']:+.1f} R, cost "
+                             f"{row['cost_ratio']:.2f} x the tester's, drawdown {row['dd_r']:+.1f} R (gate "
+                             f"{gdd if gdd is not None else float('nan'):+.1f} R), e(far below) {row['e_short']:.1f}")
         if row["calendar_days"] >= int(fw["max_days"]):
             return "removed", f"no live candidacy after {fw['max_days']} days"
     return None, ""
@@ -479,9 +491,10 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
     """reports/fx_gold/forward.md: what research sessions see of the forward lane (status, days, closes, alarms;
     no P&L, like the FX lab)."""
     lines = ["# GOLD フォワード（KIWAMI デモ）", "",
-             f"候補の条件（事前登録）: {g['forward']['min_days']} 営業日以上・決済 {g['forward']['min_trades']} 回以上・"
-             f"e ≥ {g['forward']['e_alarm']}・e-BH({g['forward']['fdr_alpha']})・実コスト ≤ テスターの "
-             f"{g['forward']['max_cost_ratio']} 倍", "",
+             f"候補の条件（事前登録、2026-12-22 から）: {g['forward']['min_days']} 営業日以上・決済 "
+             f"{g['forward']['min_trades']} 回以上・実コスト ≤ テスターの {g['forward']['max_cost_ratio']} 倍・"
+             f"ドローダウンがゲートの想定内・バックテストを大きく下回っていない（e < "
+             f"{g['forward']['confirm_e_short_max']}）。本番では最初の決済の一定回数が試用期間です", "",
              "| module | version | magic | 状態 | 開始 | 営業日 | 決済 |", "|---|---|---:|---|---|---:|---:|"]
     for r in rows:
         lines.append(f"| {r['name']} | {r['version']} | {r['magic']} | {r['status']} | {r['entered']} | {r['days']} | "
