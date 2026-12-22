@@ -157,7 +157,16 @@ below) ≥ 20, no candidacy after 120 days, a 見送り, or an independent revie
 ## Live (`fx/gold/live.py`, `gold.live`; human decision 2026-12-22: automatic management)
 - **Setup (human, once)**: a portable MT5 at `C:/MT5/xm_gold_live` logged in to the real KIWAMI account (nothing
   else runs on that account), `botterter fx gold live` (builds `GoldHostLive`, also with no module), `GoldHostLive`
-  on one GOLD# M1 chart, algo trading on, DLLs off. `DISCORD_CHANNEL_GOLD_APPROVALS` in the secrets.
+  on one GOLD# chart (any timeframe), algo trading on, DLLs off. `DISCORD_CHANNEL_GOLD_APPROVALS` in the secrets.
+  Done 2026-12-22 (server XMTrading-MT5 3); the restart, the status file, kill and resume were checked
+  on the real terminal with no module.
+- **The terminal must be started with `/portable`**: without it MT5 keeps its data in
+  `AppData\Roaming\MetaQuotes\Terminal\<hash>` and never sees the host built into `C:/MT5/xm_gold_live/MQL5`, and the
+  restart (`/portable`) would open the portable data logged out (the first start on 2026-12-22 had no `/portable`).
+  The worker builds nothing while the live terminal runs without it, and ops alerts (`live_portable`).
+- **An account funded after the start** (balance 0 when the host started, as on 2026-12-22): the start balance and
+  today's baselines are taken from the first balance after the deposit (`Funded()` in the framework), so the stops
+  measure from the deposit without a reload.
 - **Promotion**: 本番に昇格 on Discord (journaled in `secrets/gold_approvals.jsonl` by the ops service: only such
   approvals count) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
   the forward magic) into the live terminal and recompiles. A running terminal does not reload a recompiled EA
