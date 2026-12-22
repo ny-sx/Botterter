@@ -582,6 +582,58 @@ def test_the_worker_says_when_the_forward_ea_did_not_load_the_new_build(tmp_path
     assert FW.check_host_loaded(cfg, g, root, now + 3600) == "the forward EA runs fwd-7d96a623e3f3 (1 modules)"
 
 
+def test_the_worker_restarts_the_forward_terminal_once_per_build_it_did_not_load(tmp_path, root):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    g = {**g, "forward": {**g["forward"], "restart": True}}
+    term, now, calls = tmp_path / "FWD", time.time(), []
+    restarter = lambda t: calls.append(t) or "forward terminal restarted"  # noqa: E731
+    _host_log(term, "20261222", ["botterter gold: 1 module(s), run fwd-7d96a623e3f3, limits x, live chart"])
+    _host_built(root, "fwd-7ff10b49a025", 1, now - 3 * 3600)        # built hours ago, never loaded
+    msg = FW.check_host_loaded(cfg, g, root, now, restarter=restarter)
+    assert msg == "the forward EA did not run fwd-7ff10b49a025 yet: forward terminal restarted" and calls == [term]
+    # the grace counts from the restart, and there is no second restart for the same build
+    assert "waiting for the forward EA to load fwd-7ff10b49a025 (restarted 10 min ago)" in \
+        FW.check_host_loaded(cfg, g, root, now + 600, restarter=restarter)
+    msg = FW.check_host_loaded(cfg, g, root, now + 3600, restarter=restarter)
+    assert msg.startswith("FAILED the forward EA still runs fwd-7d96a623e3f3") and "restart: forward terminal restarted" \
+        in msg and "attach it again" in msg and calls == [term]
+    _host_log(term, "20261223", ["botterter gold: 1 module(s), run fwd-7ff10b49a025, limits x, live chart"])
+    assert FW.check_host_loaded(cfg, g, root, now + 3600, restarter=restarter) == \
+        "the forward EA runs fwd-7ff10b49a025 (1 modules)"
+    # a new build gets its own restart; one that loaded needs none
+    _host_built(root, "fwd-bbbbbbbbbbbb", 2, now + 4000)
+    FW.check_host_loaded(cfg, g, root, now + 4000, restarter=restarter)
+    assert len(calls) == 2
+    # a restart that raises is reported and not repeated
+    _host_built(root, "fwd-cccccccccccc", 2, now + 5000)
+    boom = lambda t: (_ for _ in ()).throw(OSError("no window"))  # noqa: E731
+    assert "FAILED the forward terminal was not restarted" in FW.check_host_loaded(cfg, g, root, now + 5000,
+                                                                                  restarter=boom)
+    assert FW.check_host_loaded(cfg, g, root, now + 5100, restarter=boom).startswith("waiting")
+
+
+def test_the_forward_terminal_is_never_restarted_when_disabled_or_in_research(tmp_path, root, monkeypatch):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    calls = []
+    _host_built(root, "fwd-aaaaaaaaaaaa", 2, time.time() - 60)
+    assert FW.check_host_loaded(cfg, g, root, restarter=calls.append).startswith("waiting")    # restart: False
+    g = {**g, "forward": {**g["forward"], "restart": True}}
+    monkeypatch.setattr(FW, "research_session", lambda: True)
+    assert FW.check_host_loaded(cfg, g, root, restarter=calls.append).startswith("waiting") and calls == []
+
+
+def test_restart_terminal_names_the_terminal_it_restarts(tmp_path, monkeypatch):
+    from botterter.fx.gold import live as L
+
+    monkeypatch.setattr(L, "terminal_pids", lambda exe: [])
+    monkeypatch.setattr(L.subprocess, "Popen", lambda *a, **k: None)
+    assert L.restart_terminal(tmp_path / "FWD", label="forward") == "forward terminal restarted"
+    monkeypatch.setattr(L, "terminal_pids", lambda exe: [4242])
+    monkeypatch.setattr(L, "_ps", lambda cmd, timeout_s=60: "")
+    assert L.restart_terminal(tmp_path / "FWD", close_wait_s=0.01, label="forward").startswith(
+        "FAILED the forward terminal did not close")
+
+
 def test_a_host_that_never_printed_is_reported_too(tmp_path, root):
     cfg, g = _fwd_cfg(tmp_path, root)
     _host_built(root, "fwd-aaaaaaaaaaaa", 2, time.time() - 7200)

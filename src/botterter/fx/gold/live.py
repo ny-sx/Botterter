@@ -165,9 +165,9 @@ def terminal_pids(exe: Path) -> list[int]:
     return [int(x) for x in out.split() if x.strip().isdigit()]
 
 
-def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S) -> str:
-    """Close the live terminal the way its window's close button does (it saves its charts, no force) and start it
-    again (portable): its charts come back with their EAs, loaded from the current .ex5."""
+def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S, label: str = "live") -> str:
+    """Close the terminal the way its window's close button does (it saves its charts, no force) and start it
+    again (portable): its charts come back with their EAs, loaded from the current .ex5. label: live / forward."""
     exe = Path(term) / "terminal64.exe"
     pids = terminal_pids(exe)
     for pid in pids:
@@ -177,10 +177,10 @@ def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S) -> str:
         time.sleep(3)
         pids = terminal_pids(exe)
     if pids:
-        return f"FAILED the live terminal did not close within {close_wait_s:.0f} s (pid {pids}): not restarted"
+        return f"FAILED the {label} terminal did not close within {close_wait_s:.0f} s (pid {pids}): not restarted"
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen([str(exe), "/portable"], cwd=str(term), creationflags=flags, close_fds=True)
-    return "live terminal restarted"
+    return f"{label} terminal restarted"
 
 
 def load_state(g: dict, root: Path | None = None, now_s: float | None = None) -> tuple[str, str]:

@@ -303,3 +303,7 @@ gold:
     remove_dd_mult: 2.0         # remove when the forward drawdown (in R) exceeds this x the gate's
     remove_e_short: 20          # remove when e(forward far below the backtest) reaches this
     max_days: 120               # remove when not a candidate after this many days
+    restart: true               # (human request 2026-12-22) when the forward EA has not loaded the newest host build, the
+                                # worker closes the forward demo terminal gracefully and starts it again, once per build
+                                # (a running terminal does not reload a recompiled EA; its charts come back with the new
+                                # build, and the host adopts open positions after the reload)

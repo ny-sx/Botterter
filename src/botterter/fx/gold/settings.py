@@ -36,7 +36,8 @@ _DEFAULTS: dict[str, Any] = {
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 2},
     "forward": {"start_balance": 100000, "max_modules": 10, "min_days": 20, "min_trades": 50, "e_alarm": 20,
                 "fdr_alpha": 0.10, "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20,
-                "max_days": 120},
+                "max_days": 120, "restart": True},
+    # forward.restart (human request 2026-12-22): restart the forward demo terminal once per build it did not load
     # (human decision 2026-12-22, fx/gold/live.py) the real account's portable terminal: the worker builds GoldHostLive
     # into it; stale_min = the live host's status file older than this counts as not running; restart = restart the
     # live terminal after a new build (a running terminal does not reload a recompiled EA)

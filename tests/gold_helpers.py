@@ -53,7 +53,8 @@ def gold_cfg(tmp: Path, root: Path, gold: dict | None = None, bridges: dict | No
         term.write_text("", encoding="utf-8")
         meta.write_text("", encoding="utf-8")
     g = {"tester": {"terminal": str(term), "metaeditor": str(meta), "common_files": str(tmp / "common"),
-                    "history_from": "2022-01-03"}}
+                    "history_from": "2022-01-03"},
+         "forward": {"restart": False}}        # tests never restart a terminal unless they ask (and fake it)
     for k, v in (gold or {}).items():
         g[k] = {**g.get(k, {}), **v} if isinstance(v, dict) else v
     cfg = {"bridges": bridges or {}, "server_time": "ny_close", "gold": g}
