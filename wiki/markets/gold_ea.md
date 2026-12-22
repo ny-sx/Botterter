@@ -158,7 +158,10 @@ below) ≥ 20, no candidacy after 120 days, a 見送り, or an independent revie
   on one GOLD# M1 chart, algo trading on, DLLs off. `DISCORD_CHANNEL_GOLD_APPROVALS` in the secrets.
 - **Promotion**: 本番に昇格 on Discord (journaled in `secrets/gold_approvals.jsonl` by the ops service: only such
   approvals count) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
-  the forward magic) into the live terminal and recompiles; MT5 reloads the EA. A build that adds a module waits while
+  the forward magic) into the live terminal and recompiles. A running terminal does not reload a recompiled EA
+  (found on the forward terminal 2026-12-22), so the worker then closes the live terminal gracefully and starts it
+  again (`gold.live.restart`); its chart comes back with the new build. Ops alerts when the status file does not
+  show the new build within 15 min. A build that adds a module waits while
   the live host holds a position (status file); a removal goes ahead. `live_entered` / `live_retired` in
   `forward_events`; statuses `approved` → `live` → `retired`.
 - **Retirement (daily, on the host's own trade log, builds `live-*`)**: drawdown in R beyond `remove_dd_mult` × the

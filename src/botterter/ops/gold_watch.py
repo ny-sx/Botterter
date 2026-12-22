@@ -255,6 +255,13 @@ class GoldWatch:
             await self._once("live_stale", f"⚠ GOLD 本番ホスト EA の{what}。MT5（{L.live_terminal(g)}）が落ちているか、"
                                            "GoldHostLive がチャートから外れています。", kind="gold_live")
             return
+        load, load_text = L.load_state(g, self.root)
+        if load == "failed":
+            await self._once("live_load", f"⚠ GOLD 本番ホスト EA が新しいビルドを読み込んでいません: {load_text}。"
+                                          "本番の MT5 で GoldHostLive をチャートから外して付け直してください"
+                                          "（ナビゲーター > エキスパートアドバイザ > Botterter > Gold）。", kind="gold_live")
+        elif load == "ok":
+            self.state["alerted"].pop("live_load", None)
         checks = [("live_algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1",
                    "⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は発注できません"),
                   ("live_conn", s.get("connected") != "1", "⚠ GOLD 本番の MT5 がサーバーに接続していません"),

@@ -8,9 +8,11 @@ Before (2026-12-20) a human copied each `build-live` into the real terminal. Now
   - A forward version that met the live-candidate rule is asked on the GOLD approvals channel (本番に昇格 / 見送り,
     admins only, journaled in secrets/ by the ops service). The worker (every 15 min) then rebuilds GoldHostLive with
     every approved version (BOTTERTER_GOLD_LIVE, the gate's parameters, the forward magic) into the live terminal's
-    MQL5 and recompiles it; MT5 reloads an EA whose .ex5 changed. A build that adds a module waits until the live
-    host holds no position (its status file); one that only removes modules goes ahead (the host closes positions of
-    magics it no longer owns).
+    MQL5 and recompiles it. A running terminal does not reload an EA botterter recompiled (found on the forward
+    terminal 2026-12-22), so the worker then restarts the live terminal gracefully (`gold.live.restart`): MT5 reopens
+    its charts with their EAs from the new .ex5. The ops service alerts when the status file does not show the new
+    build within LOAD_GRACE_MIN. A build that adds a module waits until the live host holds no position (its status
+    file); one that only removes modules goes ahead (the host closes positions of magics it no longer owns).
   - Python never sends an order and never connects to the real account (no bridge): it builds, compiles and reads
     the host's own files in Common\\Files\\botterter_gold (status_<login>.txt, host_<login>.csv).
 
@@ -28,8 +30,10 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 import time
 from pathlib import Path
+from typing import Callable
 
 import pandas as pd
 
@@ -45,6 +49,8 @@ log = logging.getLogger(__name__)
 LIVE_EXPERT = "GoldHostLive"
 KILL_LIVE_FILE = "botterter_gold_kill_live"
 LIVE_STATUSES = ("approved", "live")
+LOAD_GRACE_MIN = 15          # the live host should show a new build in its status file by then
+CLOSE_WAIT_S = 90
 
 
 # ------------------------------------------------------------------ files of the live host
@@ -143,6 +149,58 @@ def resume_live(g: dict, who: str = "cli") -> list[str]:
     return out or ["nothing was stopped"]
 
 
+# ------------------------------------------------------------------ restarting the live terminal
+def _ps(cmd: str, timeout_s: float = 60) -> str:
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True,
+                       text=True, timeout=timeout_s)
+    return r.stdout
+
+
+def terminal_pids(exe: Path) -> list[int]:
+    """The processes running this terminal64.exe (by full path: the tester and forward terminals are others)."""
+    p = str(Path(exe).resolve()).replace("'", "''")
+    out = _ps("Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe'\" | "
+              f"Where-Object {{ $_.ExecutablePath -and ((Resolve-Path $_.ExecutablePath).Path -eq '{p}') }} | "
+              "ForEach-Object { $_.ProcessId }")
+    return [int(x) for x in out.split() if x.strip().isdigit()]
+
+
+def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S) -> str:
+    """Close the live terminal the way its window's close button does (it saves its charts, no force) and start it
+    again (portable): its charts come back with their EAs, loaded from the current .ex5."""
+    exe = Path(term) / "terminal64.exe"
+    pids = terminal_pids(exe)
+    for pid in pids:
+        _ps(f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ [void]$p.CloseMainWindow() }}")
+    t0 = time.time()
+    while pids and time.time() - t0 < close_wait_s:
+        time.sleep(3)
+        pids = terminal_pids(exe)
+    if pids:
+        return f"FAILED the live terminal did not close within {close_wait_s:.0f} s (pid {pids}): not restarted"
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen([str(exe), "/portable"], cwd=str(term), creationflags=flags, close_fds=True)
+    return "live terminal restarted"
+
+
+def load_state(g: dict, root: Path | None = None, now_s: float | None = None) -> tuple[str, str]:
+    """('ok' | 'waiting' | 'failed' | 'none', text): does the live host run the newest build?"""
+    sp = live_state_path(root)
+    if not sp.exists():
+        return "none", "no live build yet"
+    st = json.loads(sp.read_text(encoding="utf-8"))
+    want = str(st.get("build_id"))
+    s = live_status(g)
+    age = status_age_min(s, now_s)
+    if s is not None and age is not None and age <= float(g["live"]["stale_min"]) and s.get("build") == want:
+        return "ok", f"the live host runs {want}"
+    built = ((time.time() if now_s is None else now_s) - float(st.get("ts", 0))) / 60
+    got = s.get("build") if s else None
+    if built < LOAD_GRACE_MIN:
+        return "waiting", f"waiting for the live host to load {want} (built {built:.0f} min ago)"
+    return "failed", f"the live host runs {got or 'nothing'}, not {want} (built {built:.0f} min ago)"
+
+
 # ------------------------------------------------------------------ the live build
 def live_state_path(root: Path | None = None) -> Path:
     return paths(root).state / "host_live.json"
@@ -170,7 +228,8 @@ def _live_g(g: dict, term: Path) -> dict:
 
 
 def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
-                     now_s: float | None = None, force: bool = False) -> str:
+                     now_s: float | None = None, force: bool = False,
+                     restarter: Callable[[Path], str] | None = None) -> str:
     """Rebuild GoldHostLive in the live terminal when the set of approved versions changed (force: also when the
     host does not exist yet, with no module)."""
     if research_session():
@@ -230,7 +289,12 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
         msg = f"live host {build_id} compiled with {len(entries)} modules"
         if waiting:
             msg += f" ({len(waiting)} more wait until the host is flat)"
-        return msg
+    if g["live"]["restart"]:
+        try:
+            msg += "; " + (restarter or restart_terminal)(term)
+        except Exception as e:  # noqa: BLE001 - the build stands; the ops service alerts when it is not loaded
+            msg += f"; FAILED the live terminal was not restarted: {e!r}"
+    return msg
 
 
 # ------------------------------------------------------------------ the daily live evaluation
@@ -316,6 +380,7 @@ def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -
                                                                     for m in prev["modules"]) or "no module"))
     else:
         lines.append("live build: none yet")
+    lines.append("load: " + load_state(g, root, now_s)[1])
     s = live_status(g)
     if s is None:
         lines.append("live host status: none (GoldHostLive is not running on any chart)")

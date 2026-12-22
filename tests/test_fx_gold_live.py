@@ -31,13 +31,13 @@ def root(tmp_path, monkeypatch):
     return r
 
 
-def _live_cfg(tmp_path, root, install: bool = True):
+def _live_cfg(tmp_path, root, install: bool = True, restart: bool = False):
     term = tmp_path / "LIVE"
     term.mkdir(exist_ok=True)
     if install:
         (term / "terminal64.exe").write_text("", encoding="utf-8")
         (term / "MetaEditor64.exe").write_text("", encoding="utf-8")
-    return gold_cfg(tmp_path, root, gold={"live": {"terminal": str(term / "terminal64.exe")}})
+    return gold_cfg(tmp_path, root, gold={"live": {"terminal": str(term / "terminal64.exe"), "restart": restart}})
 
 
 def _approved(root, name="gold_ema_cross", summary=None, **kw):
@@ -295,3 +295,44 @@ def test_the_framework_has_the_live_halts_and_the_wider_release_windows():
     assert "m_news.InWindow(now) || m_news.Blocked(now)" in fw                # no entries without a calendar
     assert "LoadDay(TimeCurrent());" in fw and 'AcctFile("status")' in fw
     assert "BG_NEWS_MAJOR_CODES" in news and "ev.event_code" in news and "BG_NEWS_CALENDAR_STALE_MIN" in news
+
+
+# ---------------------------------------------------------------- reloading: restart the live terminal
+def test_a_new_live_build_restarts_the_live_terminal_and_the_load_is_checked(tmp_path, root):
+    cfg, g = _live_cfg(tmp_path, root, restart=True)
+    calls = []
+    _approved(root)
+    out = L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+                             restarter=lambda term: calls.append(term) or "live terminal restarted")
+    assert calls == [tmp_path / "LIVE"] and out.endswith("live terminal restarted")
+    assert L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+                              restarter=lambda term: calls.append(term) or "x").startswith("live host up to date")
+    assert len(calls) == 1                                           # no build, no restart
+    want = json.loads(L.live_state_path(root).read_text(encoding="utf-8"))["build_id"]
+    assert L.load_state(g, root)[0] == "waiting"
+    _status(g, build="live-old")
+    assert L.load_state(g, root, now_s=time.time() + 20 * 60)[0] == "failed"
+    _status(g, build=want)
+    assert L.load_state(g, root)[0] == "ok"
+
+
+def test_restart_closes_only_the_live_terminal_gracefully_then_starts_it(tmp_path, monkeypatch):
+    cmds, started = [], []
+    pids = [[4242], []]
+
+    def fake_ps(cmd, timeout_s=60):
+        cmds.append(cmd)
+        if cmd.startswith("Get-CimInstance"):
+            return "\n".join(map(str, pids.pop(0) if pids else []))
+        return ""
+
+    monkeypatch.setattr(L, "_ps", fake_ps)
+    monkeypatch.setattr(L.time, "sleep", lambda s: None)
+    monkeypatch.setattr(L.subprocess, "Popen", lambda args, **kw: started.append(args))
+    assert L.restart_terminal(tmp_path / "LIVE") == "live terminal restarted"
+    assert str((tmp_path / "LIVE" / "terminal64.exe").resolve()) in cmds[0]
+    assert any("CloseMainWindow" in c and "4242" in c for c in cmds) and not any("Stop-Process" in c for c in cmds)
+    assert started == [[str(tmp_path / "LIVE" / "terminal64.exe"), "/portable"]]
+    monkeypatch.setattr(L, "terminal_pids", lambda exe: [4242])         # never closes: no force, no start
+    started.clear()
+    assert L.restart_terminal(tmp_path / "LIVE", close_wait_s=0.01).startswith("FAILED") and started == []
