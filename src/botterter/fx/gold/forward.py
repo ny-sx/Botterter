@@ -17,7 +17,8 @@ Daily (first worker cycle of a server day), per version, on complete server days
   - real entry cost (fill vs the signal's mid, the host's trade log) / the tester's.
 Live candidate (pre-registered, gold.forward; human decision 2026-12-22: the forward confirms the gate instead of
 proving the edge again): >= min_days trading days, >= min_trades closes, cost <= max_cost_ratio x the tester's,
-drawdown in R within the gate's out-of-sample maximum, e(far below the backtest) < confirm_e_short_max -> one `alarm`
+drawdown in R within the gate's out-of-sample maximum, e(far below the backtest) < confirm_e_short_max, its own net in
+R > 0 -> one `alarm`
 record (e(edge) and e-BH are still computed and stored, no longer part of the rule; the live trial guards the rest:
 the first live_trial_trades live closes under a loss budget, config/fx_gold_risk_limits.yaml); the ops service asks
 once on the GOLD approvals channel (本番に昇格 / 見送り, admins only; since 2026-12-22 an approval goes live
@@ -421,8 +422,12 @@ def decide(row: dict, g: dict) -> tuple[str | None, str]:
         gdd = row.get("gate_dd_r")
         ok_dd = gdd is None or gdd >= 0 or row["dd_r"] >= gdd
         ok_short = row["e_short"] < float(fw["confirm_e_short_max"])
+        # (human decision 2026-12-22, same day) the forward's own net in R must be positive: e(far below) measures
+        # against the gate's R per trade, which the recent-weighted gate lets be <= 0 (gold_lowvol_fade: -0.02 R), so
+        # a break-even module passed it
+        ok_net = row.get("r", 0.0) > 0
         if (row["days"] >= int(fw["min_days"]) and row["closes"] >= int(fw["min_trades"])
-                and ok_cost and ok_dd and ok_short):
+                and ok_cost and ok_dd and ok_short and ok_net):
             return "alarm", (f"{row['days']} days, {row['closes']} closes, {row['r']:+.1f} R, cost "
                              f"{row['cost_ratio']:.2f} x the tester's, drawdown {row['dd_r']:+.1f} R (gate "
                              f"{gdd if gdd is not None else float('nan'):+.1f} R), e(far below) {row['e_short']:.1f}")
@@ -494,7 +499,8 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
              f"候補の条件（事前登録、2026-12-22 から）: {g['forward']['min_days']} 営業日以上・決済 "
              f"{g['forward']['min_trades']} 回以上・実コスト ≤ テスターの {g['forward']['max_cost_ratio']} 倍・"
              f"ドローダウンがゲートの想定内・バックテストを大きく下回っていない（e < "
-             f"{g['forward']['confirm_e_short_max']}）。本番では最初の決済の一定回数が試用期間です", "",
+             f"{g['forward']['confirm_e_short_max']}）・フォワードの損益（R）がプラス。"
+             "本番では最初の決済の一定回数が試用期間です", "",
              "| module | version | magic | 状態 | 開始 | 営業日 | 決済 |", "|---|---|---:|---|---|---:|---:|"]
     for r in rows:
         lines.append(f"| {r['name']} | {r['version']} | {r['magic']} | {r['status']} | {r['entered']} | {r['days']} | "
