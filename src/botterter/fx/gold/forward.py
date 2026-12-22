@@ -5,7 +5,8 @@ to its file hash (state/fx/gold/modules/), at the parameters the gate chose befo
 number (78000 + its forward_slots id). A human attaches GoldHostFwd to a GOLD chart of the forward terminal once
 (config gold.forward_bridge, role ea_host); the worker regenerates and recompiles it when the set of versions
 changes. The running terminal does NOT reload it (found 2026-12-22): the worker's "host load" step compares the
-build the EA last initialised (its line in MQL5/Logs) with the newest one and, after 30 min, reports FAILED, which
+build the EA last initialised (its line in MQL5/Logs) with the newest one; a build not loaded yet gets one restart of
+the forward demo terminal (gold.forward.restart, human request 2026-12-22), and 30 min later it reports FAILED, which
 the ops service posts on the GOLD channel, so the human attaches GoldHostFwd again. At most
 gold.forward.max_modules versions at a time.
 
@@ -34,6 +35,7 @@ import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import pandas as pd
@@ -227,9 +229,20 @@ def loaded_host(term: Path, max_files: int = 14) -> dict | None:
     return None
 
 
-def check_host_loaded(cfg: dict, g: dict, root: Path | None = None, now_s: float | None = None) -> str:
+def _restart_forward(term: Path) -> str:
+    from .live import restart_terminal       # live.py imports this module
+
+    return restart_terminal(term, label="forward")
+
+
+def check_host_loaded(cfg: dict, g: dict, root: Path | None = None, now_s: float | None = None,
+                      restarter: Callable[[Path], str] | None = None) -> str:
     """One worker line: the forward EA runs the newest build, waits for it, or FAILED (the ops service posts that
-    on the GOLD channel) with what the human has to do."""
+    on the GOLD channel) with what the human has to do.
+
+    gold.forward.restart (human request 2026-12-22): a build the EA has not loaded yet gets one restart of the
+    forward demo terminal (closed like its close button, started again portable; its chart comes back with the new
+    .ex5 and the host adopts open positions). The grace then counts from the restart; FAILED only after that."""
     term = forward_terminal(cfg, g)
     if term is None:
         return "no gold.forward_bridge configured"
@@ -241,11 +254,26 @@ def check_host_loaded(cfg: dict, g: dict, root: Path | None = None, now_s: float
     got = loaded_host(term)
     if got and got["build_id"] == want:
         return f"the forward EA runs {want} ({got['modules']} modules)"
-    age = (now_s if now_s is not None else time.time()) - float(st.get("ts", 0))
+    now = now_s if now_s is not None else time.time()
+    if (g.get("forward") or {}).get("restart") and "restarted" not in st and not research_session() \
+            and (term / "terminal64.exe").exists():
+        try:
+            msg = (restarter or _restart_forward)(term)
+        except Exception as e:  # noqa: BLE001 - the build stands; the FAILED line below follows after the grace
+            msg = f"FAILED the forward terminal was not restarted: {e!r}"
+        st["restarted"] = now
+        st["restart_result"] = msg
+        sp.write_text(json.dumps(st, indent=1), encoding="utf-8")
+        return f"the forward EA did not run {want} yet: {msg}"
+    since = max(float(st.get("ts", 0)), float(st.get("restarted") or 0))
+    age = now - since
+    what = "restarted" if st.get("restarted") else "built"
     if age < HOST_LOAD_GRACE_S:
-        return f"waiting for the forward EA to load {want} (built {age / 60:.0f} min ago)"
+        return f"waiting for the forward EA to load {want} ({what} {age / 60:.0f} min ago)"
     return (f"FAILED the forward EA still runs {got['build_id'] + ' (' + str(got['modules']) + ' modules)' if got else 'no botterter build'}"
-            f", not {want} ({n} modules, built {age / 3600:.1f} h ago): in the terminal {term.name} remove "
+            f", not {want} ({n} modules, {what} {age / 3600:.1f} h ago"
+            + (f"; restart: {st.get('restart_result')}" if st.get("restarted") else "")
+            + f"): in the terminal {term.name} remove "
             "GoldHostFwd from its GOLD# chart and attach it again (Navigator > Expert Advisors > Botterter > Gold)")
 
 
