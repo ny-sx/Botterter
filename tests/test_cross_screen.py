@@ -176,6 +176,24 @@ def test_factor_sweep_finds_the_planted_reversal(root, monkeypatch):
     assert (root / "reports" / "factors.md").exists() and led.explore_count("factor:mom_1d") == 1
 
 
+def test_factor_sweep_counts_only_coins_priced_in_the_window(root, monkeypatch):
+    """auto-fix 2026-12-23: a coin whose bulk history starts after the explore window (inside the hidden confirm days)
+    is in the coin list but not in the sweep, so the report must not count it."""
+    from botterter.discovery import factors as F
+    from botterter.discovery.screen import bulk_coins
+
+    ts = np.arange(NOW - 5 * DAY, NOW, MIN, dtype=np.int64)         # confirm_days is 10 in the fixture
+    _write(root / "data", "LATE", pd.DataFrame({"ts": ts, "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0,
+                                                "volume": 1.0, "quote_volume": 1e6, "trades": 1,
+                                                "taker_buy_volume": 0.5, "taker_buy_quote_volume": 5e5}))
+    monkeypatch.setattr(F, "MIN_COINS", 8)
+    monkeypatch.setattr(F, "FACTORS", {"mom_1d": F.FACTORS["mom_1d"]})
+    out = F.run(data_dir=root / "data", root=root, now_ms=NOW, ledger=HypothesisLedger(root / "h.sqlite"))
+    assert "LATE" in bulk_coins(root / "data")
+    assert out["coins"] == len(COINS) + 1                           # + BTC, without LATE
+    assert f", {len(COINS) + 1} coins, " in (root / "reports" / "factors.md").read_text(encoding="utf-8")
+
+
 def test_factor_sweep_conditional_timing_and_bh(root, monkeypatch):
     """Since 2026-12-17: conditional pairs and BTC timing cells join the sweep, BH q over every cell decides the
     candidates, and conditional / timing cells are logged once per run, not per cell."""
