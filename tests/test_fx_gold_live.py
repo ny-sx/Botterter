@@ -21,6 +21,8 @@ from botterter.fx.gold.gate import GoldRefused
 from botterter.fx.gold.mql import load_module, pin_module
 from botterter.fx.gold.registry import GoldRegistry
 
+REAL_NONPORTABLE = L.nonportable_pids
+
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
@@ -29,6 +31,12 @@ def root(tmp_path, monkeypatch):
     for k in ("BOTTERTER_RESEARCH_CUTOFF_MS", "BOTTERTER_BULK_CUTOFF_MS", "BOTTERTER_GOLD_RUN"):
         monkeypatch.delenv(k, raising=False)
     return r
+
+
+@pytest.fixture(autouse=True)
+def portable_terminal(monkeypatch):
+    """No process query in tests: the live terminal counts as started with /portable."""
+    monkeypatch.setattr(L, "nonportable_pids", lambda term: [])
 
 
 def _live_cfg(tmp_path, root, install: bool = True, restart: bool = False):
@@ -336,3 +344,53 @@ def test_restart_closes_only_the_live_terminal_gracefully_then_starts_it(tmp_pat
     monkeypatch.setattr(L, "terminal_pids", lambda exe: [4242])         # never closes: no force, no start
     started.clear()
     assert L.restart_terminal(tmp_path / "LIVE", close_wait_s=0.01).startswith("FAILED") and started == []
+
+
+# ---------------------------------------------------------------- the live terminal must run with /portable (2026-12-22)
+def test_a_live_terminal_without_portable_is_found_and_nothing_is_built(tmp_path, root, monkeypatch):
+    lines = {"out": ""}
+    monkeypatch.setattr(L, "nonportable_pids", REAL_NONPORTABLE)      # the real check, a fake process query
+    monkeypatch.setattr(L, "_ps", lambda cmd, timeout_s=60: lines["out"])
+    lines["out"] = '22772\t"C:\\MT5\\xm_gold_live\\terminal64.exe"\n'
+    assert L.nonportable_pids(tmp_path / "LIVE") == [22772]
+    lines["out"] = '30508\t"C:\\MT5\\xm_gold_live\\terminal64.exe" /skipupdate:A5 /portable\r\n'
+    assert L.nonportable_pids(tmp_path / "LIVE") == []
+    lines["out"] = "22768\tC:\\MT5\\xm_gold_live\\terminal64.exe /Portable\n"
+    assert L.nonportable_pids(tmp_path / "LIVE") == []
+    cfg, g = _live_cfg(tmp_path, root, restart=True)
+    _approved(root)
+    calls = []
+    out = L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+                             restarter=lambda term: calls.append(term) or "x", portable=lambda term: [22772])
+    assert "without /portable" in out and "FAILED" not in out and calls == []
+    assert not L.live_state_path(root).exists()                    # nothing built, nothing restarted
+    out = L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+                             restarter=lambda term: calls.append(term) or "x", portable=lambda term: [])
+    assert "1 modules" in out and calls == [tmp_path / "LIVE"]
+
+
+def test_the_watch_alerts_a_live_terminal_without_portable(tmp_path, root, monkeypatch):
+    from botterter.ops.gold_watch import GoldWatch
+
+    cfg, g = _live_cfg(tmp_path, root)
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    monkeypatch.setattr(L, "nonportable_pids", lambda term: [22772])
+    asyncio.run(w.tick())
+    alert = [e for e in _drain(events) if "/portable" in e["text"]]
+    assert len(alert) == 1 and alert[0]["kind"] == "gold_live" and "22772" in alert[0]["text"]
+    asyncio.run(w.tick())
+    assert not [e for e in _drain(events) if "/portable" in e["text"]]          # once
+    monkeypatch.setattr(L, "nonportable_pids", lambda term: [])
+    asyncio.run(w.tick())
+    assert "live_portable" not in w.state["alerted"]
+
+
+def test_an_account_funded_after_the_start_gets_its_stops():
+    fw = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "Framework.mqh").read_text(encoding="utf-8")
+    body = fw.split("void              Funded(double equity)")[1].split("// net of the account")[0]
+    assert "m_start_balance <= 0.0" in body and "m_start_balance = StartBalance();" in body
+    assert "m_day_balance <= 0.0" in body and "m_day_equity = equity;" in body and "m_tester" in body
+    tick = fw.split("double equity = AccountInfoDouble(ACCOUNT_EQUITY);\n      Funded(equity);")
+    assert len(tick) == 2 and tick[1].lstrip().startswith("if(equity < m_start_balance * BG_STOP_PCT")

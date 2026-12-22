@@ -245,6 +245,20 @@ class GoldWatch:
             await self.emit("🛑 GOLD 本番の停止スイッチが入りました（本番ホストは全決済・新規停止）" if kill else
                             "▶ GOLD 本番の停止スイッチが切れました", kind="gold_live", view="halt" if kill else None)
         self.state["live_kill"] = kill
+        term = L.live_terminal(g)
+        try:
+            bad = await asyncio.to_thread(L.nonportable_pids, term)
+        except Exception:                           # noqa: BLE001 - the process query is a check, not a stop
+            log.warning("gold watch: the /portable check failed", exc_info=True)
+            bad = []
+        if bad:
+            await self._once("live_portable", f"⚠ GOLD 本番の MT5 が /portable なしで起動されています（pid "
+                                              f"{', '.join(map(str, bad))}）。このままでは本番ホスト EA の更新が"
+                                              "届かないため、GOLD ワーカーは本番ホストを作りません。MT5 を閉じて "
+                                              f"`\"{term / 'terminal64.exe'}\" /portable` で起動し直し、"
+                                              "ログインし直してください（パスワードを保存）。", kind="gold_live")
+        else:
+            self.state["alerted"].pop("live_portable", None)
         if not L.live_state_path(self.root).exists():
             return                                  # the live host was never built: nothing to watch yet
         s = L.live_status(g)

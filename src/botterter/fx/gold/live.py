@@ -3,8 +3,10 @@
 Before (2026-12-20) a human copied each `build-live` into the real terminal. Now:
 
   - A human sets up a portable MT5 for the real KIWAMI account once (`gold.live.terminal`, e.g. C:/MT5/xm_gold_live),
-    logs in, runs `botterter fx gold live` (it builds GoldHostLive, also with no module yet), attaches GoldHostLive to
-    one GOLD# M1 chart and switches algo trading on. Nothing else on that account.
+    started with /portable (else its data is in AppData and it never sees the build: nothing is built then and the
+    ops service alerts), logs in, runs `botterter fx gold live` (it builds GoldHostLive, also with no module yet),
+    attaches GoldHostLive to one GOLD# chart (any timeframe) and switches algo trading on. Nothing else on that
+    account. A balance of 0 at the start is fine: the stops measure from the first balance after the deposit.
   - A forward version that met the live-candidate rule is asked on the GOLD approvals channel (本番に昇格 / 見送り,
     admins only, journaled in secrets/ by the ops service). The worker (every 15 min) then rebuilds GoldHostLive with
     every approved version (BOTTERTER_GOLD_LIVE, the gate's parameters, the forward magic) into the live terminal's
@@ -165,6 +167,22 @@ def terminal_pids(exe: Path) -> list[int]:
     return [int(x) for x in out.split() if x.strip().isdigit()]
 
 
+def nonportable_pids(term: Path) -> list[int]:
+    """The live terminal's processes started without /portable (found 2026-12-22: the human's first start had none).
+    Such a terminal keeps its data in AppData\\Roaming\\MetaQuotes\\Terminal\\<hash>, so it never sees the host
+    compiled into <term>\\MQL5, and the restart (/portable) would open the portable data, logged out."""
+    p = str((Path(term) / "terminal64.exe").resolve()).replace("'", "''")
+    out = _ps("Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe'\" | "
+              f"Where-Object {{ $_.ExecutablePath -and ((Resolve-Path $_.ExecutablePath).Path -eq '{p}') }} | "
+              "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }")
+    bad = []
+    for line in out.splitlines():
+        pid, _, cmd = line.strip().partition("\t")
+        if pid.isdigit() and "/portable" not in cmd.lower().split():
+            bad.append(int(pid))
+    return bad
+
+
 def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S, label: str = "live") -> str:
     """Close the terminal the way its window's close button does (it saves its charts, no force) and start it
     again (portable): its charts come back with their EAs, loaded from the current .ex5. label: live / forward."""
@@ -229,9 +247,10 @@ def _live_g(g: dict, term: Path) -> dict:
 
 def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
                      now_s: float | None = None, force: bool = False,
-                     restarter: Callable[[Path], str] | None = None) -> str:
+                     restarter: Callable[[Path], str] | None = None,
+                     portable: Callable[[Path], list[int]] | None = None) -> str:
     """Rebuild GoldHostLive in the live terminal when the set of approved versions changed (force: also when the
-    host does not exist yet, with no module)."""
+    host does not exist yet, with no module). Nothing is built while the live terminal runs without /portable."""
     if research_session():
         raise GoldRefused("the live host is never built in research sessions")
     term = live_terminal(g)
@@ -247,6 +266,15 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
             return "no approved GOLD module yet (`botterter fx gold live` builds the empty host for the first setup)"
         if not (term / "terminal64.exe").exists() and not (term / "MQL5").exists():
             return f"the live terminal is not installed ({term})"
+        try:
+            bad = (portable or nonportable_pids)(term)
+        except Exception as e:  # noqa: BLE001 - a failed process query must not stop the build
+            bad = []
+            log.warning("gold live: the /portable check failed: %r", e)
+        if bad:      # the ops service alerts on its own (check_live): this line is not a worker failure
+            return (f"the live terminal runs without /portable (pid {', '.join(map(str, bad))}): it would not see "
+                    f"the host built into {term / 'MQL5'}; the live host waits until it is started as "
+                    f"\"{term / 'terminal64.exe'}\" /portable")
         prev_keys = {(m["name"], m["version"]) for m in (prev or {}).get("modules", [])}
         adding = [e for e in entries if (e["name"], e["version"]) not in prev_keys]
         waiting = []

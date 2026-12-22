@@ -273,6 +273,23 @@ private:
       return bal;
      }
 
+   // an account started with a balance of 0 (funded later, found on the live account 2026-12-22): the start
+   // balance and today's baselines were 0, so the account stop and the daily limits measured nothing; they are taken
+   // from the first balance seen after the deposit (the peak follows the balance in LiveGuard)
+   void              Funded(double equity)
+     {
+      double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+      if(m_tester || bal <= 0.0)
+         return;
+      if(m_start_balance <= 0.0)
+         m_start_balance = StartBalance();
+      if(m_day_balance <= 0.0)
+        {
+         m_day_balance = bal;
+         m_day_equity = equity;
+        }
+     }
+
    // net of the account's closed trades (buy / sell deals: profit, commission, swap, fee) since `from`, one magic
    // or every magic (-1); deposits and withdrawals are not trades
    double            TradeNet(datetime from, long magic)
@@ -1207,6 +1224,7 @@ public:
       if(day != m_day)
          NewDay(day, now);
       double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+      Funded(equity);
       if(equity < m_start_balance * BG_STOP_PCT / 100.0)
         {
 #ifdef BOTTERTER_GOLD_LIVE
