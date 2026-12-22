@@ -19,7 +19,7 @@ passes forward → a human loads approved modules on a real account. It override
 | style | M1 .. M15 scalping to day trading; a stop and a target on every order; never held over the daily break or the weekend (no swaps); H1 .. D1 as filters |
 | research | its own run `botterter agent run --domain gold` (01:00 / 13:00 / 19:00 since 2026-12-21), prompt `agents/prompts/research_gold.md`, 日報 `reports/fx_gold/daily/`, Discord `DISCORD_CHANNEL_GOLD` / `DISCORD_CHANNEL_GOLD_STRATEGY`; every research tester run → `DISCORD_CHANNEL_GOLD_BACKTEST` (human request 2026-12-20) |
 | comments | the human writes or replies in the GOLD channel; the bot stores admins' messages (`state/fx/gold/comments.sqlite`, insert-only), screenshots under `reports/fx_gold/comments/att/`; the next GOLD run must answer every open comment |
-| forward | one **host EA** on a KIWAMI demo account (¥100,000), attached once by the human; gate passes are added and it is recompiled automatically |
+| forward | one **host EA** on a KIWAMI demo account (¥100,000), attached once by the human; gate passes are added and it is recompiled automatically, but the running terminal does not reload it: the human attaches GoldHostFwd again (the worker's "host load" step alerts on the GOLD channel 30 min after a build the EA has not loaded; found 2026-12-22) |
 | live | capital ¥100,000; the system builds the live host of approved modules, a human loads it (the system never places real orders) |
 
 ## Pieces
@@ -73,6 +73,8 @@ logs. The whole walk-forward, ≥ 4 of 6 windows, ≥ 200 trades and the DSR are
 ("shown only"), not required. Reason: gold's volatility in 2026 is several times 2024's, so rules that work now
 often lost in calm 2024 (gold_level_break_hv: 2024H2 −6.3 R, 2026H1 +42.8 R). Live candidacy stays with the forward
 lane's pre-registered e-value rule (e-BH over every version that ever entered, so more entries raise its bar).
+A gate run that stops without the framework's logs (a ~10 s tester flake; jobs 4 and 5 on 2026-12-21 failed so,
+never evaluated) is run again by the next worker run, up to 3 times a job, before it fails the version (2026-12-22).
 When the tester cannot run (not installed, MetaEditor gives no result, two timeouts), the job becomes manual: a
 package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `botterter fx gold import <job>`.
 

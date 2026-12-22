@@ -144,7 +144,7 @@ def taint_step(g: dict, root: Path | None = None) -> list[str]:
 
 def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .comments import render
-    from .forward import evaluate_forward, update_host
+    from .forward import check_host_loaded, evaluate_forward, update_host
 
     out: list[str] = []
     from .history import worker_step
@@ -155,6 +155,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("host", lambda: [update_host(cfg, g, root)]),
+                     ("host load", lambda: [check_host_loaded(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)), ("comments", lambda: [str(render(root))])):
         try:
             out += [f"{what}: {x}" for x in fn()]
@@ -206,7 +207,7 @@ def run(args, cfg: dict, data_dir=None) -> None:
             from .profile import build
             print(build(cfg, g, root=root))
         elif action == "forward":
-            from .forward import evaluate_forward, update_host
+            from .forward import check_host_loaded, evaluate_forward, update_host
             print(update_host(cfg, g, root))
             print("\n".join(evaluate_forward(cfg, g, root, force=bool(getattr(args, "force", False)))) or
                   "forward evaluated")

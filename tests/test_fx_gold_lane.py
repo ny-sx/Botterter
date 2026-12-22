@@ -548,3 +548,41 @@ def test_the_gold_research_env_carries_the_python_cut():
     assert int(env[GOLD_CUTOFF_ENV]) == int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp()
                                             * 1000) - 3 * 3_600_000
     assert GOLD_CUTOFF_ENV not in research._fx_env("RID", {}) if hasattr(research, "_fx_env") else True
+
+
+# ---------------------------------------------------------------- is the new host build running? (2026-12-22)
+def _host_log(term: Path, day: str, lines: list[str]) -> None:
+    d = term / "MQL5" / "Logs"
+    d.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"FN\t0\t19:00:06.979\tGoldHostFwd (GOLD#,M1)\t{x}\r\n" for x in lines)
+    (d / f"{day}.log").write_bytes(b"\xff\xfe" + body.encode("utf-16-le"))      # MT5 writes UTF-16 LE with a BOM
+
+
+def _host_built(root, build_id: str, n: int, ts: float) -> None:
+    p = FW.host_state_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"build_id": build_id, "ts": ts, "modules": [{}] * n}), encoding="utf-8")
+
+
+def test_the_worker_says_when_the_forward_ea_did_not_load_the_new_build(tmp_path, root):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    term = tmp_path / "FWD"
+    now = time.time()
+    assert FW.check_host_loaded(cfg, g, root, now) == "no host build yet"
+    _host_log(term, "20261220", ["botterter gold: 0 module(s), run fwd-ffff8941fbfb, limits x, live chart"])
+    _host_log(term, "20261221", ["something else"])
+    _host_built(root, "fwd-7d96a623e3f3", 1, now - 600)
+    assert FW.loaded_host(term) == {"build_id": "fwd-ffff8941fbfb", "modules": 0, "file": "20261220.log"}
+    assert FW.check_host_loaded(cfg, g, root, now).startswith("waiting for the forward EA to load fwd-7d96a623e3f3")
+    msg = FW.check_host_loaded(cfg, g, root, now + 3600)
+    assert msg.startswith("FAILED the forward EA still runs fwd-ffff8941fbfb (0 modules), not fwd-7d96a623e3f3")
+    assert "attach it again" in msg
+    _host_log(term, "20261222", ["botterter gold: 0 module(s), run fwd-ffff8941fbfb, limits x, live chart",
+                                 "botterter gold: 1 module(s), run fwd-7d96a623e3f3, limits x, live chart"])
+    assert FW.check_host_loaded(cfg, g, root, now + 3600) == "the forward EA runs fwd-7d96a623e3f3 (1 modules)"
+
+
+def test_a_host_that_never_printed_is_reported_too(tmp_path, root):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    _host_built(root, "fwd-aaaaaaaaaaaa", 2, time.time() - 7200)
+    assert "still runs no botterter build, not fwd-aaaaaaaaaaaa (2 modules" in FW.check_host_loaded(cfg, g, root)

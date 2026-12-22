@@ -4,7 +4,10 @@ The host (mql5/Experts/Botterter/Gold/GoldHost.mq5.tmpl) runs every module versi
 to its file hash (state/fx/gold/modules/), at the parameters the gate chose before its holdout, with its own magic
 number (78000 + its forward_slots id). A human attaches GoldHostFwd to a GOLD chart of the forward terminal once
 (config gold.forward_bridge, role ea_host); the worker regenerates and recompiles it when the set of versions
-changes, and MT5 reloads an EA whose .ex5 changed. At most gold.forward.max_modules versions at a time.
+changes. The running terminal does NOT reload it (found 2026-12-22): the worker's "host load" step compares the
+build the EA last initialised (its line in MQL5/Logs) with the newest one and, after 30 min, reports FAILED, which
+the ops service posts on the GOLD channel, so the human attaches GoldHostFwd again. At most
+gold.forward.max_modules versions at a time.
 
 Daily (first worker cycle of a server day), per version, on complete server days since it entered:
   - P&L from the account's deals (bridge POST /deals, read only) / the account balance at the day's start;
@@ -41,7 +44,7 @@ from .mql import FRAMEWORK_FILES, Module, framework_hash, load_pinned
 from .registry import GoldRegistry
 from .settings import MAGIC_BASE, MAGIC_MAX, common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
 from .tester import (LOG_DIR, CompileError, Launcher, TesterUnavailable, _copy_checked, _write_checked,
-                     compile_expert, parse_compile_log, read_trades, weekdays)
+                     compile_expert, parse_compile_log, read_text_any, read_trades, weekdays)
 
 log = logging.getLogger(__name__)
 FWD_EXPERT = "GoldHostFwd"
@@ -198,6 +201,51 @@ def update_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher
                                               for e in entries]}, indent=1), encoding="utf-8")
         return f"host {build_id} compiled with {len(entries)} modules" + (
             f" ({len(entering)} entered)" if entering else "")
+
+
+# ------------------------------------------------------------------ is the new build running? (2026-12-22)
+# A build compiled by botterter's own MetaEditor call is NOT reloaded by the running terminal (found 2026-12-22: the
+# chart kept the 0-module build for 11 h until the human attached GoldHostFwd again). The host prints one line per
+# OnInit into the terminal's MQL5/Logs/<yyyymmdd>.log; the worker compares its newest build id with host_fwd.json.
+HOST_LINE = re.compile(r"botterter gold: (\d+) module\(s\), run (fwd-[0-9a-f]+)")
+HOST_LOAD_GRACE_S = 30 * 60
+
+
+def loaded_host(term: Path, max_files: int = 14) -> dict | None:
+    """The newest host build the forward terminal initialised: {build_id, modules, file}, or None."""
+    files = sorted((term / "MQL5" / "Logs").glob("*.log"), key=lambda f: f.name, reverse=True)[:max_files]
+    for f in files:
+        try:
+            text = read_text_any(f)
+        except OSError:
+            continue
+        found = list(HOST_LINE.finditer(text))
+        if found:
+            m = found[-1]
+            return {"build_id": m.group(2), "modules": int(m.group(1)), "file": f.name}
+    return None
+
+
+def check_host_loaded(cfg: dict, g: dict, root: Path | None = None, now_s: float | None = None) -> str:
+    """One worker line: the forward EA runs the newest build, waits for it, or FAILED (the ops service posts that
+    on the GOLD channel) with what the human has to do."""
+    term = forward_terminal(cfg, g)
+    if term is None:
+        return "no gold.forward_bridge configured"
+    sp = host_state_path(root)
+    if not sp.exists():
+        return "no host build yet"
+    st = json.loads(sp.read_text(encoding="utf-8"))
+    want, n = str(st.get("build_id")), len(st.get("modules", []))
+    got = loaded_host(term)
+    if got and got["build_id"] == want:
+        return f"the forward EA runs {want} ({got['modules']} modules)"
+    age = (now_s if now_s is not None else time.time()) - float(st.get("ts", 0))
+    if age < HOST_LOAD_GRACE_S:
+        return f"waiting for the forward EA to load {want} (built {age / 60:.0f} min ago)"
+    return (f"FAILED the forward EA still runs {got['build_id'] + ' (' + str(got['modules']) + ' modules)' if got else 'no botterter build'}"
+            f", not {want} ({n} modules, built {age / 3600:.1f} h ago): in the terminal {term.name} remove "
+            "GoldHostFwd from its GOLD# chart and attach it again (Navigator > Expert Advisors > Botterter > Gold)")
 
 
 # ------------------------------------------------------------------ evaluation

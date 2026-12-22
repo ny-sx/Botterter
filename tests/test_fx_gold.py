@@ -651,6 +651,38 @@ def test_a_run_without_a_summary_is_recorded_but_not_counted(tmp_path, root, mon
         assert reg.count_tests(research_run="R9") == 2        # a run recorded before the change is left out too
 
 
+def test_a_gate_point_without_a_summary_is_run_again_instead_of_failing_the_version(tmp_path, root):
+    """2026-12-22: jobs 4 and 5 failed on a ~10 s tester stop without the framework's logs, never evaluated."""
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    fl.mode = "no_output"
+    out = G.run_gate_jobs(cfg, g, root, tester=tst)
+    with GoldRegistry(root=root) as reg:
+        st = json.loads(reg.job(jid)["state_json"])
+        assert reg.job(jid)["status"] == "running" and st["no_summary"] == 1, out
+        assert reg.gate_result(m.name, m.version) is None
+        first_ids = list(st["run_ids"])
+    fl.mode = "ok"
+    out = G.run_gate_jobs(cfg, g, root, tester=tst)
+    assert "done" in out[0], out
+    with GoldRegistry(root=root) as reg:
+        st = json.loads(reg.job(jid)["state_json"])
+        stopped = [r["run_id"] for r in reg.runs(kind="gate") if r["status"] == "failed"]
+        assert len(stopped) == 1 and stopped[0] not in st["run_ids"] and st["run_ids"] == first_ids
+        assert reg.gate_result(m.name, m.version) is not None
+        assert not G.scan_taints(g, root)                     # the stopped run is recorded: no taint
+
+
+def test_a_gate_point_that_keeps_stopping_fails_after_the_retries(tmp_path, root):
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    fl.mode = "no_output"
+    for _ in range(G.GATE_NO_SUMMARY_RETRIES):
+        G.run_gate_jobs(cfg, g, root, tester=tst)
+    G.run_gate_jobs(cfg, g, root, tester=tst)
+    with GoldRegistry(root=root) as reg:
+        r = reg.gate_result(m.name, m.version)
+        assert r is not None and not r["passed"] and "wrote no summary" in r["checks_json"]
+
+
 def test_a_gate_point_that_never_starts_waits_instead_of_failing(tmp_path, root, no_retry_pause):
     cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
     fl.fail_runs = 2

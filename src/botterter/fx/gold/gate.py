@@ -41,13 +41,14 @@ from ...data.query import bulk_cutoff_ms, research_cutoff_ms
 from .mql import LintError, Module, load_module, load_pinned, pin_module
 from .registry import GoldRegistry
 from .settings import limits_hash, paths
-from .tester import (RunResult, RunSpec, Tester, TesterBusy, TesterError, TesterUnavailable, _dd, daily_pnl,
-                     manual_package, read_daily, read_real_from, read_trades, run_real_from, scan_journal,
+from .tester import (NO_SUMMARY, RunResult, RunSpec, Tester, TesterBusy, TesterError, TesterUnavailable, _dd,
+                     daily_pnl, manual_package, read_daily, read_real_from, read_trades, run_real_from, scan_journal,
                      slippage, terminal_dir, tick_quality, trade_stats, write_real_from)
 
 log = logging.getLogger(__name__)
 RUN_ENV = "BOTTERTER_GOLD_RUN"          # set by the research wrapper for a gold run: the per-run budgets
 LOCK_STALE_S = 6 * 3600
+GATE_NO_SUMMARY_RETRIES = 3     # per job: tester runs that stopped without the framework's logs, run again
 TEST_DEFAULT_DAYS = 180
 
 
@@ -595,6 +596,18 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
         rec = res.record()
         rec["started"] = t0
         reg.record_run(rec)
+        if res.status == "failed" and NO_SUMMARY in (res.message or "") \
+                and int(state.get("no_summary", 0)) < GATE_NO_SUMMARY_RETRIES:
+            # (2026-12-22) the tester sometimes stops after ~10 s without the framework's logs (jobs 4 and 5 failed
+            # so, never evaluated): a flake, not a verdict on the module. Retried as a new run by the next worker run
+            from .tester import new_run_id
+
+            state["no_summary"] = int(state.get("no_summary", 0)) + 1
+            state["run_ids"][i] = new_run_id("gate")
+            reg.update_job(jid, "running", {"no_summary": state["no_summary"], "run_ids": state["run_ids"]})
+            log.info("gold gate job %s point %s: no summary, retry %s of %s next run", jid, i, state["no_summary"],
+                     GATE_NO_SUMMARY_RETRIES)
+            return "running"
         if res.status != "done":
             _fail_job(reg, job, m, name, version, family, "tester", f"point {i}: {res.message}", g, root)
             return "done"
