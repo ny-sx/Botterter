@@ -13,13 +13,14 @@ Daily (first worker cycle of a server day), per version, on complete server days
   - real entry cost (fill vs the signal's mid, the host's trade log) / the tester's.
 Live candidate (pre-registered, gold.forward): >= min_days trading days, >= min_trades closes, e(edge) >= e_alarm,
 e-BH at fdr_alpha over every version that ever entered the forward host, cost <= max_cost_ratio x the tester's ->
-one `alarm` record; the ops service asks once on the GOLD channel (本番候補にする / 見送り, admins only).
+one `alarm` record; the ops service asks once on the GOLD approvals channel (本番に昇格 / 見送り, admins only;
+since 2026-12-22 an approval goes live automatically: fx/gold/live.py).
 Removal: drawdown in R beyond remove_dd_mult x the gate's, e(far below) >= remove_e_short, no candidacy after
 max_days, or a human's 見送り -> `removed`; the next host build drops it.
 
-Live (`botterter fx gold build-live`): approved versions only, never in a research session; builds a host with
-BOTTERTER_GOLD_LIVE into state/fx/gold/live/<build>/ with a procedure. A human loads it on the real terminal: the
-system never places real orders.
+Live: since 2026-12-22 (human decision) the worker builds the approved versions into the live terminal itself
+(fx/gold/live.py). `botterter fx gold build-live` still writes a standalone copy with a procedure into
+state/fx/gold/live/<build>/ (e.g. for a VPS). Python never sends an order to the real account.
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ from .tester import (LOG_DIR, CompileError, Launcher, TesterUnavailable, _copy_c
 
 log = logging.getLogger(__name__)
 FWD_EXPERT = "GoldHostFwd"
-ACTIVE = ("forward", "candidate", "approved")
+ACTIVE = ("forward", "candidate", "approved", "live")   # live versions keep running on the demo too
 OUT_ENTRIES = (1, 2, 3)          # DEAL_ENTRY_OUT, _INOUT, _OUT_BY
 
 
@@ -232,15 +233,16 @@ def fetch_deals(bridge, from_day: date, to_day: date, chunk_days: int = 30) -> l
     return out
 
 
-def host_trades(g: dict) -> pd.DataFrame:
-    """The forward host's own trade log (Common\\Files\\botterter_gold\\host_<login>.csv), forward builds only."""
+def host_trades(g: dict, prefix: str = "fwd-") -> pd.DataFrame:
+    """The host EAs' own trade logs (Common\\Files\\botterter_gold\\host_<login>.csv), the builds whose id starts with
+    prefix (fwd- forward, live- live)."""
     d = common_files(g) / LOG_DIR
     frames = [read_trades(p) for p in sorted(d.glob("host_*.csv"))] if d.exists() else []
     frames = [f for f in frames if len(f)]
     if not frames:
         return pd.DataFrame()
     t = pd.concat(frames, ignore_index=True)
-    return t[t["run_id"].astype(str).str.startswith("fwd-")]
+    return t[t["run_id"].astype(str).str.startswith(prefix)]
 
 
 def _e_short(r_days: list[tuple[int, float]], avg_r: float | None, sd_r: float | None) -> float:
@@ -425,7 +427,7 @@ def build_live(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher 
         entries = []
         for a in reg.approved():
             name, version = a["name"], a["version"]
-            if reg.status(name, version) != "approved":
+            if reg.status(name, version) not in ("approved", "live"):
                 continue
             m = load_pinned(name, version, root)
             if a["module_hash"] and a["module_hash"] != m.sha256:

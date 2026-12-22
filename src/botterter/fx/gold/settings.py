@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,9 @@ _DEFAULTS: dict[str, Any] = {
     "forward": {"start_balance": 100000, "max_modules": 10, "min_days": 20, "min_trades": 50, "e_alarm": 20,
                 "fdr_alpha": 0.10, "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20,
                 "max_days": 120},
+    # (human decision 2026-12-22, fx/gold/live.py) the real account's portable terminal: the worker builds GoldHostLive
+    # into it; stale_min = the live host's status file older than this counts as not running
+    "live": {"terminal": None, "metaeditor": None, "stale_min": 5},
 }
 
 # key: (lowest, highest, integer)
@@ -51,6 +55,11 @@ LIMIT_KEYS: dict[str, tuple[float, float, bool]] = {
     "news_min_importance": (1, 3, True),
     "news_before_min": (0, 240, True),
     "news_after_min": (0, 240, True),
+    # (human decision 2026-12-22) the major releases (news_major_codes) get a wider window; a chart whose calendar
+    # could not be read for news_calendar_stale_min takes no new trade
+    "news_major_before_min": (0, 240, True),
+    "news_major_after_min": (0, 480, True),
+    "news_calendar_stale_min": (10, 1440, True),
     "daily_close_hour": (0, 23, True),
     "daily_close_minute": (0, 59, True),
     "daily_open_hour": (0, 23, True),
@@ -60,7 +69,15 @@ LIMIT_KEYS: dict[str, tuple[float, float, bool]] = {
     "open_quiet_min": (0, 240, True),
     "friday_flat_hour": (0, 23, True),
     "max_hold_min": (1, 1440, True),
+    # (human decision 2026-12-22) the live account only (live builds): halts that only a human lifts (Discord 再開)
+    "live_account_stop_pct": (1.0, 99.0, False),
+    "live_week_loss_pct": (0.1, 50.0, False),
+    "live_month_loss_pct": (0.1, 80.0, False),
+    "live_peak_dd_pct": (0.1, 90.0, False),
 }
+# the one list-valued key: prefixes of MQL5 calendar event codes (fx_calendar.event_code) that are major releases
+CODES_KEY = "news_major_codes"
+CODE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,60}$")
 
 
 def _merge(d: dict, raw: dict, where: str) -> dict:
@@ -133,6 +150,15 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
             raise ValueError("gold.history.custom_symbol must differ from gold.symbol")
         if not 0 <= float(h["spread_floor_points"]) <= 1000:
             raise ValueError("gold.history.spread_floor_points must be 0 .. 1000")
+    lv = g["live"]
+    if lv["terminal"] and fb is not None:
+        ft = (cfg.get("bridges") or {}).get(fb, {}).get("terminal")
+        if ft and Path(ft).resolve().parent == Path(lv["terminal"]).resolve().parent:
+            raise ValueError("gold.live.terminal must not be the forward demo's terminal")
+    if lv["terminal"] and Path(lv["terminal"]).resolve().parent == Path(t["terminal"] or "/nonexistent").resolve().parent:
+        raise ValueError("gold.live.terminal must not be the tester's terminal")
+    if not 1 <= float(lv["stale_min"]) <= 120:
+        raise ValueError("gold.live.stale_min must be 1 .. 120")
     if not 0 < float(g["forward"]["fdr_alpha"]) < 1:
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
     g["server_time"] = cfg.get("server_time", "ny_close")
@@ -143,15 +169,20 @@ def limits_path(root: Path | None = None) -> Path:
     return (root or PROJECT_ROOT) / "config" / LIMITS_FILE
 
 
-def load_gold_limits(root: Path | None = None) -> dict[str, float]:
+def load_gold_limits(root: Path | None = None) -> dict:
     p = limits_path(root)
     if not p.exists():
         raise FileNotFoundError(f"{p} is missing: the GOLD lane's money rules must be set by a human")
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    unknown, missing = set(raw) - set(LIMIT_KEYS), set(LIMIT_KEYS) - set(raw)
+    keys = set(LIMIT_KEYS) | {CODES_KEY}
+    unknown, missing = set(raw) - keys, keys - set(raw)
     if unknown or missing:
         raise ValueError(f"{LIMITS_FILE}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}")
-    out: dict[str, float] = {}
+    out: dict = {}
+    codes = raw[CODES_KEY]
+    if not isinstance(codes, list) or not all(isinstance(c, str) and CODE_RE.match(c) for c in codes):
+        raise ValueError(f"{LIMITS_FILE}: {CODES_KEY} must be a list of calendar event codes (a-z, 0-9, -)")
+    out[CODES_KEY] = list(codes)
     for k, (lo, hi, integer) in LIMIT_KEYS.items():
         v = raw[k]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
@@ -168,7 +199,7 @@ def limits_hash(root: Path | None = None) -> str:
     return hashlib.sha256(limits_path(root).read_bytes()).hexdigest()[:12]
 
 
-def render_limits_mqh(limits: dict[str, float], h: str) -> str:
+def render_limits_mqh(limits: dict, h: str) -> str:
     """GoldRiskLimits.mqh: the human-only values as #define, with the yaml's hash (written into every log)."""
     lines = ["// GENERATED by botterter (fx/gold/settings.py) from config/fx_gold_risk_limits.yaml: do not edit.",
              "#ifndef BOTTERTER_GOLD_RISK_LIMITS_MQH", "#define BOTTERTER_GOLD_RISK_LIMITS_MQH",
@@ -176,6 +207,7 @@ def render_limits_mqh(limits: dict[str, float], h: str) -> str:
     for k, (_lo, _hi, integer) in LIMIT_KEYS.items():
         v = limits[k]
         lines.append(f"#define BG_{k.upper()} {int(v) if integer else repr(float(v))}")
+    lines.append(f'#define BG_{CODES_KEY.upper()} "{",".join(limits.get(CODES_KEY) or [])}"')
     lines += ["#endif", ""]
     return "\n".join(lines)
 

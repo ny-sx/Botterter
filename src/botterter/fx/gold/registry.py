@@ -12,7 +12,7 @@ table; a module version's status is derived from the records, never stored:
   forward_slots   the magic number of each version that entered the forward host (78000 + id)
   taints          versions whose tester journal shows a run botterter did not record: the gate refuses them
   approvals       a human's Discord decision on a live candidate (approve | decline), written by the ops service;
-                  each is also appended to secrets/gold_approvals.jsonl (off-limits to agents): build-live and the
+                  each is also appended to secrets/gold_approvals.jsonl (off-limits to agents): the live builds and the
                   research wrapper trust an approval only when the journal has it too
 """
 from __future__ import annotations
@@ -298,7 +298,8 @@ class GoldRegistry:
     # ---- derived status
     def status(self, name: str, version: str) -> str:
         """tainted | not gated | gate queued | gate running | gate manual | gate failed | waiting (passed, no host
-        slot yet) | forward | candidate | approved | declined | removed."""
+        slot yet) | forward | candidate | approved | live (in the live build, 2026-12-22) | retired (taken out of
+        live) | declined | removed."""
         if self.tainted(name, version):
             return "tainted"
         res = self.gate_result(name, version)
@@ -314,9 +315,13 @@ class GoldRegistry:
         evs = [r["event"] for r in self.forward_events(name, version)]
         if "removed" in evs:
             return "removed"
+        if "live_retired" in evs:
+            return "retired"
         a = self.approval(name, version)
         if a is not None:
-            return "approved" if a["decision"] == "approve" else "declined"
+            if a["decision"] != "approve":
+                return "declined"
+            return "live" if "live_entered" in evs else "approved"
         if "alarm" in evs:
             return "candidate"
         if "entered" in evs:

@@ -1,0 +1,338 @@
+"""Live lane of the GOLD EA lane (human decision 2026-12-22): the real account is managed automatically.
+
+Before (2026-12-20) a human copied each `build-live` into the real terminal. Now:
+
+  - A human sets up a portable MT5 for the real KIWAMI account once (`gold.live.terminal`, e.g. C:/MT5/xm_gold_live),
+    logs in, runs `botterter fx gold live` (it builds GoldHostLive, also with no module yet), attaches GoldHostLive to
+    one GOLD# M1 chart and switches algo trading on. Nothing else on that account.
+  - A forward version that met the live-candidate rule is asked on the GOLD approvals channel (本番に昇格 / 見送り,
+    admins only, journaled in secrets/ by the ops service). The worker (every 15 min) then rebuilds GoldHostLive with
+    every approved version (BOTTERTER_GOLD_LIVE, the gate's parameters, the forward magic) into the live terminal's
+    MQL5 and recompiles it; MT5 reloads an EA whose .ex5 changed. A build that adds a module waits until the live
+    host holds no position (its status file); one that only removes modules goes ahead (the host closes positions of
+    magics it no longer owns).
+  - Python never sends an order and never connects to the real account (no bridge): it builds, compiles and reads
+    the host's own files in Common\\Files\\botterter_gold (status_<login>.txt, host_<login>.csv).
+
+Stops:
+  - In the EA (Framework.mqh, config/fx_gold_risk_limits.yaml): per trade, open risk, module / account per day, the
+    release windows (major releases wider, a calendar it cannot read blocks entries), and on the live account the
+    week / month / peak-drawdown / start-balance halts (halt_<login>.txt: only a human lifts it).
+  - Here, once per server day: a live version whose drawdown in R passes remove_dd_mult x the gate's, or whose
+    e(far below the backtest) reaches remove_e_short, is retired (`live_retired`; the next build drops it). A version
+    removed from the forward demo leaves the live build too. A human can retire one on Discord.
+  - `kill_live` (botterter_gold_kill_live: the live host closes everything and trades nothing while it exists) and
+    `resume_live` (removes it and the halt files; the halts measure again from the resume): Discord or the CLI.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+
+import pandas as pd
+
+from .forward import (_dd_r, _e_short, _gate_summary, _magic_of, build_hash, host_trades, install_host_sources,
+                      render_host, server_date)
+from .gate import GoldRefused, research_lock_held, research_session
+from .mql import load_pinned
+from .registry import GoldRegistry
+from .settings import common_files, paths
+from .tester import LOG_DIR, CompileError, Launcher, TesterUnavailable, compile_expert
+
+log = logging.getLogger(__name__)
+LIVE_EXPERT = "GoldHostLive"
+KILL_LIVE_FILE = "botterter_gold_kill_live"
+LIVE_STATUSES = ("approved", "live")
+
+
+# ------------------------------------------------------------------ files of the live host
+def live_terminal(g: dict) -> Path | None:
+    t = (g.get("live") or {}).get("terminal")
+    return Path(t).parent if t else None
+
+
+def host_dir(g: dict) -> Path:
+    return common_files(g) / LOG_DIR
+
+
+def parse_status(text: str) -> dict:
+    out = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            out[k.strip()] = v.strip()
+    return out
+
+
+def read_statuses(g: dict, kind: str | None = "live") -> list[dict]:
+    """Every status_<login>.txt the host EAs write (kind live / forward), newest first."""
+    d = host_dir(g)
+    rows = []
+    for p in sorted(d.glob("status_*.txt")) if d.exists() else []:
+        try:
+            s = parse_status(p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if s.get("end") != "1" or (kind and s.get("kind") != kind):
+            continue
+        s["file"] = str(p)
+        rows.append(s)
+    return sorted(rows, key=lambda s: float(s.get("ts_utc") or 0), reverse=True)
+
+
+def live_status(g: dict) -> dict | None:
+    rows = read_statuses(g, "live")
+    return rows[0] if rows else None
+
+
+def status_age_min(s: dict | None, now_s: float | None = None) -> float | None:
+    if not s or not s.get("ts_utc"):
+        return None
+    return ((time.time() if now_s is None else now_s) - float(s["ts_utc"])) / 60
+
+
+def live_kill_path(g: dict) -> Path:
+    return common_files(g) / KILL_LIVE_FILE
+
+
+def kill_live(g: dict, on: bool, who: str = "cli") -> Path:
+    p = live_kill_path(g)
+    if on:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"botterter gold live kill by {who} {time.strftime('%Y-%m-%d %H:%M:%S')}\n", encoding="utf-8")
+    else:
+        p.unlink(missing_ok=True)
+    return p
+
+
+def halts(g: dict) -> list[dict]:
+    """The live hosts' halt files: login, reason, file."""
+    d = host_dir(g)
+    out = []
+    for p in sorted(d.glob("halt_*.txt")) if d.exists() else []:
+        try:
+            reason = p.read_text(encoding="utf-8", errors="replace").strip().replace("\t", " at ")
+        except OSError:
+            reason = "?"
+        out.append({"login": p.stem.split("_", 1)[1], "reason": reason, "file": str(p)})
+    return out
+
+
+def resume_live(g: dict, who: str = "cli") -> list[str]:
+    """Lift the live kill file and every halt: the live hosts measure their start balance, peak and the week / month
+    from now on (the start and peak files are removed, resume_<login>.txt = 0 asks the host to stamp the time)."""
+    d = host_dir(g)
+    out = []
+    p = live_kill_path(g)
+    if p.exists():
+        p.unlink()
+        out.append("live kill switch off")
+    logins = {h["login"] for h in halts(g)} | {s["login"] for s in read_statuses(g, "live") if s.get("login")}
+    for login in sorted(logins):
+        h = d / f"halt_{login}.txt"
+        if h.exists():
+            out.append(f"halt of {login} lifted ({h.read_text(encoding='utf-8', errors='replace').strip()})")
+            h.unlink()
+        for f in (d / f"host_{login}_start.txt", d / f"peak_{login}.txt"):
+            f.unlink(missing_ok=True)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"resume_{login}.txt").write_text("0\n", encoding="utf-8")
+    log.info("gold live resumed by %s: %s", who, out)
+    return out or ["nothing was stopped"]
+
+
+# ------------------------------------------------------------------ the live build
+def live_state_path(root: Path | None = None) -> Path:
+    return paths(root).state / "host_live.json"
+
+
+def plan_live(reg: GoldRegistry, root: Path | None = None) -> list[dict]:
+    """Every journaled approval whose version is still approved / live, as host entries."""
+    entries = []
+    for a in reg.approved():
+        name, version = a["name"], a["version"]
+        if reg.status(name, version) not in LIVE_STATUSES:
+            continue
+        m = load_pinned(name, version, root)
+        if a["module_hash"] and a["module_hash"] != m.sha256:
+            raise GoldRefused(f"{name} v{version}: the approved hash does not match the pinned file")
+        summ = _gate_summary(reg, name, version)
+        entries.append({"name": name, "version": version, "module": m, "params": summ.get("params") or m.defaults(),
+                        "magic": _magic_of(reg, name, version)})
+    return entries
+
+
+def _live_g(g: dict, term: Path) -> dict:
+    meta = (g.get("live") or {}).get("metaeditor") or str(term / "MetaEditor64.exe")
+    return {**g, "tester": {**g["tester"], "terminal": str(term / "terminal64.exe"), "metaeditor": meta}}
+
+
+def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
+                     now_s: float | None = None, force: bool = False) -> str:
+    """Rebuild GoldHostLive in the live terminal when the set of approved versions changed (force: also when the
+    host does not exist yet, with no module)."""
+    if research_session():
+        raise GoldRefused("the live host is never built in research sessions")
+    term = live_terminal(g)
+    if term is None:
+        return "no gold.live.terminal configured (the live account is not set up)"
+    if research_lock_held(root):
+        return "a gold research run is going on: the live host waits"
+    with GoldRegistry(root=root) as reg:
+        entries = plan_live(reg, root)
+        sp = live_state_path(root)
+        prev = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else None
+        if prev is None and not entries and not force:
+            return "no approved GOLD module yet (`botterter fx gold live` builds the empty host for the first setup)"
+        if not (term / "terminal64.exe").exists() and not (term / "MQL5").exists():
+            return f"the live terminal is not installed ({term})"
+        prev_keys = {(m["name"], m["version"]) for m in (prev or {}).get("modules", [])}
+        adding = [e for e in entries if (e["name"], e["version"]) not in prev_keys]
+        waiting = []
+        if adding and prev is not None:
+            st = live_status(g)
+            age = status_age_min(st, now_s)
+            busy = st is not None and age is not None and age <= float(g["live"]["stale_min"]) \
+                and int(st.get("positions") or 0) > 0
+            if busy:      # a reload with open positions is avoided: new modules wait until the host is flat
+                waiting = adding
+                entries = [e for e in entries if (e["name"], e["version"]) in prev_keys]
+        bh = build_hash(entries, root)
+        if prev is not None and prev.get("build_hash") == bh:
+            if waiting:
+                return (f"{len(waiting)} approved module(s) wait until the live host is flat: "
+                        + ", ".join(f"{e['name']} v{e['version']}" for e in waiting))
+            return f"live host up to date ({len(entries)} modules, build {bh})"
+        build_id = f"live-{bh}"
+        text = render_host(entries, build_id, "live", root)
+        install_host_sources(entries, term / "MQL5", root)
+        try:
+            compile_expert(text, LIVE_EXPERT, _live_g(g, term), launcher or Launcher(), bh)
+        except CompileError as e:
+            return "the live host does not compile: " + "; ".join(e.errors[:5])
+        except TesterUnavailable as e:
+            return f"the live host was not compiled: {e}"
+        new_keys = {(e["name"], e["version"]) for e in entries}
+        for e in entries:
+            if (e["name"], e["version"]) not in prev_keys:
+                reg.forward_event(e["name"], e["version"], "live_entered",
+                                  {"magic": e["magic"], "params": e["params"], "build": build_id})
+        for name, version in sorted(prev_keys - new_keys):
+            if not any(r["event"] == "live_retired" for r in reg.forward_events(name, version)):
+                reg.forward_event(name, version, "live_retired",
+                                  {"why": f"no longer approved for live (status {reg.status(name, version)})"})
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(json.dumps({"build_hash": bh, "build_id": build_id, "ts": time.time(),
+                                  "modules": [{k: e[k] for k in ("name", "version", "magic", "params")}
+                                              for e in entries]}, indent=1), encoding="utf-8")
+        msg = f"live host {build_id} compiled with {len(entries)} modules"
+        if waiting:
+            msg += f" ({len(waiting)} more wait until the host is flat)"
+        return msg
+
+
+# ------------------------------------------------------------------ the daily live evaluation
+def live_eval_path(root: Path | None = None) -> Path:
+    return paths(root).state / "live_eval.json"
+
+
+def evaluate_live(g: dict, root: Path | None = None, now_s: float | None = None, force: bool = False,
+                  trades: pd.DataFrame | None = None) -> list[str]:
+    """Once per server day: each live version on its live trades (the host's log, builds live-*), retired when it
+    falls far below its backtest (the forward removal rules) or left the forward demo."""
+    if research_lock_held(root):
+        return ["a gold research run is going on: the live evaluation waits"]
+    rule = g.get("server_time", "ny_close")
+    now_s = time.time() if now_s is None else now_s
+    today_srv = server_date(now_s, rule)
+    sp = live_eval_path(root)
+    st = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
+    if not force and st.get("day") == today_srv.isoformat():
+        return []
+    fw = g["forward"]
+    trades = host_trades(g, "live-") if trades is None else trades
+    out, rows = [], []
+    with GoldRegistry(root=root) as reg:
+        for magic, (name, version) in sorted(reg.slots().items()):
+            evs = reg.forward_events(name, version)
+            entered = [e for e in evs if e["event"] == "live_entered"]
+            if not entered or any(e["event"] == "live_retired" for e in evs):
+                continue
+            status = reg.status(name, version)
+            if status != "live":
+                reg.forward_event(name, version, "live_retired", {"why": f"status {status} (the forward demo)"})
+                out.append(f"{name} v{version}: live_retired (status {status})")
+                continue
+            d0 = server_date(entered[0]["ts"], rule)
+            tt = trades[trades["magic"].astype("int64") == magic] if len(trades) else trades
+            if len(tt):
+                tt = tt[(tt["close_time"].dt.date >= d0) & (tt["close_time"].dt.date < today_srv)]
+            r_days = [(int(len(v)), float(v["r"].sum())) for _, v in tt.groupby(tt["close_time"].dt.normalize())] \
+                if len(tt) else []
+            summ = _gate_summary(reg, name, version)
+            dd_r = _dd_r(tt.sort_values("close_time")["r"].to_numpy(dtype=float)) if len(tt) else 0.0
+            e_short = _e_short(r_days, summ.get("avg_r_per_trade"), summ.get("sd_r_per_trade"))
+            row = {"name": name, "version": version, "magic": magic, "since": d0.isoformat(),
+                   "trades": int(len(tt)), "net": float(tt["net"].sum()) if len(tt) else 0.0,
+                   "r": float(tt["r"].sum()) if len(tt) else 0.0, "dd_r": dd_r, "e_short": e_short,
+                   "gate_dd_r": summ.get("oos_max_dd_r")}
+            rows.append(row)
+            why = None
+            gdd = row["gate_dd_r"]
+            if gdd is not None and gdd < 0 and dd_r < float(fw["remove_dd_mult"]) * gdd:
+                why = f"live drawdown {dd_r:+.1f} R beyond {fw['remove_dd_mult']:g} x the gate's {gdd:+.1f} R"
+            elif e_short >= float(fw["remove_e_short"]):
+                why = f"live e(far below the backtest) {e_short:.1f} >= {fw['remove_e_short']:g}"
+            if why:
+                reg.forward_event(name, version, "live_retired",
+                                  {"why": why, **{k: row[k] for k in ("trades", "net", "r", "dd_r", "e_short")}})
+                out.append(f"{name} v{version}: live_retired ({why})")
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text(json.dumps({"day": today_srv.isoformat(), "ts": time.time(), "rows": rows}, indent=1,
+                             default=float), encoding="utf-8")
+    return out
+
+
+def retire_by_human(name: str, version: str, user_id, root: Path | None = None) -> str:
+    """A human's このモジュールを外す on Discord: recorded now, dropped by the next build. 'retired', else why not."""
+    with GoldRegistry(root=root) as reg:
+        st = reg.status(name, version)
+        if st not in LIVE_STATUSES:
+            return f"already {st}" if st == "retired" else st
+        reg.forward_event(name, version, "live_retired", {"why": f"retired on Discord by {user_id}"})
+        return "retired"
+
+
+# ------------------------------------------------------------------ status text (CLI)
+def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -> str:
+    lines = []
+    sp = live_state_path(root)
+    prev = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else None
+    lines.append(f"live terminal: {live_terminal(g) or '(not configured)'}")
+    if prev:
+        lines.append(f"live build {prev['build_id']}: " + (", ".join(f"{m['name']} v{m['version']} #{m['magic']}"
+                                                                    for m in prev["modules"]) or "no module"))
+    else:
+        lines.append("live build: none yet")
+    s = live_status(g)
+    if s is None:
+        lines.append("live host status: none (GoldHostLive is not running on any chart)")
+    else:
+        age = status_age_min(s, now_s)
+        lines.append(f"live host status ({age:.0f} min old): login {s.get('login')} {s.get('trade_mode')} "
+                     f"{s.get('currency')}, build {s.get('build')}, balance {float(s.get('balance') or 0):,.0f}, "
+                     f"equity {float(s.get('equity') or 0):,.0f}, positions {s.get('positions')}, "
+                     f"algo trading {'on' if s.get('terminal_trade_allowed') == '1' and s.get('ea_trade_allowed') == '1' else 'OFF'}")
+        lines.append(f"  week {float(s.get('week_net') or 0):+,.0f}, month {float(s.get('month_net') or 0):+,.0f}, "
+                     f"peak {float(s.get('peak') or 0):,.0f}, killed {s.get('killed')}, halt {s.get('halt') or '-'}, "
+                     f"calendar {'ok' if s.get('news_ok') == '1' else 'NOT READ (no entries)'}")
+    if live_kill_path(g).exists():
+        lines.append(f"LIVE KILL SWITCH ON ({live_kill_path(g)})")
+    for h in halts(g):
+        lines.append(f"HALTED {h['login']}: {h['reason']}")
+    with GoldRegistry(root=root) as reg:
+        for a in reg.approved():
+            lines.append(f"  approved {a['name']} v{a['version']}: {reg.status(a['name'], a['version'])}")
+    return "\n".join(lines) + "\n"

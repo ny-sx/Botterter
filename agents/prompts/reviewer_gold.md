@@ -10,7 +10,7 @@ You did **not** write the module `{name}` (module @ file version). Another agent
 
 ## Rules
 - You cannot edit or write files (it is blocked). Use Read, Grep and read-only Python / DuckDB through the shell.
-- Never start the MT5 terminal or MetaEditor, never run `botterter fx gold test | gate | worker | import | probe | forward | build-live | kill`, never read `C:/MT5/`, `state/fx/gold/`, MetaQuotes' `Common\Files` or anything under `secrets/`.
+- Never start the MT5 terminal or MetaEditor, never run `botterter fx gold test | gate | worker | import | probe | forward | build-live | live | resume | kill`, never read `C:/MT5/`, `state/fx/gold/`, MetaQuotes' `Common\Files` or anything under `secrets/`.
 - Keep shell output small. Finish within about 20 minutes of work.
 
 ## What to check

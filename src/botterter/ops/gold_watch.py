@@ -12,6 +12,12 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
 - state/fx/gold/worker_status.json                       the worker not running
 - tester_runs with kind test                             every research tester run (`fx gold test`), to
                                                          DISCORD_CHANNEL_GOLD_BACKTEST (human request 2026-12-20)
+- (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_APPROVALS when set)
+  forward_events live_entered / live_retired           a version entered / left the live host (buttons)
+  Common\\Files\\botterter_gold\\halt_<login>.txt        the live host halted itself (再開 button)
+  Common\\Files\\botterter_gold_kill_live                 the live kill switch on / off
+  Common\\Files\\botterter_gold\\status_<login>.txt      the live host not running, algo trading off, no
+                                                         calendar, disconnected, a demo login; a daily summary
 """
 from __future__ import annotations
 
@@ -29,6 +35,7 @@ log = logging.getLogger(__name__)
 DOMAIN = "gold"
 WORKER_STALE_MIN = 60          # the worker runs every 15 min
 REALERT_S = 12 * 3600
+ALL_KILL_FILE = "botterter_gold_kill"
 
 
 def test_text(r) -> str:
@@ -77,6 +84,9 @@ class GoldWatch:
         self.state.setdefault("test_id", _max_id(self.db, "tester_runs", "id"))
         self.state.setdefault("manual_seen", [])
         self.state.setdefault("alerted", {})
+        self.state.setdefault("halts_seen", {})
+        self.state.setdefault("live_kill", None)
+        self.state.setdefault("live_day", None)
 
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -88,10 +98,10 @@ class GoldWatch:
             ev["file"] = file
         await self.events.put(ev)
 
-    async def _once(self, key: str, text: str) -> None:
+    async def _once(self, key: str, text: str, kind: str = "alert") -> None:
         if time.time() - float(self.state["alerted"].get(key, 0)) > REALERT_S:
             self.state["alerted"][key] = time.time()
-            await self.emit(text, kind="alert")
+            await self.emit(text, kind=kind)
 
     def _file(self, p: str | None) -> str | None:
         if not p:
@@ -164,8 +174,16 @@ class GoldWatch:
                                 f"（magic {d.get('magic')}、ビルド {d.get('build')}）")
             elif r["event"] == "alarm":
                 await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
-                                f"{d.get('why', '')}\n本番候補にしますか？（承認しても実口座への搭載は人間が行います。"
-                                "botterter は実注文しません）", kind="gold_candidate", strategy=key)
+                                f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
+                                "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます）",
+                                kind="gold_candidate", strategy=key)
+            elif r["event"] == "live_entered":
+                await self.emit(f"🟢 GOLD `{r['name']}` v{r['version']} を本番ホスト EA に組み込みました（magic "
+                                f"{d.get('magic')}、ビルド {d.get('build')}、パラメータ {json.dumps(d.get('params') or {})}）",
+                                kind="gold_live", view="module", strategy=key)
+            elif r["event"] == "live_retired":
+                await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} を本番から外します: {d.get('why', '')}"
+                                "（次の GOLD ワーカーで本番ホストを作り直し、ポジションは決済されます）", kind="gold_live")
             elif r["event"] == "removed":
                 await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: "
                                 f"{d.get('why') or d.get('reason', '')}")
@@ -197,9 +215,78 @@ class GoldWatch:
         if failed:
             await self._once("worker_failed:" + failed[0][:80], "⚠ GOLD のワーカー: " + "; ".join(failed)[:1500])
 
+    def _gold_settings(self) -> dict | None:
+        try:
+            from ..fx.gold.settings import load_gold_settings
+
+            return load_gold_settings(root=self.root)
+        except Exception:                   # no fx config on this PC: the live checks are off
+            return None
+
+    async def check_live(self) -> None:
+        """The live account (2026-12-22): halts, the live kill switch, the live host's status file."""
+        g = self._gold_settings()
+        if g is None or not (g.get("live") or {}).get("terminal"):
+            return
+        from ..fx.gold import live as L
+
+        seen = self.state["halts_seen"]
+        now_h = {h["login"]: h["reason"] for h in L.halts(g)}
+        for login, reason in now_h.items():
+            if seen.get(login) != reason:
+                await self.emit(f"⛔ GOLD 本番ホスト EA が自動停止しました（口座 {login}）: {reason}\n"
+                                "全ポジションを決済し、新規エントリーを止めています。人間が「再開」を押すまで止まったままです"
+                                "（再開すると損失の計測はその時点からやり直します）。", kind="gold_live", view="halt")
+        for login in set(seen) - set(now_h):
+            await self.emit(f"▶ GOLD 本番ホスト EA の停止が解除されました（口座 {login}）", kind="gold_live")
+        self.state["halts_seen"] = now_h
+        kill = L.live_kill_path(g).exists()
+        if self.state["live_kill"] is not None and kill != self.state["live_kill"]:
+            await self.emit("🛑 GOLD 本番の停止スイッチが入りました（本番ホストは全決済・新規停止）" if kill else
+                            "▶ GOLD 本番の停止スイッチが切れました", kind="gold_live", view="halt" if kill else None)
+        self.state["live_kill"] = kill
+        if not L.live_state_path(self.root).exists():
+            return                                  # the live host was never built: nothing to watch yet
+        s = L.live_status(g)
+        age = L.status_age_min(s)
+        stale = float(g["live"]["stale_min"])
+        if s is None or age is None or age > stale:
+            what = "状態ファイルがありません" if s is None else f"状態が {age:.0f} 分更新されていません"
+            await self._once("live_stale", f"⚠ GOLD 本番ホスト EA の{what}。MT5（{L.live_terminal(g)}）が落ちているか、"
+                                           "GoldHostLive がチャートから外れています。", kind="gold_live")
+            return
+        checks = [("live_algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1",
+                   "⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は発注できません"),
+                  ("live_conn", s.get("connected") != "1", "⚠ GOLD 本番の MT5 がサーバーに接続していません"),
+                  ("live_news", s.get("news_ok") != "1",
+                   "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています"),
+                  ("live_demo", s.get("trade_mode") == "demo",
+                   f"ℹ GOLD 本番ホスト EA がデモ口座（{s.get('login')}）で動いています")]
+        for key, bad, text in checks:
+            if bad:
+                await self._once(key, text, kind="gold_live")
+            else:
+                self.state["alerted"].pop(key, None)
+        self.state["alerted"].pop("live_stale", None)
+        day = time.strftime("%Y-%m-%d", time.gmtime(int(s.get("server_time") or 0)))
+        last = self.state.get("live_last")
+        if self.state["live_day"] and day != self.state["live_day"] and last:
+            await self.emit(self.live_summary(last), kind="gold_live")
+        self.state["live_day"] = day
+        self.state["live_last"] = s
+
+    @staticmethod
+    def live_summary(s: dict) -> str:
+        f = lambda k: float(s.get(k) or 0)   # noqa: E731
+        day = f("balance") - f("day_start_balance")
+        return (f"📊 GOLD 本番 {time.strftime('%Y-%m-%d', time.gmtime(int(s.get('server_time') or 0)))}（サーバー日）: "
+                f"残高 {f('balance'):,.0f} 円（当日 {day:+,.0f}）、今週 {f('week_net'):+,.0f}、今月 {f('month_net'):+,.0f}、"
+                f"残高ピーク {f('peak'):,.0f}、モジュール {s.get('modules')} 個"
+                + (f"、停止中: {s.get('halt')}" if s.get("halt") else ""))
+
     async def tick(self) -> None:
         for fn in (self.check_agent_runs, self.check_agent_skips, self.check_gate, self.check_manual,
-                   self.check_forward, self.check_taints, self.check_tests, self.check_worker):
+                   self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_live):
             try:
                 await fn()
             except Exception:
