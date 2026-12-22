@@ -20,6 +20,9 @@ RATIONALE: >
   confirmed H1 5-bar fractal high / low (previous M5 close on the other side), (c) the prior server day's high / low
   (previous M5 close on the other side); a buy wins over a sell on the same bar. trend = 1 also needs the last closed
   H4 bar on the same side of H4 EMA(50). Stop 1.5 ATR(14), target 2 ATR, at most 120 minutes.
+  Note (interactive session 2026-12-22, human request): rules unchanged. Resubmitted because gate job 4
+  (v30e22b5ccfd3) stopped without any evaluation ("the framework wrote no summary", a ~10 s tester flake; the gate
+  now retries those). About 70 % of its signals are also gold_level_break_vol's (on the forward demo since 12-22).
 PARAMS:
   trend: {default: 1, grid: [0, 1]}
 */
