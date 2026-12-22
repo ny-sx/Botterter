@@ -234,7 +234,7 @@ def test_the_confirmation_needs_cost_drawdown_and_no_shortfall():
           "closes": 30, "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28}
     assert FW.decide(ok, g)[0] == "alarm"
     for change in ({"days": 19}, {"closes": 29}, {"cost_ratio": 1.6}, {"cost_ratio": None}, {"dd_r": -11.0},
-                   {"e_short": 5.0}):
+                   {"e_short": 5.0}, {"r": 0.0}, {"r": -2.0}):
         assert FW.decide({**ok, **change}, g) == (None, ""), change
     assert FW.decide({**ok, "gate_dd_r": None}, g)[0] == "alarm"
     assert FW.decide({**ok, "dd_r": -21.0}, g)[0] == "removed"                  # 2 x the gate's: removed
