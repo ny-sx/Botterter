@@ -10,7 +10,8 @@ Costs, per unit of turnover (fraction of notional):
   spread from fx_quotes when at least 1,000 quotes exist), / 2, plus `slippage_bps`. Dukascopy is an ECN feed with
   tighter spreads than XM's: the floors are XM Standard-like estimates until fx_quotes measures them.
 - swaps at every rollover the position is held over (server midnight, Mon .. Fri; the triple-swap day x 3) from the
-  newest fx_symbols snapshot (XM's swaps are not known for the past). Swaps that would be paid are charged; swaps
+  newest fx_symbols snapshot (XM's swaps are not known for the past), as a fraction of that snapshot's price, the
+  same for the whole history (human decision 2026-12-21, swap_rates). Swaps that would be paid are charged; swaps
   that would be received are not credited unless `swap_credit` (carry must not pass on today's rates applied to
   2015-2021's near-zero rates).
 - the engine's release rule (config/fx_risk_limits.yaml event_*, fx/calendar.py) on fx_calendar: inside a window
@@ -119,13 +120,32 @@ def rollover_mult(index_ms: np.ndarray, tf: str, rule: str, triple_mon0: int) ->
     return out
 
 
+def swap_ref_price(row, close) -> float | None:
+    """The one price a snapshot's swap is divided by: the snapshot's own price; the newest known `close` where it is
+    missing (research sessions hide it: the FX holdout year's prices); None without either."""
+    p = pd.to_numeric(row.get("price"), errors="coerce")
+    if pd.notna(p) and np.isfinite(p) and p > 0:
+        return float(p)
+    c = np.asarray(close, dtype=float)
+    c = c[np.isfinite(c) & (c > 0)]
+    return float(c[-1]) if len(c) else None
+
+
 def swap_rates(row, close):
-    """(long, short) swap per unit held per rollover (> 0 paid, < 0 received) of one fx_symbols row; arrays shaped
-    like `close` for swaps in points per lot (price units / price) or money per lot in the margin currency, scalars
-    for % a year; None for other modes. Shared by the gate's cost model and the sweep (fx/sweep.py)."""
+    """(long, short) swap per unit held per rollover (> 0 paid, < 0 received) of one fx_symbols row, as fractions of
+    the notional that hold for the whole history; None for swap modes not modelled or without a price. Shared by the
+    gate's cost model and the sweep (fx/sweep.py).
+    auto-fix 2026-12-22 (human decision 2026-12-21, fx-swap-historical-scaling (a)): today's swap was divided by each
+    bar's own close, so old years paid a multiple of today's rate (US500Cash long: 1.9 bps a night at 6800, 10.4 bps
+    at 2011's 1258). It is now divided by one price, the snapshot's (swap_ref_price)."""
     mode, point = int(row.get("swap_mode") or 0), float(row.get("point") or 0.0)
+    if mode in (5, 6):                                     # % a year of the price
+        return -float(row["swap_long"]) / 100 / 360, -float(row["swap_short"]) / 100 / 360
+    price = swap_ref_price(row, close)
+    if price is None:
+        return None
     if mode == 1 and point > 0:                            # points per lot: price units per unit held per day
-        return -float(row["swap_long"]) * point / close, -float(row["swap_short"]) * point / close
+        return -float(row["swap_long"]) * point / price, -float(row["swap_short"]) * point / price
     # auto-fix 2026-12-20: XM's index CFDs (35 of 45, e.g. US500Cash -1.31 a lot a night), 3 energy and 1 crypto
     # symbol quote swaps as money per lot in the margin currency (MT5 SYMBOL_SWAP_MODE_CURRENCY_MARGIN = 3) and were
     # charged nothing. One lot is contract_size x price in the profit currency; only when the margin currency is the
@@ -133,9 +153,7 @@ def swap_rates(row, close):
     size = float(row.get("contract_size") or 0.0)
     if mode == 3 and size > 0 and row.get("currency_margin") and \
             row.get("currency_margin") == row.get("currency_profit"):
-        return -float(row["swap_long"]) / (size * close), -float(row["swap_short"]) / (size * close)
-    if mode in (5, 6):                                     # % a year of the price
-        return -float(row["swap_long"]) / 100 / 360, -float(row["swap_short"]) / 100 / 360
+        return -float(row["swap_long"]) / (size * price), -float(row["swap_short"]) / (size * price)
     return None
 
 

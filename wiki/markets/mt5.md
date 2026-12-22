@@ -311,7 +311,10 @@ strategies offline; the engine runs only the code (no LLM trade decisions).
     fx_reversion, fx_carry, fx_session, fx_pattern, fx_pairs, fx_event, fx_ml, fx_other.
   - Costs: half the spread on every change = max(Dukascopy spread x 1.5, a floor per asset class, XM's median spread
     from `fx_quotes` once >= 1000 quotes exist) / 2, plus 0.2 bps slippage; swaps from the newest `fx_symbols` per
-    server-midnight rollover (x3 on the triple day; credits are not counted); the release rule of the engine on
+    server-midnight rollover (x3 on the triple day; credits are not counted), as one fraction of the snapshot's price
+    for the whole history (human decision 2026-12-21; before 2026-12-22 today's swap was divided by each bar's close
+    and old years paid several times today's rate; the sweep uses the same rates; research sessions, where that price
+    is hidden, divide by the newest visible close); the release rule of the engine on
     `fx_calendar`, with a round trip x 2 for each window.
   - Pass: out-of-sample return > 0, still > 0 with costs x 2, >= 67 % of windows positive, a random-direction test
     (p <= 0.05), DSR >= 0.5, >= 30 out-of-sample trades, >= 3 years of out-of-sample history, the holdout (the newest
