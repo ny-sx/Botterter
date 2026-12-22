@@ -203,6 +203,44 @@ def test_a_forward_far_below_its_backtest_is_removed(tmp_path, root, monkeypatch
         assert reg.status(m.name, m.version) == "removed"
 
 
+def test_the_forward_confirms_the_gate_in_weeks_without_an_e_value_proof(tmp_path, root, monkeypatch):
+    """(human decision 2026-12-22) a modest edge like the backtest's becomes a candidate after ~4 weeks and 30 closes
+    although its e-value is far from 20."""
+    cfg, g = _fwd_cfg(tmp_path, root)
+    assert (g["forward"]["min_days"], g["forward"]["min_trades"], g["forward"]["confirm_e_short_max"]) == (20, 30, 5)
+    m = _passed(root, summary={"avg_r_per_trade": 0.1, "oos_max_dd_r": -15.0})
+    start = date(2026, 9, 1)
+    magic = _enter(root, m, _srv_s(start, 6) - 3 * 3600)
+    deals, trades = _forward_data(start, 15, magic, 0.1, seed=1)
+    monkeypatch.setattr(FW, "host_trades", lambda g: trades)
+    out = FW.evaluate_forward(cfg, g, root, bridge=FakeBridge(deals), now_s=_srv_s(start + timedelta(days=25)))
+    assert not any("alarm" in x for x in out)                                   # 15 business days < 20
+    deals, trades = _forward_data(start, 22, magic, 0.1, seed=1)
+    monkeypatch.setattr(FW, "host_trades", lambda g: trades)
+    out = FW.evaluate_forward(cfg, g, root, bridge=FakeBridge(deals), now_s=_srv_s(start + timedelta(days=40)),
+                              force=True)
+    assert any("alarm" in x for x in out), out
+    row = json.loads(FW.forward_state_path(root).read_text(encoding="utf-8"))["rows"][0]
+    assert row["e_edge"] < 20 and row["closes"] >= 30
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "candidate"
+
+
+def test_the_confirmation_needs_cost_drawdown_and_no_shortfall():
+    from botterter.fx.gold.settings import _DEFAULTS
+
+    g = {"forward": dict(_DEFAULTS["forward"])}
+    ok = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 20,
+          "closes": 30, "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28}
+    assert FW.decide(ok, g)[0] == "alarm"
+    for change in ({"days": 19}, {"closes": 29}, {"cost_ratio": 1.6}, {"cost_ratio": None}, {"dd_r": -11.0},
+                   {"e_short": 5.0}):
+        assert FW.decide({**ok, **change}, g) == (None, ""), change
+    assert FW.decide({**ok, "gate_dd_r": None}, g)[0] == "alarm"
+    assert FW.decide({**ok, "dd_r": -21.0}, g)[0] == "removed"                  # 2 x the gate's: removed
+    assert FW.decide({**ok, "status": "candidate"}, g) == (None, "")             # one alarm per version
+
+
 def test_e_bh_spans_every_forward_version():
     rows = [{"e_edge": 25.0}, {"e_edge": 1.0}, {"e_edge": 1.0}, {"e_edge": 1.0}]
     from botterter.discovery.estats import e_bh

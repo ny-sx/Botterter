@@ -85,8 +85,8 @@ only `gold.gate.required`: the newest 2 walk-forward windows positive in sum (`r
 one more spread (`recent_costs_stressed`), the holdout positive with ≥ 50 trades, real-tick quality and matching
 logs. The whole walk-forward, ≥ 4 of 6 windows, ≥ 200 trades and the DSR are still computed and shown in the report
 ("shown only"), not required. Reason: gold's volatility in 2026 is several times 2024's, so rules that work now
-often lost in calm 2024 (gold_level_break_hv: 2024H2 −6.3 R, 2026H1 +42.8 R). Live candidacy stays with the forward
-lane's pre-registered e-value rule (e-BH over every version that ever entered, so more entries raise its bar).
+often lost in calm 2024 (gold_level_break_hv: 2024H2 −6.3 R, 2026H1 +42.8 R). Live candidacy is the forward
+lane's confirmation (since 2026-12-22; before, an e-value rule) and the live trial after it.
 A gate run that stops without the framework's logs (a ~10 s tester flake; jobs 4 and 5 on 2026-12-21 failed so,
 never evaluated) is run again by the next worker run, up to 3 times a job, before it fails the version (2026-12-22).
 When the tester cannot run (not installed, MetaEditor gives no result, two timeouts), the job becomes manual: a
@@ -149,10 +149,18 @@ package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `
 The host runs every gate pass (max 10), each pinned to its file and the parameters chosen before the holdout, on the
 `xm_gold_fwd` demo account (bridge role `ea_host`: the engine and the lab may not use it). Daily, on complete server
 days: P&L from the account's deals (bridge `POST /deals`, read only) ÷ the balance at the day's start → e(edge)
-(`self_scaled_e`); e(R per trade below half the gate's); entry cost vs the tester's. **Live candidate (pre-registered)**:
-≥ 5 trading days (one week, human decision 2026-12-20; was 20), ≥ 50 closes, e ≥ 20, e-BH at 0.10 over every forward version ever, cost ≤ 1.5 × the tester's → one
-question on the GOLD approvals channel (本番に昇格 / 見送り, admins; the GOLD channel when it is not set). **Removed**: drawdown in R beyond 2 × the gate's, e(far
+(`self_scaled_e`); e(R per trade below half the gate's); entry cost vs the tester's. **Live candidate (pre-registered;
+human decision 2026-12-22: the forward confirms the gate instead of proving the edge again)**: ≥ 20 business days,
+≥ 30 closes, cost ≤ 1.5 × the tester's, drawdown in R within the gate's out-of-sample maximum, e(far below the
+backtest) < 5 → one question on the GOLD approvals channel (本番に昇格 / 見送り, admins; the GOLD channel when it is not set). **Removed**: drawdown in R beyond 2 × the gate's, e(far
 below) ≥ 20, no candidacy after 120 days, a 見送り, or an independent reviewer's reject.
+
+Why the rule changed (2026-12-22, simulated with the gate's numbers of the two passes, 4,000 paths): with the old rule
+(e ≥ 20 on daily returns, ≥ 50 closes) gold_level_break_vol at its backtest's strength (+0.14 R a trade, 1.5 trades a
+day) needed a median ~283 business days and became a candidate before the 120-day removal in only 13 % of paths
+(gold_level_break_hv 7 %); a module with no edge passed in ~1-2 %. Lowering the closes or e ≥ 10 hardly helped
+(14 %, 21 %). The confirmation lets through most modules with no edge that slipped past the (recent-weighted) gate
+too: 30 closes cannot tell +0.14 R from 0. That is what the live trial is for.
 
 ## Live (`fx/gold/live.py`, `gold.live`; human decision 2026-12-22: automatic management)
 - **Setup (human, once)**: a portable MT5 at `C:/MT5/xm_gold_live` logged in to the real KIWAMI account (nothing
@@ -175,6 +183,15 @@ below) ≥ 20, no candidacy after 120 days, a 見送り, or an independent revie
   show the new build within 15 min. A build that adds a module waits while
   the live host holds a position (status file); a removal goes ahead. `live_entered` / `live_retired` in
   `forward_events`; statuses `approved` → `live` → `retired`.
+- **Live trial** (human decision 2026-12-22, option A; `live_trial_*` in config/fx_gold_risk_limits.yaml): each
+  module's first 30 closes on the live account (counted from the account's deal history by magic, so a restart keeps
+  them). If its net in them plus its open trade loses 5 % of the balance (without its own trial trades), the host
+  closes it and takes no new trade for it at once, and the worker retires it (`check_trials`, every cycle, from
+  `trial=` in the status file). During the trial a trade whose risk at the stop exceeds 1 % of the balance is skipped
+  (`skip_trial`). A finished trial is recorded once (`live_trial_passed`, posted). Why not a smaller size: on
+  ~100,000 JPY the minimum lot (0.01) already risks ~500-2,500 JPY a trade (median ~1,300-1,500, gate logs of the two
+  passes), so 0.25 % (250 JPY) would skip almost every trade; even "1 %" is in fact the minimum lot almost always.
+  A budget of 5 % ≈ 4 R can also retire a real edge on bad luck (the gate's drawdowns reach about −10 R).
 - **Retirement (daily, on the host's own trade log, builds `live-*`)**: drawdown in R beyond `remove_dd_mult` × the
   gate's, or e(far below the backtest) ≥ `remove_e_short` (the forward rules); a version removed from the forward
   demo; a human's このモジュールを外す. The live version keeps running on the forward demo meanwhile.

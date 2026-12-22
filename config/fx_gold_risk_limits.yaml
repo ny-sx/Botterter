@@ -5,7 +5,8 @@
 # below; agent-written modules never size, send or close orders themselves.
 # `botterter fx gold` writes these values into GoldRiskLimits.mqh (#define) for every build and records this file's
 # hash in the build and the gate report. Every key is required: a missing or misspelled key stops the build.
-# Accepted by the human 2026-12-20; news_major_* and live_* added at the human's request 2026-12-22.
+# Accepted by the human 2026-12-20; news_major_* and live_* added at the human's request 2026-12-22 (live_trial_*:
+# option A, same day).
 
 # Size of one trade: risk_per_trade_pct % of the balance is lost if the stop loss is hit, at conviction 1 (a module
 # may ask for less, conviction 0 .. 1). Lots below half the minimum lot are skipped; half .. 1 minimum lot trade the
@@ -63,3 +64,12 @@ live_week_loss_pct: 8.0
 live_month_loss_pct: 15.0
 # Equity this % below the highest balance since the live start (or the last resume)
 live_peak_dd_pct: 20.0
+# The live trial (human decision 2026-12-22: the forward demo now confirms the gate in ~4-6 weeks instead of proving
+# the edge, and the minimum lot at ~100,000 JPY already risks ~0.5-2.5 % per trade, so no smaller size exists): a
+# module's first live_trial_trades closes on the live account. If its net in them plus its open trade loses
+# live_trial_loss_pct of the balance (the balance without that module's trial trades), the live host stops that module
+# (closes it, no new trade) and the worker retires it. During the trial a trade whose risk at the stop (after the
+# minimum-lot rounding) exceeds live_trial_max_risk_pct of the balance is skipped.
+live_trial_trades: 30
+live_trial_loss_pct: 5.0
+live_trial_max_risk_pct: 1.0

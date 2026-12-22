@@ -34,9 +34,11 @@ _DEFAULTS: dict[str, Any] = {
     "gate": {"max_grid": 8, "wfo_folds": 6, "min_trades_oos": 200, "min_positive_folds": 4, "min_dsr": 0.5,
              "holdout_min_trades": 50, "min_tick_quality": 0.95, "recent_folds": 2, "required": None},
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 2},
-    "forward": {"start_balance": 100000, "max_modules": 10, "min_days": 20, "min_trades": 50, "e_alarm": 20,
+    "forward": {"start_balance": 100000, "max_modules": 10, "min_days": 20, "min_trades": 30, "e_alarm": 20,
                 "fdr_alpha": 0.10, "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20,
-                "max_days": 120, "restart": True},
+                "confirm_e_short_max": 5, "max_days": 120, "restart": True},
+    # forward (human decision 2026-12-22): the candidate rule confirms the gate (days, closes, cost, drawdown within
+    # the gate's, e(far below) < confirm_e_short_max); e_alarm / fdr_alpha are only shown
     # forward.restart (human request 2026-12-22): restart the forward demo terminal once per build it did not load
     # (human decision 2026-12-22, fx/gold/live.py) the real account's portable terminal: the worker builds GoldHostLive
     # into it; stale_min = the live host's status file older than this counts as not running; restart = restart the
@@ -76,6 +78,11 @@ LIMIT_KEYS: dict[str, tuple[float, float, bool]] = {
     "live_week_loss_pct": (0.1, 50.0, False),
     "live_month_loss_pct": (0.1, 80.0, False),
     "live_peak_dd_pct": (0.1, 90.0, False),
+    # (human decision 2026-12-22) the live trial of each module: its first live_trial_trades live closes; a loss of
+    # live_trial_loss_pct of the balance in them retires it, and no trade risks more than live_trial_max_risk_pct
+    "live_trial_trades": (1, 1000, True),
+    "live_trial_loss_pct": (0.1, 50.0, False),
+    "live_trial_max_risk_pct": (0.01, 10.0, False),
 }
 # the one list-valued key: prefixes of MQL5 calendar event codes (fx_calendar.event_code) that are major releases
 CODES_KEY = "news_major_codes"

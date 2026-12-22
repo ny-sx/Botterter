@@ -283,7 +283,7 @@ gold:
     # (human decision 2026-12-21) recent-weighted gate: a pass needs only the checks below (the data checks and the
     # holdout always): the newest `recent_folds` walk-forward windows positive, also with one more spread round trip.
     # The older windows, the whole walk-forward, its trade count and the DSR are reported but no longer fail a
-    # module; the forward demo (gold.forward: e-value rule with e-BH over every version that entered) judges live.
+    # module; the forward demo (gold.forward: since 2026-12-22 a confirmation of the gate, then the live trial) judges live.
     recent_folds: 2
     required: [history, log_matches_tester, recent_windows, recent_costs_stressed, holdout]
     holdout_min_trades: 50
@@ -295,10 +295,15 @@ gold:
   forward:
     start_balance: 100000       # the forward demo account's starting balance (JPY)
     max_modules: 10             # modules in the host EA at once (more wait for a slot)
-    min_days: 5                 # business days before a module can become a live candidate (human decision 2026-12-20: one week, was 20)
-    min_trades: 50
-    e_alarm: 20
-    fdr_alpha: 0.10
+    # Live candidate (human decision 2026-12-22: the forward confirms the gate instead of proving the edge again; an
+    # e-value >= 20 took > 1 year at the modules' backtest strength): >= min_days business days, >= min_trades closes,
+    # cost <= max_cost_ratio, drawdown in R within the gate's, e(far below the backtest) < confirm_e_short_max. What it
+    # lets through is guarded by the live trial (live_trial_* in config/fx_gold_risk_limits.yaml).
+    min_days: 20                # business days (~4 weeks; was 5 with the e-value rule, 2026-12-20)
+    min_trades: 30              # was 50
+    confirm_e_short_max: 5
+    e_alarm: 20                 # shown only since 2026-12-22 (no longer part of the rule)
+    fdr_alpha: 0.10             # shown only since 2026-12-22
     max_cost_ratio: 1.5         # measured cost vs the tester's (median slippage from the signal mid)
     remove_dd_mult: 2.0         # remove when the forward drawdown (in R) exceeds this x the gate's
     remove_e_short: 20          # remove when e(forward far below the backtest) reaches this
