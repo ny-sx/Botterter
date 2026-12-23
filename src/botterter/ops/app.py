@@ -494,6 +494,25 @@ class Monitor:
                                          f"strategies/{name}.py`, no edits). PASS -> the normal review / pilot path "
                                          f"({c.get('capital_note', '')}); FAIL -> remove it from paper.human_paper_only.")
 
+    async def check_backup(self) -> None:
+        """Once a day: state/ (registries, GOLD approvals / gate / forward records, ledgers that are not in git) into
+        C:/botterter_backup/<YYYYMMDD>/, the newest 14 days kept (human decision 2026-12-23; ops/backup.py). Here
+        because this service runs without a logon."""
+        if time.time() - self.state.get("backup_ts", 0) < 86400:
+            return
+        self.state["backup_ts"] = time.time()
+        from .backup import backup_state
+
+        try:
+            res = await asyncio.to_thread(backup_state)
+        except Exception as e:  # noqa: BLE001 - the next day tries again; the human hears of it
+            log.exception("state backup failed")
+            await self.alert_once("backup", f"⚠ state/ のバックアップに失敗しました: {e!r}", every_s=86400)
+            return
+        if res["failed"]:
+            await self.alert_once("backup", "⚠ state/ のバックアップで一部のファイルを写せませんでした: "
+                                  + "; ".join(res["failed"])[:1200], every_s=86400)
+
     async def check_tca(self) -> None:
         """Once a day: measured fills vs the cost model -> reports/tca.md (survey #8). Runs here because the paper and
         live ledgers are readable only by this (SYSTEM) service."""
@@ -537,7 +556,7 @@ class Monitor:
         while True:
             for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_agent_skips,
                        self.check_discovery, self.check_factor_watch, self.check_paper, self.check_paper_only,
-                       self.check_hibernating, self.check_tca):
+                       self.check_hibernating, self.check_tca, self.check_backup):
                 try:
                     await fn()
                 except Exception:

@@ -218,3 +218,9 @@ too: 30 closes cannot tell +0.14 R from 0. That is what the live trial is for.
   them.
 - Ops watches the forward host's status file too (stale > 10 min, algo trading off, disconnected, no calendar).
 - A host that does not compile is a FAILED worker line (posted on the GOLD channel); the old build keeps running.
+- Backups (human decision 2026-12-23): the ops service copies state/ once a day (every *.sqlite through SQLite's
+  backup API, *.json / *.jsonl, the pinned modules; not secrets/, state/agent_runs/, state/fx/gold/runs/) into
+  `C:/botterter_backup/<YYYYMMDD>/` and keeps 14 days (`ops/backup.py`). Restore = stop the processes, copy the files
+  back into state/.
+- Windows Update does not restart the PC while a user is logged on (`NoAutoRebootWithLoggedOnUsers`, set by the human
+  2026-12-23): restart by hand on a weekend (GOLD is closed from Saturday ~07:00 to Monday ~07:00 JST).
