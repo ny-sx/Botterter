@@ -481,7 +481,7 @@ def cmd_backtest(args) -> None:
     from .backtest.gate import dev_check, evaluate, load_gate_config
     from .data.query import connect
     from .backtest.metrics import fmt_metrics
-    from .backtest.report import write_report
+    from .backtest.report import is_reference, write_report
     from .config import PROJECT_ROOT
     from .pipeline.registry import Registry
     from .strategy import load_strategy
@@ -524,7 +524,7 @@ def cmd_backtest(args) -> None:
     status = Registry().record_gate(rep, rel, str(report.relative_to(PROJECT_ROOT)))
     print(f"symbols={rep.n_symbols} period={rep.period[0][:16]} -> {rep.period[1][:16]}")
     for k, (ok, msg) in rep.checks.items():
-        print(f"  [{'PASS' if ok else 'FAIL'}] {k}: {msg}")
+        print(f"  [{'REF' if is_reference(msg) else 'PASS' if ok else 'FAIL'}] {k}: {msg}")
     print(f"OOS: {fmt_metrics(rep.oos)}")
     print(f"=> {'PASSED' if rep.passed else 'REJECTED'}; status: {status}; report: {report}")
 

@@ -719,7 +719,7 @@ class EqRuntime:
                 s["last_reval"] = float(rv["ts"])
                 text, failed = M.revalidation_text(name, rv)
                 out.append({"kind": "eq_live", "strategy": name, "text": text} if failed
-                           else {"kind": "daily", "text": text})
+                           else {"kind": "daily" if rv.get("passed") else "alert", "text": text})
             elif now - max(float(s.get("last_reval", 0)), float(s["since"])) > (limits.rt("reval_days") + 2) * 86400 \
                     and now - float(s.get("reval_stale_alert", 0)) > 86400:
                 s["reval_stale_alert"] = now

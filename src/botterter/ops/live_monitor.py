@@ -352,7 +352,13 @@ class LiveMonitor:
             return None
 
     async def report_revalidation(self, name: str, r: dict) -> None:
-        if r["passed"]:
+        from .signals import reval_error
+
+        err = reval_error(r)
+        if err is not None:                         # not judged: no question about the edge
+            await self.rt.emit("alert", f"⚠ {name}: 週次再検証がエラーで終わり、判定できていません（{err}）。"
+                                        "今のサイズで続け、次は1週間後に再検証します")
+        elif r["passed"]:
             await self.rt.emit("daily", f"🔁 {name} 週次再検証: 合格（OOS {r['oos_return']:+.2%}, DSR {r['dsr']:.2f}）")
         else:
             await self.rt.emit("review", f"🔁 **{name} 週次再検証: 不合格**（{', '.join(r['failed_checks'])}；"

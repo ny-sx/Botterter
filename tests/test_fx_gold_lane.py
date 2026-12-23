@@ -523,6 +523,7 @@ def test_gold_daily_report_and_strategy_status(tmp_path, root, monkeypatch):
     text = p.read_text(encoding="utf-8")
     assert "GOLD EA" in text.splitlines()[0] and "ゲート待ち" in text and "テスターで一度も試していません" in text
     assert "全体の状況（GOLD EA）" in text and "未回答のコメント" in text
+    assert "ゲート検証 1 本、合格 1 本" in text and "`None`" not in text       # the pass comes after the run's record
     s = SS.build("gold", root)
     assert "GOLD EA（MT5・XM KIWAMI極）" in s and m.name in s and "合格（フォワード待ち）" in s
 

@@ -32,6 +32,15 @@ def _robustness_lines(rep: GateReport) -> list[str]:
     return out
 
 
+def is_reference(msg: str) -> bool:
+    """A check gate.yaml sets to `required: false`: it counts as ok for the pass, its own result is in the text."""
+    return str(msg).startswith("reference only")
+
+
+def check_mark(ok: bool, msg: str) -> str:
+    return "参考" if is_reference(msg) else "✅" if ok else "❌"
+
+
 def write_report(rep: GateReport, strategy_path: str, out_dir: Path | None = None) -> Path:
     out_dir = out_dir or PROJECT_ROOT / "reports" / "backtests"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -51,7 +60,7 @@ def write_report(rep: GateReport, strategy_path: str, out_dir: Path | None = Non
         "## Checks",
         "| check | ok | detail |",
         "|---|---|---|",
-        *[f"| {k} | {'✅' if ok else '❌'} | {msg} |" for k, (ok, msg) in rep.checks.items()],
+        *[f"| {k} | {check_mark(ok, msg)} | {msg} |" for k, (ok, msg) in rep.checks.items()],
         "",
         "## Out-of-sample (walk-forward, stitched)",
         fmt_metrics(rep.oos),

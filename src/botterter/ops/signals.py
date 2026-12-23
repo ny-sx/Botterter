@@ -200,6 +200,12 @@ def revalidate_names_due(settings: Settings, now: float | None = None) -> list[s
     return [r["name"] for r in _reval_rows(settings, now or time.time())]
 
 
+def reval_error(r: dict) -> str | None:
+    """The error of a re-validation that did not run to its end (write_reval_error, revalidate_due; HL and equity):
+    its record is not a pass, but says nothing about the edge."""
+    return next((str(c)[len("error: "):] for c in r.get("failed_checks") or [] if str(c).startswith("error: ")), None)
+
+
 def write_reval_error(name: str, msg: str, now: float) -> None:
     """The record a failed re-validation leaves (the same as an exception inside revalidate_due): the next try is a
     week later, not every hour."""

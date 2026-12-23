@@ -127,6 +127,15 @@ GOLD_STATUS_JA = {"gate queued": "ゲート待ち", "gate running": "ゲート�
                   "removed": "フォワード終了", "tainted": "無効（記録外のテスト実行）", "not gated": "未ゲート"}
 
 
+def _gold_gate_counts(days: float) -> tuple[int, int]:
+    """(gate results, passes) of the GOLD lane in the last `days` days."""
+    from ..fx.gold.registry import GoldRegistry
+
+    with GoldRegistry() as reg:
+        rows = [r for r in reg.gate_results() if r["ts"] >= time.time() - days * 86400]
+    return len(rows), sum(int(r["passed"]) for r in rows)
+
+
 def _gold_pipeline_lines() -> list[str]:
     """GOLD EA facts for the GOLD 日報 (never in the HL, equity or FX one)."""
     from ..fx.gold.comments import open_comments
@@ -219,7 +228,8 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
     if rec.strategies and ja:
         lines += ["| 戦略 | 結果 | 詳細レポート |", "|---|---|---|"]
         lines += [f"| {s['name']} | {status_ja.get(s['from'], s['from']) if s['from'] else '新規'} → "
-                  f"**{status_ja.get(s['to'], s['to'])}** | `{Path(str(s.get('report'))).name}` |"
+                  f"**{status_ja.get(s['to'], s['to'])}** | "
+                  + (f"`{Path(str(s['report'])).name}` |" if s.get("report") else "- |")
                   for s in rec.strategies]
     elif rec.strategies:
         lines += ["| strategy | 遷移 | report |", "|---|---|---|"]
@@ -258,6 +268,11 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
     cost = sum(r.get("cost_usd_equiv") or 0 for r in runs)
     tested = sum(len(r.get("strategies", [])) for r in runs)
     passed = sum(1 for r in runs for s in r.get("strategies", []) if s.get("to") == "paper")
+    if domain == "gold":       # the worker gates after the run, whose record only says "gate queued" (2026-12-23)
+        try:
+            tested, passed = _gold_gate_counts(30)
+        except Exception:  # noqa: BLE001 - the report must still be written
+            tested = passed = "?"
     if ja:
         lines += ["## コスト（過去30日）", "",
                   f"- 今回: {rec.minutes:.0f}分、{rec.num_turns or 0}回のやり取り、API料金に換算して ${rec.cost_usd_equiv or 0:.2f}",

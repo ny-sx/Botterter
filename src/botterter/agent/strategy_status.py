@@ -247,7 +247,8 @@ def fx_lines(root: Path = PROJECT_ROOT) -> list[str]:
             gate = {}
         finally:
             con.close()
-    label = {"paper": "ゲート合格", "rejected": "ゲート不合格", "live_small": "実弾（少額）", "live": "実弾"}
+    label = {"paper": "ゲート合格", "rejected": "ゲート不合格", "live_small": "実弾（少額）", "live": "実弾",
+             "retired": "終了"}
     out = ["**■ 実弾で運用中**", "- なし（実口座は段階4: まだ作っていません）", "",
            "**■ デモ口座のエンジン（本番想定: ゲート合格版と配線確認用）**"]
     if not st:

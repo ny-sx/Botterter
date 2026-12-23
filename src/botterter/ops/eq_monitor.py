@@ -169,7 +169,13 @@ def read_revalidation(name: str, reval_dir: Path | None = None) -> dict | None:
 
 
 def revalidation_text(name: str, r: dict) -> tuple[str, bool]:
-    """(message, failed)."""
+    """(message, failed): failed = the gate was judged and not passed (asks the human)."""
+    from .signals import reval_error
+
+    err = reval_error(r)
+    if err is not None:
+        return (f"⚠ 株の戦略 {name} の週次再検証がエラーで終わり、判定できていません（{err}）。"
+                "今のサイズで続け、次は1週間後に再検証します"), False
     def f(x, spec):
         v = _num(x)
         return "?" if v is None else format(v, spec)
