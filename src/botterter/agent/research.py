@@ -644,6 +644,13 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             log.info("strategy status: %s", write_status(domain, rec.started))
         except Exception:
             log.exception("strategy status failed")
+        if gold:  # the forward demo's trades and P&L for the GOLD forward channel (human request 2026-12-23)
+            try:
+                from ..fx.gold.forward import write_forward_status
+
+                log.info("forward status: %s", write_forward_status(rec.started))
+            except Exception:
+                log.exception("forward status failed")
         with open(dc["runs_log"], "a", encoding="utf-8") as f:
             f.write(json.dumps(asdict(rec), ensure_ascii=False) + "\n")
         try:

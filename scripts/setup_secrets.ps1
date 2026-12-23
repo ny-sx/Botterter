@@ -32,6 +32,8 @@ DISCORD_CHANNEL_GOLD=
 DISCORD_CHANNEL_GOLD_STRATEGY=
 # every GOLD research tester run (`fx gold test`): empty = not posted
 DISCORD_CHANNEL_GOLD_BACKTEST=
+# the GOLD forward demo: each strategy's trades and P&L after every GOLD 日報 (empty = not posted)
+DISCORD_CHANNEL_GOLD_FORWARD=
 # GOLD real account (2026-12-22): 本番に昇格 / 見送り, the live host's halts and 再開 / 本番を全停止 / このモジュールを外す
 # buttons, live entries and the daily live summary (empty = they go to DISCORD_CHANNEL_GOLD)
 DISCORD_CHANNEL_GOLD_APPROVALS=
