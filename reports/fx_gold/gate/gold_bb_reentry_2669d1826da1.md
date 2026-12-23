@@ -14,7 +14,7 @@
 | window_consistency | shown only | NO | 3 of 6 windows positive >= 4 |
 | min_trades_oos | shown only | yes | 754 trades >= 200 |
 | deflated_sharpe | shown only | NO | DSR 0.050 >= 0.5 (N=8 = grid 2 + earlier GOLD trials in the family 6 + earlier versions 0) |
-| holdout | yes | yes | holdout from 2026-09-24 at the params chosen before it: +11,960 JPY > 0, 111 trades >= 50 |
+| holdout | yes | yes | holdout from 2026-09-24: its figures are not shown to research runs |
 | recent_windows | yes | yes | the newest 2 windows (from 2026-03-30): +43,975 JPY > 0 (209 trades) |
 | recent_costs_stressed | yes | yes | the newest 2 windows with one more spread round trip per trade: +35,069 JPY > 0 |
 
@@ -31,38 +31,38 @@
 - out of sample: -0.0 R, max drawdown -34.8 R / -70,037 JPY, annualised Sharpe -0.15, 1.96 trades per day
 - entry vs the signal's mid in the tester: 0.10609154929574685 (price units)
 
-## Chosen point over the whole window
-- trades: 821  win rate 47%  average hold 101 min
-- net: +45,698 JPY (+45.70% of 100,000), +29.8 R, profit factor 1.07
+## Chosen point before the holdout
+- trades: 710  win rate 47%  average hold 102 min
+- net: +33,738 JPY (+33.74% of 100,000), +19.1 R, profit factor 1.06
 - max drawdown: -27,974 JPY (-27.97%), -25.7 R
-- exits: sl 333, tp 244, time 188, news 40, account_daily_loss 9, eod 6, friday 1
+- exits: sl 289, tp 209, time 162, news 34, account_daily_loss 9, eod 6, friday 1
 
 | by year | trades | net JPY | R |
 |---|---:|---:|---:|
 | 2025 | 433 | +1,283 | -5.7 |
-| 2026 | 388 | +44,415 | +35.6 |
+| 2026 | 277 | +32,455 | +24.8 |
 
 | by entry hour (server) | trades | net JPY | R |
 |---|---:|---:|---:|
-| 2 | 38 | -6,640 | +5.7 |
-| 3 | 76 | +21,252 | +15.0 |
-| 4 | 86 | -12,571 | -8.1 |
-| 5 | 70 | +20,922 | +4.6 |
-| 6 | 39 | -4,040 | -3.7 |
-| 7 | 26 | -9,916 | -4.3 |
-| 8 | 22 | +245 | +2.3 |
-| 9 | 60 | -6,363 | -5.2 |
-| 10 | 63 | -10,154 | -6.4 |
-| 11 | 49 | +2,092 | +0.6 |
-| 12 | 26 | +6,154 | +2.3 |
-| 13 | 26 | +22,300 | +14.6 |
-| 14 | 35 | +7,303 | +4.2 |
-| 15 | 35 | -2,996 | +1.8 |
-| 16 | 48 | +20,418 | +9.1 |
-| 17 | 47 | +528 | -1.9 |
-| 18 | 38 | +7,456 | +4.0 |
+| 2 | 28 | -8,222 | +1.6 |
+| 3 | 66 | +19,821 | +14.4 |
+| 4 | 72 | -21,229 | -11.8 |
+| 5 | 59 | +21,443 | +4.2 |
+| 6 | 34 | -3,423 | -3.4 |
+| 7 | 21 | -2,163 | -0.6 |
+| 8 | 17 | -726 | +2.0 |
+| 9 | 59 | -6,824 | -5.5 |
+| 10 | 56 | -12,201 | -7.6 |
+| 11 | 45 | +2,757 | +0.8 |
+| 12 | 23 | +11,425 | +5.3 |
+| 13 | 22 | +19,648 | +13.3 |
+| 14 | 27 | +13,537 | +8.2 |
+| 15 | 27 | -11,433 | -3.1 |
+| 16 | 43 | +17,137 | +7.5 |
+| 17 | 41 | -2,582 | -3.5 |
+| 18 | 35 | +4,574 | +2.4 |
 | 19 | 18 | +960 | -2.0 |
-| 20 | 10 | -367 | +1.8 |
+| 20 | 8 | +2,124 | +1.5 |
 | 21 | 7 | -11,511 | -5.0 |
 | 22 | 2 | +626 | +0.3 |
 
@@ -88,12 +88,11 @@
 | 2026-06 | 35 | +16,554 | +6.9 |
 | 2026-07 | 39 | -3,032 | -2.6 |
 | 2026-08 | 42 | +14,526 | +7.9 |
-| 2026-09 | 45 | +28,381 | +12.0 |
-| 2026-10 | 39 | +2,900 | +0.9 |
-| 2026-11 | 37 | +2,809 | +5.9 |
-| 2026-12 | 23 | -5,573 | -2.2 |
+| 2026-09 | 33 | +16,557 | +5.9 |
+
+Figures of the grid points below: before the holdout only.
 
 | point | params | trades | net JPY | real-tick days | MT5 report |
 |---:|---|---:|---:|---:|---|
-| 0 | {"k": 2.0} | 821 | +45,698 | 100% | C:\claude\botterter\state\fx\gold\runs\g202612230605072ae3\gold_g202612230605072ae3.htm |
-| 1 | {"k": 1.5} | 1107 | -2,516 | 100% | C:\claude\botterter\state\fx\gold\runs\g20261223060452366a\gold_g20261223060452366a.htm |
+| 0 | {"k": 2.0} | 710 | +33,738 | 100% | (not shown) |
+| 1 | {"k": 1.5} | 974 | +2,590 | 100% | (not shown) |
