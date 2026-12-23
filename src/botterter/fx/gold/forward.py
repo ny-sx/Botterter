@@ -198,7 +198,7 @@ def update_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher
                                                                       "terminal": str(term / "terminal64.exe")}},
                            launcher, bh)
         except CompileError as e:
-            return "the forward host does not compile: " + "; ".join(e.errors[:5])
+            return "FAILED the forward host does not compile (the old build keeps running): " + "; ".join(e.errors[:5])
         except TesterUnavailable as e:
             return f"the forward host was not compiled: {e}"
         for e in entries:
@@ -354,6 +354,29 @@ def host_trades(g: dict, prefix: str = "fwd-") -> pd.DataFrame:
     return t[t["run_id"].astype(str).str.startswith(prefix)]
 
 
+SKIP_SHARED = ("open_risk", "account_loss")     # skips caused by the other modules on the shared account
+
+
+def host_skips(g: dict, prefix: str = "fwd-") -> pd.DataFrame:
+    """Skipped entry signals the host EAs logged per module (Common\\Files\\botterter_gold\\skips_<login>.csv, since
+    2026-12-23), the builds whose id starts with prefix: run_id, module, version, magic, time (server clock), reason."""
+    d = common_files(g) / LOG_DIR
+    frames = []
+    for p in sorted(d.glob("skips_*.csv")) if d.exists() else []:
+        try:
+            f = pd.read_csv(p, keep_default_na=False, na_values=[""])
+        except (OSError, ValueError, pd.errors.ParserError):
+            continue
+        if len(f) and {"run_id", "magic", "time", "reason"} <= set(f.columns):
+            frames.append(f)
+    if not frames:
+        return pd.DataFrame(columns=["run_id", "module", "version", "magic", "time", "reason"])
+    t = pd.concat(frames, ignore_index=True)
+    t["time"] = pd.to_datetime(t["time"], format="%Y.%m.%d %H:%M:%S", errors="coerce")
+    t["magic"] = pd.to_numeric(t["magic"], errors="coerce").fillna(0).astype("int64")
+    return t[t["run_id"].astype(str).str.startswith(prefix)]
+
+
 def _e_short(r_days: list[tuple[int, float]], avg_r: float | None, sd_r: float | None) -> float:
     """Sequential evidence that R per trade is below half the gate's: one batch per day with closes."""
     if avg_r is None or not sd_r or sd_r <= 0 or not r_days:
@@ -378,7 +401,8 @@ def _dd_r(r: np.ndarray) -> float:
     return float((c - np.maximum.accumulate(np.r_[0.0, c])[1:]).min())
 
 
-def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFrame, g: dict, today_srv: date) -> list[dict]:
+def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFrame, g: dict, today_srv: date,
+                      skips: pd.DataFrame | None = None) -> list[dict]:
     """One row per version that ever entered the forward host, on server days before today_srv.
 
     Since 2026-12-23 (human decision) the day it entered counts too, with only what closed after it entered (was: from
@@ -414,6 +438,9 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
         tt = trades[(trades["magic"].astype("int64") == magic)] if len(trades) else trades
         if len(tt):
             tt = tt[tt["close_time"].dt.normalize().isin(idx) & (tt["close_time"] >= ent_srv)]
+        sk = skips[(skips["magic"] == magic) & (skips["time"] >= ent_srv) & skips["time"].dt.normalize().isin(idx)] \
+            if skips is not None and len(skips) else None
+        skip_counts = {str(k): int(v) for k, v in sk["reason"].value_counts().items()} if sk is not None else {}
         rt = tt[pd.to_numeric(tt["risk_money"], errors="coerce").fillna(0.0) > 0] \
             if len(tt) and "risk_money" in tt.columns else tt               # adopted positions carry no risk
         r_days = [(int(len(v)), float(v["r"].sum())) for _, v in rt.groupby(rt["close_time"].dt.normalize())] \
@@ -437,7 +464,8 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
             "slippage": slip, "tester_slippage": t_slip, "cost_ratio": ratio, "dd_r": dd_r,
             "r": float(rt["r"].sum()) if len(rt) else 0.0,
             "gate_dd_r": summ.get("oos_max_dd_r"), "calendar_days": (d1 - d0).days,
-            "removed": bool(removed), "log_trades": int(len(tt))})
+            "removed": bool(removed), "log_trades": int(len(tt)), "skips": skip_counts,
+            "skips_shared": int(sum(skip_counts.get(k, 0) for k in SKIP_SHARED))})
     if rows:
         rej = e_bh([r["e_edge"] for r in rows], float(fw["fdr_alpha"]))
         for r, ok in zip(rows, rej):
@@ -516,7 +544,7 @@ def evaluate_forward(cfg: dict, g: dict, root: Path | None = None, bridge=None, 
             deals = deals_frame(fetch_deals(bridge, first, today_srv))
         except Exception as e:  # noqa: BLE001 - the bridge may be down: try again next cycle
             return out + [f"forward deals not read: {e}"]
-        rows = evaluate_versions(reg, deals, host_trades(g), g, today_srv)
+        rows = evaluate_versions(reg, deals, host_trades(g), g, today_srv, host_skips(g))
         for r in rows:
             ev, why = decide(r, g)
             if ev:
@@ -544,12 +572,16 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
              f"ドローダウンがゲートの想定内・バックテストを大きく下回っていない（e < "
              f"{g['forward']['confirm_e_short_max']}）・フォワードの損益（R）がプラス。"
              "本番では最初の決済の一定回数が試用期間です", "",
-             "| module | version | magic | 状態 | 開始 | 営業日 | 決済 |", "|---|---|---:|---|---|---:|---:|"]
+             "見送り: エントリーのシグナルが出たのに入らなかった回数（2026-12-23 から記録）。「共有口座」は、ほかの"
+             "モジュールのせいで見送った分（同時リスクの上限、口座全体の 1 日の損失上限）で、テスターでは起きません", "",
+             "| module | version | magic | 状態 | 開始 | 営業日 | 決済 | 見送り（うち共有口座） |",
+             "|---|---|---:|---|---|---:|---:|---:|"]
     for r in rows:
+        sk = r.get("skips") or {}
         lines.append(f"| {r['name']} | {r['version']} | {r['magic']} | {r['status']} | {r['entered']} | {r['days']} | "
-                     f"{r['closes']} |")
+                     f"{r['closes']} | {sum(sk.values())}（{r.get('skips_shared', 0)}） |")
     if not rows:
-        lines.append("| (なし) | | | | | | |")
+        lines.append("| (なし) | | | | | | | |")
     p = paths(root).reports / "forward.md"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")

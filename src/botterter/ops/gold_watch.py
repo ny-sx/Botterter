@@ -218,6 +218,50 @@ class GoldWatch:
         failed = [x for x in st.get("lines", []) if "FAILED" in x]
         if failed:
             await self._once("worker_failed:" + failed[0][:80], "⚠ GOLD のワーカー: " + "; ".join(failed)[:1500])
+        for x in st.get("lines", []):
+            if "NOTICE" in x and "FAILED" not in x:      # e.g. the worker started the live terminal (2026-12-23)
+                key = "worker_notice:" + x[:80] + ":" + str(int(float(st.get("ts", 0))))
+                if key not in self.state["alerted"]:
+                    self.state["alerted"] = {k: v for k, v in self.state["alerted"].items()
+                                             if not k.startswith("worker_notice:")}
+                    self.state["alerted"][key] = time.time()
+                    text = ("ℹ GOLD 本番の MT5 が動いていなかったので、ワーカーが起動しました（再起動・ログオン・クラッシュの後）。"
+                            "ログインと自動売買の状態は、このあとの本番の監視が確認します" if "live terminal" in x
+                            else "ℹ GOLD のワーカー: " + x[:1500])
+                    await self.emit(text, kind="gold_live" if "live terminal" in x else "alert")
+
+    async def check_forward_host(self) -> None:
+        """The forward demo's host EA (2026-12-23): its status file (kind=forward) like the live one's: stale (the
+        terminal is down or the EA left its chart), algo trading off, disconnected, no calendar. The forward days keep
+        counting while it does not trade, so the human hears of it."""
+        g = self._gold_settings()
+        if g is None or not g.get("forward_bridge"):
+            return
+        if not (self.root / "state" / "fx" / "gold" / "host_fwd.json").exists():
+            return                                  # no forward host yet
+        from ..fx.gold import live as L
+
+        rows = L.read_statuses(g, "forward")
+        s = rows[0] if rows else None
+        age = L.status_age_min(s)
+        stale = max(float(g["live"]["stale_min"]), 10.0)    # a restart (a new build) takes a few minutes
+        if s is None or age is None or age > stale:
+            what = "状態ファイルがありません" if s is None else f"状態が {age:.0f} 分更新されていません"
+            await self._once("fwd_stale", f"⚠ GOLD フォワード用ホスト EA の{what}。フォワード用の MT5 が落ちているか、"
+                                          "GoldHostFwd がチャートから外れています（フォワードの営業日は数え続けます）。",
+                             kind="alert")
+            return
+        self.state["alerted"].pop("fwd_stale", None)
+        checks = [("fwd_algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1",
+                   "⚠ GOLD フォワード用の MT5 で自動売買（アルゴリズム取引）がオフです: フォワードの EA は発注できません"),
+                  ("fwd_conn", s.get("connected") != "1", "⚠ GOLD フォワード用の MT5 がサーバーに接続していません"),
+                  ("fwd_news", s.get("news_ok") != "1",
+                   "⚠ GOLD フォワード用の EA が経済指標カレンダーを読めないため、新規エントリーを止めています")]
+        for key, bad, text in checks:
+            if bad:
+                await self._once(key, text, kind="alert")
+            else:
+                self.state["alerted"].pop(key, None)
 
     def _trial_text(self) -> str:
         """The live trial in words (live_trial_* of config/fx_gold_risk_limits.yaml), for the promotion question."""
@@ -323,7 +367,8 @@ class GoldWatch:
 
     async def tick(self) -> None:
         for fn in (self.check_agent_runs, self.check_agent_skips, self.check_gate, self.check_manual,
-                   self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_live):
+                   self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_live,
+                   self.check_forward_host):
             try:
                 await fn()
             except Exception:

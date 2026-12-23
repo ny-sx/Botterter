@@ -43,7 +43,7 @@ _DEFAULTS: dict[str, Any] = {
     # (human decision 2026-12-22, fx/gold/live.py) the real account's portable terminal: the worker builds GoldHostLive
     # into it; stale_min = the live host's status file older than this counts as not running; restart = restart the
     # live terminal after a new build (a running terminal does not reload a recompiled EA)
-    "live": {"terminal": None, "metaeditor": None, "stale_min": 5, "restart": True},
+    "live": {"terminal": None, "metaeditor": None, "stale_min": 5, "restart": True, "autostart": True},
 }
 
 # key: (lowest, highest, integer)
