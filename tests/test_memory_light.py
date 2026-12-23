@@ -445,3 +445,16 @@ def test_post_merge_reads_both_fx_task_forms():
                            r"\botterter.exe' fx collect") == "fx collect"
     assert fx_task_command("powershell.exe", "-Command something else") is None
     assert fx_task_command(venv + r"\botterterw.exe", "") is None
+
+
+def test_post_merge_reads_the_headless_console_bridge_task():
+    # 2026-12-23: bridge tasks start conhost.exe --headless botterter.exe (a terminal started by a console-less
+    # process crashed at startup); the auto-restart after a Discord merge must still find the command
+    from botterter.ops.post_merge import fx_task_command
+
+    venv = r"C:\claude\botterter\.venv\Scripts"
+    assert fx_task_command("conhost.exe", '--headless "' + venv + r'\botterter.exe" fx bridge xm_std_demo') == \
+        "fx bridge xm_std_demo"
+    assert fx_task_command("conhost.exe", '--headless "' + venv + r'\botterter.exe" fx bridge xm_gold_fwd ') == \
+        "fx bridge xm_gold_fwd"
+    assert fx_task_command("conhost.exe", "--headless notepad.exe") is None

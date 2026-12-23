@@ -401,7 +401,10 @@ strategies offline; the engine runs only the code (no LLM trade decisions).
 Resident tasks and memory (2026-12-20, operating-PC memory work; HANDOFF_MEMORY.md): the bridges, the collector and the
 engines start `.venv\Scripts\botterterw.exe` directly (no console, no PowerShell wrapper; `pip install -e .` creates
 it, then re-run `install_fx_tasks.ps1` with the same switches); output that is not logged (a crash's traceback) goes to
-`logs\<command>.err.log`. A bridge with `collect: false` that is neither `engine.bridge` nor `lab.bridge` (and has no
+`logs\<command>.err.log`. **Except the bridges (2026-12-23):** a terminal started by a console-less process from a
+scheduled task crashed at startup (exception 0x80000004, Windows Application log; reproduced 4 of 4 with pythonw,
+0 of 4 with a console python), so after its terminal closed a bridge never connected again; bridge tasks start
+`conhost.exe --headless .venv\Scripts\botterter.exe fx bridge <name>` (a console without a window). A bridge with `collect: false` that is neither `engine.bridge` nor `lab.bridge` (and has no
 `role`) gets no task, so a re-run no longer starts a terminal nothing reads (KIWAMI, stopped 2026-12-19). These
 processes run with one BLAS thread and four DuckDB threads (`cli.RESIDENT_ENV`). `scripts\mem_watch.ps1` measures
 every process (terminals labelled by folder); `fx engine-status` shows the engine process's memory. Not changed, for a
