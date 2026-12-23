@@ -35,7 +35,7 @@
 - 米重要指標の後の初動の順張り / 逆張り — screened 2026-12-21 不安定、dropped
 
 ## gold_trend
-- M15 のトレンド方向への伸びの順張り — module gold_trend_extension（ゲート job 2 不合格: 最終確認期間 -39,839 円 / 232回、DSR 0.446）
+- M15 のトレンド方向への伸びの順張り — module gold_trend_extension（ゲート job 2 不合格: 最終確認期間 （数字は非表示）、DSR 0.446）
 - M5 で EMA20 への押し目（H1 トレンド方向） — screened 2026-12-21 -122R、failed（gold_trend_pullback）
 - H1 トレンド方向に決まった時刻で入るだけ（基準線） — screened 2026-12-21 -0.01R/回、エッジなし
 - 日中モメンタム: その日の始まりから NY 午後までの値動きの方向に、引けまで乗る（「最後の時間帯」効果） — screened 2026-12-21 -9R / +7.5R（回数少）、dropped
