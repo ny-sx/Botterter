@@ -401,7 +401,13 @@ strategies offline; the engine runs only the code (no LLM trade decisions).
 Resident tasks and memory (2026-12-20, operating-PC memory work; HANDOFF_MEMORY.md): the bridges, the collector and the
 engines start `.venv\Scripts\botterterw.exe` directly (no console, no PowerShell wrapper; `pip install -e .` creates
 it, then re-run `install_fx_tasks.ps1` with the same switches); output that is not logged (a crash's traceback) goes to
-`logs\<command>.err.log`. A bridge with `collect: false` that is neither `engine.bridge` nor `lab.bridge` (and has no
+`logs\<command>.err.log`. **Open problem (2026-12-23):** a terminal that the bridge starts from its scheduled task
+crashes at startup (exception 0x80000004 in the Windows Application log, before the journal's first line), so a
+bridge whose terminal closed does not reconnect ("IPC initialize failed, Pipe server didn't answer in 60 sec").
+Seen with botterterw, a PowerShell wrapper (12-19), `conhost --headless botterter.exe` (tried and reverted 12-23)
+and a task handing the start to explorer.exe; a start from the desktop session always works. Workaround: keep the
+terminals open; after a reboot or a close, start `C:\MT5\<name>\terminal64.exe /portable` by hand (the bridge then
+connects within a request). The GOLD worker starts the live terminal twice when it does not stay. A bridge with `collect: false` that is neither `engine.bridge` nor `lab.bridge` (and has no
 `role`) gets no task, so a re-run no longer starts a terminal nothing reads (KIWAMI, stopped 2026-12-19). These
 processes run with one BLAS thread and four DuckDB threads (`cli.RESIDENT_ENV`). `scripts\mem_watch.ps1` measures
 every process (terminals labelled by folder); `fx engine-status` shows the engine process's memory. Not changed, for a
