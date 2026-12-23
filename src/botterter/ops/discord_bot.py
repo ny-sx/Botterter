@@ -299,6 +299,8 @@ def route(ev: dict, ch_ids: dict) -> str | None:
             return "gold_backtest" if "gold_backtest" in ch_ids else None
         if ev.get("kind") == "forward":    # the forward demo after each 日報 (human request 2026-12-23): the same way
             return "gold_forward" if "gold_forward" in ch_ids else None
+        if ev.get("kind") == "gate" and "gold_gate" in ch_ids:   # gate results / manual gate jobs (2026-12-23)
+            return "gold_gate"
         return "gold" if "gold" in ch_ids else None
     return HL_ROUTES.get(ev["kind"], "alerts")
 
@@ -352,6 +354,9 @@ class OpsBot(discord.Client):
         # each forward version's trades and P&L after every GOLD research run (human request 2026-12-23)
         if secrets.get("DISCORD_CHANNEL_GOLD_FORWARD"):
             self.ch_ids["gold_forward"] = int(secrets["DISCORD_CHANNEL_GOLD_FORWARD"])
+        # gate results and manual gate jobs (human request 2026-12-23); without it they go to the GOLD channel
+        if secrets.get("DISCORD_CHANNEL_GOLD_GATE"):
+            self.ch_ids["gold_gate"] = int(secrets["DISCORD_CHANNEL_GOLD_GATE"])
         # promotion to the real account and the live account's halts / buttons (human request 2026-12-22); without
         # it they go to the GOLD channel
         if secrets.get("DISCORD_CHANNEL_GOLD_APPROVALS"):
@@ -524,7 +529,7 @@ class OpsBot(discord.Client):
                                     view=AutofixView(self, ev["strategy"], ev["kind"]))
                     continue
 
-                if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward"):    # never carry buttons
+                if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate"):    # never carry buttons
                     await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None)
                     continue
                 if channel in ("gold", "gold_strategy", "gold_approvals"):   # GOLD: promotion and live buttons only
