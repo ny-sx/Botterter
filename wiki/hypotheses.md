@@ -554,3 +554,40 @@ Explore = `botterter eq screen` on 2015-01 .. 2025-12-16 (moomoo costs: 0.132 % 
 - gold: 2026-12-23 | New York 1-hour impulse follow / fade | -8 R / 794, -20 R / 801 | dropped
 - gold: 2026-12-23 (interactive) | SILVER# (XM KIWAMI, swap-free) with gold's level-break rules | same participation / level logic as gold_level_break_vol | spread = 0.49 M5 ATR (gold ~0.1): M5 level breaks $1 / $0.5 / fractal with volume or high vol: -0.35..-0.56 R a trade (e.g. 1,432 trades -588 R); H1 Donchian 20 / 55 in the D1 trend held over weekday nights: PF 0.81-0.84 | dropped: no silver lane (wiki/fx_gold/roadmap_20261223.md)
 - gold: 2026-12-23 (interactive) | gold_level_break_vol_x: same entries, exits stop 1.0 / target 3 / 240 min or stop 1.5 / target 6 / 360 min | Python M1 +202..+226 R vs +156 R | tester 2026-03-24..09-23 the same day: current exit +14.8 R PF 1.21, exit 1 +7.0 R PF 1.02, exit 3 +8.8 R PF 1.05 | not gated; M1 Python overstates tight stops / far targets
+- gold: 2026-12-24 (run gold-20261223-160107; research/gold_screen_20261224a..j.py; Python on fx_gold_m1 2024-01..2026-09-23, next-M1-open entry, bar spread + 0.05, US release windows out with the wide window for payrolls / CPI / Fed; overnight = flat Friday 22:00 and on early closes) | 34 ideas (3 backlog, 4 machine-screen leads, 27 own; none from comments), overlap measured against all 8 forward modules rebuilt in Python | lines below | two modules built: gold_round_asia, gold_asia_follow
+- gold: 2026-12-24 | round $50 breaks in Asia (server 02-08), both directions, no H4, no volume (machine-screen lead round50 / asia) | 651 +97.6 R PF 1.31, halves +6/+3/+23/+29/+18/+18, last 180 days +32 / 203; grids shifted by $5..45: -78..+34 R; beats 40 of 40 draws of Asian bars (own direction, busy, busy H4-side); margin 0 ATR 816 +153.5 R; London -34 R; overlap max 15 %, corr max 0.14 | module gold_round_asia
+- gold: 2026-12-24 | 10:00 server: follow the Asian net move (from 02:00) > k H1 ATR, stop 1.5 / target 3 H1 ATR, 480 min | k1 419 +62.5 R, k0.5 560 +80.6 R PF 1.36 (last 180 +14 / 109), k0 699 +93.8 R; 08:30..12:00 all positive; fade -76 R; 240 min only +22 R; beats 100 % of placebo draws, 93-97 % in the last 180 days; overlap max 14 %, corr max 0.15 | module gold_asia_follow
+- gold: 2026-12-24 | the same held to the next day (trail 3 H1 ATR, overnight) | 408 +91.4 R PF 1.57, last 180 +8 / 86 | not built: same entries as gold_asia_follow
+- gold: 2026-12-24 | H1 Donchian 24 / 55 / 120 break, trail 3, up to 3 days overnight | +50 / +46 / +34 R (573 / 375 / 259), last 180 +5 / +6 / +10; overlap ~50 % with gold_h1_bb_follow, any forward module open 73 % | dropped: overlap, too rare
+- gold: 2026-12-24 | gold_h1_bb_follow and gold_asia_impulse entries with overnight trailing | +86.9 R / 639 (last 180 +13 / 101); +80.8 R / 783 (last 180 +43 / 172) | not built: same entries as forward modules; exit candidates once those have forward results
+- gold: 2026-12-24 | Asian impulse, target 3 ATR / 300 min (backlog) | +42.6 R / 834 vs +61.8 R for the gated exit; last 180 +21 vs +13 | dropped
+- gold: 2026-12-24 | Asian impulse on the Shanghai clock (backlog), UTC 1-4 / 1-3 / 2-5 / 0-4 | +56 / +48 / +63 / +42 R, 83-99 % overlap with gold_asia_impulse | dropped: the clock adds nothing
+- gold: 2026-12-24 | short-term follows against the H4 side (backlog): level break, PSAR, 1-hour impulse, 24 h break, close through the H4 EMA50 | -6.5 / -110 / -98 / -0.5 / -32 R | dropped: the counter-H4 side has no follow-through
+- gold: 2026-12-24 | night long, server 20 -> 04 / 09 and 22 -> 04 / 09 (Mon-Thu) | +35 / +33 / +24 / +21 R per ~540, last 180 +3 / -8 / +4 / -5 | dropped: mostly the 2024-25 bull drift, 48 trades in 90 days
+- gold: 2026-12-24 | night, follow the day's move, 19-21 -> 02-06; with a minimum move | -1..+23 R; 20->4 +13.9 R, last 180 +14 / 102 | dropped: 0.025 R a trade, no better than following the day at random hours (0.016, sd 0.022)
+- gold: 2026-12-24 | night with the D1 trend; the NY session's or last 2 hours' move followed 21 -> 04 | -3..+13 R; +6 / -16 R | dropped
+- gold: 2026-12-24 | daily bar position (IBS) at 20:00, follow / fade overnight | -1..+3 R / -8..-11 R | dropped
+- gold: 2026-12-24 | night long after an up day / D1 up | +27 / +25 R (314 / 368) | dropped: too rare
+- gold: 2026-12-24 | post-release: first break of the release window's range within 3 h, all and by type (NFP, CPI, Fed, EIA, claims, PMI, other) | -18 R / 669; types -13..+6 R | dropped
+- gold: 2026-12-24 | post-release: follow once the release move is fully undone | -1.5 R / 433 (range > 1.5 ATR -21 R); claims +10.5 R / 84 | dropped
+- gold: 2026-12-24 | post-release: follow / fade at the window's end, move > 0.5 / 1.5 ATR, 180 / 480 min | follow -2..-21 R, fade -32..+9 R | dropped
+- gold: 2026-12-24 | break of the 15:30 / 17:00 bar with volume > 2x (clock proxy for releases) | +16 R / 219 (3 trades since 2026-07) / -5 R | dropped
+- gold: 2026-12-24 | Asian range broken in New York (screen lead), stop 2 / target 4 ATR, 480 min, vol 1.5x / none | +41.6 R / 402, +45.9 R / 564, last 180 +7 / +8; overlap 41 % / 31 % with gold_kama_vol | dropped: overlap
+- gold: 2026-12-24 | 1-hour impulse in high volatility (screen lead) | +24.8 R / 967, last 180 +5; overlap 37 % kama_vol | dropped
+- gold: 2026-12-24 | H4 Donchian 10 / 20 break, trail 2 H4 ATR, overnight | +29 / +27 R (322 / 229), last 180 0 | dropped
+- gold: 2026-12-24 | prior-day break, H1 ATR stop, trail 3, overnight | +65.9 R / 677, last 180 +0.3 / 112; after an inside day +40 R / 117 | dropped: nothing recent / too rare
+- gold: 2026-12-24 | 01:00-02:00 range broken in Asia | -13 R / 1,471; first only -38 R | dropped
+- gold: 2026-12-24 | prior close crossed in Asia (+-0 / 0.5 H1 ATR) | +7 / +15 R | dropped
+- gold: 2026-12-24 | weekday daily-break gap fade / follow at 02:15 | > 0.1 H1 ATR fade +22 R / 185, > 0.03 +24 R / 422 (2026H2 -6) / follow -29 R | dropped: weak recently
+- gold: 2026-12-24 | 8 h break / PSAR in Asia without filters | +1.5 / +18 R, last 180 -8 / -9 | dropped
+- gold: 2026-12-24 | H1 supertrend(10,3) flip; M15 mean regain on its side | +4 / -52 R | dropped
+- gold: 2026-12-24 | London 4 h break in the Asian direction | -62 R / 882 | dropped
+- gold: 2026-12-24 | failed New York break of the London range | +5 R / 492 | dropped
+- gold: 2026-12-24 | 24 h break, H1 ATR stop, trail 3, overnight | +55 R / 748, last 180 +3; Asia only +57 R / 287 | dropped
+- gold: 2026-12-24 | day move > 1 H1 ATR followed at 10:00 / 17:00 / 20:00 for a day | +82 / +31 / -6 R | the 10:00 one is gold_asia_follow's edge; later it is gone
+- gold: 2026-12-24 | yesterday's move followed / faded at 02:30 for a day | +32 R / 521 (last 180 +4) / -6 R | dropped: weak recently
+- gold: 2026-12-24 | 10:00 above / below the prior-day mid; outside its range | +46 R / 704 (last 180 +5); +28 R / 210 | dropped: weaker than the Asian move
+- gold: 2026-12-24 | Tuesday 10:00 against Monday's close, 2 days | +37 R / 142 | dropped: too rare
+- gold: 2026-12-24 | London break of a narrow / wide Asian range with an H1 ATR stop | +19 / +24 R, narrow last 180 +19 / 51 | dropped: unstable halves, rare
+- gold: 2026-12-24 | $50 breaks with an H1 ATR stop, trail 3, overnight: Asia / London / NY | +44 / +3 / +32 R, last 180 +18 / -2 / +2 | dropped: weaker than the ATR(M5) exit
+- gold: 2026-12-24 | prior-day break in Asia (two exits) | +10 / +11 R | dropped
