@@ -64,7 +64,7 @@ def test_host_renders_each_version_with_its_own_class_magic_and_params(root):
     text = FW.render_host(entries, "fwd-x", "forward", root)
     assert "{{" not in text and "#define BOTTERTER_GOLD_LIVE" not in text
     assert f"new CGoldEmaCross_{a.version}()" in text and f"new CGoldEmaCross_{b.version}()" in text
-    assert '"slow", 100.0' in text and ", 78001))" in text and ", 78002))" in text
+    assert '"slow", 100.0' in text and ", 78001, false))" in text and ", 78002, false))" in text
     assert f"CGoldEmaCross_{a.version}" in FW.host_module_text(a) and "class CGoldEmaCross " not in \
         FW.host_module_text(a)
     live = FW.render_host(entries, "live-x", "live", root)

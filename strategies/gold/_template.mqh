@@ -16,6 +16,9 @@ PARAMS:
 // - The header above is YAML inside the first comment: NAME = the file name without .mqh; TIMEFRAME = M1 | M5 | M15;
 //   FAMILY = gold_breakout | gold_reversion | gold_session | gold_trend | gold_pattern | gold_other; RATIONALE;
 //   PARAMS = every parameter with its default and its grid (all grid combinations together: at most 8).
+// - Optional OVERNIGHT: yes (human decision 2026-12-23): the framework keeps this module's position over the weekday
+//   daily break (KIWAMI GOLD# has no swap) up to overnight_max_hold_min; flat on Friday evening, at the weekend
+//   and on the days in early_closes. Without it (the default) every position is closed before the daily break.
 // - Exactly one class, named C + the NAME in CamelCase (gold_asia_breakout -> CGoldAsiaBreakout), derived from
 //   CGoldSignal. Nothing else at the top level (no global variables, functions, #define or other #include).
 // - SetParam(key, value) sets every PARAMS key (called before Init). Init creates indicator handles. OnBar runs once

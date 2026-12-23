@@ -100,7 +100,8 @@ def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None
         sets = "".join(f'      if(!s.SetParam("{k}", {_fmt(v)}))\n         {{ delete s; return INIT_PARAMETERS_INCORRECT; }}\n'
                        for k, v in sorted(e["params"].items()))
         adds.append(f"     {{\n      {host_class(m)} *s = new {host_class(m)}();\n{sets}"
-                    f'      if(!g_fw.Add(s, "{m.name}", "{m.version}", {m.tf_enum}, {int(e["magic"])}))\n'
+                    f'      if(!g_fw.Add(s, "{m.name}", "{m.version}", {m.tf_enum}, {int(e["magic"])}, '
+                    f'{"true" if m.overnight else "false"}))\n'
                     "         return INIT_FAILED;\n     }")
     note = ", ".join(f"{e['name']} v{e['version']} #{e['magic']}" for e in sorted(entries, key=lambda e: e["magic"]))
     return (tmpl.replace("{{BUILD_ID}}", build_id).replace("{{BUILD_NOTE}}", note or "no modules")
