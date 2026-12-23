@@ -375,6 +375,7 @@ def test_the_watch_posts_gate_results_manual_requests_alarms_and_taints(tmp_path
     assert evs and all(e["domain"] == "gold" for e in evs)
     kinds = {e["kind"] for e in evs}
     assert "gold_candidate" in kinds and "alert" in kinds
+    assert all(e["kind"] == "gate" for e in evs if "PASS" in e["text"] or "手動" in e["text"])
     cand = next(e for e in evs if e["kind"] == "gold_candidate")
     assert cand["strategy"] == f"{m.name}@{m.version}"
     texts = "\n".join(e["text"] for e in evs)
@@ -869,3 +870,12 @@ def test_the_watch_posts_the_forward_status_after_the_daily_report(root):
     full = {"gold": 1, "gold_strategy": 2}
     assert route(fw[0], {**full, "gold_forward": 7}) == "gold_forward"
     assert route(fw[0], full) is None                          # no forward channel: not posted
+
+
+def test_gate_posts_go_to_the_gate_channel_or_else_the_gold_channel():
+    from botterter.ops.discord_bot import route
+
+    ev = {"kind": "gate", "domain": "gold"}
+    assert route(ev, {"gold": 1, "gold_gate": 8}) == "gold_gate"
+    assert route(ev, {"gold": 1}) == "gold"                                      # not set: the GOLD channel
+    assert route({"kind": "gate"}, {"gold_gate": 8, "alerts": 3}) == "alerts"    # never for other domains' events

@@ -12,6 +12,8 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
 - state/fx/gold/worker_status.json                       the worker not running
 - tester_runs with kind test                             every research tester run (`fx gold test`), to
                                                          DISCORD_CHANNEL_GOLD_BACKTEST (human request 2026-12-20)
+- gate_results, gate_jobs with status manual            kind gate -> DISCORD_CHANNEL_GOLD_GATE when set, else the GOLD
+                                                         channel (human request 2026-12-23)
 - state/fx/gold/forward_status/<run>.md                  after each research run's 日報: the forward demo's trades and
                                                          P&L, to DISCORD_CHANNEL_GOLD_FORWARD (human request 2026-12-23)
 - (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_APPROVALS when set)
@@ -158,7 +160,7 @@ class GoldWatch:
             await self.emit(f"🧪 GOLD のゲート `{r['name']}` v{r['version']}: **{'PASS' if r['passed'] else 'FAIL'}**"
                             + nums + (f"\n不合格: {', '.join(failed)}" if failed else
                                       "\n→ フォワード用ホスト EA（KIWAMI デモ）に組み込みます。独立レビューは次の GOLD 研究で行います"),
-                            file=self._file(r["report"]))
+                            file=self._file(r["report"]), kind="gate")
 
     async def check_manual(self) -> None:
         for j in _rows_after(self.db, "select * from gate_jobs where status = 'manual' and id > ? order by id", 0):
@@ -170,7 +172,7 @@ class GoldWatch:
             await self.emit(f"🙏 GOLD のバックテストを手動でお願いします: `{j['name']}` v{j['version']}（ジョブ {j['id']}）\n"
                             f"理由: {st.get('manual_reason', '?')}\n運用 PC の `{d}` に EA・.set・手順（README.md）があります。"
                             f"終わったら `botterter fx gold import {j['id']}`。",
-                            file=self._file(str(d / "README.md")) if st.get("manual_dir") else None)
+                            file=self._file(str(d / "README.md")) if st.get("manual_dir") else None, kind="gate")
 
     async def check_forward(self) -> None:
         for r in _rows_after(self.db, "select * from forward_events where id > ? order by id",
