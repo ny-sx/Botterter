@@ -298,7 +298,11 @@ def run(data_dir: Path | None = None, root: Path = PROJECT_ROOT, now_ms: int | N
     for r, q in zip(rows, bh([p_one_sided(r.get("t_day")) for r in rows])):
         r["q"] = float(q)
         r["candidate"] = is_candidate(r)
-    out = {"updated": time.time(), "version": version, "window": [lo, hi], "coins": len(universe),
+    # auto-fix 2026-12-23: count only coins with a price inside the window. The coin list also holds coins whose bulk
+    # history starts later (106 listed, 67 priced on 2026-12-22); the panel's 35-day lead-in does not count either.
+    px = panel["close"]
+    n_coins = int(px[px.index >= pd.Timestamp(lo, unit="ms", tz="UTC")].notna().any().sum())
+    out = {"updated": time.time(), "version": version, "window": [lo, hi], "coins": n_coins,
            "seconds": round(time.time() - t0, 1), "cells": len(rows), "rows": rows}
     write(out, root)
     return out
