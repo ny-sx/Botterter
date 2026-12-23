@@ -26,7 +26,8 @@ record (e(edge) and e-BH are still computed and stored, no longer part of the ru
 the first live_trial_trades live closes under a loss budget, config/fx_gold_risk_limits.yaml); the ops service asks
 once on the GOLD approvals channel (本番に昇格 / 見送り, admins only; since 2026-12-22 an approval goes live
 automatically: fx/gold/live.py).
-Removal: drawdown in R beyond remove_dd_mult x the gate's, e(far below) >= remove_e_short, no candidacy after
+Removal: drawdown in R beyond remove_dd_mult x the gate's, e(far below) >= remove_e_short, its own net in R <= 0
+after early_remove_days business days (human decision 2026-12-23: frees slots for newer passes), no candidacy after
 max_days, or a human's 見送り -> `removed`; the next host build drops it.
 
 Live: since 2026-12-22 (human decision) the worker builds the approved versions into the live terminal itself
@@ -502,6 +503,13 @@ def decide(row: dict, g: dict) -> tuple[str | None, str]:
             return "alarm", (f"{row['days']} days, {row['closes']} closes, {row['r']:+.1f} R, cost "
                              f"{row['cost_ratio']:.2f} x the tester's, drawdown {row['dd_r']:+.1f} R (gate "
                              f"{gdd if gdd is not None else float('nan'):+.1f} R), e(far below) {row['e_short']:.1f}")
+        # (human decision 2026-12-23) the forward host has max_modules slots and the recent-weighted gate passes
+        # ~2 a day: a version whose own net in R is not positive after early_remove_days business days leaves, so a
+        # newer pass gets its slot (was: only after max_days calendar days)
+        early = int(fw.get("early_remove_days") or 0)
+        if early and row["days"] >= early and row.get("r", 0.0) <= 0:
+            return "removed", (f"forward net {row.get('r', 0.0):+.1f} R <= 0 after {row['days']} business days "
+                               f"({row['closes']} closes; early removal after {early})")
         if row["calendar_days"] >= int(fw["max_days"]):
             return "removed", f"no live candidacy after {fw['max_days']} days"
     return None, ""
@@ -571,6 +579,7 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
              f"{g['forward']['min_trades']} 回以上・実コスト ≤ テスターの {g['forward']['max_cost_ratio']} 倍・"
              f"ドローダウンがゲートの想定内・バックテストを大きく下回っていない（e < "
              f"{g['forward']['confirm_e_short_max']}）・フォワードの損益（R）がプラス。"
+             f"{g['forward']['early_remove_days']} 営業日たってフォワードの損益（R）が 0 以下なら外す（枠を空けるため）。"
              "本番では最初の決済の一定回数が試用期間です", "",
              "見送り: エントリーのシグナルが出たのに入らなかった回数（2026-12-23 から記録）。「共有口座」は、ほかの"
              "モジュールのせいで見送った分（同時リスクの上限、口座全体の 1 日の損失上限）で、テスターでは起きません", "",

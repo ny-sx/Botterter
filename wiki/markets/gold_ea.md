@@ -154,7 +154,8 @@ human decision 2026-12-22: the forward confirms the gate instead of proving the 
 ≥ 30 closes, cost ≤ 1.5 × the tester's, drawdown in R within the gate's out-of-sample maximum, e(far below the
 backtest) < 5, the forward's own net in R > 0 (added the same day: e(far below) measures against the gate's R per
 trade, which the recent-weighted gate lets be ≤ 0, e.g. gold_lowvol_fade −0.02 R) → one question on the GOLD approvals channel (本番に昇格 / 見送り, admins; the GOLD channel when it is not set). **Removed**: drawdown in R beyond 2 × the gate's, e(far
-below) ≥ 20, no candidacy after 120 days, a 見送り, or an independent reviewer's reject.
+below) ≥ 20, (human decision 2026-12-23, to free slots: ~2 passes a day, 10 slots) its own net in R ≤ 0 after 20
+business days (`early_remove_days`), no candidacy after 120 days, a 見送り, or an independent reviewer's reject.
 
 Why the rule changed (2026-12-22, simulated with the gate's numbers of the two passes, 4,000 paths): with the old rule
 (e ≥ 20 on daily returns, ≥ 50 closes) gold_level_break_vol at its backtest's strength (+0.14 R a trade, 1.5 trades a
