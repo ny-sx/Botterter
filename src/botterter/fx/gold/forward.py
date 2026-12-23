@@ -133,9 +133,40 @@ def _gate_summary(reg: GoldRegistry, name: str, version: str) -> dict:
     return json.loads(r["summary_json"] or "{}") if r is not None else {}
 
 
+TIER_JA = {"strong": "強い合格", "standard": "標準", "weak": "弱い合格"}
+
+
+def evidence_tier(summ: dict, fw: dict) -> str:
+    """'strong' | 'standard' | 'weak' from the gate's walk-forward figures (human decision 2026-12-23): the recent-
+    weighted gate passes modules whose whole out of sample lost (gold_lowvol_fade -12.7 R, DSR 0.01), and the forward
+    confirmation (positive R after 30 closes) lets ~half of the modules without an edge through, so the weak ones run
+    longer and the strong ones reach a live trial sooner. A summary without the figures is 'standard'."""
+    net, r, dsr, folds = (summ.get(k) for k in ("oos_net", "oos_r", "dsr", "positive_folds"))
+    if net is None or r is None or dsr is None:
+        return "standard"
+    if net <= 0 or r <= 0 or dsr < float(fw.get("weak_max_dsr", 0.2)):
+        return "weak"
+    if dsr >= float(fw.get("strong_min_dsr", 0.5)) and (folds or 0) >= int(fw.get("strong_min_folds", 4)):
+        return "strong"
+    return "standard"
+
+
+def tier_needs(tier: str | None, fw: dict) -> tuple[int, int]:
+    """(business days, closes) a version of this tier needs before it can be a live candidate."""
+    if tier in ("strong", "weak"):
+        return int(fw.get(f"{tier}_min_days", fw["min_days"])), int(fw.get(f"{tier}_min_trades", fw["min_trades"]))
+    return int(fw["min_days"]), int(fw["min_trades"])
+
+
+def _priority(summ: dict, fw: dict) -> tuple:
+    rank = {"strong": 0, "standard": 1, "weak": 2}[evidence_tier(summ, fw)]
+    return rank, -float(summ.get("dsr") or 0.0), -float(summ.get("oos_r") or 0.0)
+
+
 def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None) -> tuple[list[dict], list[tuple[str, str]]]:
-    """(the versions the forward host should run, the versions that enter now). Waiting versions enter in the order
-    they passed while there is room."""
+    """(the versions the forward host should run, the versions that enter now). Waiting versions enter while there
+    is room, the strongest gate evidence first (evidence_tier, then DSR, then out-of-sample R; human decision
+    2026-12-23; before, in the order they passed)."""
     passed = [r for r in reg.gate_results(passed=True)]
     seen, active, waiting = set(), [], []
     for r in passed:
@@ -149,6 +180,7 @@ def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None) -> tuple[lis
         elif st == "waiting":
             waiting.append(key)
     room = max(int(g["forward"]["max_modules"]) - len(active), 0)
+    waiting.sort(key=lambda k: _priority(_gate_summary(reg, *k), g["forward"]))    # stable: equal ones keep their order
     entering = waiting[:room]
     entries = []
     for name, version in active + entering:
@@ -465,6 +497,7 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
             "slippage": slip, "tester_slippage": t_slip, "cost_ratio": ratio, "dd_r": dd_r,
             "r": float(rt["r"].sum()) if len(rt) else 0.0,
             "gate_dd_r": summ.get("oos_max_dd_r"), "calendar_days": (d1 - d0).days,
+            "tier": evidence_tier(summ, fw),
             "removed": bool(removed), "log_trades": int(len(tt)), "skips": skip_counts,
             "skips_shared": int(sum(skip_counts.get(k, 0) for k in SKIP_SHARED))})
     if rows:
@@ -498,9 +531,12 @@ def decide(row: dict, g: dict) -> tuple[str | None, str]:
         # against the gate's R per trade, which the recent-weighted gate lets be <= 0 (gold_lowvol_fade: -0.02 R), so
         # a break-even module passed it
         ok_net = row.get("r", 0.0) > 0
-        if (row["days"] >= int(fw["min_days"]) and row["closes"] >= int(fw["min_trades"])
+        # (human decision 2026-12-23) how long depends on the gate's evidence (evidence_tier; rows without it: standard)
+        need_days, need_closes = tier_needs(row.get("tier"), fw)
+        if (row["days"] >= need_days and row["closes"] >= need_closes
                 and ok_cost and ok_dd and ok_short and ok_net):
-            return "alarm", (f"{row['days']} days, {row['closes']} closes, {row['r']:+.1f} R, cost "
+            return "alarm", (f"{TIER_JA.get(row.get('tier') or 'standard')}: "
+                             f"{row['days']} days, {row['closes']} closes, {row['r']:+.1f} R, cost "
                              f"{row['cost_ratio']:.2f} x the tester's, drawdown {row['dd_r']:+.1f} R (gate "
                              f"{gdd if gdd is not None else float('nan'):+.1f} R), e(far below) {row['e_short']:.1f}")
         # (human decision 2026-12-23) the forward host has max_modules slots and the recent-weighted gate passes
@@ -576,21 +612,25 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
     no P&L, like the FX lab)."""
     lines = ["# GOLD フォワード（KIWAMI デモ）", "",
              f"候補の条件（事前登録、2026-12-22 から）: {g['forward']['min_days']} 営業日以上・決済 "
-             f"{g['forward']['min_trades']} 回以上・実コスト ≤ テスターの {g['forward']['max_cost_ratio']} 倍・"
+             f"{g['forward']['min_trades']} 回以上（2026-12-23 から、ゲートの証拠で変わる: 強い合格 "
+             f"{tier_needs('strong', g['forward'])[0]} 営業日・{tier_needs('strong', g['forward'])[1]} 回、弱い合格 "
+             f"{tier_needs('weak', g['forward'])[0]} 営業日・{tier_needs('weak', g['forward'])[1]} 回）・"
+             f"実コスト ≤ テスターの {g['forward']['max_cost_ratio']} 倍・"
              f"ドローダウンがゲートの想定内・バックテストを大きく下回っていない（e < "
              f"{g['forward']['confirm_e_short_max']}）・フォワードの損益（R）がプラス。"
              f"{g['forward']['early_remove_days']} 営業日たってフォワードの損益（R）が 0 以下なら外す（枠を空けるため）。"
              "本番では最初の決済の一定回数が試用期間です", "",
              "見送り: エントリーのシグナルが出たのに入らなかった回数（2026-12-23 から記録）。「共有口座」は、ほかの"
              "モジュールのせいで見送った分（同時リスクの上限、口座全体の 1 日の損失上限）で、テスターでは起きません", "",
-             "| module | version | magic | 状態 | 開始 | 営業日 | 決済 | 見送り（うち共有口座） |",
-             "|---|---|---:|---|---|---:|---:|---:|"]
+             "| module | version | magic | 状態 | 証拠 | 開始 | 営業日 | 決済 | 見送り（うち共有口座） |",
+             "|---|---|---:|---|---|---|---:|---:|---:|"]
     for r in rows:
         sk = r.get("skips") or {}
-        lines.append(f"| {r['name']} | {r['version']} | {r['magic']} | {r['status']} | {r['entered']} | {r['days']} | "
+        lines.append(f"| {r['name']} | {r['version']} | {r['magic']} | {r['status']} | "
+                     f"{TIER_JA.get(r.get('tier') or 'standard')} | {r['entered']} | {r['days']} | "
                      f"{r['closes']} | {sum(sk.values())}（{r.get('skips_shared', 0)}） |")
     if not rows:
-        lines.append("| (なし) | | | | | | | |")
+        lines.append("| (なし) | | | | | | | | |")
     p = paths(root).reports / "forward.md"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -687,14 +727,16 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         days = len(weekdays(date.fromisoformat(r["entered"]), today_srv))
         gdd = r.get("gate_dd_r")
         need = []
-        if days < int(fw["min_days"]):
-            need.append(f"営業日 {days}/{fw['min_days']}")
-        if r["closes"] < int(fw["min_trades"]):
-            need.append(f"決済 {r['closes']}/{fw['min_trades']}")
+        need_days, need_closes = tier_needs(r.get("tier"), fw)
+        if days < need_days:
+            need.append(f"営業日 {days}/{need_days}")
+        if r["closes"] < need_closes:
+            need.append(f"決済 {r['closes']}/{need_closes}")
         if r["r"] <= 0:
             need.append("R がプラスになること")
         sk = r.get("skips") or {}
         lines = [f"**`{r['name']}`** v{r['version']}（{STATUS_JA.get(r['status'], r['status'])}、"
+                 f"{TIER_JA.get(r.get('tier') or 'standard')}、"
                  f"{r['entered']} から {days} 営業日）",
                  f"- 決済 {n} 回（勝ち {wins}・負け {n - wins}"
                  + (f"、勝率 {wins / n:.0%}" if n else "") + f"）　損益 {r['net']:+,.0f} 円（{r['r']:+.1f}R）",
@@ -712,7 +754,9 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
     out += [""] + ("\n\n".join(active).splitlines() if active else ["動いている戦略はありません。"])
     if gone:
         out += ["", f"**直近 {recent_days} 日に外れた戦略**"] + gone
-    out += ["", f"候補の条件: {fw['min_days']} 営業日以上・決済 {fw['min_trades']} 回以上・R がプラス・下落がゲートの想定内・"
+    out += ["", f"候補の条件: {fw['min_days']} 営業日以上・決済 {fw['min_trades']} 回以上（強い合格は "
+                f"{tier_needs('strong', fw)[0]} 営業日・{tier_needs('strong', fw)[1]} 回、弱い合格は "
+                f"{tier_needs('weak', fw)[0]} 営業日・{tier_needs('weak', fw)[1]} 回）・R がプラス・下落がゲートの想定内・"
                 f"コストがテストの {fw['max_cost_ratio']} 倍以内。{fw['early_remove_days']} 営業日たって R が 0 以下なら外れます。"
                 "営業日は今日を含めません。"]
     return "\n".join(out) + "\n"

@@ -884,3 +884,48 @@ def test_gate_posts_go_to_the_gate_channel_or_else_the_gold_channel():
     assert route(ev, {"gold": 1, "gold_gate": 8}) == "gold_gate"
     assert route(ev, {"gold": 1}) == "gold"                                      # not set: the GOLD channel
     assert route({"kind": "gate"}, {"gold_gate": 8, "alerts": 3}) == "alerts"    # never for other domains' events
+
+
+def test_the_gate_evidence_sets_the_forward_length():
+    """(human decision 2026-12-23) evidence tiers: strong gate passes reach a live candidacy after 10 business days and
+    20 closes, weak ones (the whole walk-forward lost, or DSR < 0.2) only after 40 and 60; the rest 20 and 30."""
+    from botterter.fx.gold.settings import _DEFAULTS
+
+    fw = dict(_DEFAULTS["forward"])
+    strong = {"oos_net": 119663.0, "oos_r": 80.6, "dsr": 0.857, "positive_folds": 5}      # gold_level_break_vol
+    assert FW.evidence_tier(strong, fw) == "strong"
+    assert FW.evidence_tier({**strong, "positive_folds": 3}, fw) == "standard"
+    assert FW.evidence_tier({**strong, "dsr": 0.41}, fw) == "standard"                   # gold_level_break_hv
+    assert FW.evidence_tier({**strong, "oos_r": -12.7, "oos_net": -23873.0}, fw) == "weak"  # gold_lowvol_fade
+    assert FW.evidence_tier({**strong, "oos_r": 6.5, "oos_net": -19513.0}, fw) == "weak"   # JPY and R both count
+    assert FW.evidence_tier({**strong, "dsr": 0.05}, fw) == "weak"
+    assert FW.evidence_tier({}, fw) == "standard"                                        # no figures: as before
+    assert FW.tier_needs("strong", fw) == (10, 20) and FW.tier_needs("weak", fw) == (40, 60)
+    assert FW.tier_needs(None, fw) == FW.tier_needs("standard", fw) == (20, 30)
+
+    g = {"forward": fw}
+    row = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 10,
+           "closes": 20, "cost_ratio": 1.0, "r": 2.0, "calendar_days": 14}
+    ev, why = FW.decide({**row, "tier": "strong"}, g)
+    assert ev == "alarm" and why.startswith("強い合格")
+    assert FW.decide({**row, "tier": "strong", "closes": 19}, g) == (None, "")
+    assert FW.decide({**row, "tier": "standard"}, g) == (None, "")                       # needs 20 / 30
+    assert FW.decide(row, g) == (None, "")                                                 # no tier: standard
+    weak = {**row, "tier": "weak", "days": 39, "closes": 80, "calendar_days": 55}
+    assert FW.decide(weak, g) == (None, "")
+    assert FW.decide({**weak, "days": 40, "closes": 59}, g) == (None, "")
+    assert FW.decide({**weak, "days": 40, "closes": 60}, g)[0] == "alarm"
+    assert FW.decide({**weak, "days": 20, "r": -1.0}, g)[0] == "removed"                 # early removal still applies
+
+
+def test_waiting_versions_enter_the_forward_host_strongest_first(tmp_path):
+    """(human decision 2026-12-23) when slots are short, the gate's evidence decides who enters, not the pass order."""
+    from botterter.fx.gold.settings import _DEFAULTS
+
+    fw = dict(_DEFAULTS["forward"])
+    summ = {("a", "1"): {"oos_net": -1.0, "oos_r": -2.0, "dsr": 0.01, "positive_folds": 1},   # weak, passed first
+            ("b", "1"): {"oos_net": 5.0, "oos_r": 3.0, "dsr": 0.3, "positive_folds": 4},     # standard
+            ("c", "1"): {"oos_net": 9.0, "oos_r": 9.0, "dsr": 0.8, "positive_folds": 5},     # strong
+            ("d", "1"): {"oos_net": 6.0, "oos_r": 7.0, "dsr": 0.6, "positive_folds": 4}}     # strong, smaller DSR
+    order = sorted(summ, key=lambda k: FW._priority(summ[k], fw))
+    assert order == [("c", "1"), ("d", "1"), ("b", "1"), ("a", "1")]
