@@ -164,6 +164,28 @@ day) needed a median ~283 business days and became a candidate before the 120-da
 (14 %, 21 %). The confirmation lets through most modules with no edge that slipped past the (recent-weighted) gate
 too: 30 closes cannot tell +0.14 R from 0. That is what the live trial is for.
 
+### Evidence tiers (human decision 2026-12-23, after an interactive review of the lane)
+The recent-weighted gate passed three modules whose whole walk-forward lost (gold_bb_reentry −0.0 R / DSR 0.05,
+gold_h1_bb_follow −19,513 JPY / DSR 0.01, gold_lowvol_fade −12.7 R / DSR 0.01), and the confirmation above (positive R
+after 30 closes) lets roughly half of the modules without an edge through. So the gate's own evidence now sets the
+forward length (`evidence_tier`, `tier_needs` in `fx/gold/forward.py`; keys `strong_*` / `weak_*` in `gold.forward`):
+
+| tier | gate evidence | live candidacy after |
+|---|---|---|
+| strong | walk-forward out of sample > 0 in JPY and R, DSR ≥ 0.5, ≥ 4 of 6 windows positive | 10 business days, 20 closes |
+| standard | the rest | 20 business days, 30 closes |
+| weak | out of sample ≤ 0 in JPY or R, or DSR < 0.2 | 40 business days, 60 closes |
+
+The other conditions (cost, drawdown, e(far below) < 5, own net in R > 0) and the early removal after 20 business days
+are unchanged. When the host is full, waiting passes enter strongest first (tier, DSR, out-of-sample R), not in pass
+order. On 2026-12-23: gold_level_break_vol and gold_psar_vol strong, gold_level_break_hv standard (DSR 0.41), the three
+above weak.
+
+Same day: research runs must show that an idea beats the random H4-direction busy-bar baseline (+0.03 R a trade) and
+overlaps the forward modules little before it gets a module (`research/gold_lib.py` `vs_placebo`, `overlap`), and the
+holdout figures that research runs had copied from the old gate reports were removed from the wiki, the research log,
+the 日報 and the reviews (commit 817bc14).
+
 ## Live (`fx/gold/live.py`, `gold.live`; human decision 2026-12-22: automatic management)
 - **Setup (human, once)**: a portable MT5 at `C:/MT5/xm_gold_live` logged in to the real KIWAMI account (nothing
   else runs on that account), `botterter fx gold live` (builds `GoldHostLive`, also with no module), `GoldHostLive`

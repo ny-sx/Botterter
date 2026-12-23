@@ -40,7 +40,14 @@ _DEFAULTS: dict[str, Any] = {
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 2},
     "forward": {"start_balance": 100000, "max_modules": 10, "min_days": 20, "min_trades": 30, "e_alarm": 20,
                 "fdr_alpha": 0.10, "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20,
-                "confirm_e_short_max": 5, "max_days": 120, "early_remove_days": 20, "restart": True},
+                "confirm_e_short_max": 5, "max_days": 120, "early_remove_days": 20, "restart": True,
+                # (human decision 2026-12-23, evidence tiers) the gate's own evidence sets how long the forward runs:
+                # strong (walk-forward out of sample > 0 in JPY and R, DSR >= strong_min_dsr, >= strong_min_folds of
+                # the windows positive) -> strong_min_days / strong_min_trades; weak (out of sample <= 0 in JPY or R,
+                # or DSR < weak_max_dsr) -> weak_min_days / weak_min_trades; the rest min_days / min_trades. Waiting
+                # versions enter the host strongest first.
+                "strong_min_dsr": 0.5, "strong_min_folds": 4, "strong_min_days": 10, "strong_min_trades": 20,
+                "weak_max_dsr": 0.2, "weak_min_days": 40, "weak_min_trades": 60},
     # forward (human decision 2026-12-22): the candidate rule confirms the gate (days, closes, cost, drawdown within
     # the gate's, e(far below) < confirm_e_short_max); e_alarm / fdr_alpha are only shown
     # forward.restart (human request 2026-12-22): restart the forward demo terminal once per build it did not load
