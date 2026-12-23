@@ -490,3 +490,36 @@ Explore = `botterter eq screen` on 2015-01 .. 2025-12-16 (moomoo costs: 0.132 % 
 - gold: 2026-12-22 | Chaikin money flow (20) zero cross on M15 with H4 + volume > 1.2 | +5 R / 1,011, newest 180 days -5 R | dropped
 - gold: 2026-12-22 | M15 Stochastic(14, 3) leaving 20 / 80 in the H4 trend (end of a pullback), with and without volume | -74 R / 1,639; vol 1.2 -15 R / 616 | dropped
 - gold: 2026-12-22 | baseline check: random M15 bars with tick volume > 1.5 in the H4 direction (same count as the imbalance rule), and "bar colour + H4 + volume > 1.5" | random +9 / +28 / +78 R per ~1,250; colour rule +43 R / 2,894 PF 1.03 | finding: "H4 trend + a busy bar" alone is mildly positive (~+0.03 R a trade), so volume-confirmed rules should be judged against it, not against zero
+
+- gold: 2026-12-23 | absorption: busy M15 bar (vol > 1.5 / 2.0) closing against the H4 trend, then with H4 | vol 1.5: 2,995 trades +23.9 R PF 1.02 (halves -29 / -15 / -16 / +19 / +54 / +12; newest 180 days +31 R); same-size placebo +36 R (sd 35), newest +14 R (sd 14) | dropped: no better than the baseline
+- gold: 2026-12-23 | **absorption with a rejection: M15 bar takes the previous low, closes in its upper half, vol > 1.5, H4 up (mirror)** | 1,617 trades +65.8 R PF 1.10 (+13 / +8 / -1 / +36 / +10 / -0), newest 180 days +5 R; placebo +21 R (p90 +69), newest +10 R; no volume -79 R | module gold_absorption
+- gold: 2026-12-23 | M15 Ichimoku cross + cloud + H4 with the chikou span / with the H1 cloud instead of H4 | chikou 557 trades +43.9 R PF 1.19, every half positive (parent +35.3 R / 680); H1 cloud +1.1 R / 712 | dropped: mostly the same trades as gold_ichimoku_tk, whose holdout already failed; gating it would reuse that holdout
+- gold: 2026-12-23 | M5 level breaks ($50 / H1 swing, H4) confirmed by M1 flow imbalance 0.4 / 0.6 instead of volume | +94.7 R / 1,797 PF 1.10 and +45.7 R / 1,256, but 2026H2 -24 / -32 R, newest 180 days +4 / -16 R | dropped: fails recently, tick volume confirms better
+- gold: 2026-12-23 | same-slot seasonality (mean next-hour return of this M15 slot over 5 / 20 days, abs t > 1.5) | -257 R / 5,800; -113 R / 4,261 (newest 180 days +19 / +18 R) | dropped
+- gold: 2026-12-23 | return-autocorrelation regime (2 days of M15): follow 1 ATR bars when > 0.05, fade when < -0.05 | -72 R / 3,236 | dropped
+- gold: 2026-12-23 | three pushes (wedge) on M15, all / H4 side | -54 R / 973; -49 R / 415 | dropped
+- gold: 2026-12-23 | M15 fair value gap (>= 0.3 ATR) first retrace within 16 bars, H4 side / all | -72 R / 1,823; -136 R / 3,106 (2026 about +18 R on the H4 side) | dropped
+- gold: 2026-12-23 | strong H4 close (outer 20 %, range > average) follow / fade for 4 h | -33 R / -23 R per 721 | dropped
+- gold: 2026-12-23 | Hull MA(55) turn on M15 + H4 | -52 R / 1,228 | dropped
+- gold: 2026-12-23 | TTM squeeze release on M15 (6 bars inside the Keltner channel), with and without H4 | +2 R / 849; -1 R / 447 | dropped
+- gold: 2026-12-23 | volume awakening: 4 quiet M15 bars then a busy one, follow | -1 R / 114; looser -3 R / 904 | dropped
+- gold: 2026-12-23 | **H1 Bollinger(20, 2) first outside close: follow** / fade, 1 ATR(H1) stop and target, 240 min | follow 800 trades +24.0 R PF 1.07, no losing half (+1 / +11 / +0 / +3 / +5 / +5), newest 180 days +9 R / 132; placebo -7 R (sd 21); fade -65.8 R | module gold_h1_bb_follow
+- gold: 2026-12-23 | Asian open (03:00 server) fades / follows the previous New York move | fade +14 R / 677 (newest 180 days -9 R); follow -78 R | dropped
+- gold: 2026-12-23 | trend-side sweep of the 2 h low / high with a close back inside, H4 side, without / with volume | -100 R / 3,271; -21 R / 1,707 | dropped
+- gold: 2026-12-23 | session opens (03 / 10 / 15 / 17 server) in the H4 direction after a 4 h pullback / a 4 h move with it | -51 R / 1,170; -40 R / 1,419 | dropped
+- gold: 2026-12-23 | jump bars (bipower share > 0.4 of an M15 bar) follow / fade; diffusive bars follow | -4 R / 429; -46 R / 428; -57 R / 3,410 | dropped
+- gold: 2026-12-23 | clean trend: regression R2 of 16 M15 closes crosses 0.8, H4 side / fade | +23 R / 749 PF 1.07 (halves alternate in sign); fade -58 R | dropped
+- gold: 2026-12-23 | Aroon(25) cross on M15 + H4 | +36.6 R / 1,007 PF 1.08, but Aroon 14 -22 R, 40 -5 R; newest 180 days +1 R | dropped: only one period works
+- gold: 2026-12-23 | H1 inside-bar fakey | -23 R / 528 | dropped
+- gold: 2026-12-23 | signed semivariance of one day of M5 returns, hourly follow / fade | -96 R / 2,972; -132 R / 3,013 | dropped
+- gold: 2026-12-23 | noise area (Zarattini / Aziz): M15 close beyond day open +- the 14-day mean move at this time of day; with H4; fade | -10 R / 1,732; H4 +17 R / 1,053 (3 ATR target +28 R / 963, newest 180 days +1 R); fade -89 R | dropped
+- gold: 2026-12-23 | RSI(14) back over 50 after < 40, H4 side | -59 R / 961 | dropped
+- gold: 2026-12-23 | 3 h z-score 2.5 fade / follow | -7 R / 445; -15 R / 444 | dropped
+- gold: 2026-12-23 | volume dry-up at a 2 h extreme, fade | -35 R / 842 | dropped
+- gold: 2026-12-23 | M15 swing structure: triangle break, with H4; 1-2-3 break + H4 | -19 R / 1,271; -1 R / 666; -53 R / 1,471 | dropped
+- gold: 2026-12-23 | change of character (first break against two lower highs and lows), all / towards H4 | -92 R / 1,436; -39 R / 695 | dropped
+- gold: 2026-12-23 | previous-session midpoint cross + H4 | +15 R / 817 PF 1.04, newest 180 days +2 R | dropped
+- gold: 2026-12-23 | **Bollinger(20, 2) re-entry on M15 towards the H4 trend** | 1,511 trades -10.0 R PF 0.99 (-35 / +3 / +5 / -15 / +14 / +17), newest 180 days +30 R / 262 PF 1.27; placebo newest +5 R (sd 13); k 1.5 newest +14 R, k 2.5 +9 R | module gold_bb_reentry (2026 only)
+- gold: 2026-12-23 | open-drive bars at 10:00 / 15:30 / 16:30 server with volume > 1.5, follow | +6 R / 837 | dropped
+- gold: 2026-12-23 | kijun bounce + cloud + H4 on M15 | +16 R / 730, newest 180 days -7 R | dropped
+- gold: 2026-12-23 | Ichimoku cloud breakout + chikou + H4 on M15 | -16 R / 845 | dropped
