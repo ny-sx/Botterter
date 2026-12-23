@@ -591,3 +591,4 @@ Explore = `botterter eq screen` on 2015-01 .. 2025-12-16 (moomoo costs: 0.132 % 
 - gold: 2026-12-24 | London break of a narrow / wide Asian range with an H1 ATR stop | +19 / +24 R, narrow last 180 +19 / 51 | dropped: unstable halves, rare
 - gold: 2026-12-24 | $50 breaks with an H1 ATR stop, trail 3, overnight: Asia / London / NY | +44 / +3 / +32 R, last 180 +18 / -2 / +2 | dropped: weaker than the ATR(M5) exit
 - gold: 2026-12-24 | prior-day break in Asia (two exits) | +10 / +11 R | dropped
+- gold: 2026-12-24 (interactive) | gold_level_break_vol_on: gold_level_break_vol entries, OVERNIGHT: yes, held up to 3 days, exit trailing 2.5 ATR or target 6 ATR | tester 2026-03-24..09-23: target 6 +29.9 R PF 1.26, trailing +12.8 R PF 1.15 vs intraday +14.8 R PF 1.21; 2025-09-24..2026-03-23: target 6 -4.4 R PF 0.90, trailing +25.2 R PF 1.18 vs intraday +23.8 R PF 1.27 | not gated: no better than intraday over a year; the target-6 gain was one month (2026-04)
