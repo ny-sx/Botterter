@@ -25,11 +25,6 @@
 # The resident tasks start .venv\Scripts\botterterw.exe (no console, no PowerShell wrapper; since 2026-12-20, after
 # `pip install -e .`): output that is not logged (a crash's traceback) goes to logs\<command>.err.log. Without
 # botterterw.exe they keep the PowerShell wrapper. Re-run this script after `pip install -e .` to switch.
-# The bridges are the exception (2026-12-23): a terminal that a console-less process (botterterw / pythonw) started
-# from a scheduled task crashed at startup (exception 0x80000004, Windows Application log), so the bridge never
-# connected after its terminal closed; started from a console process it ran. A bridge task therefore starts
-# conhost.exe --headless .venv\Scripts\botterter.exe fx bridge <name>: a console without a window. A crash traceback
-# of a bridge is then not in an err.log (its own log, logs\fx_bridge_<name>.log, still has every logged error).
 param([string]$DukaAt = "09:30", [switch]$Engine, [switch]$Lab, [switch]$Gold)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -64,12 +59,9 @@ function Restore-Disabled([string]$TaskName, [bool]$WasDisabled) {
     }
 }
 
-function Register-Resident([string]$TaskName, [string]$Arguments, [string]$Description, [switch]$Console) {
+function Register-Resident([string]$TaskName, [string]$Arguments, [string]$Description) {
     $wasDisabled = Test-Disabled $TaskName
-    if ($Console) {
-        # a console without a window: a terminal started by a console-less process crashed (2026-12-23, see above)
-        $action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless `"$exe`" $Arguments" -WorkingDirectory $root
-    } elseif (Test-Path $exew) {
+    if (Test-Path $exew) {
         $action = New-ScheduledTaskAction -Execute $exew -Argument $Arguments -WorkingDirectory $root
     } else {
         $action = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $root `
@@ -102,7 +94,7 @@ foreach ($line in $bridges) {
         continue
     }
     $installed += $n
-    Register-Resident "botterter-fx-bridge-$n" "fx bridge $n" "botterter: MT5 bridge $n (127.0.0.1, see config/fx.yaml)" -Console
+    Register-Resident "botterter-fx-bridge-$n" "fx bridge $n" "botterter: MT5 bridge $n (127.0.0.1, see config/fx.yaml)"
 }
 Register-Resident "botterter-fx-collect" "fx collect" "botterter: MT5 quotes / bars / specs -> data lake"
 if ($Engine) {

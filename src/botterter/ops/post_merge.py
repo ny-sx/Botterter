@@ -49,12 +49,11 @@ FX_RESIDENT = re.compile(r"^botterter-fx-(bridge-.+|collect|engine|engine-lab)$"
 
 def fx_task_command(execute: str, arguments: str) -> str | None:
     """The botterter command an MT5 resident task runs ("fx bridge xm_std_demo"), from its action: either
-    botterterw.exe / botterter.exe with the command as arguments (scripts/install_fx_tasks.ps1 since 2026-12-20),
-    conhost.exe --headless "<...>\botterter.exe" <command> (the bridges since 2026-12-23) or
+    botterterw.exe / botterter.exe with the command as arguments (scripts/install_fx_tasks.ps1 since 2026-12-20) or
     powershell.exe -Command & '<...>\botterter.exe' <command> (before). None if neither."""
     if re.search(r"botterterw?\.exe$", (execute or "").strip().strip('"'), re.I):
         return (arguments or "").strip() or None
-    m = re.search(r"botterterw?\.exe['\"]?\s+(.+?)\s*$", arguments or "")
+    m = re.search(r"botterterw?\.exe'?\s+(.+?)\s*$", arguments or "")
     return m.group(1).strip() if m else None
 
 
