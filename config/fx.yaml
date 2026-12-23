@@ -250,6 +250,8 @@ gold:
     stale_min: 5
     restart: true               # after a new build: close the live terminal gracefully and start it again (it does
                                 # not reload a recompiled EA; its charts come back with the new build)
+    autostart: true             # (human request 2026-12-23) the worker starts the live terminal (/portable) when it is not
+                                # running (after a reboot / logon or a crash); false keeps it closed
   # (human decision 2026-12-21: weigh the recent past) the holdout is the newest 90 days before the gate day, rolling;
   # research runs see everything before today's holdout start (tester tests and Python's fx_gold_m1 / XAUUSD rows)
   holdout_days: 90              # used when gold.history.xm_real_from is empty

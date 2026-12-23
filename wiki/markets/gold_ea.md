@@ -21,7 +21,7 @@ account (since 2026-12-22; before, a human loaded each build). It overrides "No 
 | research | its own run `botterter agent run --domain gold` (01:00 / 13:00 / 19:00 since 2026-12-21), prompt `agents/prompts/research_gold.md`, 日報 `reports/fx_gold/daily/`, Discord `DISCORD_CHANNEL_GOLD` / `DISCORD_CHANNEL_GOLD_STRATEGY`; every research tester run → `DISCORD_CHANNEL_GOLD_BACKTEST` (human request 2026-12-20) |
 | comments | the human writes or replies in the GOLD channel; the bot stores admins' messages (`state/fx/gold/comments.sqlite`, insert-only), screenshots under `reports/fx_gold/comments/att/`; the next GOLD run must answer every open comment |
 | forward | one **host EA** on a KIWAMI demo account (¥100,000), attached once by the human; gate passes are added and it is recompiled automatically, but the running terminal does not reload it (found 2026-12-22): since 2026-12-22 (human request, `gold.forward.restart`) the worker's "host load" step restarts the forward demo terminal once per build the EA has not loaded (closed like its close button, started again; the chart comes back with the new build), since 2026-12-23 only once the host is flat (a position adopted after a restart is logged without its stop distance, R = 0; at most 6 h of waiting). The daily evaluation counts the entry day too, with what closed after the entry (human decision 2026-12-23), and keeps logged trades without a stop distance out of R and those without a signal price out of the entry cost; 30 min after that restart it alerts on the GOLD channel and the human attaches GoldHostFwd again |
-| live | capital ¥100,000; (human decision 2026-12-22) one host EA `GoldHostLive` on a portable terminal of the real KIWAMI account (`gold.live.terminal`), attached once by the human; approvals on `DISCORD_CHANNEL_GOLD_APPROVALS` go in automatically (`fx/gold/live.py`). Python never sends an order and never connects to the real account |
+| live | capital ¥100,000; (human decision 2026-12-22) one host EA `GoldHostLive` on a portable terminal of the real KIWAMI account (`gold.live.terminal`), attached once by the human; approvals on `DISCORD_CHANNEL_GOLD_APPROVALS` go in automatically (`fx/gold/live.py`). Python never sends an order and never connects to the real account. Since 2026-12-23 the worker's first step starts the live terminal (/portable) when it is not running after a reboot / logon or a crash (`gold.live.autostart`; the worker itself runs only after a logon) and ops posts it |
 
 ## Pieces
 ```
@@ -206,3 +206,14 @@ too: 30 closes cannot tell +0.14 R from 0. That is what the live trial is for.
 - ~~The KIWAMI symbol name~~: `GOLD#` (2026-12-20).
 - ~~The risk limits~~: accepted as proposed (2026-12-20; XM's GOLD break is 23:59 .. 01:00 server time).
 - ~~The production location and monitoring~~: the operating PC, managed automatically (2026-12-22).
+
+## Operations notes (2026-12-23)
+- Positions adopted after a reload: the framework now takes the stop distance, lots and risk from the position itself
+  (`Adopt`), so the host's log keeps its R (a stop already trailed to the profit side still gives no risk; Python keeps
+  such rows out of R).
+- Skipped entry signals are logged per module in `Common\Files\botterter_gold\skips_<login>.csv` (charts only). The
+  forward evaluation counts them per module (`skips`, `skips_shared` = `open_risk` + `account_loss`, the skips that
+  the other modules on the shared demo account caused and the tester never has); `reports/fx_gold/forward.md` shows
+  them.
+- Ops watches the forward host's status file too (stale > 10 min, algo trading off, disconnected, no calendar).
+- A host that does not compile is a FAILED worker line (posted on the GOLD channel); the old build keeps running.

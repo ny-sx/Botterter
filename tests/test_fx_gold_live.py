@@ -467,3 +467,83 @@ def test_the_live_trial_limits_are_in_the_limits_file_and_the_build():
     assert (lim["live_trial_trades"], lim["live_trial_loss_pct"], lim["live_trial_max_risk_pct"]) == (30, 5.0, 1.0)
     text = render_limits_mqh(lim, "h")
     assert "#define BG_LIVE_TRIAL_TRADES 30" in text and "#define BG_LIVE_TRIAL_LOSS_PCT 5.0" in text
+
+
+# ---------------------------------------------------------------- 2026-12-23: operations after going live
+def test_the_worker_starts_the_live_terminal_when_it_is_not_running(tmp_path, root, monkeypatch):
+    cfg, g = _live_cfg(tmp_path, root)
+    started = []
+    starter = started.append
+    assert L.ensure_live_terminal(g, root, starter=starter, pids=lambda exe: []).startswith(
+        "the live host was never built")                                 # before the human's first setup: nothing
+    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"), force=True)
+    assert L.ensure_live_terminal(g, root, starter=starter, pids=lambda exe: [4242]) == \
+        "the live terminal runs (pid 4242)" and started == []
+    msg = L.ensure_live_terminal(g, root, starter=starter, pids=lambda exe: [])
+    assert msg.startswith("NOTICE the live terminal was not running") and started == [tmp_path / "LIVE"]
+    off = {**g, "live": {**g["live"], "autostart": False}}
+    assert "autostart off" in L.ensure_live_terminal(off, root, starter=starter, pids=lambda exe: [])
+    monkeypatch.setattr(L, "research_session", lambda: True)
+    assert "never started from research" in L.ensure_live_terminal(g, root, starter=starter, pids=lambda exe: [])
+    assert len(started) == 1
+    _, g0 = gold_cfg(tmp_path, root)
+    assert L.ensure_live_terminal(g0, root) == "no gold.live.terminal configured"
+
+
+def test_the_worker_runs_the_live_terminal_check_first(tmp_path, root, monkeypatch):
+    from botterter.fx.gold import cli
+
+    cfg, g = _live_cfg(tmp_path, root)
+    monkeypatch.setattr(L, "ensure_live_terminal", lambda g, root=None: "the live terminal runs (pid 1)")
+    import inspect
+
+    src = inspect.getsource(cli.worker)
+    assert src.index('("live terminal"') < src.index('("taints"') < src.index('("gate"')
+
+
+def _fwd_status(g, **kw):
+    d = L.host_dir(g)
+    d.mkdir(parents=True, exist_ok=True)
+    s = {"kind": "forward", "build": "fwd-x", "ts_utc": str(int(time.time())), "login": "777", "connected": "1",
+         "terminal_trade_allowed": "1", "ea_trade_allowed": "1", "news_ok": "1", "positions": "0", **kw, "end": "1"}
+    (d / "status_777.txt").write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
+
+
+def test_the_watch_alerts_on_a_dead_or_blocked_forward_host_and_posts_worker_notices(tmp_path, root):
+    from botterter.ops.gold_watch import GoldWatch
+
+    fwd = tmp_path / "FWD"
+    fwd.mkdir()
+    cfg, g = gold_cfg(tmp_path, root, gold={"forward_bridge": "xm_gold_fwd"},
+                      bridges={"xm_gold_fwd": {"terminal": str(fwd / "terminal64.exe"), "role": "ea_host", "port": 1}})
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    asyncio.run(w.tick())
+    assert not any("フォワード用ホスト" in e["text"] for e in _drain(events))      # no forward host built yet
+    hp = root / "state" / "fx" / "gold" / "host_fwd.json"
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    hp.write_text(json.dumps({"build_id": "fwd-x", "ts": time.time(), "modules": []}), encoding="utf-8")
+    asyncio.run(w.tick())
+    assert any("フォワード用ホスト EA の状態ファイルがありません" in e["text"] for e in _drain(events))
+    _fwd_status(g, ts_utc=str(int(time.time() - 3600)))
+    w.state["alerted"].pop("fwd_stale", None)
+    asyncio.run(w.tick())
+    assert any("60 分更新されていません" in e["text"] for e in _drain(events))
+    _fwd_status(g, ea_trade_allowed="0")
+    asyncio.run(w.tick())
+    texts = [e["text"] for e in _drain(events)]
+    assert any("フォワード用の MT5 で自動売買" in t for t in texts) and not any("更新されていません" in t for t in texts)
+    asyncio.run(w.tick())
+    assert not any("自動売買" in e["text"] for e in _drain(events))                 # once
+    # a worker NOTICE (the live terminal was started) is posted once
+    ws = root / "state" / "fx" / "gold" / "worker_status.json"
+    ws.write_text(json.dumps({"ts": time.time(), "lines": [
+        "live terminal: NOTICE the live terminal was not running (reboot, logon or a crash): started it (x /portable)"]}),
+        encoding="utf-8")
+    asyncio.run(w.tick())
+    ev = [e for e in _drain(events) if "ワーカーが起動しました" in e["text"]]
+    assert len(ev) == 1 and ev[0]["kind"] == "gold_live"
+    asyncio.run(w.tick())
+    assert not any("ワーカーが起動しました" in e["text"] for e in _drain(events))
+

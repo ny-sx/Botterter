@@ -200,9 +200,40 @@ def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S, label: str 
         pids = terminal_pids(exe)
     if pids:
         return f"FAILED the {label} terminal did not close within {close_wait_s:.0f} s (pid {pids}): not restarted"
+    start_terminal(term)
+    return f"{label} terminal restarted"
+
+
+def start_terminal(term: Path) -> None:
+    """Start a portable terminal detached from the worker (its charts come back with their EAs)."""
+    exe = Path(term) / "terminal64.exe"
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen([str(exe), "/portable"], cwd=str(term), creationflags=flags, close_fds=True)
-    return f"{label} terminal restarted"
+
+
+def ensure_live_terminal(g: dict, root: Path | None = None, starter: Callable[[Path], None] | None = None,
+                         pids: Callable[[Path], list[int]] | None = None) -> str:
+    """(2026-12-23, human request) the live terminal has no bridge task that starts it: after a reboot / logon or a
+    crash the worker starts it again (/portable), once the live host was built (the human's first setup is done).
+    gold.live.autostart: false keeps it closed (the kill switch is the way to stop trading)."""
+    term = live_terminal(g)
+    if term is None:
+        return "no gold.live.terminal configured"
+    if not (g.get("live") or {}).get("autostart", True):
+        return "live terminal autostart off (gold.live.autostart)"
+    if research_session():
+        return "the live terminal is never started from research sessions"
+    if not live_state_path(root).exists():
+        return "the live host was never built: the live terminal is not started"
+    exe = term / "terminal64.exe"
+    if not exe.exists():
+        return f"the live terminal is not installed ({term})"
+    running = (pids or terminal_pids)(exe)
+    if running:
+        return f"the live terminal runs (pid {', '.join(map(str, running))})"
+    (starter or start_terminal)(term)
+    log.warning("gold live: the live terminal was not running; started %s /portable", exe)
+    return f"NOTICE the live terminal was not running (reboot, logon or a crash): started it ({exe} /portable)"
 
 
 def load_state(g: dict, root: Path | None = None, now_s: float | None = None) -> tuple[str, str]:
@@ -302,7 +333,7 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
         try:
             compile_expert(text, LIVE_EXPERT, _live_g(g, term), launcher or Launcher(), bh)
         except CompileError as e:
-            return "the live host does not compile: " + "; ".join(e.errors[:5])
+            return "FAILED the live host does not compile (the old build keeps running): " + "; ".join(e.errors[:5])
         except TesterUnavailable as e:
             return f"the live host was not compiled: {e}"
         new_keys = {(e["name"], e["version"]) for e in entries}

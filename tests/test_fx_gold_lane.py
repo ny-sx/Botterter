@@ -719,6 +719,37 @@ def test_the_forward_evaluation_counts_the_entry_day_after_the_entry_and_skips_u
     assert abs(r["slippage"] - 0.1) < 1e-9                              # only the row with a signal
 
 
+def test_the_forward_evaluation_counts_skips_per_module_and_the_report_shows_the_shared_ones(tmp_path, root,
+                                                                                          monkeypatch):
+    """(2026-12-23) the host logs each skipped entry signal per module; the open-risk cap and the account's daily stop
+    are skips caused by the other modules on the shared demo account."""
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    start = date(2026, 9, 1)
+    magic = _enter(root, m, _srv_s(start, 6) - 3 * 3600)
+    deals, trades = _forward_data(start, 3, magic, 0.3)
+    monkeypatch.setattr(FW, "host_trades", lambda g: trades)
+    d = Path(g["tester"]["common_files"]) / "botterter_gold"
+    d.mkdir(parents=True, exist_ok=True)
+    lines = ["run_id,module,version,magic,time,reason",
+             f"fwd-abc,{m.name},{m.version},{magic},2026.09.02 10:00:00,open_risk",
+             f"fwd-abc,{m.name},{m.version},{magic},2026.09.02 11:00:00,open_risk",
+             f"fwd-abc,{m.name},{m.version},{magic},2026.09.03 10:00:00,account_loss",
+             f"fwd-abc,{m.name},{m.version},{magic},2026.09.03 12:00:00,news",
+             f"fwd-abc,{m.name},{m.version},{magic + 1},2026.09.03 12:00:00,open_risk",      # another module
+             f"live-abc,{m.name},{m.version},{magic},2026.09.03 12:00:00,trial_risk",       # the live host
+             f"fwd-abc,{m.name},{m.version},{magic},2026.08.31 12:00:00,news"]              # before it entered
+    (d / "skips_777.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert len(FW.host_skips(g)) == 6 and len(FW.host_skips(g, "live-")) == 1
+    FW.evaluate_forward(cfg, g, root, bridge=FakeBridge(deals), now_s=_srv_s(start + timedelta(days=10)))
+    r = json.loads(FW.forward_state_path(root).read_text(encoding="utf-8"))["rows"][0]
+    assert r["skips"] == {"open_risk": 2, "account_loss": 1, "news": 1} and r["skips_shared"] == 3
+    rep = (root / "reports" / "fx_gold" / "forward.md").read_text(encoding="utf-8")
+    assert "見送り（うち共有口座）" in rep and "| 4（3） |" in rep
+    (d / "skips_777.csv").write_text("garbage\n\x00\x01", encoding="utf-8")                # unreadable: no skips
+    assert FW.host_skips(g).empty
+
+
 def test_the_forward_terminal_is_never_restarted_when_disabled_or_in_research(tmp_path, root, monkeypatch):
     cfg, g = _fwd_cfg(tmp_path, root)
     calls = []
