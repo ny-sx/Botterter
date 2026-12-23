@@ -91,6 +91,7 @@ public:
    string            version;
    ENUM_TIMEFRAMES   tf;
    long              magic;
+   bool              overnight;       // header OVERNIGHT: yes (human decision 2026-12-23): kept over the daily break
    CGoldContext      ctx;
    datetime          last_bar;
    // the open trade
@@ -128,6 +129,7 @@ public:
       version = "";
       tf = PERIOD_M5;
       magic = 0;
+      overnight = false;
       last_bar = 0;
       day = 0;
       day_pnl = 0.0;
@@ -1366,7 +1368,8 @@ public:
      }
 
    // takes ownership of sig (deleted in Deinit, or here when false is returned)
-   bool              Add(CGoldSignal *sig, string name, string version, ENUM_TIMEFRAMES tf, long magic)
+   bool              Add(CGoldSignal *sig, string name, string version, ENUM_TIMEFRAMES tf, long magic,
+                         bool overnight = false)
      {
       if(CheckPointer(sig) == POINTER_INVALID)
          return false;
@@ -1385,6 +1388,7 @@ public:
       m_slots[n].version = version;
       m_slots[n].tf = tf;
       m_slots[n].magic = magic;
+      m_slots[n].overnight = overnight && BG_OVERNIGHT_MAX_HOLD_MIN > 0;
       return true;
      }
 
@@ -1559,8 +1563,13 @@ public:
          CloseAll("account_daily_loss");     // until everything is closed (2026-12-23: it was tried once)
       if(m_risk.MustFlat(now))
         {
-         if(AnyPosition())
-            CloseAll(m_risk.FridayFlat(now) ? "friday" : "eod");
+         // before the daily break: every intraday module; an overnight module only on Friday evening, at the
+         // weekend and on the days in early_closes (human decision 2026-12-23)
+         bool all = m_risk.MustFlatOvernight(now);
+         string why = m_risk.FridayFlat(now) ? "friday" : "eod";
+         for(int i = 0; i < ArraySize(m_slots); i++)
+            if(m_slots[i].pos_ticket != 0 && (all || !m_slots[i].overnight))
+               Close(m_slots[i], why);
         }
       else
          if(m_news.InWindow(now) && AnyPosition())
@@ -1580,7 +1589,7 @@ public:
          FillContext(s, now, bid, ask);
          if(s.pos_ticket != 0)
            {
-            int hold = m_risk.HoldMinutes(s.entry.max_hold_min);
+            int hold = m_risk.HoldMinutes(s.entry.max_hold_min, s.overnight);
             if(s.ctx.position_time > 0 && now - s.ctx.position_time >= hold * 60)
                Close(s, "time");
             else

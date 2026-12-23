@@ -84,6 +84,9 @@ LIMIT_KEYS: dict[str, tuple[float, float, bool]] = {
     "open_quiet_min": (0, 240, True),
     "friday_flat_hour": (0, 23, True),
     "max_hold_min": (1, 1440, True),
+    # (human decision 2026-12-23) modules with OVERNIGHT: yes keep a position over the weekday daily break (KIWAMI GOLD#
+    # has no swap), at most this long; 0 = no module may hold overnight
+    "overnight_max_hold_min": (0, 10080, True),
     # (human decision 2026-12-22) the live account only (live builds): halts that only a human lifts (Discord 再開)
     "live_account_stop_pct": (1.0, 99.0, False),
     "live_week_loss_pct": (0.1, 50.0, False),

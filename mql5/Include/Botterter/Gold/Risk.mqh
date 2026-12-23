@@ -25,6 +25,7 @@ private:
    int               m_open_min;
    int               m_close_min;
    int               m_friday_min;
+   bool              m_early_today;   // today is in early_closes
 
    void              LoadEarlyCloses(void)
      {
@@ -86,10 +87,14 @@ private:
       m_open_min = MathMax(0, BG_DAILY_OPEN_HOUR * 60 + BG_DAILY_OPEN_MINUTE - shift);
       m_close_min = BG_DAILY_CLOSE_HOUR * 60 + BG_DAILY_CLOSE_MINUTE - shift;
       m_friday_min = BG_FRIDAY_FLAT_HOUR * 60 - shift;
+      m_early_today = false;
       int date = d.year * 10000 + d.mon * 100 + d.day;
       for(int i = 0; i < ArraySize(m_early_date); i++)
          if(m_early_date[i] == date)
+           {
             m_close_min = MathMin(m_close_min, m_early_min[i]);
+            m_early_today = true;
+           }
      }
 
 public:
@@ -104,6 +109,7 @@ public:
       m_open_min = 0;
       m_close_min = 0;
       m_friday_min = 0;
+      m_early_today = false;
       LoadEarlyCloses();
      }
 
@@ -226,6 +232,22 @@ public:
       return CloseMinute(t) - MinuteOfDay(t) <= BG_EOD_FLAT_MIN;
      }
 
+   // (human decision 2026-12-23) an overnight module (header OVERNIGHT: yes) keeps its position over the weekday
+   // daily break (KIWAMI GOLD# has no swap): it is flat only on Friday evening, at the weekend and on the days in
+   // early_closes (holidays and the days before a longer break, e.g. the Thursday before Good Friday)
+   bool              MustFlatOvernight(datetime t)
+     {
+      MqlDateTime d;
+      TimeToStruct(t, d);
+      if(d.day_of_week == 0 || d.day_of_week == 6 || FridayFlat(t))
+         return true;
+      Clock(t);
+      if(!m_early_today)
+         return false;
+      int m = MinuteOfDay(t);
+      return m >= OpenMinute(t) && CloseMinute(t) - m <= BG_EOD_FLAT_MIN;
+     }
+
    // a new position may be opened now (clock rules only)
    bool              EntryClockOk(datetime t)
      {
@@ -240,10 +262,11 @@ public:
      }
 
    // ---- the holding time a module may ask for
-   int               HoldMinutes(int asked)
+   int               HoldMinutes(int asked, bool overnight = false)
      {
-      if(asked <= 0 || asked > BG_MAX_HOLD_MIN)
-         return BG_MAX_HOLD_MIN;
+      int cap = (overnight && BG_OVERNIGHT_MAX_HOLD_MIN > 0) ? BG_OVERNIGHT_MAX_HOLD_MIN : BG_MAX_HOLD_MIN;
+      if(asked <= 0 || asked > cap)
+         return cap;
       return asked;
      }
   };

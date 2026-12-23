@@ -28,7 +28,7 @@ int OnInit()
   {
    {{CLASS}} *sig = new {{CLASS}}();
 {{SETPARAMS}}
-   if(!g_fw.Add(sig, "{{NAME}}", "{{VERSION}}", {{TF_ENUM}}, BG_MAGIC_BASE))
+   if(!g_fw.Add(sig, "{{NAME}}", "{{VERSION}}", {{TF_ENUM}}, BG_MAGIC_BASE, {{OVERNIGHT}}))
       return INIT_FAILED;
    return g_fw.Init(RunId, FixedLots, ProbeOnly, BG_MODULE_HASH + "/" + BG_FRAMEWORK_HASH);
   }

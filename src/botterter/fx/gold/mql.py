@@ -77,6 +77,7 @@ class Module:
     version: str                     # sha256 of the file, 12 hex
     sha256: str
     text: str = field(repr=False, default="")
+    overnight: bool = False          # header OVERNIGHT: yes (human decision 2026-12-23)
 
     @property
     def tf_enum(self) -> str:
@@ -266,6 +267,18 @@ def load_module(path: str | Path, root: Path | None = None, allow_template: bool
     rationale = str(h.get("RATIONALE") or "").strip()
     if len(rationale) < 40:
         probs.append("RATIONALE is missing or too short: name the classic method and why GOLD")
+    overnight = h.get("OVERNIGHT", False)
+    if not isinstance(overnight, bool):
+        probs.append(f"OVERNIGHT must be yes or no, got {overnight!r}")
+        overnight = False
+    if overnight and not pinned:             # a gated version is never refused later: with the limit at 0 the
+        from .settings import load_gold_limits  # framework simply flattens it before the break like the rest
+        try:
+            allowed = int(load_gold_limits(root).get("overnight_max_hold_min", 0)) > 0
+        except (OSError, ValueError):
+            allowed = False
+        if not allowed:
+            probs.append("OVERNIGHT: yes needs overnight_max_hold_min > 0 in config/fx_gold_risk_limits.yaml (human-only)")
     params: dict[str, dict] = {}
     raw_params = h.get("PARAMS") or {}
     if not isinstance(raw_params, dict):
@@ -310,7 +323,7 @@ def load_module(path: str | Path, root: Path | None = None, allow_template: bool
     if probs:
         raise LintError(probs)
     return Module(path=p, name=name, timeframe=tf, family=fam, rationale=rationale, params=params,
-                  class_name=cls, version=sha[:12], sha256=sha, text=text)
+                  class_name=cls, version=sha[:12], sha256=sha, text=text, overnight=overnight)
 
 
 def framework_hash(root: Path | None = None) -> str:
@@ -340,7 +353,7 @@ def render_test_wrapper(m: Module, fixed_lots: float, root: Path | None = None) 
             .replace("{{MODULE_FILE}}", module_file_name(m)).replace("{{MODULE_HASH}}", m.version)
             .replace("{{FRAMEWORK_HASH}}", framework_hash(root)).replace("{{FIXED_LOTS}}", _fmt(fixed_lots))
             .replace("{{INPUTS}}", inputs).replace("{{CLASS}}", m.class_name).replace("{{SETPARAMS}}", sets)
-            .replace("{{TF_ENUM}}", m.tf_enum))
+            .replace("{{TF_ENUM}}", m.tf_enum).replace("{{OVERNIGHT}}", "true" if m.overnight else "false"))
 
 
 def test_expert_name(m: Module) -> str:
