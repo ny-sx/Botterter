@@ -326,7 +326,7 @@ def test_a_new_live_build_restarts_the_live_terminal_and_the_load_is_checked(tmp
 
 def test_restart_closes_only_the_live_terminal_gracefully_then_starts_it(tmp_path, monkeypatch):
     cmds, started = [], []
-    pids = [[4242], []]
+    pids = [[4242], [], [4243]]            # running, closed, started again
 
     def fake_ps(cmd, timeout_s=60):
         cmds.append(cmd)

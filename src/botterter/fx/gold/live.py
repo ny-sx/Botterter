@@ -57,6 +57,7 @@ KILL_LIVE_FILE = "botterter_gold_kill_live"
 LIVE_STATUSES = ("approved", "live")
 LOAD_GRACE_MIN = 15          # the live host should show a new build in its status file by then
 CLOSE_WAIT_S = 90
+START_CHECK_S = 8.0
 
 
 # ------------------------------------------------------------------ files of the live host
@@ -200,8 +201,12 @@ def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S, label: str 
         pids = terminal_pids(exe)
     if pids:
         return f"FAILED the {label} terminal did not close within {close_wait_s:.0f} s (pid {pids}): not restarted"
-    start_terminal(term)
-    return f"{label} terminal restarted"
+    for _ in range(2):          # 2026-12-23: a terminal started right after its old process ended was gone at once
+        start_terminal(term)
+        time.sleep(START_CHECK_S)
+        if terminal_pids(exe):
+            return f"{label} terminal restarted"
+    return f"FAILED the {label} terminal was started twice and does not run ({exe} /portable)"
 
 
 def start_terminal(term: Path) -> None:
