@@ -159,12 +159,17 @@ class GoldWatch:
         for r in _rows_after(self.db, "select * from gate_results where id > ? order by id", self.state["gate_id"]):
             self.state["gate_id"] = r["id"]
             s = json.loads(r["summary_json"] or "{}")
-            failed = [k for k, v in json.loads(r["checks_json"] or "{}").items() if not v[0]]
+            missed = [k for k, v in json.loads(r["checks_json"] or "{}").items() if not v[0]]
+            req = s.get("required")                 # the checks a pass needs; the others are only shown (None = all)
+            failed = [k for k in missed if req is None or k in req]
+            shown = [k for k in missed if k not in failed]
             nums = (f"（検証期間 {s.get('oos_net', 0):+,.0f} 円・{s.get('oos_trades', 0)} 回、DSR {s.get('dsr', 0):.3f}、"
                     f"最終確認期間 {s.get('holdout_net', 0):+,.0f} 円・{s.get('holdout_trades', 0)} 回）") if s else ""
             await self.emit(f"🧪 GOLD のゲート `{r['name']}` v{r['version']}: **{'PASS' if r['passed'] else 'FAIL'}**"
-                            + nums + (f"\n不合格: {', '.join(failed)}" if failed else
-                                      "\n→ フォワード用ホスト EA（KIWAMI デモ）に組み込みます。独立レビューは次の GOLD 研究で行います"),
+                            + nums + (f"\n不合格: {', '.join(failed)}" if failed else "")
+                            + (f"\n参考（合否に使わない項目で基準未達）: {', '.join(shown)}" if shown else "")
+                            + ("\n→ フォワード用ホスト EA（KIWAMI デモ）に組み込みます。独立レビューは次の GOLD 研究で行います"
+                               if r["passed"] else ""),
                             file=self._gate_file(r), kind="gate")
 
     async def check_manual(self) -> None:

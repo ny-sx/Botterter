@@ -384,6 +384,25 @@ def test_the_watch_posts_gate_results_manual_requests_alarms_and_taints(tmp_path
     assert events.empty()                                   # nothing twice
 
 
+def test_the_gate_post_separates_required_checks_from_the_shown_ones(tmp_path, monkeypatch):
+    from botterter.ops import gold_watch
+
+    def row(i, passed, checks):
+        return {"id": i, "name": "gold_a", "version": "0123456789ab", "passed": passed, "report": None,
+                "checks_json": json.dumps({k: [ok, ""] for k, ok in checks.items()}),
+                "summary_json": json.dumps({"required": ["holdout"]})}
+
+    rows = [row(1, 1, {"holdout": True, "deflated_sharpe": False}),
+            row(2, 0, {"holdout": False, "deflated_sharpe": False})]
+    monkeypatch.setattr(gold_watch, "_rows_after", lambda *a: rows)
+    events: asyncio.Queue = asyncio.Queue()
+    w = gold_watch.GoldWatch(SimpleNamespace(), events, root=tmp_path)
+    asyncio.run(w.check_gate())
+    ok, bad = events.get_nowait()["text"], events.get_nowait()["text"]
+    assert "PASS" in ok and "不合格" not in ok and "基準未達）: deflated_sharpe" in ok and "→ フォワード用" in ok
+    assert "FAIL" in bad and "\n不合格: holdout\n" in bad and "→ フォワード用" not in bad
+
+
 def test_the_watch_posts_each_research_test_to_the_backtest_channel(tmp_path, root):
     from botterter.ops.gold_watch import GoldWatch
 
