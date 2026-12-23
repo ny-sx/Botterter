@@ -24,7 +24,7 @@
 //+------------------------------------------------------------------+
 #property service
 #property copyright "botterter"
-#property version   "1.00"
+#property version   "1.01"
 
 input int LookBackDays          = 3;
 input int LookAheadDays         = 14;
@@ -96,11 +96,26 @@ bool Export(const string file, const datetime from, const datetime to, const int
    return true;
   }
 
+// the trade server's offset is known only once the terminal is connected: a file exported before that is in UTC (found
+// 2026-12-23, 3 s after a start). XM's servers run at UTC+2 / UTC+3
+bool ClockReady(void)
+  {
+   if(!TerminalInfoInteger(TERMINAL_CONNECTED))
+      return false;
+   long off = (long)MathRound((double)((long)TimeTradeServer() - (long)TimeGMT()) / 3600.0);
+   return off == 2 || off == 3;
+  }
+
 void OnStart()
   {
    long history_day = -1;
    while(!IsStopped())
      {
+      if(!ClockReady())
+        {
+         Sleep(5000);
+         continue;
+        }
       datetime now = TimeTradeServer();
       Export("botterter_calendar.tsv", now - LookBackDays * 86400, now + LookAheadDays * 86400, 1);
       long day = (long)now / 86400;

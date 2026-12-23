@@ -64,6 +64,10 @@ class TesterBusy(TesterError):
     """Another job holds the tester."""
 
 
+class CalendarWrong(TesterBusy):
+    """The release calendar's times are wrong: no run until they are right (nothing is recorded or counted)."""
+
+
 class CompileError(TesterError):
     def __init__(self, errors: list[str], log_text: str):
         super().__init__("compile failed: " + "; ".join(errors[:5]))
@@ -309,24 +313,36 @@ def write_set(mql5_dir: Path, name: str, text: str) -> Path:
     return p
 
 
+def release_calendar(cfg: dict, data_dir: Path | None) -> pd.DataFrame | None:
+    """The calendar the tester's release file comes from (the lake's, or the first terminal's export), in UTC.
+    Raises CalendarWrong when its times are shifted (found 2026-12-23: gate job 17's second point ran 2 h off)."""
+    from ..calendar import HISTORY, CalendarOffsetError, anchors_ok, files_dir, read_tsv
+
+    cal = None
+    try:
+        if data_dir is not None:
+            p = Path(data_dir) / "fx_calendar" / "calendar.parquet"
+            if p.exists():
+                cal = pd.read_parquet(p)
+        if cal is None:
+            for name in cfg.get("bridges") or {}:
+                cal = read_tsv(files_dir(cfg, name) / HISTORY, cfg["server_time"])
+                if cal is not None and len(cal):
+                    break
+    except CalendarOffsetError as e:
+        raise CalendarWrong(f"the release calendar is not usable: {e}") from None
+    if cal is not None and len(cal) and anchors_ok(cal) is False:
+        raise CalendarWrong("the release calendar is shifted: US payrolls / jobless claims are not at 08:30 New York")
+    return cal
+
+
 def write_news_file(common: Path, cfg: dict, data_dir: Path | None) -> int:
     """USD releases with each release's OWN server time (the calendar export uses the offset at export time for
     every row: fx/calendar.py read_tsv), so summer releases are not an hour off in the tester. In time order, with the
     event code (2026-12-22: the major releases' wider window)."""
     from ..servertime import utc_to_server_ms
 
-    cal = None
-    if data_dir is not None:
-        p = Path(data_dir) / "fx_calendar" / "calendar.parquet"
-        if p.exists():
-            cal = pd.read_parquet(p)
-    if cal is None:
-        from ..calendar import HISTORY, files_dir, read_tsv
-
-        for name in cfg.get("bridges") or {}:
-            cal = read_tsv(files_dir(cfg, name) / HISTORY, cfg["server_time"])
-            if cal is not None and len(cal):
-                break
+    cal = release_calendar(cfg, data_dir)
     common.mkdir(parents=True, exist_ok=True)
     rows = ["time_server\tcurrency\timportance\tevent_code"]
     n = 0

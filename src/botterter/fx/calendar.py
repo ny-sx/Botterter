@@ -14,6 +14,7 @@ at most at `event_scale` x its target and never increased (config/fx_risk_limits
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +23,7 @@ import pandas as pd
 from ..fsutil import replace_atomic
 from .servertime import offset_s
 
+log = logging.getLogger(__name__)
 ROLLING = "botterter_calendar.tsv"
 HISTORY = "botterter_calendar_history.tsv"
 LAKE_FILE = Path("fx_calendar") / "calendar.parquet"
@@ -30,6 +32,52 @@ COLUMNS = ["ts", "value_id", "event_id", "time_mode", "currency", "country", "im
            "name", "actual", "forecast", "prev", "revised_prev", "unit", "multiplier"]
 _INT = ("value_id", "event_id", "time_server", "time_mode", "importance", "sector", "unit", "multiplier")
 _VAL = ("actual", "forecast", "prev", "revised_prev")
+
+
+# US releases always published at 08:30 New York: they show the offset a file was exported with
+ANCHOR_CODES = ("nonfarm-payrolls", "initial-jobless-claims")
+ANCHOR_N = 60                      # the newest anchors that vote
+EXPORT_OFFSETS_S = (0, 2 * 3600, 3 * 3600)      # no server offset known yet (exported as UTC), winter, summer
+
+
+class CalendarOffsetError(ValueError):
+    """An exported file's times fit no offset the trade server can have: the file is not used."""
+
+
+def anchor_utc_s(day) -> np.ndarray:
+    """08:30 New York on each of these calendar days, in UTC epoch seconds."""
+    t = (pd.DatetimeIndex(day).normalize() + pd.Timedelta(hours=8, minutes=30)).tz_localize("America/New_York")
+    return t.tz_convert("UTC").tz_localize(None).as_unit("s").asi8
+
+
+def export_offset_s(d: pd.DataFrame) -> int | None:
+    """The one offset (s) the file's times carry over UTC, by majority of its newest anchor releases; None when it
+    holds none. Found 2026-12-23: the terminal started at 15:22:25, the service exported the history 3 s later with no
+    server offset yet (as UTC), and reading it with the clock rule put every release of the tester 2 h early."""
+    if "event_code" not in d:
+        return None
+    a = d[d["event_code"].isin(ANCHOR_CODES) & (d["currency"] == "USD") & (d["time_mode"] == EXACT)]
+    if a.empty:
+        return None
+    t = a["time_server"].sort_values().to_numpy(dtype="int64")[-ANCHOR_N:]
+    off = pd.Series(t - anchor_utc_s(pd.to_datetime(t, unit="s"))).value_counts()
+    best = int(off.index[0])
+    if best not in EXPORT_OFFSETS_S or off.iloc[0] * 2 <= len(t):
+        raise CalendarOffsetError(f"the US 08:30 releases sit {best / 3600:+.2f} h from UTC ({off.iloc[0]} of {len(t)})"
+                                  ": no known server offset")
+    return best
+
+
+def anchors_ok(cal: pd.DataFrame) -> bool | None:
+    """True when most of the newest payrolls / jobless claims of a UTC calendar (`ts`) are at 08:30 New York; None
+    without any."""
+    if "event_code" not in cal:
+        return None
+    a = cal[cal["event_code"].isin(ANCHOR_CODES) & (cal["currency"] == "USD") & (cal["time_mode"] == EXACT)]
+    if a.empty:
+        return None
+    t = a["ts"].sort_values().to_numpy(dtype="int64")[-ANCHOR_N:] // 1000
+    return bool((t == anchor_utc_s(pd.to_datetime(t, unit="s"))).mean() > 0.5)
 
 
 def files_dir(cfg: dict, bridge: str) -> Path:
@@ -42,13 +90,12 @@ def read_tsv(path: Path, rule: str, export_ms: int | None = None) -> pd.DataFram
 
     MT5's calendar gives every time at the server's offset AT EXPORT, not at the release (seen on XM 2026-12-19, in
     winter: summer NFPs at 14:30, winter ones at 15:30 server time; ECB and FOMC alike). So one offset, that of the
-    export (`export_ms`, default the file's modification time), converts the whole file; converting by each
-    release's own date put every summer release an hour early. To re-check in summer (does the file then use +3?)."""
+    export, converts the whole file: since 2026-12-23 read from the file itself (export_offset_s: a file exported
+    before the terminal knew its server's offset is in UTC), else the clock rule at `export_ms` (default the file's
+    modification time); converting by each release's own date put every summer release an hour early. To re-check in summer (does the file then use +3?)."""
     path = Path(path)
     if not path.exists():
         return None
-    if export_ms is None:
-        export_ms = int(path.stat().st_mtime * 1000)
     d = pd.read_csv(path, sep="\t", encoding="utf-8-sig", dtype=str, keep_default_na=False)
     if d.empty:
         return pd.DataFrame(columns=COLUMNS)
@@ -56,7 +103,10 @@ def read_tsv(path: Path, rule: str, export_ms: int | None = None) -> pd.DataFram
         d[c] = pd.to_numeric(d[c], errors="coerce").fillna(-1).astype("int64")
     for c in _VAL:
         d[c] = pd.to_numeric(d[c], errors="coerce") / 1e6
-    d["ts"] = (d["time_server"] - offset_s(rule, export_ms)) * 1000
+    off = export_offset_s(d) if export_ms is None else None
+    if off is None:
+        off = offset_s(rule, int(path.stat().st_mtime * 1000) if export_ms is None else export_ms)
+    d["ts"] = (d["time_server"] - off) * 1000
     return d[COLUMNS].reset_index(drop=True)
 
 
@@ -65,7 +115,11 @@ def load_rolling(cfg: dict, bridge: str, path: Path | None = None) -> tuple[pd.D
     p = Path(path) if path else files_dir(cfg, bridge) / ROLLING
     if not p.exists():
         return None, None
-    return read_tsv(p, cfg["server_time"]), p.stat().st_mtime
+    try:
+        return read_tsv(p, cfg["server_time"]), p.stat().st_mtime
+    except CalendarOffsetError as e:
+        log.error("%s not used: %s", p, e)
+        return None, None
 
 
 def ingest(cfg: dict, data_dir: Path, bridges: list[str] | None = None) -> int:
@@ -73,8 +127,16 @@ def ingest(cfg: dict, data_dir: Path, bridges: list[str] | None = None) -> int:
     file wins for the same release: it carries the latest actual values). Returns the rows written, 0 if no file."""
     for name in bridges or list(cfg["bridges"]):
         d = files_dir(cfg, name)
-        parts = [x for x in (read_tsv(d / HISTORY, cfg["server_time"]), read_tsv(d / ROLLING, cfg["server_time"]))
-                 if x is not None and len(x)]
+        parts = []
+        for f in (HISTORY, ROLLING):
+            try:
+                x = read_tsv(d / f, cfg["server_time"])
+            except CalendarOffsetError as e:        # keep what the lake has rather than write shifted releases
+                log.error("calendar ingest: %s of %s not used: %s", f, name, e)
+                parts = []
+                break
+            if x is not None and len(x):
+                parts.append(x)
         if not parts:
             continue
         df = pd.concat(parts, ignore_index=True).drop_duplicates("value_id", keep="last").sort_values("ts")

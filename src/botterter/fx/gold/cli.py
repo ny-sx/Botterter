@@ -146,6 +146,17 @@ def taint_step(g: dict, root: Path | None = None) -> list[str]:
     return scan_taints(g, root)
 
 
+def calendar_step(cfg: dict) -> list[str]:
+    """FAILED (the ops service posts it) while the releases the tester would get are shifted (2026-12-23)."""
+    from .tester import CalendarWrong, release_calendar
+
+    try:
+        release_calendar(cfg, None)
+    except CalendarWrong as e:
+        return [f"FAILED {e}; tester runs wait until it is right"]
+    return []
+
+
 def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .comments import render
     from .forward import check_host_loaded, evaluate_forward, update_host
@@ -157,7 +168,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .xm_ticks import worker_step as keep_xm_ticks
 
     for what, fn in (("live terminal", lambda: [ensure_live_terminal(g, root)]),     # first: a gate run takes 40 min
-                     ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
+                     ("calendar", lambda: calendar_step(cfg)), ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("host", lambda: [update_host(cfg, g, root)]),

@@ -289,6 +289,56 @@ def test_the_release_file_is_in_time_order_with_event_codes(tmp_path):
     assert [r[3] for r in rows] == ["", "nonfarm-payrolls"] and int(rows[0][0]) < int(rows[1][0])
 
 
+def _anchor_file(path, off_h, code="nonfarm-payrolls", minute=30):
+    """A calendar export of six payrolls (08:30 New York) whose times carry one offset of off_h hours over UTC."""
+    head = ("value_id\tevent_id\ttime_server\ttime_mode\tcurrency\tcountry\timportance\tsector\tevent_code\tname\t"
+            "actual\tforecast\tprev\trevised_prev\tunit\tmultiplier\n")
+    utc = [int(pd.Timestamp(f"{d} 08:{minute}", tz="America/New_York").timestamp()) for d in (
+        "2026-07-02", "2026-08-07", "2026-09-04", "2026-10-02", "2026-11-06", "2026-12-04")]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(head + "".join(f"{i}\t9\t{int(u + off_h * 3600)}\t0\tUSD\tUS\t3\t4\t{code}\tn\t\t\t\t\t0\t0\n"
+                                   for i, u in enumerate(utc)), encoding="utf-8")
+    return [u * 1000 for u in utc]
+
+
+@pytest.mark.parametrize("off_h", [0, 2, 3])
+def test_a_calendar_export_is_read_with_its_own_offset(tmp_path, off_h):
+    """2026-12-23: an export 3 s after the terminal's start was in UTC and every tester window came 2 h early."""
+    from botterter.fx.calendar import anchors_ok, read_tsv
+
+    want = _anchor_file(tmp_path / "h.tsv", off_h)
+    cal = read_tsv(tmp_path / "h.tsv", "ny_close")
+    assert cal["ts"].tolist() == want and anchors_ok(cal)
+
+
+def test_a_calendar_with_an_impossible_offset_is_never_used(tmp_path):
+    from botterter.fx.calendar import HISTORY, LAKE_FILE, CalendarOffsetError, ingest, read_tsv
+    from botterter.fx.gold.cli import calendar_step
+
+    cfg = {"server_time": "ny_close", "bridges": {"b": {"terminal": str(tmp_path / "t" / "terminal64.exe")}}}
+    f = tmp_path / "t" / "MQL5" / "Files" / HISTORY
+    _anchor_file(f, 2)
+    assert ingest(cfg, tmp_path / "data") == 6 and calendar_step(cfg) == []
+    before = (tmp_path / "data" / LAKE_FILE).read_bytes()
+    _anchor_file(f, 5)
+    with pytest.raises(CalendarOffsetError):
+        read_tsv(f, "ny_close")
+    assert ingest(cfg, tmp_path / "data") == 0 and (tmp_path / "data" / LAKE_FILE).read_bytes() == before
+    with pytest.raises(T.CalendarWrong):
+        T.write_news_file(tmp_path / "common", cfg, None)
+    assert not (tmp_path / "common" / T.NEWS_FILE).exists() and "FAILED" in calendar_step(cfg)[0]
+
+
+def test_a_shifted_lake_calendar_stops_the_tester(tmp_path):
+    p = tmp_path / "data" / "fx_calendar" / "calendar.parquet"
+    p.parent.mkdir(parents=True)
+    ts = int(pd.Timestamp("2026-12-04 11:30", tz="UTC").value // 1_000_000)           # 13:30 is right
+    pd.DataFrame({"ts": [ts], "currency": ["USD"], "importance": [3], "time_mode": [0],
+                  "event_code": ["nonfarm-payrolls"]}).to_parquet(p)
+    with pytest.raises(T.TesterBusy):
+        T.write_news_file(tmp_path / "common", {"server_time": "ny_close", "bridges": {}}, tmp_path / "data")
+
+
 def test_the_limits_carry_the_major_releases_and_the_live_halts(root):
     from botterter.fx.gold.settings import load_gold_limits, limits_path, render_limits_mqh
 
