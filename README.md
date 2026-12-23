@@ -52,7 +52,7 @@ nssm restart botterter-ops
   powershell -ExecutionPolicy Bypass -File scripts\mem_watch.ps1 -Hours 24
   powershell -ExecutionPolicy Bypass -File scripts\mem_watch.ps1 -Summarize logs\mem_watch_<日時>.csv
   ```
-- 軽量化（2026-12-20、挙動は変えない）: 常駐系コマンドは BLAS 1 スレッド・DuckDB 4 スレッドで動きます（`cli.RESIDENT_ENV`）。シグナルワーカーの週次再ゲートと株シグナル、コレクターの日次 compaction は短命な子プロセス（`python -m botterter ...`、`src/botterter/child.py`）で動きます。FX の常駐タスクはコンソールなしの `botterterw.exe` から起動します（`pip install -e .` の後に `scripts\install_fx_tasks.ps1` を入れ直す）。
+- 軽量化（2026-12-20、挙動は変えない）: 常駐系コマンドは BLAS 1 スレッド・DuckDB 4 スレッドで動きます（`cli.RESIDENT_ENV`）。シグナルワーカーの週次再ゲートと株シグナル、コレクターの日次 compaction は短命な子プロセス（`python -m botterter ...`、`src/botterter/child.py`）で動きます。FX の常駐タスクはコンソールなしの `botterterw.exe` から起動します（`pip install -e .` の後に `scripts\install_fx_tasks.ps1` を入れ直す）。ただしブリッジのタスクは `conhost.exe --headless botterter.exe`（窓のないコンソール）から起動します（2026-12-23: コンソールのないプロセスがタスクから起動した MT5 端末は起動時に落ちていた）。
 - 各常駐プロセスは自分のメモリ（今とプロセス開始以来のピーク）を状態ファイルに `mem` として書きます（`src/botterter/memstat.py`）: 収集 `data\_status.json`（`botterter status` に表示）、シグナルワーカー `state\signals\_worker.json`（ジョブごとの前後は `logs\signals.log` の `mem ...` 行）、FX エンジン `state\fx\engine_status.json` と `state\fx\lab\engine_status.json`（`botterter fx engine-status` に表示）。
 
 ## エッジ探索の仕組み（2026-12-07 追加）
