@@ -799,3 +799,73 @@ def test_a_host_that_never_printed_is_reported_too(tmp_path, root):
     cfg, g = _fwd_cfg(tmp_path, root)
     _host_built(root, "fwd-aaaaaaaaaaaa", 2, time.time() - 7200)
     assert "still runs no botterter build, not fwd-aaaaaaaaaaaa (2 modules" in FW.check_host_loaded(cfg, g, root)
+
+
+# ---------------------------------------------------------------- forward channel (human request 2026-12-23)
+class _AcctBridge(FakeBridge):
+    def account(self):
+        return {"balance": 3_001_234.0, "equity": 3_000_500.0}
+
+
+def test_the_forward_status_lists_each_version_with_trades_and_pnl(tmp_path, root, monkeypatch):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    start = date(2026, 9, 1)
+    magic = _enter(root, m, _srv_s(start, 6) - 3 * 3600)
+    deals, trades = _forward_data(start, 5, magic, 0.5)
+    monkeypatch.setattr(FW, "host_trades", lambda g: trades)
+    last = max(x["time"] for x in deals)
+    now = last + 3600
+    text = FW.forward_status_text(cfg, g, root, bridge=_AcctBridge(deals), now_s=now)
+    pos = [x for x in deals if x["entry"] == 1]
+    net = sum(x["profit"] for x in pos)
+    wins = sum(x["profit"] > 0 for x in pos)
+    assert f"`{m.name}`" in text and f"決済 {len(pos)} 回（勝ち {wins}・負け {len(pos) - wins}" in text
+    assert f"{net:+,.0f} 円" in text and "口座残高 3,001,234 円" in text
+    today = [x for x in pos if FW.server_date(x["time"], g.get("server_time", "ny_close"))
+             == FW.server_date(now, g.get("server_time", "ny_close"))]
+    assert f"今日 {len(today)} 回" in text and today            # today's closes count (the daily evaluation's do not)
+    assert "本番候補まで：あと 営業日 5/" in text               # entry day + 4 days before today; today not counted
+    p = FW.write_forward_status(now, cfg, g, root, bridge=_AcctBridge(deals), now_s=now)
+    assert p.parent == root / "state" / "fx" / "gold" / "forward_status" and p.read_text(encoding="utf-8") == text
+    with GoldRegistry(root=root) as reg:                     # read-only: no events, no state
+        assert [e["event"] for e in reg.forward_events()] == ["entered"]
+    assert not (root / "state" / "fx" / "gold" / "forward_state.json").exists()
+
+
+def test_the_forward_status_survives_a_bridge_that_is_down_and_an_empty_host(tmp_path, root):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    assert "まだありません" in FW.forward_status_text(cfg, g, root, bridge=FakeBridge([]))
+
+    class Down:
+        def deals(self, *a):
+            raise OSError("bridge down")
+
+    m = _passed(root)
+    _enter(root, m, _srv_s(date(2026, 9, 1), 6))
+    assert "読めませんでした（bridge down）" in FW.forward_status_text(cfg, g, root, bridge=Down(),
+                                                                      now_s=_srv_s(date(2026, 9, 10)))
+
+
+def test_the_watch_posts_the_forward_status_after_the_daily_report(root):
+    from botterter.ops.discord_bot import route
+    from botterter.ops.gold_watch import GoldWatch
+
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    started = 1_798_000_000.0
+    p = FW.forward_status_path(started, root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("📈 forward", encoding="utf-8")
+    runs = root / "state" / "gold_agent_runs.jsonl"
+    with open(runs, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"run_id": "gold-R9", "started": started, "finished": started + 60}) + "\n")
+    asyncio.run(w.check_agent_runs())
+    evs = []
+    while not events.empty():
+        evs.append(events.get_nowait())
+    fw = [e for e in evs if e["kind"] == "forward"]
+    assert len(fw) == 1 and fw[0]["text"] == "📈 forward" and fw[0]["domain"] == "gold"
+    full = {"gold": 1, "gold_strategy": 2}
+    assert route(fw[0], {**full, "gold_forward": 7}) == "gold_forward"
+    assert route(fw[0], full) is None                          # no forward channel: not posted

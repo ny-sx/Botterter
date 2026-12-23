@@ -12,6 +12,8 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
 - state/fx/gold/worker_status.json                       the worker not running
 - tester_runs with kind test                             every research tester run (`fx gold test`), to
                                                          DISCORD_CHANNEL_GOLD_BACKTEST (human request 2026-12-20)
+- state/fx/gold/forward_status/<run>.md                  after each research run's 日報: the forward demo's trades and
+                                                         P&L, to DISCORD_CHANNEL_GOLD_FORWARD (human request 2026-12-23)
 - (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_APPROVALS when set)
   forward_events live_entered / live_retired           a version entered / left the live host (buttons)
   Common\\Files\\botterter_gold\\halt_<login>.txt        the live host halted itself (再開 button)
@@ -132,6 +134,13 @@ class GoldWatch:
             try:
                 text = status_path(r["started"], "gold", self.root).read_text(encoding="utf-8")
                 await self.emit(text, kind="strategy")
+            except OSError:
+                pass
+            from ..fx.gold.forward import forward_status_path
+
+            try:      # the forward demo's trades and P&L (human request 2026-12-23): the GOLD forward channel or nowhere
+                text = forward_status_path(r["started"], self.root).read_text(encoding="utf-8")
+                await self.emit(text, kind="forward")
             except OSError:
                 pass
         self.state["runs_seen"] = len(lines)

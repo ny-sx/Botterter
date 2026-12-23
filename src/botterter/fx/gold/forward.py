@@ -597,6 +597,141 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
     return p
 
 
+STATUS_JA = {"forward": "フォワード中", "candidate": "本番候補", "approved": "昇格済み", "live": "本番稼働中",
+             "removed": "終了", "declined": "見送り", "tainted": "無効"}
+
+
+def forward_status_path(started: float, root: Path | None = None) -> Path:
+    """state/fx/gold/forward_status/<JST stamp>.md: kept out of reports/ because research sessions never see forward
+    P&L (like the FX lab); the ops service posts it to the GOLD forward channel after the research run's 日報."""
+    from ...agent.report import JST
+
+    stamp = datetime.fromtimestamp(started, tz=JST).strftime("%Y-%m-%d_%H%M")
+    return paths(root).state / "forward_status" / f"{stamp}.md"
+
+
+def _positions(deals: pd.DataFrame, magic: int, ent_s: float) -> pd.DataFrame:
+    """Closed positions of one magic after it entered: position_id, close time (server s), net (all its deals)."""
+    if not len(deals):
+        return pd.DataFrame(columns=["position_id", "time", "net"])
+    mine = deals[deals["magic"] == magic]
+    closed = mine[mine["entry"].isin(OUT_ENTRIES)].groupby("position_id")["time"].max()
+    net = mine.groupby("position_id")["net"].sum()
+    out = pd.DataFrame({"time": closed, "net": net.reindex(closed.index)}).reset_index()
+    return out[out["time"] >= ent_s]
+
+
+def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=None, now_s: float | None = None,
+                        recent_days: int = 7) -> str:
+    """Each forward version's trades and P&L so far (today's closes included), read-only: no state, no decisions.
+
+    Human request 2026-12-23: posted to the GOLD forward channel after each research run's 日報, like the backtest
+    channel. The official counts (business days, candidacy) stay those of the daily evaluation."""
+    from ...agent.report import JST
+
+    rule = g.get("server_time", "ny_close")
+    now_s = time.time() if now_s is None else now_s
+    fw = g["forward"]
+    today_srv = server_date(now_s, rule)
+    when = datetime.fromtimestamp(now_s, tz=JST)
+    head = f"📈 **GOLD フォワードの状況**（KIWAMI デモ、{when:%m/%d %H:%M}）"
+    with GoldRegistry(root=root) as reg:
+        entered = [r for r in reg.forward_events() if r["event"] == "entered"]
+        if not entered:
+            return head + "\n\nフォワードに入った戦略はまだありません。\n"
+        if bridge is None:
+            from ..client import FxBridge
+
+            bridge = FxBridge.from_cfg(cfg, g["forward_bridge"])
+        first = min(server_date(r["ts"], rule) for r in entered)
+        try:
+            deals = deals_frame(fetch_deals(bridge, first, today_srv))
+        except Exception as e:  # noqa: BLE001 - the bridge may be down
+            return head + f"\n\nデモ口座の取引記録を読めませんでした（{e}）。次の回にもう一度読みます。\n"
+        rows = evaluate_versions(reg, deals, host_trades(g), g, today_srv + timedelta(days=1), host_skips(g))
+        ent_ts = {}
+        for r in entered:
+            ent_ts.setdefault((r["name"], r["version"]), float(r["ts"]))
+        removed_at = {}
+        for r in reg.forward_events():
+            if r["event"] == "removed":
+                try:
+                    det = json.loads(r["detail_json"] or "{}")
+                except (TypeError, ValueError):
+                    det = {}
+                removed_at.setdefault((r["name"], r["version"]), (float(r["ts"]), det))
+    try:
+        acct = bridge.account()
+    except Exception:  # noqa: BLE001
+        acct = {}
+    day0 = datetime(today_srv.year, today_srv.month, today_srv.day, tzinfo=timezone.utc).timestamp()
+    active, gone, tot_net, tot_closes, tot_today = [], [], 0.0, 0, 0.0
+    for r in rows:
+        key = (r["name"], r["version"])
+        e_srv = int(utc_to_server_ms(np.array([int(ent_ts[key] * 1000)], dtype="int64"), rule)[0]) / 1000
+        pos = _positions(deals, r["magic"], e_srv)
+        wins = int((pos["net"] > 0).sum())
+        n = int(len(pos))
+        today = pos[pos["time"] >= day0]
+        t_net, t_n = float(today["net"].sum()), int(len(today))
+        if r["removed"] or r["status"] not in ACTIVE:
+            ts, det = removed_at.get(key, (0.0, {}))
+            if now_s - ts <= recent_days * 86400:
+                why = det.get("why") or det.get("reason") or ""
+                gone.append(f"- `{r['name']}` v{r['version']}：{STATUS_JA.get(r['status'], r['status'])}"
+                            f"（決済 {n} 回、{r['net']:+,.0f} 円、{r['r']:+.1f}R）{('：' + why) if why else ''}")
+            continue
+        tot_net += r["net"]
+        tot_closes += n
+        tot_today += t_net
+        days = len(weekdays(date.fromisoformat(r["entered"]), today_srv))
+        gdd = r.get("gate_dd_r")
+        need = []
+        if days < int(fw["min_days"]):
+            need.append(f"営業日 {days}/{fw['min_days']}")
+        if r["closes"] < int(fw["min_trades"]):
+            need.append(f"決済 {r['closes']}/{fw['min_trades']}")
+        if r["r"] <= 0:
+            need.append("R がプラスになること")
+        sk = r.get("skips") or {}
+        lines = [f"**`{r['name']}`** v{r['version']}（{STATUS_JA.get(r['status'], r['status'])}、"
+                 f"{r['entered']} から {days} 営業日）",
+                 f"- 決済 {n} 回（勝ち {wins}・負け {n - wins}"
+                 + (f"、勝率 {wins / n:.0%}" if n else "") + f"）　損益 {r['net']:+,.0f} 円（{r['r']:+.1f}R）",
+                 f"- 今日 {t_n} 回 {t_net:+,.0f} 円　最大下落 {r['dd_r']:.1f}R"
+                 + (f"（ゲートでは {gdd:.1f}R）" if gdd is not None else "")
+                 + (f"　見送り {sum(sk.values())} 回" if sk else "")
+                 + (f"　コスト テスターの {r['cost_ratio']:.1f} 倍" if r.get("cost_ratio") is not None else "")]
+        lines.append("- 本番候補まで：" + ("条件を満たしています（毎朝の判定を待っています）" if not need
+                                          else "あと " + "、".join(need)))
+        active.append("\n".join(lines))
+    out = [head, ""]
+    if acct:
+        out.append(f"口座残高 {float(acct.get('balance') or 0):,.0f} 円（有効証拠金 {float(acct.get('equity') or 0):,.0f} 円）")
+    out.append(f"動いている戦略 {len(active)} 本：決済 {tot_closes} 回、合計 {tot_net:+,.0f} 円（今日 {tot_today:+,.0f} 円）")
+    out += [""] + ("\n\n".join(active).splitlines() if active else ["動いている戦略はありません。"])
+    if gone:
+        out += ["", f"**直近 {recent_days} 日に外れた戦略**"] + gone
+    out += ["", f"候補の条件: {fw['min_days']} 営業日以上・決済 {fw['min_trades']} 回以上・R がプラス・下落がゲートの想定内・"
+                f"コストがテストの {fw['max_cost_ratio']} 倍以内。{fw['early_remove_days']} 営業日たって R が 0 以下なら外れます。"
+                "営業日は今日を含めません。"]
+    return "\n".join(out) + "\n"
+
+
+def write_forward_status(started: float, cfg: dict | None = None, g: dict | None = None, root: Path | None = None,
+                         bridge=None, now_s: float | None = None) -> Path:
+    if cfg is None or g is None:
+        from ..settings import load_fx_settings
+        from .settings import load_gold_settings
+
+        cfg = load_fx_settings(root)
+        g = load_gold_settings(cfg, root)
+    p = forward_status_path(started, root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(forward_status_text(cfg, g, root, bridge, now_s), encoding="utf-8")
+    return p
+
+
 # ------------------------------------------------------------------ live build
 def build_live(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None) -> Path:
     """A live host of the approved versions only (BOTTERTER_GOLD_LIVE), with a procedure. Never in a research session."""
