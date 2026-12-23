@@ -27,3 +27,6 @@ strategies/fx/lab/sweep_*.py
 
 # build metadata that `pip install -e .` rewrites (2026-12-19: untracked, it showed as modified after every install)
 *.egg-info/
+
+# GOLD machine screen: every combination, ~0.5 MB a day (the .md report is tracked)
+reports/fx_gold/screen/*.csv
