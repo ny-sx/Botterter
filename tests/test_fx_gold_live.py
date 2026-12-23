@@ -547,3 +547,16 @@ def test_the_watch_alerts_on_a_dead_or_blocked_forward_host_and_posts_worker_not
     asyncio.run(w.tick())
     assert not any("ワーカーが起動しました" in e["text"] for e in _drain(events))
 
+
+def test_the_framework_adopts_a_position_with_its_stop_and_logs_skips_per_module():
+    fw = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "Framework.mqh").read_text(encoding="utf-8")
+    adopt = fw.split("void              Adopt(CGoldSlot *s)")[1].split("void              SkipLog")[0]
+    for k in ("POSITION_SL", "POSITION_VOLUME", "s.risk_money = m_risk.RiskMoney(sl_dist, s.lots)",
+              "s.dir * (px_open - psl)"):
+        assert k in adopt
+    assert "Adopt(s);" in fw
+    skip = fw.split("void              SkipLog(CGoldSlot *s, string reason, datetime now)")[1].split("// the module")[0]
+    assert "if(m_tester || m_probe)" in skip and '"\\\\skips_" + Login() + ".csv"' in skip
+    for reason in ("open_risk", "account_loss", "module_loss", "trial_risk", "news", "spread", "clock", "lots",
+                   "invalid", "trial_failed"):
+        assert f'"{reason}"' in fw, reason
