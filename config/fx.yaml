@@ -56,7 +56,30 @@ comment_prefix: "botterter"     # every app order carries it (and a magic number
 server_time: ny_close
 
 symbols:
-  include: ["*"]          # fnmatch patterns on the MT5 symbol name: every instrument (human decision 2026-12-18)
+  # human decision 2026-12-23 (memory, GOLD EA focus): every instrument except the 1,417 stock CFDs; was ["*"]
+  # (2026-12-18). fnmatch on MT5 names: dated futures by prefix (ROOT-*), the rest by name.
+  include:
+    ["BRENT-*", "COCOA-*", "COFFE-*", "CORN-*", "COTTO-*", "EU50-*", "FRA40-*", "GER40-*", "GSOIL-*", "HGCOP-*",
+    "JP225-*", "NGAS-*", "OIL-*", "OILMn-*", "PALL-*", "PLAT-*", "SBEAN-*", "SUGAR-*", "SWI20-*", "UK100-*",
+    "US100-*", "US30-*", "US500-*", "USDX-*", "VIX-*", "WHEAT-*", "1INCHUSD", "AAVEUSD", "ADAUSD", "AGG", "AI_INDX",
+    "ALGOUSD", "APEUSD", "APTUSD", "ARBUSD", "ATOMUSD", "AUDCAD", "AUDCHF", "AUDJPY", "AUDNZD", "AUDUSD",
+    "AUS200Cash", "AVAXUSD", "AXSUSD", "Altcoins_INDX", "BATUSD", "BCHUSD", "BIL", "BND", "BNDX", "BRENTCash",
+    "BTCEUR", "BTCGBP", "BTCJPY", "BTCUSD", "BTGUSD", "Blockchain&NFT", "CA60Cash", "CADCHF", "CADJPY", "CHFJPY",
+    "CHFSGD", "CHZUSD", "COMPUSD", "CRVUSD", "ChinaHCash", "ChinaInternet", "Crypto_10", "DASHUSD", "DOGEUSD",
+    "DOTUSD", "EGLDUSD", "EMB", "ENJUSD", "EOSUSD", "ETCUSD", "ETHBTC", "ETHEUR", "ETHGBP", "ETHUSD", "EU50Cash",
+    "EURAUD", "EURCAD", "EURCHF", "EURDKK", "EURGBP", "EURHKD", "EURHUF", "EURJPY", "EURNOK", "EURNZD", "EURPLN",
+    "EURSEK", "EURSGD", "EURTRY", "EURUSD", "EURZAR", "EUR_FX_Index", "ElectricVehicles", "FAANGs_10", "FBTC",
+    "FETUSD", "FILUSD", "FLOWUSD", "FRA40Cash", "GAUCNH", "GAUUSD", "GBPAUD", "GBPCAD", "GBPCHF", "GBPDKK", "GBPJPY",
+    "GBPNOK", "GBPNZD", "GBPSEK", "GBPSGD", "GBPUSD", "GBP_FX_Index", "GBTC", "GER40Cash", "GLD", "GOLD", "GOLD24-7",
+    "GRTUSD", "GerMid50Cash", "GerTech30Cash", "HK50Cash", "HYG", "IBIT", "ICPUSD", "IEF", "IMXUSD", "IT40Cash",
+    "JP225Cash", "JPY_FX_Index", "LATAM_INDX", "LDOUSD", "LINKUSD", "LQD", "LRCUSD", "LTCUSD", "MANAUSD", "MATICUSD",
+    "MUB", "NEARUSD", "NETH25Cash", "NGASCash", "NZDCAD", "NZDCHF", "NZDJPY", "NZDSGD", "NZDUSD", "OILCash", "OPUSD",
+    "Precious_Metals_Index", "SA40Cash", "SANDUSD", "SGDJPY", "SHIBUSD", "SHY", "SILVER", "SLV", "SNXUSD", "SOLUSD",
+    "STORJUSD", "STXUSD", "SUSHIUSD", "SWI20Cash", "SpainCash", "TIP", "TLT", "UK100Cash", "UMAUSD", "UNIUSD",
+    "US100Cash", "US2000Cash", "US30Cash", "US400Cash", "US500Cash", "USDAED", "USDBRL", "USDCAD", "USDCHF",
+    "USDCNH", "USDDKK", "USDHKD", "USDHUF", "USDJPY", "USDKRW", "USDMXN", "USDNOK", "USDPLN", "USDSEK", "USDSGD",
+    "USDTHB", "USDTRY", "USDZAR", "USD_FX_Index", "USFANGCash", "VAULTAUSD", "XAUCNH", "XAUEUR", "XAUJPY", "XLMUSD",
+    "XPDUSD", "XPTUSD", "XRPUSD", "XTZUSD", "ZECUSD", "ZRXUSD"]
   exclude: []
   suffixes: []            # account-type suffixes to drop from canonical names (trailing # . + - _ ! always dropped)
   class_overrides: {}     # canonical symbol -> forex | metal | energy | index | stock | crypto | commodity | other
@@ -68,7 +91,7 @@ quotes:
   flush_s: 300            # buffered rows are written to the lake this often
 
 bars:
-  timeframes: [M1, H1, D1]
+  timeframes: [H1, D1]
   refresh_minutes: 15
   overlap_bars: 3
   backfill_days: {M1: 60, H1: 1825, D1: 7300}   # `botterter fx backfill` (re-runnable; the terminal may serve less)
