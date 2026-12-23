@@ -1,0 +1,31 @@
+# GOLD machine screen (`botterter fx gold screen`, the worker runs it once a day; 2026-12-23).
+# Every trigger x one option of each filter group x exit is simulated on the visible XM GOLD# M1 bars (before the
+# gate's holdout). Research runs may change this file: pick triggers that exist in src/botterter/fx/gold/screen.py
+# (TRIGGERS), filter options, exits and references; the report names the spec's hash. More combinations mean more
+# chance leads: the report's "chance alone" number grows with them.
+check_months: 3          # the newest months of the visible data: shown, not used to rank
+min_trades: 100          # fit trades a combination needs to be evaluated
+min_check_trades: 15
+top: 30                  # leads in the report (best exit per trigger + filters)
+reps: 200                # placebo draws per combination
+seed: 1
+placebo_bars: 40000
+
+triggers: [round50, fractal, prior_day, level_rs, donchian48, donchian288, asia_break, ny_or_break, rsi_revert,
+           bb_reentry, impulse_follow, impulse_fade]
+
+filters:
+  trend: [none, with, against]      # the H4 close vs its EMA50, against the signal's direction
+  volume: [none, v15, v20]          # M5 tick volume / its 288-bar median
+  regime: [none, hv, lv]            # M5 ATR(14) / the mean true range of 288 bars: > 1.2 or < 0.8
+  session: [none, asia, london, ny] # server hours 02-08, 09-14, 15-21
+
+exits:                              # [stop ATR, target ATR, max hold minutes] on the M5 ATR(14)
+  - [1.5, 2.0, 120]
+  - [2.0, 2.0, 240]
+  - [1.5, 3.0, 240]
+  - [2.0, 4.0, 480]
+
+reference:                          # forward modules rebuilt from the same parts, for the overlap column
+  gold_level_break_vol: {trigger: level_rs, trend: with, volume: v15, exit: [1.5, 2.0, 120]}
+  gold_level_break_hv: {trigger: level_rs, trend: with, regime: hv, exit: [1.5, 2.0, 120]}

@@ -164,6 +164,12 @@ day) needed a median ~283 business days and became a candidate before the 120-da
 (14 %, 21 %). The confirmation lets through most modules with no edge that slipped past the (recent-weighted) gate
 too: 30 closes cannot tell +0.14 R from 0. That is what the live trial is for.
 
+### Machine screen (2026-12-23, human request)
+- `botterter fx gold screen` (`src/botterter/fx/gold/screen.py`): every trigger x filter x exit of `strategies/gold/screen_spec.yaml` (12 triggers x 108 filter combinations x 4 exits = 5,184) simulated in Python on XM GOLD# M1 bars, only before the gate's holdout (also on the operating PC) and the research cut. The newest 3 months of that data are the screen's own check part (shown, not used to rank). The simulation is `research/gold_lib.simulate` vectorised (a test checks it trade by trade against the loop); about 30 s and a few hundred MB, in a child process.
+- Report `reports/fx_gold/screen/<day>.md`: the over-selection guide (combinations beating 90 % of same-size placebo draws from bars that pass the same filters, against the number chance gives), **new leads** (< 30 % of trades shared with the forward-module references in the spec and with better leads) and variants of the forward modules; `<day>.csv` holds every combination.
+- The worker runs it once a day (not during a gold research run; one try a day, a failure is posted). A lead is not evidence: M1 bars flatter tight stops and far targets (the 2026-12-23 exit study), so a lead becomes a module, a tester run before the holdout and the gate.
+- First run (2026-12-23, data to 2026-09-23): the screen found gold_level_break_vol again (same rule +159 R in the fit part, daily correlation 1.00 with the reference), 284 candidates, 27 new leads; the check part (2026-06-25 .. 09-23) is weak for breakouts in general (39 % of all evaluated combinations positive).
+
 ### Evidence tiers (human decision 2026-12-23, after an interactive review of the lane)
 The recent-weighted gate passed three modules whose whole walk-forward lost (gold_bb_reentry −0.0 R / DSR 0.05,
 gold_h1_bb_follow −19,513 JPY / DSR 0.01, gold_lowvol_fade −12.7 R / DSR 0.01), and the confirmation above (positive R

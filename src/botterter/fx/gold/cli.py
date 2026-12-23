@@ -37,7 +37,7 @@ from .settings import common_files, load_gold_settings, paths
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward",
-           "build-live", "live", "resume", "comments", "kill", "history")
+           "build-live", "live", "resume", "comments", "kill", "history", "screen")
 OPERATING_ONLY = ("worker", "import", "probe", "forward", "build-live", "live", "resume", "kill")
 KILL_FILE = "botterter_gold_kill"
 
@@ -165,6 +165,34 @@ def early_close_step(root: Path | None = None) -> list[str]:
     return [f"FAILED {why}"] if why else []
 
 
+SCREEN_TIMEOUT_S = 1800
+
+
+def screen_step(cfg: dict, g: dict, root: Path | None = None, today: date | None = None, runner=None) -> list[str]:
+    """Once a day (2026-12-23): `fx gold screen` in a child process (its memory goes with it), not during a gold
+    research run. One try a day: state/fx/gold/screen_last.json keeps the day, so a failure is posted once."""
+    from ...child import failure, last_json, run_child
+
+    day = today or date.today()
+    P = paths(root)
+    mark = P.state / "screen_last.json"
+    try:
+        if json.loads(mark.read_text(encoding="utf-8")).get("day") == str(day):
+            return []
+    except (OSError, ValueError):
+        pass
+    if research_lock_held(root):
+        return ["a gold research run is going on: the screen waits"]
+    rc, tail = (runner or run_child)(["fx", "gold", "screen"], SCREEN_TIMEOUT_S, "fx_gold_screen", P.root / "logs")
+    info = last_json(tail) if rc == 0 else None
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(json.dumps({"day": str(day), "ok": info is not None}), encoding="utf-8")
+    if info is None:
+        return [f"FAILED {failure('the screen', rc, SCREEN_TIMEOUT_S, tail)}"]
+    return [f"{info['combos']} combinations, {info['beat90']} beat 90 % of the placebo (chance ~{info['chance90']}), "
+            f"{info['shortlist']} leads -> {info.get('report')}"]
+
+
 def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .comments import render
     from .forward import check_host_loaded, evaluate_forward, update_host
@@ -183,7 +211,8 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("host load", lambda: [check_host_loaded(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)),
                      ("live eval", lambda: evaluate_live(g, root)), ("live host", lambda: [update_live_host(cfg, g, root)]),
-                     ("comments", lambda: [str(render(root))])):
+                     ("comments", lambda: [str(render(root))]),
+                     ("screen", lambda: screen_step(cfg, g, root))):
         try:
             out += [f"{what}: {x}" for x in fn()]
         except Exception as e:  # noqa: BLE001 - one failing step must not stop the others
@@ -252,6 +281,9 @@ def run(args, cfg: dict, data_dir=None) -> None:
         elif action == "comments":
             from .comments import open_comments, render
             print(f"{render(root)}: {len(open_comments(root))} open")
+        elif action == "screen":
+            from .screen import main as screen_main
+            print(screen_main(cfg, g, root, arg2))
         elif action == "history":
             from . import history as H
             sub = arg2 or "status"
