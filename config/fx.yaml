@@ -38,7 +38,7 @@ bridges:
     portable: true
     collect: false
   # the GOLD EA lane's forward account (human decision 2026-12-20, `gold:` below): a new KIWAMI demo account with
-  # 100,000 JPY. Its terminal runs the host EA (role ea_host): the engine, the lab and the collector never use it, and
+  # 100,000 JPY (3,000,000 since 2026-12-23, human). Its terminal runs the host EA (role ea_host): the engine, the lab and the collector never use it, and
   # its bridge only reads (deals, account). scripts/install_fx_tasks.ps1 -Gold registers this bridge.
   xm_gold_fwd:
     terminal: "C:/MT5/xm_gold_fwd/terminal64.exe"
