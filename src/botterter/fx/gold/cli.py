@@ -157,6 +157,14 @@ def calendar_step(cfg: dict) -> list[str]:
     return []
 
 
+def early_close_step(root: Path | None = None) -> list[str]:
+    """FAILED (posted by the ops service) from December on while next year's early closes are not in the table."""
+    from .settings import early_close_gap, load_gold_limits
+
+    why = early_close_gap(load_gold_limits(root), date.today())
+    return [f"FAILED {why}"] if why else []
+
+
 def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .comments import render
     from .forward import check_host_loaded, evaluate_forward, update_host
@@ -168,7 +176,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .xm_ticks import worker_step as keep_xm_ticks
 
     for what, fn in (("live terminal", lambda: [ensure_live_terminal(g, root)]),     # first: a gate run takes 40 min
-                     ("calendar", lambda: calendar_step(cfg)), ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
+                     ("calendar", lambda: calendar_step(cfg)), ("early closes", lambda: early_close_step(root)), ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("host", lambda: [update_host(cfg, g, root)]),

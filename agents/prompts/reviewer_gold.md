@@ -4,7 +4,7 @@ You did **not** write the module `{name}` (module @ file version). Another agent
 
 ## Material
 - The exact gated file: `{path}` (header: NAME, TIMEFRAME, FAMILY, RATIONALE, PARAMS; the class's OnBar / OnTickManage).
-- The gate report: `{report}` (checks, windows, chosen parameters, trades per day, R per trade, drawdown in R, real-tick quality, entry vs the signal's mid in the tester).
+- The gate report: `{report}` (checks, windows, chosen parameters, trades per day, R per trade, drawdown in R, real-tick quality, entry vs the signal's mid in the tester). Since 2026-12-23 the holdout's figures are left out of it (research runs read it too) and a pass needs the newest windows and the holdout positive in JPY and in R.
 - The framework it runs in (read-only): `mql5/Include/Botterter/Gold/Framework.mqh`, `Context.mqh`, `Risk.mqh`, `News.mqh`, and `wiki/markets/gold_ea.md` (read it first).
 - Data: `fx_duka` XAUUSD M1 / H1, `fx_quotes` (XM's spreads, Standard account), `fx_calendar` (`from botterter.data.query import connect`). Your view ends 365 days before today, like the research agent's.
 

@@ -169,7 +169,7 @@ def build(cfg: dict, g: dict, years: float = 3.0, root: Path | None = None, hist
     from ..history import FxHistory
 
     h = hist or FxHistory.load(cfg)
-    rule = cfg["server_time"]
+    rule = g.get("server_time") or cfg["server_time"]
     m1 = load_m1(h.con, years)
     if m1.attrs.get("source") == "duka":
         src = (f"Dukascopy {DUKA_SYMBOL} M1、直近 {years:g} 年（研究セッションでは新しい部分を除く）。時刻は XM のサーバー時刻。"
@@ -194,7 +194,7 @@ def build(cfg: dict, g: dict, years: float = 3.0, root: Path | None = None, hist
             _md(release_table(m1, h.calendar()))
     from ..symbols import canonical
 
-    xs = xm_spreads(h.con, rule, canonical(str(g["symbol"])))     # the lake keeps canonical names (GOLD# -> GOLD)
+    xs = xm_spreads(h.con, cfg["server_time"], canonical(str(g["symbol"])))     # the lake keeps canonical names (GOLD# -> GOLD)
     lines += ["", f"## XM の記録したスプレッド（{g['symbol']}、時間帯ごとの中央値）", ""] + _md(xs)
     out = paths(root).reports / "profile.md"
     out.parent.mkdir(parents=True, exist_ok=True)

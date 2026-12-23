@@ -247,8 +247,24 @@ def compile_mq5(text: str, folder: Path, name: str, g: dict, launcher: Launcher,
     if ex5.exists() and stamp.exists() and stamp.read_text(encoding="utf-8").strip() == sources_hash \
             and mq5.exists() and mq5.read_text(encoding="utf-8") == text:
         return ex5
+    # the last good build stays until the new one is there (2026-12-23): a terminal that restarts after a failed compile
+    # would otherwise have no EA at all. Put back on every failure (its .sources stamp still names it)
+    keep = mq5.with_suffix(".ex5.keep")
+    if ex5.exists():
+        ex5.replace(keep)          # (a .keep without an .ex5 is left from a compile that was killed: put back below)
+    try:
+        out = _compile_new(text, mq5, ex5, mql5, g, launcher)
+    except BaseException:
+        if keep.exists():
+            keep.replace(ex5)
+        raise
+    keep.unlink(missing_ok=True)
+    stamp.write_text(sources_hash, encoding="utf-8")
+    return out
+
+
+def _compile_new(text: str, mq5: Path, ex5: Path, mql5: Path, g: dict, launcher: Launcher) -> Path:
     _write_checked(text, mq5)
-    ex5.unlink(missing_ok=True)
     log_path = mq5.with_suffix(".compile.log")
     log_path.unlink(missing_ok=True)
     out = launcher.compile(Path(g["tester"]["metaeditor"]), mq5, mql5, log_path, 300)
@@ -269,7 +285,6 @@ def compile_mq5(text: str, folder: Path, name: str, g: dict, launcher: Launcher,
         raise CompileError(errs or ["(see the compile log)"], out)
     if not ex5.exists():
         raise TesterUnavailable(f"MetaEditor reported 0 errors but {ex5.name} is missing")
-    stamp.write_text(sources_hash, encoding="utf-8")
     return ex5
 
 
@@ -348,7 +363,8 @@ def write_news_file(common: Path, cfg: dict, data_dir: Path | None) -> int:
     n = 0
     if cal is not None and len(cal):
         c = cal[(cal["currency"] == "USD") & (cal["time_mode"] == 0)].sort_values("ts")
-        srv = utc_to_server_ms(c["ts"].to_numpy(dtype="int64"), cfg["server_time"]) // 1000
+        rule = (cfg.get("gold") or {}).get("server_time") or cfg["server_time"]      # the GOLD lane's clock
+        srv = utc_to_server_ms(c["ts"].to_numpy(dtype="int64"), rule) // 1000
         codes = c["event_code"].fillna("").astype(str).to_numpy() if "event_code" in c else [""] * len(c)
         for t, imp, code in zip(srv, c["importance"].to_numpy(), codes):
             # the code decides the major releases' wider window (News.mqh, news_major_codes)
@@ -650,7 +666,7 @@ class Tester:
 
     def _execute(self, spec: RunSpec) -> RunResult:
         g, m = self.g, spec.module
-        write_news_file(self.common, self.cfg, self.data_dir)
+        releases = write_news_file(self.common, self.cfg, self.data_dir)
         files = output_files(self.common, spec.run_id)
         for f in files.values():
             f.unlink(missing_ok=True)
@@ -671,6 +687,9 @@ class Tester:
             return res
         log.info("tester run %s finished in %.0f s", spec.run_id, time.time() - t0)
         res = self.collect(spec, res)
+        if res.status == "done" and spec.kind != "probe" and releases and res.summary.get("news_releases") == "0":
+            res.status, res.message = "failed", "the EA read no release from the news file: the release rule was off"
+            return res
         if res.status == "failed" and not output_files(self.common, spec.run_id)["summary"].exists() \
                 and not (res.run_dir / output_files(self.common, spec.run_id)["summary"].name).exists():
             errs = tester_errors(terminal_dir(g), t0, time.time())

@@ -26,6 +26,10 @@
 //|  - (2026-12-22) on a chart: the day's loss is rebuilt from the   |
 //|    deal history after a reload, and botterter_gold\status_<login>|
 //|    .txt is written every 30 s (the ops service reads it)         |
+//|  - (2026-12-23) charts: the open trade's plan (holding time, trail,|
+//|    risk, signal) is kept in botterter_gold\pos_<login>_<magic>    |
+//|    .txt, so a reload keeps it and a trade closed meanwhile is     |
+//|    logged; a close that failed is tried again every BG_RETRY_S    |
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
 //|    BOTTERTER_GOLD_LIVE (only `botterter fx gold build-live`      |
 //|    does, for human-approved modules)                             |
@@ -51,6 +55,8 @@
 #define BG_KILL_FILE_LIVE "botterter_gold_kill_live"
 #define BG_STATUS_S 30
 #define BG_GUARD_S 30
+#define BG_RETRY_S 5
+#define BG_HISTORY_WAIT_S 3600
 #ifdef BOTTERTER_GOLD_LIVE
 #define BG_STOP_PCT BG_LIVE_ACCOUNT_STOP_PCT
 #define BG_KIND "live"
@@ -103,6 +109,8 @@ public:
    double            spread_cost;
    double            best_price;
    string            close_reason;
+   datetime          close_failed;    // the last close order that failed (the next try after BG_RETRY_S)
+   datetime          final_since;     // charts: closed, its closing deal not in the history yet (GMT)
    // per server day
    long              day;
    double            day_pnl;
@@ -146,6 +154,8 @@ public:
       spread_cost = 0.0;
       best_price = 0.0;
       close_reason = "";
+      close_failed = 0;
+      final_since = 0;
      }
   };
 
@@ -196,6 +206,9 @@ private:
    datetime          m_guard_checked;
    datetime          m_trial_checked;
    datetime          m_status_written;
+   int               m_day_reloads;   // charts: LoadDay runs again on the first ticks (the history may still load)
+   datetime          m_day_reload_at;
+   datetime          m_resumed;
    string            m_halt;          // why the live host halted itself ("" = not halted by itself)
 
    string            T(datetime t) { return TimeToString(t, TIME_DATE | TIME_SECONDS); }
@@ -243,13 +256,14 @@ private:
    // a per-account file in Common\Files\botterter_gold
    string            AcctFile(string what) { return BG_DIR + "\\" + what + "_" + Login() + ".txt"; }
 
+   // 0 when the file does not exist, -1 when it exists and cannot be read now
    double            ReadNumber(string f)
      {
       if(!FileIsExist(f, FILE_COMMON))
          return 0.0;
       int h = FileOpen(f, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ, '\t', CP_UTF8);
       if(h == INVALID_HANDLE)
-         return 0.0;
+         return -1.0;
       double v = StringToDouble(FileReadString(h));
       FileClose(h);
       return v;
@@ -279,6 +293,8 @@ private:
       double v = ReadNumber(f);
       if(v > 0.0)
          return v;
+      if(v < 0.0)                         // unreadable now: never overwritten
+         return (m_start_balance > 0.0) ? m_start_balance : bal;
       WriteText(f, D(bal, 2));
       return bal;
      }
@@ -302,9 +318,10 @@ private:
 
    // net of the account's closed trades (buy / sell deals: profit, commission, swap, fee) since `from`, one magic
    // or every magic (-1); deposits and withdrawals are not trades
-   double            TradeNet(datetime from, long magic)
+   double            TradeNet(datetime from, long magic, bool &ok)
      {
-      if(!HistorySelect(from, TimeCurrent() + 86400))
+      ok = HistorySelect(from, TimeCurrent() + 86400);
+      if(!ok)
          return 0.0;
       double net = 0.0;
       int n = HistoryDealsTotal();
@@ -325,21 +342,28 @@ private:
      }
 
    // after a reload on a chart: today's losses from the deal history, so a recompile does not reset the daily
-   // limits (the account's and each module's)
-   void              LoadDay(datetime now)
+   // limits (the account's and each module's). Run again on the first ticks: before the terminal is connected the
+   // server time is old and the history may be incomplete (2026-12-23). The caller clears the halts of a new day
+   bool              LoadDay(datetime now)
      {
+      bool ok = true;
       long day = (long)now / 86400;
       datetime d0 = (datetime)(day * 86400);
-      m_day = day;
-      m_day_balance = AccountInfoDouble(ACCOUNT_BALANCE) - TradeNet(d0, -1);
+      double net = TradeNet(d0, -1, ok);
+      if(!ok)
+         return false;
+      if(day != m_day)
+         NewDay(day, now);
+      m_day_balance = AccountInfoDouble(ACCOUNT_BALANCE) - net;
       m_day_equity = m_day_balance;
-      m_day_halted = false;
       for(int i = 0; i < ArraySize(m_slots); i++)
         {
-         m_slots[i].day = day;
-         m_slots[i].day_pnl = TradeNet(d0, m_slots[i].magic);
-         m_slots[i].day_halted = false;
+         double mn = TradeNet(d0, m_slots[i].magic, ok);
+         if(!ok)
+            return false;
+         m_slots[i].day_pnl = mn;
         }
+      return true;
      }
 
    // the time of the last resume: botterter writes resume_<login>.txt = 0 (fx/gold/live.py resume_live), the host
@@ -350,19 +374,22 @@ private:
       if(!FileIsExist(f, FILE_COMMON))
          return 0;
       double v = ReadNumber(f);
-      if(v <= 0.0)
+      if(v < 0.0)
+         return m_resumed;
+      if(v == 0.0)
         {
          v = (double)(long)TimeCurrent();
          WriteText(f, IntegerToString((long)v));
         }
-      return (datetime)(long)v;
+      m_resumed = (datetime)(long)v;
+      return m_resumed;
      }
 
    // a resume asked for and not stamped yet
    bool              ResumeRequested(void)
      {
       string f = AcctFile("resume");
-      return FileIsExist(f, FILE_COMMON) && ReadNumber(f) <= 0.0;
+      return FileIsExist(f, FILE_COMMON) && ReadNumber(f) == 0.0;
      }
 
    // the server week (from Monday 00:00) and month of `now`, never before the last resume
@@ -425,7 +452,8 @@ private:
          req.type_filling = Filling(a);
          ZeroMemory(res);
          bool ok = OrderSend(req, res);
-         if(ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_PLACED))
+         if(ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_PLACED ||
+                   res.retcode == TRADE_RETCODE_DONE_PARTIAL))
             return true;
          if(res.retcode != TRADE_RETCODE_INVALID_FILL)
            {
@@ -439,6 +467,8 @@ private:
    void              Close(CGoldSlot *s, string reason)
      {
       if(s.pos_ticket == 0 || !PositionSelectByTicket(s.pos_ticket))
+         return;
+      if(s.close_failed != 0 && TimeCurrent() - s.close_failed < BG_RETRY_S)
          return;
       MqlTradeRequest req;
       MqlTradeResult res;
@@ -456,8 +486,12 @@ private:
       req.comment = StringSubstr("bg:" + s.name, 0, 31);
       if(s.close_reason == "")
          s.close_reason = reason;
+      s.close_failed = 0;
       if(!Send(req, res))
+        {
          s.close_reason = "";
+         s.close_failed = TimeCurrent();
+        }
      }
 
    void              CloseAll(string reason)
@@ -528,7 +562,10 @@ private:
    void              LoadPeak(void)
      {
       double bal = AccountInfoDouble(ACCOUNT_BALANCE);
-      m_peak = ReadNumber(AcctFile("peak"));
+      double v = ReadNumber(AcctFile("peak"));
+      if(v < 0.0)                         // unreadable now: never overwritten, read again by LiveGuard
+         return;
+      m_peak = v;
       if(m_peak <= 0.0)
         {
          m_peak = bal;
@@ -555,14 +592,21 @@ private:
       double balance = AccountInfoDouble(ACCOUNT_BALANCE);
       if(m_peak <= 0.0)
          LoadPeak();
-      if(balance > m_peak)
+      if(m_peak > 0.0 && balance > m_peak)
         {
          m_peak = balance;
          WriteText(AcctFile("peak"), D(m_peak, 2));
         }
       double floating = equity - balance;
-      m_week_net = TradeNet(WeekStart(now), -1);
-      m_month_net = TradeNet(MonthStart(now), -1);
+      bool ok_w = false, ok_m = false;
+      double wn = TradeNet(WeekStart(now), -1, ok_w), mn = TradeNet(MonthStart(now), -1, ok_m);
+      if(!ok_w || !ok_m)                  // no history now: the limits keep what they knew, read again on the next tick
+         m_guard_checked = 0;
+      else
+        {
+         m_week_net = wn;
+         m_month_net = mn;
+        }
       double wk_base = balance - m_week_net;
       double mo_base = balance - m_month_net;
       if(m_peak > 0.0 && equity < m_peak * (1.0 - BG_LIVE_PEAK_DD_PCT / 100.0))
@@ -629,7 +673,13 @@ private:
       for(int k = 0; k < ArraySize(m_slots); k++)
         {
          CGoldSlot *s = m_slots[k];
-         if(s.trial_failed || !InTrial(s))
+         if(s.trial_failed)
+           {
+            if(s.pos_ticket != 0)
+               Close(s, "trial_loss");       // until it is closed (2026-12-23: it was tried once)
+            continue;
+           }
+         if(!InTrial(s))
             continue;
          double floating = 0.0;
          if(s.pos_ticket != 0 && PositionSelectByTicket(s.pos_ticket))
@@ -757,6 +807,60 @@ private:
                   PositionGetInteger(POSITION_IDENTIFIER), s.name, s.sl_dist, s.risk_money);
      }
 
+   // ---- the open trade's plan on disk (charts, 2026-12-23): what the position itself does not carry
+   string            PosFile(CGoldSlot *s) { return BG_DIR + "\\pos_" + Login() + "_" + IntegerToString(s.magic) + ".txt"; }
+
+   void              SavePos(CGoldSlot *s)
+     {
+      if(m_tester || m_probe || s.pos_ticket == 0)
+         return;
+      WriteText(PosFile(s), IntegerToString((long)s.pos_ticket) + "|" + IntegerToString(s.pos_id) + "|" +
+                IntegerToString(s.dir) + "|" + D(s.lots, 2) + "|" + D(s.sl_dist, 5) + "|" + D(s.risk_money, 2) + "|" +
+                D(s.spread_cost, 2) + "|" + D(s.best_price, 5) + "|" + IntegerToString((long)s.signal_time) + "|" +
+                D(s.signal_bid, 5) + "|" + D(s.signal_ask, 5) + "|" + D(s.entry.sl_dist, 5) + "|" +
+                D(s.entry.tp_dist, 5) + "|" + D(s.entry.trail_dist, 5) + "|" + IntegerToString(s.entry.max_hold_min) +
+                "|" + D(s.entry.conviction, 4) + "|end");
+     }
+
+   void              DropPos(CGoldSlot *s)
+     {
+      if(!m_tester && !m_probe && FileIsExist(PosFile(s), FILE_COMMON))
+         FileDelete(PosFile(s), FILE_COMMON);
+     }
+
+   // before the first Sync after a start: Sync then finds the position open, or logs it as closed meanwhile
+   void              RestorePos(CGoldSlot *s)
+     {
+      if(m_tester || m_probe || !FileIsExist(PosFile(s), FILE_COMMON))
+         return;
+      int h = FileOpen(PosFile(s), FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ, '\t', CP_UTF8);
+      if(h == INVALID_HANDLE)
+         return;
+      string f[];
+      int n = StringSplit(FileReadString(h), '|', f);
+      FileClose(h);
+      if(n != 17 || f[16] != "end")
+         return;
+      s.pos_ticket = (ulong)StringToInteger(f[0]);
+      s.pos_id = StringToInteger(f[1]);
+      s.dir = (int)StringToInteger(f[2]);
+      s.lots = StringToDouble(f[3]);
+      s.sl_dist = StringToDouble(f[4]);
+      s.risk_money = StringToDouble(f[5]);
+      s.spread_cost = StringToDouble(f[6]);
+      s.best_price = StringToDouble(f[7]);
+      s.signal_time = (datetime)StringToInteger(f[8]);
+      s.signal_bid = StringToDouble(f[9]);
+      s.signal_ask = StringToDouble(f[10]);
+      s.entry.sl_dist = StringToDouble(f[11]);
+      s.entry.tp_dist = StringToDouble(f[12]);
+      s.entry.trail_dist = StringToDouble(f[13]);
+      s.entry.max_hold_min = (int)StringToInteger(f[14]);
+      s.entry.conviction = StringToDouble(f[15]);
+      PrintFormat("botterter gold: restored the trade %I64d of %s (stop distance %.3f, risk %.0f, hold %d min, trail "
+                  "%.3f)", s.pos_id, s.name, s.sl_dist, s.risk_money, s.entry.max_hold_min, s.entry.trail_dist);
+     }
+
    // one line per skipped entry signal in botterter_gold\skips_<login>.csv (charts only, 2026-12-23): the forward
    // evaluation counts them per module (a shared account's open-risk cap or daily stop skips one module's trades
    // because of the others)
@@ -796,18 +900,28 @@ private:
          if(s.pos_ticket != found)
            {
             if(s.pos_ticket != 0)
-               Finalize(s);
+               Finalize(s, true);
             s.pos_ticket = found;
             s.pos_id = PositionGetInteger(POSITION_IDENTIFIER);
             s.awaiting = false;
+            // Finalize above selects history deals only: the position is still selected
             if(s.dir == 0)               // adopted after a restart: what the framework did not send itself
                Adopt(s);
+            double vol = PositionGetDouble(POSITION_VOLUME);
+            if(s.lots > 0.0 && MathAbs(vol - s.lots) > 1e-6)      // partly filled: the risk of what was filled
+              {
+               s.risk_money *= vol / s.lots;
+               s.spread_cost *= vol / s.lots;
+               s.lots = vol;
+              }
             s.best_price = PositionGetDouble(POSITION_PRICE_OPEN);
+            SavePos(s);
            }
+         s.final_since = 0;
          return;
         }
       if(s.pos_ticket != 0)
-         Finalize(s);
+         Finalize(s, false);
       else
          if(s.awaiting && TimeCurrent() - s.awaiting_since > 30)
             s.ClearTrade();
@@ -824,8 +938,10 @@ private:
       return "other";
      }
 
-   // one CSV row for the module's closed position
-   void              Finalize(CGoldSlot *s)
+   // one CSV row for the module's closed position. On a chart the closing deal can arrive after the position is gone
+   // (or the terminal is not connected yet): the row waits for it (a row with a wrong net was logged before 2026-12-23),
+   // no new trade of the module meanwhile. Without it after BG_HISTORY_WAIT_S (or forced): no row
+   void              Finalize(CGoldSlot *s, bool force)
      {
       double profit = 0.0, commission = 0.0, swap = 0.0;
       double open_px = 0.0, close_px = 0.0, in_vol = 0.0, out_vol = 0.0;
@@ -860,6 +976,18 @@ private:
               }
            }
         }
+      if(!m_tester && (in_vol <= 0.0 || out_vol < in_vol - 1e-6))
+        {
+         if(s.final_since == 0)
+            s.final_since = TimeGMT();
+         if(!force && TimeGMT() - s.final_since < BG_HISTORY_WAIT_S)
+            return;
+         PrintFormat("botterter gold: the closing deal of position %I64d (%s) is not in the history: no log row",
+                     s.pos_id, s.name);
+         DropPos(s);
+         s.ClearTrade();
+         return;
+        }
       if(in_vol > 0.0)
          open_px /= in_vol;
       if(out_vol > 0.0)
@@ -886,7 +1014,10 @@ private:
           D(commission, 2) + "," + D(swap, 2) + "," + D(net, 2) + "," + D(r, 4) + "," + D(hold, 1));
       m_trades++;
       m_net += net;
-      s.day_pnl += net;
+      bool ok = false;
+      double today = m_tester ? 0.0 : TradeNet((datetime)(m_day * 86400), s.magic, ok);
+      s.day_pnl = ok ? today : s.day_pnl + net;   // charts: from the deals (a trade closed before a reload counts once)
+      DropPos(s);
       s.ClearTrade();
      }
 
@@ -955,6 +1086,8 @@ private:
       ZeroMemory(res);
       if(!OrderSend(req, res))
          PrintFormat("botterter gold: trailing stop of %s failed (%d)", s.name, res.retcode);
+      else
+         SavePos(s);
      }
 
    // a new position for module s; every check happened before
@@ -1012,7 +1145,9 @@ private:
       if(!Send(req, res))
         {
          m_send_failed++;
-         return;
+         // no answer: the order may still fill, so its plan is kept until the position shows up (30 s)
+         if(res.retcode != TRADE_RETCODE_TIMEOUT && res.retcode != TRADE_RETCODE_CONNECTION)
+            return;
         }
       s.ClearTrade();
       s.awaiting = true;
@@ -1224,6 +1359,9 @@ public:
       m_guard_checked = 0;
       m_trial_checked = 0;
       m_status_written = 0;
+      m_day_reloads = 0;
+      m_day_reload_at = 0;
+      m_resumed = 0;
       m_halt = "";
      }
 
@@ -1282,11 +1420,13 @@ public:
             return INIT_FAILED;
            }
          s.last_bar = iTime(m_symbol, s.tf, 0);
-         Sync(s);                         // a position left from before a reload is adopted
+         RestorePos(s);                   // the plan of a trade left from before a reload
+         Sync(s);                         // its position is found, or logged as closed meanwhile; others are adopted
         }
       if(!m_tester && !m_probe)
         {
          LoadDay(TimeCurrent());          // a reload keeps today's losses (2026-12-22)
+         m_day_reloads = 3;
 #ifdef BOTTERTER_GOLD_LIVE
          LoadPeak();
          TrialLoad(TimeCurrent());
@@ -1375,10 +1515,19 @@ public:
          return;
         }
       if(m_stopped)
+        {
+         CloseAll("account_stop");           // until everything is closed (2026-12-23: it was tried once)
          return;
+        }
       m_risk.SampleSpread(now, ask - bid);
       m_news.Refresh(now);
       long day = (long)now / 86400;
+      if(m_day_reloads > 0 && now >= m_day_reload_at)
+        {
+         if(LoadDay(now))
+            m_day_reloads--;
+         m_day_reload_at = now + 30;
+        }
       if(day != m_day)
          NewDay(day, now);
       double equity = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -1405,8 +1554,9 @@ public:
       if(!m_day_halted && equity < m_day_equity * (1.0 - BG_ACCOUNT_DAILY_LOSS_PCT / 100.0))
         {
          m_day_halted = true;
-         CloseAll("account_daily_loss");
         }
+      if(m_day_halted && AnyPosition())
+         CloseAll("account_daily_loss");     // until everything is closed (2026-12-23: it was tried once)
       if(m_risk.MustFlat(now))
         {
          if(AnyPosition())
@@ -1444,6 +1594,8 @@ public:
               }
            }
          datetime bar0 = iTime(m_symbol, s.tf, 0);
+         if(!m_tester && s.last_bar == 0)    // no bars yet at the start: the running bar is not a new one
+            s.last_bar = bar0;
          if(bar0 != s.last_bar && bar0 > 0)
            {
             s.last_bar = bar0;

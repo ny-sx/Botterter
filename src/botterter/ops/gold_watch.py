@@ -113,6 +113,11 @@ class GoldWatch:
         f = Path(p) if Path(p).is_absolute() else self.root / p
         return str(f) if f.exists() else None
 
+    def _gate_file(self, r) -> str | None:
+        """The full gate report (state/, holdout figures included); the one in reports/ leaves them out for research."""
+        p = self.root / "state" / "fx" / "gold" / "gate_reports" / f"{r['name']}_{r['version']}.md"
+        return str(p) if p.exists() else self._file(r["report"])
+
     async def check_agent_runs(self) -> None:
         lines = _lines(self.root / "state" / "gold_agent_runs.jsonl")
         for line in lines[self.state["runs_seen"]:]:
@@ -160,7 +165,7 @@ class GoldWatch:
             await self.emit(f"🧪 GOLD のゲート `{r['name']}` v{r['version']}: **{'PASS' if r['passed'] else 'FAIL'}**"
                             + nums + (f"\n不合格: {', '.join(failed)}" if failed else
                                       "\n→ フォワード用ホスト EA（KIWAMI デモ）に組み込みます。独立レビューは次の GOLD 研究で行います"),
-                            file=self._file(r["report"]), kind="gate")
+                            file=self._gate_file(r), kind="gate")
 
     async def check_manual(self) -> None:
         for j in _rows_after(self.db, "select * from gate_jobs where status = 'manual' and id > ? order by id", 0):

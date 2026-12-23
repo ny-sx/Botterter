@@ -274,6 +274,15 @@ def gate_window(g: dict, end: date | None = None) -> tuple[date, date]:
     return _d(g["tester"]["history_from"]), end or today()
 
 
+def _net_r(t: pd.DataFrame) -> tuple[float, float]:
+    """(net R, net R with one more spread round trip per trade) of the trades whose risk is known."""
+    if not len(t):
+        return 0.0, 0.0
+    t = t[t["risk_money"].fillna(0.0) > 0]
+    r = float(t["r"].fillna(0.0).sum())
+    return r, r - float((t["spread_cost"].fillna(0.0) / t["risk_money"]).sum())
+
+
 def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, n_versions: int,
              from_d: date, to_d: date, h_start: date | None = None) -> tuple[bool, dict, dict]:
     """The pass rule on the trade lists of every grid point (same window, fixed lots). Returns (passed, checks,
@@ -355,6 +364,15 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
         "tester_slippage_r": float((slip / chosen.trades.loc[slip.index, "sl_dist"]).mean()) if len(slip) else None,
         "trades_per_day": n_oos / max(len(oos_pnl), 1),
     })
+    # (human decision 2026-12-23) the recent windows, their stressed costs and the holdout must be positive in JPY and
+    # in R: at fixed lots JPY weighs the trades of volatile months more, while the live account risks the same % each
+    h_r, _ = _net_r(hold)
+    r_parts = []
+    for f in folds:
+        t = pre_trades[f["best"]]
+        r_parts.append(_net_r(t[(t["entry"] >= pd.Timestamp(f["test_start"])) &
+                                (t["entry"] <= pd.Timestamp(f["test_end"]))] if len(t) else t))
+    summary["holdout_r"] = h_r
     checks["oos_net"] = (oos_net > 0, f"walk-forward out of sample {oos_net:+,.0f} JPY > 0 ({n_oos} trades)")
     checks["costs_stressed"] = (s_net > 0, f"one more spread round trip per trade: {s_net:+,.0f} JPY > 0")
     checks["window_consistency"] = (pos >= int(gg["min_positive_folds"]),
@@ -363,8 +381,8 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
     checks["deflated_sharpe"] = (dsr["dsr"] >= float(gg["min_dsr"]),
                                  f"DSR {dsr['dsr']:.3f} >= {gg['min_dsr']:g} (N={n_eff} = grid {len(grid)} + earlier "
                                  f"GOLD trials in the family {n_prior} + earlier versions {n_versions})")
-    checks["holdout"] = (h_net > 0 and h_n >= int(gg["holdout_min_trades"]),
-                         f"holdout from {h_start} at the params chosen before it: {h_net:+,.0f} JPY > 0, "
+    checks["holdout"] = (h_net > 0 and h_r > 0 and h_n >= int(gg["holdout_min_trades"]),
+                         f"holdout from {h_start} at the params chosen before it: {h_net:+,.0f} JPY and {h_r:+.1f} R > 0, "
                          f"{h_n} trades >= {gg['holdout_min_trades']}")
     # (human decision 2026-12-21) the newest walk-forward windows weigh most: gold's regime changes, so a module only
     # has to work in the recent past (and the holdout); the older windows and the DSR are shown, not required
@@ -373,13 +391,15 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
     rec_ret = float(sum(f["test_return"] for f in rec))
     rec_n = int(sum(int(f["test_trades"]) for f in rec))
     rec_s = float(sum(float(x.sum()) for x in s_parts[-n_rec:])) * deposit if n_rec else 0.0
+    rec_r, rec_rs = (float(sum(x[i] for x in r_parts[-n_rec:])) if n_rec else 0.0 for i in (0, 1))
     rec_from = rec[0]["test_start"][:10] if rec else "?"
     summary.update({"recent_folds": n_rec, "recent_from": rec_from, "recent_net": rec_ret * deposit,
-                    "recent_net_stressed": rec_s, "recent_trades": rec_n})
-    checks["recent_windows"] = (rec_ret > 0, f"the newest {n_rec} windows (from {rec_from}): {rec_ret * deposit:+,.0f} "
-                                             f"JPY > 0 ({rec_n} trades)")
-    checks["recent_costs_stressed"] = (rec_s > 0, f"the newest {n_rec} windows with one more spread round trip per "
-                                                  f"trade: {rec_s:+,.0f} JPY > 0")
+                    "recent_net_stressed": rec_s, "recent_trades": rec_n,
+                    "recent_r": rec_r, "recent_r_stressed": rec_rs})
+    checks["recent_windows"] = (rec_ret > 0 and rec_r > 0, f"the newest {n_rec} windows (from {rec_from}): {rec_ret * deposit:+,.0f} "
+                                             f"JPY and {rec_r:+.1f} R > 0 ({rec_n} trades)")
+    checks["recent_costs_stressed"] = (rec_s > 0 and rec_rs > 0, f"the newest {n_rec} windows with one more spread round trip per "
+                                                  f"trade: {rec_s:+,.0f} JPY and {rec_rs:+.1f} R > 0")
     req = required_checks(g)
     passed = all(ok for k, (ok, _) in checks.items() if req is None or k in req)
     summary["required"] = sorted(checks) if req is None else [k for k in checks if k in req]
@@ -398,8 +418,19 @@ def required_checks(g: dict) -> set[str] | None:
 
 
 def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dict, results: list[RunResult],
-                g: dict, root: Path | None = None) -> str:
-    deposit = float(g["tester"]["deposit"])
+                g: dict, root: Path | None = None, research: bool = False) -> str:
+    """The report for humans (state/fx/gold/gate_reports/, Discord), or with `research` the one research runs read
+    (reports/fx_gold/gate/): no figure of the holdout, only whether it passed (2026-12-23: by-month figures of the holdout
+    and whole-window nets were in it, so the next version could be tuned on them)."""
+    deposit = float(summary.get("deposit") or g["tester"]["deposit"])
+    h_from = pd.Timestamp(summary["holdout_start"]) if summary.get("holdout_start") else None
+
+    def seen(t: pd.DataFrame) -> pd.DataFrame:
+        return t[t["close_time"] < h_from] if research and h_from is not None and len(t) else t
+
+    if research and "holdout" in checks:
+        checks = {**checks, "holdout": (checks["holdout"][0], f"holdout from {summary.get('holdout_start')}: "
+                                        "its figures are not shown to research runs")}
     lines = [f"# GOLD gate: {m.name} v{m.version} — {'PASS' if passed else 'FAIL'}", "",
              f"- job {job_id}, family {m.family}, {m.timeframe}, grid {len(summary.get('grid', []))} points",
              f"- window {summary.get('window', ['?', '?'])[0]} .. {summary.get('window', ['?', '?'])[1]}; holdout from "
@@ -425,13 +456,18 @@ def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dic
                   f"{summary['trades_per_day']:.2f} trades per day",
                   f"- entry vs the signal's mid in the tester: {summary['tester_slippage']} (price units)"]
         best = results[summary["chosen"]]
-        lines += ["", "## Chosen point over the whole window"] + stats_lines(trade_stats(best.trades, deposit),
-                                                                              deposit)
+        lines += ["", "## Chosen point " + ("before the holdout" if research else "over the whole window")] + \
+            stats_lines(trade_stats(seen(best.trades), deposit), deposit)
+    if research and results:
+        lines += ["", "Figures of the grid points below: before the holdout only."]
     lines += ["", "| point | params | trades | net JPY | real-tick days | MT5 report |", "|---:|---|---:|---:|---:|---|"]
     for i, r in enumerate(results):
         q = "n/a" if r.quality is None else f"{r.quality:.0%}"
-        lines.append(f"| {i} | {json.dumps(r.spec.params, sort_keys=True)} | {r.stats.get('trades', 0)} | "
-                     f"{r.stats.get('net', 0):+,.0f} | {q} | {r.report_html or 'n/a'} |")
+        t = seen(r.trades)
+        n, net = (len(t), float(t["net"].sum()) if len(t) else 0.0) if research else \
+            (r.stats.get("trades", 0), r.stats.get("net", 0))
+        lines.append(f"| {i} | {json.dumps(r.spec.params, sort_keys=True)} | {n} | {net:+,.0f} | {q} | "
+                     f"{'(not shown)' if research else r.report_html or 'n/a'} |")
     return "\n".join(lines) + "\n"
 
 
@@ -502,12 +538,23 @@ def _load_result(t: Tester, spec: RunSpec) -> RunResult:
     return res
 
 
+def full_report_path(name: str, version: str, root: Path | None = None) -> Path:
+    """The report with the holdout's figures: under state/, which research agents cannot read."""
+    return paths(root).state / "gate_reports" / f"{name}_{version}.md"
+
+
+def write_reports(m: Module, job_id: int, passed: bool, checks: dict, summary: dict, results: list[RunResult],
+                  g: dict, root: Path | None) -> None:
+    for out, research in ((paths(root).reports / "gate" / f"{m.name}_{m.version}.md", True),
+                          (full_report_path(m.name, m.version, root), False)):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(report_text(m, job_id, passed, checks, summary, results, g, root, research), encoding="utf-8")
+
+
 def _finish(reg: GoldRegistry, job, m: Module, passed: bool, checks: dict, summary: dict, results: list[RunResult],
             g: dict, root: Path | None) -> str:
-    text = report_text(m, int(job["id"]), passed, checks, summary, results, g, root)
+    write_reports(m, int(job["id"]), passed, checks, summary, results, g, root)
     out = paths(root).reports / "gate" / f"{m.name}_{m.version}.md"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8")
     # the exact file that was gated, where the reviewer and later research runs can read it
     out.with_suffix(".mqh").write_bytes(m.text.encode("utf-8"))
     rel = out.relative_to(paths(root).root).as_posix()

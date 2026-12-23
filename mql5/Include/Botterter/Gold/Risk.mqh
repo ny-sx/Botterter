@@ -18,6 +18,79 @@ private:
    int               m_spread_n;
    int               m_spread_i;
    datetime          m_spread_last;
+   // (2026-12-23) the exchange's early closes (BG_EARLY_CLOSES, yyyymmdd=hhmm) and the clock of the day being asked for
+   int               m_early_date[];
+   int               m_early_min[];
+   long              m_clock_day;
+   int               m_open_min;
+   int               m_close_min;
+   int               m_friday_min;
+
+   void              LoadEarlyCloses(void)
+     {
+      string parts[];
+      int n = StringSplit(BG_EARLY_CLOSES, ',', parts);
+      for(int i = 0; i < n; i++)
+        {
+         string kv[];
+         if(StringSplit(parts[i], '=', kv) != 2)
+            continue;
+         int k = ArraySize(m_early_date);
+         ArrayResize(m_early_date, k + 1);
+         ArrayResize(m_early_min, k + 1);
+         int hm = (int)StringToInteger(kv[1]);
+         m_early_date[k] = (int)StringToInteger(kv[0]);
+         m_early_min[k] = (hm / 100) * 60 + hm % 100;
+        }
+     }
+
+   // the day of the month of the nth Sunday (n >= 1), or of the last one (n = 0)
+   int               SundayOf(int year, int month, int n)
+     {
+      MqlDateTime d;
+      ZeroMemory(d);
+      d.year = year;
+      d.mon = month;
+      d.day = 1;
+      TimeToStruct(StructToTime(d), d);
+      int first = 1 + (7 - d.day_of_week) % 7;
+      if(n > 0)
+         return first + 7 * (n - 1);
+      int last = first + 28;
+      return (last > 31) ? last - 7 : last;          // March and October have 31 days
+     }
+
+   // XM's server clock changes with the EU, the exchange's hours with New York: in the weeks between (second Sunday of
+   // March .. last Sunday of March, last Sunday of October .. first Sunday of November) the market opens and closes one
+   // hour earlier on the server clock (GOLD# M1 2024-2026: 00:00 - 22:58 instead of 01:00 - 23:58)
+   bool              UsAhead(MqlDateTime &d)
+     {
+      if(d.mon == 3)
+         return d.day >= SundayOf(d.year, 3, 2) && d.day < SundayOf(d.year, 3, 0);
+      if(d.mon == 10)
+         return d.day >= SundayOf(d.year, 10, 0);
+      if(d.mon == 11)
+         return d.day < SundayOf(d.year, 11, 1);
+      return false;
+     }
+
+   void              Clock(datetime t)
+     {
+      long day = (long)t / 86400;
+      if(day == m_clock_day)
+         return;
+      m_clock_day = day;
+      MqlDateTime d;
+      TimeToStruct(t, d);
+      int shift = UsAhead(d) ? 60 : 0;
+      m_open_min = MathMax(0, BG_DAILY_OPEN_HOUR * 60 + BG_DAILY_OPEN_MINUTE - shift);
+      m_close_min = BG_DAILY_CLOSE_HOUR * 60 + BG_DAILY_CLOSE_MINUTE - shift;
+      m_friday_min = BG_FRIDAY_FLAT_HOUR * 60 - shift;
+      int date = d.year * 10000 + d.mon * 100 + d.day;
+      for(int i = 0; i < ArraySize(m_early_date); i++)
+         if(m_early_date[i] == date)
+            m_close_min = MathMin(m_close_min, m_early_min[i]);
+     }
 
 public:
                      CGoldRisk(void)
@@ -27,6 +100,11 @@ public:
       m_spread_i = 0;
       m_spread_last = 0;
       ArrayResize(m_spreads, BG_SPREAD_SAMPLES);
+      m_clock_day = -1;
+      m_open_min = 0;
+      m_close_min = 0;
+      m_friday_min = 0;
+      LoadEarlyCloses();
      }
 
    void              Init(string symbol) { m_symbol = symbol; }
@@ -120,22 +198,24 @@ public:
       return spread <= BG_SPREAD_GUARD_MULT * MedianSpread();
      }
 
-   // ---- the server clock: the trading day is [open, close) on the server clock
+   // ---- the server clock: the trading day is [open, close) on the server clock, the close of that very day (early
+   // closes, the weeks when US and EU summer time differ)
    int               MinuteOfDay(datetime t) { MqlDateTime d; TimeToStruct(t, d); return d.hour * 60 + d.min; }
-   int               OpenMinute(void)  { return BG_DAILY_OPEN_HOUR * 60 + BG_DAILY_OPEN_MINUTE; }
-   int               CloseMinute(void) { return BG_DAILY_CLOSE_HOUR * 60 + BG_DAILY_CLOSE_MINUTE; }
+   int               OpenMinute(datetime t)  { Clock(t); return m_open_min; }
+   int               CloseMinute(datetime t) { Clock(t); return m_close_min; }
 
    bool              MarketHours(datetime t)
      {
       int m = MinuteOfDay(t);
-      return m >= OpenMinute() && m < CloseMinute();
+      return m >= OpenMinute(t) && m < CloseMinute(t);
      }
 
    bool              FridayFlat(datetime t)
      {
       MqlDateTime d;
       TimeToStruct(t, d);
-      return d.day_of_week == 5 && d.hour >= BG_FRIDAY_FLAT_HOUR;
+      Clock(t);
+      return d.day_of_week == 5 && d.hour * 60 + d.min >= m_friday_min;
      }
 
    // every position must be closed now (before the daily break, Friday evening, outside the trading day)
@@ -143,7 +223,7 @@ public:
      {
       if(FridayFlat(t) || !MarketHours(t))
          return true;
-      return CloseMinute() - MinuteOfDay(t) <= BG_EOD_FLAT_MIN;
+      return CloseMinute(t) - MinuteOfDay(t) <= BG_EOD_FLAT_MIN;
      }
 
    // a new position may be opened now (clock rules only)
@@ -152,9 +232,9 @@ public:
       if(MustFlat(t))
          return false;
       int m = MinuteOfDay(t);
-      if(m - OpenMinute() < BG_OPEN_QUIET_MIN)
+      if(m - OpenMinute(t) < BG_OPEN_QUIET_MIN)
          return false;
-      if(CloseMinute() - m <= BG_NO_ENTRY_BEFORE_CLOSE_MIN)
+      if(CloseMinute(t) - m <= BG_NO_ENTRY_BEFORE_CLOSE_MIN)
          return false;
       return true;
      }

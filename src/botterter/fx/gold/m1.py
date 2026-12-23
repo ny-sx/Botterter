@@ -22,7 +22,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from ..servertime import server_to_utc_ms, utc_to_server_s
+from ..servertime import server_to_utc_ms, utc_to_server_ms, utc_to_server_s
 from .settings import paths
 from .tester import Launcher, TesterLock
 
@@ -122,6 +122,32 @@ class TerminalSession:
         return False
 
 
+OLD_RULE = "ny_close"        # the rule of the files written before the state file named one (2026-12-23)
+
+
+def reclock(data_dir: Path, old: str, new: str) -> int:
+    """The bars on disk were converted to UTC with server-clock rule `old`: converted back and again with `new`, and
+    put into their months again (every file replaced once the whole set is ready). Returns the bars."""
+    files = sorted((Path(data_dir) / DIR).glob("*.parquet"))
+    if not files:
+        return 0
+    df = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+    srv = utc_to_server_ms(df["ts"].to_numpy("int64"), old)
+    df["ts"] = np.asarray(server_to_utc_ms(srv, new), dtype="int64")
+    df = df.drop_duplicates("ts").sort_values("ts").reset_index(drop=True)
+    month = pd.to_datetime(df["ts"], unit="ms").dt.strftime("%Y-%m")
+    tmps = []
+    for m, part in df.groupby(month):
+        p = Path(data_dir) / DIR / f"{m}.parquet"
+        tmp = p.with_suffix(".tmp")
+        part.reset_index(drop=True).to_parquet(tmp, index=False)
+        tmps.append((tmp, p))
+    for tmp, p in tmps:
+        tmp.replace(p)
+    log.info("m1 bars: %s bars moved from the clock rule %s to %s", len(df), old, new)
+    return len(df)
+
+
 def update(cfg: dict, g: dict, data_dir: Path | None = None, root: Path | None = None, now_ms: int | None = None,
            opener: Callable[[Path], object] | None = None, launcher: Launcher | None = None,
            force: bool = False) -> str:
@@ -133,6 +159,12 @@ def update(cfg: dict, g: dict, data_dir: Path | None = None, root: Path | None =
     today = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).date()
     sp = _state_path(data_dir)
     st = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
+    rule = g.get("server_time") or cfg["server_time"]
+    if st and st.get("rule", OLD_RULE) != rule:
+        reclock(data_dir, st.get("rule", OLD_RULE), rule)
+        st["rule"] = rule
+        _save(sp, st)
+    st["rule"] = rule
     if not force and st.get("day") == today.isoformat():
         return "m1 bars: done today"
     start = date.fromisoformat(str(g["tester"].get("history_from") or "2024-01-01"))
@@ -159,7 +191,7 @@ def update(cfg: dict, g: dict, data_dir: Path | None = None, root: Path | None =
         free = launcher.free_mb()
         if free < float(t["min_free_mb"]):
             return f"m1 bars: only {free:,.0f} MB of memory free: next run"
-        rule, sym = cfg["server_time"], g["symbol"]
+        sym = g["symbol"]
         n_rows, n_done = 0, 0
         with (opener or TerminalSession)(term) as s:
             for m in todo:

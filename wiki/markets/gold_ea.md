@@ -224,3 +224,23 @@ too: 30 closes cannot tell +0.14 R from 0. That is what the live trial is for.
   back into state/.
 - Windows Update does not restart the PC while a user is logged on (`NoAutoRebootWithLoggedOnUsers`, set by the human
   2026-12-23): restart by hand on a weekend (GOLD is closed from Saturday ~07:00 to Monday ~07:00 JST).
+
+## Review 2026-12-23 (Opus 5.6) and its fixes
+- **Release file 2 h early**: the calendar terminal started at 15:22:25 and exported the history 3 s later, before it knew
+  the server's offset (times in UTC). Only gate job 17's second point (`gold_bb_reentry` k=1.5) ran on it; the chosen
+  point did not. An export's offset now comes from its own US 08:30 releases, a calendar that fits none stops the tester.
+- **Server clock**: XM follows EU summer time (`eet`), not New York + 7 h. In the ~4 weeks a year between the two changes
+  the market closes at 23:00 server time, so the 23:40 flat rule never fired and positions crossed the daily break;
+  releases were one hour off. The EA shifts its open, close and Friday hour by itself; `fx_gold_m1` was converted.
+- **Early closes** (`early_closes`): 12-24 and 12-31 close at 20:00, US holidays at 19:55 / 21:25 / 21:40. Positions were
+  held over them (e.g. -2.96 R from 2025-12-31 to 2026-01-02). 12 of the 15 evaluated gate runs held 1-7 trades overnight
+  for one of these two reasons. Verdicts before 2026-12-23 stay as recorded.
+- **Framework**: closes for the account's daily loss, the account stop and a failed trial are repeated until done; the
+  open trade's plan (`botterter_gold\pos_<login>_<magic>.txt`) survives a reload, and a trade closed while the terminal was
+  down is logged; an empty calendar counts as not read; a partial fill is a fill.
+- **Builds**: a failed compile keeps the old `.ex5` and is reported as FAILED.
+- **Gate**: JPY and R (above), deposit 300,000 JPY; full reports in `state/fx/gold/gate_reports/` (Discord), without holdout
+  figures in `reports/fx_gold/gate/`.
+- Known and left as is: a module without any edge still passes the recent-weighted gate about 1 time in 10 (rough
+  simulation), and the six forward modules share the H4 trend filter, so their losses come together. The live trial and
+  the account halts are what limits this.

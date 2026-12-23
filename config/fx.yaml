@@ -221,6 +221,11 @@ dukascopy:
 # M15 scalping to day trading, flat before the daily break. Money rules: config/fx_gold_risk_limits.yaml (human-only).
 gold:
   symbol: "GOLD#"
+  # The lane's own server-clock rule (human decision 2026-12-23): XM's server changes its clock with the EU, checked on
+  # GOLD# M1 2024-2026 (in the weeks when only the US is on summer time the market is open 00:00 - 22:58 server time, and
+  # CPI / FOMC moves sit one hour earlier). The shared server_time above still says ny_close: the stopped FX domain
+  # would need its stored bars converted (wiki/markets/mt5.md).
+  server_time: eet
   # The strategy tester: a portable terminal of its own (C:/MT5/xm_gold_tester, logged in to a KIWAMI demo account,
   # Market Watch = GOLD and USDJPY only). It runs one job at a time and is started and closed by botterter.
   tester:
@@ -230,7 +235,8 @@ gold:
     # ops service runs as LocalSystem, whose %APPDATA% is not the user's, and it reads the live host's status and
     # writes the live kill / resume files there
     common_files: "C:/Users/akate/AppData/Roaming/MetaQuotes/Terminal/Common/Files"
-    deposit: 100000             # JPY: the planned real capital (human decision 2026-12-20)
+    deposit: 300000             # JPY: the planned real capital (human decision 2026-12-23; was 100,000: the daily loss
+                                # limit of 2 % stopped a module after one or two 0.01-lot losses, unlike live)
     currency: JPY
     leverage: 1000
     delay_ms: 250               # fixed execution delay of every run (ExecutionMode); random delays do not reproduce
@@ -284,6 +290,7 @@ gold:
     min_dsr: 0.5                # shown only since 2026-12-21 (not in `required`)
     # (human decision 2026-12-21) recent-weighted gate: a pass needs only the checks below (the data checks and the
     # holdout always): the newest `recent_folds` walk-forward windows positive, also with one more spread round trip.
+    # Since 2026-12-23 (human decision) those and the holdout must be positive in JPY and in R.
     # The older windows, the whole walk-forward, its trade count and the DSR are reported but no longer fail a
     # module; the forward demo (gold.forward: since 2026-12-22 a confirmation of the gate, then the live trial) judges live.
     recent_folds: 2

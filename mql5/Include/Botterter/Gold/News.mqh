@@ -17,7 +17,7 @@
 //| Live: CalendarValueHistory every 10 minutes (works on a VPS too).|
 //| (2026-12-22) On a chart, a calendar that could not be read for   |
 //| BG_NEWS_CALENDAR_STALE_MIN blocks new entries (Blocked()): the   |
-//| rule fails closed. A failed reload keeps the releases it had.    |
+//| rule fails closed. A failed or empty reload keeps what it had.   |
 //+------------------------------------------------------------------+
 #ifndef BOTTERTER_GOLD_NEWS_MQH
 #define BOTTERTER_GOLD_NEWS_MQH
@@ -132,11 +132,20 @@ private:
       datetime times[];
       bool majors[];
       int n = ArraySize(values);
+      if(n == 0)                       // eight days without one USD release: the calendar is not there (2026-12-23)
+        {
+         Print("botterter gold: the calendar holds no USD release: the releases read before are kept");
+         return false;
+        }
       for(int i = 0; i < n; i++)
         {
          MqlCalendarEvent ev;
          if(!CalendarEventById(values[i].event_id, ev))
-            continue;
+           {
+            PrintFormat("botterter gold: calendar event %I64u not read (%d): the releases read before are kept",
+                        values[i].event_id, GetLastError());
+            return false;
+           }
          if((int)ev.importance < BG_NEWS_MIN_IMPORTANCE || (int)ev.time_mode != 0)
             continue;
          Add(values[i].time, Major(ev.event_code), times, majors);

@@ -411,7 +411,10 @@ Watch.
 ## Caveats and things to verify in stage 1
 - **Server clock rule**: `ny_close` (New York + 7 h) is the usual broker convention; XM's is not verified. `fx check`
   confirms today's offset; the weeks where US and EU DST differ (March, Oct/Nov) decide between ny_close and eet:
-  compare fx_bars H1 with fx_duka H1 across them in stage 2.
+  compare fx_bars H1 with fx_duka H1 across them in stage 2. **Settled 2026-12-23: XM follows the EU (`eet`)** (GOLD# M1
+  2024-2026: open 00:00 - 22:58 server time in those weeks, US releases one hour earlier). The GOLD lane uses eet
+  (`gold.server_time`). To do before the FX domain resumes: set `server_time: eet` and convert the stored fx_bars /
+  fx_quotes of those weeks (now one hour early in UTC).
 - XM's symbol paths (asset classes), suffixes per account type and filling modes are unknown until the first
   `fx symbols`; the bridge tries FOK, IOC, RETURN in that order (the broker names the accepted one only by rejecting
   the others). XM's MT5 accounts are expected to be hedging accounts: positions are closed by ticket.

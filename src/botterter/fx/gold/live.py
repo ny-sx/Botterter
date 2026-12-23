@@ -335,7 +335,7 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
         except CompileError as e:
             return "FAILED the live host does not compile (the old build keeps running): " + "; ".join(e.errors[:5])
         except TesterUnavailable as e:
-            return f"the live host was not compiled: {e}"
+            return f"FAILED the live host was not compiled (the old build keeps running, tried again every run): {e}"
         new_keys = {(e["name"], e["version"]) for e in entries}
         for e in entries:
             if (e["name"], e["version"]) not in prev_keys:
@@ -438,14 +438,16 @@ def evaluate_live(g: dict, root: Path | None = None, now_s: float | None = None,
             tt = trades[trades["magic"].astype("int64") == magic] if len(trades) else trades
             if len(tt):
                 tt = tt[(tt["close_time"].dt.date >= d0) & (tt["close_time"].dt.date < today_srv)]
-            r_days = [(int(len(v)), float(v["r"].sum())) for _, v in tt.groupby(tt["close_time"].dt.normalize())] \
-                if len(tt) else []
+            rt = tt[pd.to_numeric(tt["risk_money"], errors="coerce").fillna(0.0) > 0] \
+                if len(tt) and "risk_money" in tt.columns else tt               # no risk known: no R (as in forward.py)
+            r_days = [(int(len(v)), float(v["r"].sum())) for _, v in rt.groupby(rt["close_time"].dt.normalize())] \
+                if len(rt) else []
             summ = _gate_summary(reg, name, version)
-            dd_r = _dd_r(tt.sort_values("close_time")["r"].to_numpy(dtype=float)) if len(tt) else 0.0
+            dd_r = _dd_r(rt.sort_values("close_time")["r"].to_numpy(dtype=float)) if len(rt) else 0.0
             e_short = _e_short(r_days, summ.get("avg_r_per_trade"), summ.get("sd_r_per_trade"))
             row = {"name": name, "version": version, "magic": magic, "since": d0.isoformat(),
                    "trades": int(len(tt)), "net": float(tt["net"].sum()) if len(tt) else 0.0,
-                   "r": float(tt["r"].sum()) if len(tt) else 0.0, "dd_r": dd_r, "e_short": e_short,
+                   "r": float(rt["r"].sum()) if len(rt) else 0.0, "dd_r": dd_r, "e_short": e_short,
                    "gate_dd_r": summ.get("oos_max_dd_r")}
             rows.append(row)
             why = None

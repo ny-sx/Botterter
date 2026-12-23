@@ -201,7 +201,7 @@ def update_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher
         except CompileError as e:
             return "FAILED the forward host does not compile (the old build keeps running): " + "; ".join(e.errors[:5])
         except TesterUnavailable as e:
-            return f"the forward host was not compiled: {e}"
+            return f"FAILED the forward host was not compiled (the old build keeps running, tried again every run): {e}"
         for e in entries:
             if (e["name"], e["version"]) in entering:
                 reg.forward_event(e["name"], e["version"], "entered",

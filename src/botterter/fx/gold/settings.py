@@ -6,12 +6,14 @@ import hashlib
 import os
 import re
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from ...config import PROJECT_ROOT
+from ..servertime import check_rule
 
 FAMILIES = ("gold_breakout", "gold_reversion", "gold_session", "gold_trend", "gold_pattern", "gold_other")
 TIMEFRAMES = {"M1": "PERIOD_M1", "M5": "PERIOD_M5", "M15": "PERIOD_M15"}
@@ -21,6 +23,8 @@ LIMITS_FILE = "fx_gold_risk_limits.yaml"
 
 _DEFAULTS: dict[str, Any] = {
     "symbol": "GOLD",
+    # the GOLD lane's server-clock rule (2026-12-23: eet, checked on GOLD# M1); null = fx.yaml server_time
+    "server_time": None,
     "tester": {"terminal": None, "metaeditor": None, "common_files": None, "deposit": 100000, "currency": "JPY",
                "leverage": 1000, "delay_ms": 250, "timeout_min": 120, "min_free_mb": 3000, "fixed_lots": 0.10,
                "history_from": "2020-01-01", "min_ticks_per_day": 2000},
@@ -86,6 +90,8 @@ LIMIT_KEYS: dict[str, tuple[float, float, bool]] = {
 }
 # the one list-valued key: prefixes of MQL5 calendar event codes (fx_calendar.event_code) that are major releases
 CODES_KEY = "news_major_codes"
+# exchange early closes on the server clock, "YYYY-MM-DD": "HH:MM" (2026-12-23): the EA is flat before them too
+EARLY_KEY = "early_closes"
 CODE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,60}$")
 
 
@@ -172,7 +178,7 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
     if int(g["forward"]["early_remove_days"]) < 0:
         raise ValueError("gold.forward.early_remove_days must be >= 0 (0 = off)")
-    g["server_time"] = cfg.get("server_time", "ny_close")
+    g["server_time"] = check_rule(g["server_time"] or cfg.get("server_time", "ny_close"))
     return g
 
 
@@ -180,12 +186,35 @@ def limits_path(root: Path | None = None) -> Path:
     return (root or PROJECT_ROOT) / "config" / LIMITS_FILE
 
 
+def _early_closes(raw) -> dict[str, str]:
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(f"{LIMITS_FILE}: {EARLY_KEY} must map days to closing times (\"2026-12-24\": \"20:00\")")
+    out = {}
+    for d, t in raw.items():
+        try:
+            day, hm = date.fromisoformat(str(d)), datetime.strptime(str(t), "%H:%M")
+        except ValueError:
+            raise ValueError(f"{LIMITS_FILE}: {EARLY_KEY} entry {d!r}: {t!r} is not \"YYYY-MM-DD\": \"HH:MM\"") from None
+        if day.weekday() >= 5 or hm.hour < 2:
+            raise ValueError(f"{LIMITS_FILE}: {EARLY_KEY} {d} {t}: a weekend, or before the day's open")
+        out[day.isoformat()] = hm.strftime("%H:%M")
+    return dict(sorted(out.items()))
+
+
+def early_close_gap(limits: dict, today: date, ahead_days: int = 30) -> str | None:
+    """Why the early-close table must be extended by a human, or None: no entry in the year of today + ahead_days."""
+    y = (today + timedelta(days=ahead_days)).year
+    if any(k.startswith(f"{y}-") for k in limits[EARLY_KEY]):
+        return None
+    return f"config/{LIMITS_FILE} {EARLY_KEY} has no day of {y}: positions would be held over that year's early closes"
+
+
 def load_gold_limits(root: Path | None = None) -> dict:
     p = limits_path(root)
     if not p.exists():
         raise FileNotFoundError(f"{p} is missing: the GOLD lane's money rules must be set by a human")
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    keys = set(LIMIT_KEYS) | {CODES_KEY}
+    keys = set(LIMIT_KEYS) | {CODES_KEY, EARLY_KEY}
     unknown, missing = set(raw) - keys, keys - set(raw)
     if unknown or missing:
         raise ValueError(f"{LIMITS_FILE}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}")
@@ -194,6 +223,7 @@ def load_gold_limits(root: Path | None = None) -> dict:
     if not isinstance(codes, list) or not all(isinstance(c, str) and CODE_RE.match(c) for c in codes):
         raise ValueError(f"{LIMITS_FILE}: {CODES_KEY} must be a list of calendar event codes (a-z, 0-9, -)")
     out[CODES_KEY] = list(codes)
+    out[EARLY_KEY] = _early_closes(raw[EARLY_KEY])
     for k, (lo, hi, integer) in LIMIT_KEYS.items():
         v = raw[k]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
@@ -219,6 +249,8 @@ def render_limits_mqh(limits: dict, h: str) -> str:
         v = limits[k]
         lines.append(f"#define BG_{k.upper()} {int(v) if integer else repr(float(v))}")
     lines.append(f'#define BG_{CODES_KEY.upper()} "{",".join(limits.get(CODES_KEY) or [])}"')
+    early = ",".join(f"{d.replace('-', '')}={t.replace(':', '')}" for d, t in limits[EARLY_KEY].items())
+    lines.append(f'#define BG_{EARLY_KEY.upper()} "{early}"')
     lines += ["#endif", ""]
     return "\n".join(lines)
 

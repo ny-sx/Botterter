@@ -51,6 +51,55 @@ no_entry_before_close_min: 30
 open_quiet_min: 15
 # Fridays: flat from this server hour (the weekend gap)
 friday_flat_hour: 22
+# (human decision 2026-12-23) days the exchange closes early, on the server clock: the rules above count from this
+# close (flat eod_flat_min before it). Positions were held over Christmas and New Year without it. In the weeks when
+# US and EU summer time differ the EA moves the open, the close and friday_flat_hour one hour earlier by itself.
+# A human adds the next year every December (the worker reports FAILED until then).
+early_closes:
+  # observed: the last GOLD# M1 bar of the day
+  "2024-01-15": "21:25"
+  "2024-02-19": "21:25"
+  "2024-05-27": "21:25"
+  "2024-06-19": "21:25"
+  "2024-07-04": "21:25"
+  "2024-09-02": "21:25"
+  "2024-11-28": "21:25"
+  "2024-11-29": "21:40"
+  "2024-12-24": "20:00"
+  "2024-12-31": "20:00"
+  "2025-01-20": "21:25"
+  "2025-02-17": "21:25"
+  "2025-05-26": "21:25"
+  "2025-06-19": "21:25"
+  "2025-07-04": "19:55"
+  "2025-09-01": "21:25"
+  "2025-11-27": "21:25"
+  "2025-11-28": "21:40"
+  "2025-12-24": "20:00"
+  "2025-12-31": "20:00"
+  "2026-01-19": "21:25"
+  "2026-02-16": "21:25"
+  "2026-05-25": "21:25"
+  "2026-06-19": "19:55"
+  "2026-07-03": "19:55"
+  "2026-09-07": "21:25"
+  "2026-11-26": "21:25"
+  "2026-11-27": "21:40"
+  # expected: US holidays at the earliest time seen for that holiday
+  "2026-12-24": "20:00"
+  "2026-12-31": "20:00"
+  "2027-01-18": "21:25"
+  "2027-02-15": "21:25"
+  "2027-05-31": "21:25"
+  "2027-06-18": "19:55"
+  "2027-07-02": "19:55"
+  "2027-07-05": "19:55"
+  "2027-09-06": "21:25"
+  "2027-11-25": "21:25"
+  "2027-11-26": "21:40"
+  "2027-12-23": "20:00"
+  "2027-12-24": "20:00"
+  "2027-12-31": "20:00"
 # Longest holding time any module may ask for, in minutes (within the day anyway)
 max_hold_min: 720
 # The live account only (live builds, human decision 2026-12-22). Each one closes every position and halts the live
