@@ -183,8 +183,11 @@ def run(args) -> None:
                 print(screen.explore(args.code, mcfg)[0])
         elif args.action == "registry":
             from .gate import registry
-            for r in registry().list():
-                print(f"{r['name']:<32} {r['family']:<18} {r['status']:<10} {r['last_report'] or ''}")
+            reg = registry()
+            for r in reg.list():
+                print(f"{r['name']:<32} {r['family']:<18} {r['status']:<10} {r['last_report'] or ''}"
+                      + ("  NOT JUDGED: the re-validation ended in an error, run the gate again"
+                         if reg.not_judged(r["name"]) else ""))
         elif args.action == "probe":
             if not args.code:
                 raise SystemExit("usage: botterter eq probe <JP.xxxx|US.XXX> [--ktype 60m]")

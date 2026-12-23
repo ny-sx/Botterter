@@ -532,12 +532,14 @@ def cmd_backtest(args) -> None:
 def cmd_registry(args) -> None:
     from .pipeline.registry import Registry
 
-    rows = Registry().list()
+    reg = Registry()
+    rows = reg.list()
     if not rows:
         print("registry empty")
         return
     for r in rows:
-        print(f"{r['name']:28} {r['status']:11} {r['family']:14} {r['params_json']}  ({r['last_report']})")
+        print(f"{r['name']:28} {r['status']:11} {r['family']:14} {r['params_json']}  ({r['last_report']})"
+              + ("  NOT JUDGED: the re-validation ended in an error, run the gate again" if reg.not_judged(r["name"]) else ""))
 
 
 def cmd_scan(args) -> None:

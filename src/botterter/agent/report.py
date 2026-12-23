@@ -56,6 +56,7 @@ def daily_report_path(started: float, out_dir: Path | None = None) -> Path:
     return out_dir / (datetime.fromtimestamp(started, tz=JST).strftime("%Y-%m-%d_%H%M") + ".md")
 
 
+NOT_JUDGED_JA = "再検証がエラーで未判定（要再実行）"
 EQ_STATUS_JA = {"paper": "模擬口座で運用中", "live_small": "少額で本番運用中", "live": "本番運用中",
                 "rejected": "不合格", "retired": "終了", "candidate": "検証待ち"}
 
@@ -79,6 +80,10 @@ def _warning_ja(w: str) -> str:
         return f"研究エージェントが{why}で途中終了しました（終了コード {m.group(1)}）"
     if w == "agent timed out and was killed":
         return "研究エージェントが制限時間を超えたため停止しました"
+    m = re.match(r"(\S+) passed the gate but its re-validation ended in an error twice -> not judged, "
+                 r"run the gate again \((.*)\)$", w, flags=re.S)
+    if m:
+        return f"{m.group(1)} はゲートに合格しましたが、再検証が2回ともエラーで未判定です。ゲートの再実行が必要です（{m.group(2)}）"
     m = re.match(r"(\S+) was written but never recorded through the gate", w)
     if m:
         return f"{m.group(1)} は作成されましたが、ゲートを通していません"
@@ -228,16 +233,18 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
     if rec.strategies and ja:
         lines += ["| 戦略 | 結果 | 詳細レポート |", "|---|---|---|"]
         lines += [f"| {s['name']} | {status_ja.get(s['from'], s['from']) if s['from'] else '新規'} → "
-                  f"**{status_ja.get(s['to'], s['to'])}** | "
+                  f"**{NOT_JUDGED_JA if s.get('not_judged') else status_ja.get(s['to'], s['to'])}** | "
                   + (f"`{Path(str(s['report'])).name}` |" if s.get("report") else "- |")
                   for s in rec.strategies]
     elif rec.strategies:
         lines += ["| strategy | 遷移 | report |", "|---|---|---|"]
-        lines += [f"| {s['name']} | {s['from'] or '(new)'} → **{s['to']}** | `{s.get('report')}` |" for s in rec.strategies]
+        lines += [f"| {s['name']} | {s['from'] or '(new)'} → "
+                  f"**{NOT_JUDGED_JA if s.get('not_judged') else s['to']}** | `{s.get('report')}` |" for s in rec.strategies]
     else:
         lines.append("_ゲートで検証した戦略はありません_" if ja else "_検証された戦略なし_")
     if rec.revalidation:
-        lines += ["", "独立再検証: " + ", ".join(f"{r['name']}={'PASS' if r['passed'] else 'FAIL'}" for r in rec.revalidation)]
+        lines += ["", "独立再検証: " + ", ".join(f"{r['name']}={'PASS' if r['passed'] else 'エラー（未判定）' if r.get('error') else 'FAIL'}"
+                                            for r in rec.revalidation)]
     for rv in getattr(rec, "reviews", []) or []:
         lines += ["", f"独立レビュー `{rv['name']}`: **{rv['verdict']}** — {rv.get('summary') or ''}"
                       + (f"（`{rv['file']}`）" if rv.get("file") else "")]

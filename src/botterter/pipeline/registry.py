@@ -12,6 +12,8 @@ from pathlib import Path
 
 from ..config import PROJECT_ROOT
 
+# start of the reason of a -> rejected transition made only because the check ended in an error (2026-12-23)
+NOT_JUDGED = "not judged"
 STATUSES = ("candidate", "rejected", "paper", "live_small", "live", "retired")
 # who may perform a transition: 'gate' (automatic), 'monitor' (automatic), 'human'
 TRANSITIONS = {
@@ -105,6 +107,12 @@ class Registry:
             "where family = ? and name != ? group by name, code_hash) where f < ? group by name",
             (family, name, cutoff)).fetchall())
         return int(sum(max(old.get(n, 0), new.get(n, 0)) for n in set(old) | set(new)))
+
+    def not_judged(self, name: str) -> bool:
+        """rejected only because its re-validation ended in an error: run the gate again, no evidence against it."""
+        r = self.db.execute("select to_status, reason from transitions where name = ? order by rowid desc limit 1",
+                            (name,)).fetchone()
+        return bool(r) and r["to_status"] == "rejected" and str(r["reason"] or "").startswith(NOT_JUDGED)
 
     def transition(self, name: str, to: str, actor: str, reason: str = "") -> None:
         row = self.get(name)

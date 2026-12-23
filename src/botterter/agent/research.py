@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
-from ..pipeline.registry import Registry
+from ..pipeline.registry import NOT_JUDGED, Registry
 from .integrity import RecordGuard, Snapshot
 
 log = logging.getLogger(__name__)
@@ -320,6 +320,37 @@ def _eq_revalidate(name: str, path: str) -> dict:
             "oos_return": r.get("alpha_total"), "dsr": r.get("dsr")}
 
 
+def _revalidate_promotion(reg: Registry, rec, s: dict, revalidate) -> None:
+    """Re-run the gate for a strategy that reached paper; anything but a pass takes it out of paper. An error is tried
+    once more, then recorded as not judged (human decision 2026-12-23): it does not trade, but its record must not
+    read as evidence against the idea."""
+    import gc
+
+    rv = None
+    for attempt in (1, 2):
+        try:
+            rv = revalidate(s["name"], s["path"])
+            break
+        except Exception as e:  # noqa: BLE001
+            log.exception("re-validation of %s failed (attempt %d)", s["name"], attempt)
+            err = f"{type(e).__name__}: {e}"
+        gc.collect()                      # after the except block: the traceback no longer holds the data
+    if rv is None:
+        rv = {"name": s["name"], "passed": False, "error": err, "failed_checks": [f"revalidation error: {err}"]}
+    rec.revalidation.append(rv)
+    if rv["passed"]:
+        return
+    s["to"] = "rejected"
+    if rv.get("error"):
+        s["not_judged"] = True
+        reg.transition(s["name"], "rejected", "gate", f"{NOT_JUDGED}: re-validation error: {rv['error']}")
+        rec.warnings.append(f"{s['name']} passed the gate but its re-validation ended in an error twice -> not judged, "
+                            f"run the gate again ({rv['error']})")
+    else:
+        reg.transition(s["name"], "rejected", "gate", f"failed independent re-validation: {rv['failed_checks']}")
+        rec.warnings.append(f"{s['name']} reached paper but FAILED re-validation -> rejected")
+
+
 def _eq_registry() -> Registry:
     from ..equity.gate import registry
 
@@ -581,15 +612,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
             for s in rec.strategies:
                 if s["to"] != "paper" or s.get("family") in LEAD_FAMILIES:
                     continue
-                try:
-                    rv = revalidate(s["name"], s["path"])
-                except Exception as e:
-                    rv = {"name": s["name"], "passed": False, "failed_checks": [f"revalidation error: {e}"]}
-                rec.revalidation.append(rv)
-                if not rv["passed"]:
-                    reg.transition(s["name"], "rejected", "gate", f"failed independent re-validation: {rv['failed_checks']}")
-                    s["to"] = "rejected"
-                    rec.warnings.append(f"{s['name']} reached paper but FAILED re-validation -> rejected")
+                _revalidate_promotion(reg, rec, s, revalidate)
 
             # 6. independent reviewer for every strategy still at paper (it may reject with evidence); equity too since
             #    2026-12-17 (forward-watch leads are not gated, so not reviewed)
