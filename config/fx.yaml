@@ -295,7 +295,8 @@ gold:
     tests_per_version: 6        # `fx gold test` per file version
     gates_per_run: 3            # human decision 2026-12-21 (was 2)
   forward:
-    start_balance: 100000       # the forward demo account's starting balance (JPY)
+    start_balance: 3000000      # the forward demo account's balance (JPY): 3,000,000 since 2026-12-23 (human: no minimum-lot
+                                # rounding; was 100,000 until then, so the days before carry a slightly smaller return)
     max_modules: 10             # modules in the host EA at once (more wait for a slot)
     # Live candidate (human decision 2026-12-22: the forward confirms the gate instead of proving the edge again; an
     # e-value >= 20 took > 1 year at the modules' backtest strength): >= min_days business days, >= min_trades closes,
