@@ -734,6 +734,48 @@ private:
       return total;
      }
 
+   // a position left from before a reload (2026-12-23): its stop distance, lots and risk come from the position
+   // itself, so the trade log keeps its R (they were 0 before). A stop already trailed to the profit side gives no
+   // risk (R stays out of the figures in Python); one trailed part of the way gives a smaller distance than at entry.
+   void              Adopt(CGoldSlot *s)
+     {
+      s.dir = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+      double px_open = PositionGetDouble(POSITION_PRICE_OPEN);
+      double psl = PositionGetDouble(POSITION_SL);
+      double ptp = PositionGetDouble(POSITION_TP);
+      s.lots = PositionGetDouble(POSITION_VOLUME);
+      double sl_dist = (psl > 0.0) ? s.dir * (px_open - psl) : 0.0;
+      if(sl_dist > 0.0)
+        {
+         s.sl_dist = sl_dist;
+         s.entry.sl_dist = sl_dist;
+         s.risk_money = m_risk.RiskMoney(sl_dist, s.lots);
+        }
+      if(ptp > 0.0 && s.dir * (ptp - px_open) > 0.0)
+         s.entry.tp_dist = s.dir * (ptp - px_open);
+      PrintFormat("botterter gold: adopted the position %I64d of %s (stop distance %.3f, risk %.0f)",
+                  PositionGetInteger(POSITION_IDENTIFIER), s.name, s.sl_dist, s.risk_money);
+     }
+
+   // one line per skipped entry signal in botterter_gold\skips_<login>.csv (charts only, 2026-12-23): the forward
+   // evaluation counts them per module (a shared account's open-risk cap or daily stop skips one module's trades
+   // because of the others)
+   void              SkipLog(CGoldSlot *s, string reason, datetime now)
+     {
+      if(m_tester || m_probe)
+         return;
+      string f = BG_DIR + "\\skips_" + Login() + ".csv";
+      int h = FileOpen(f, FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ, '\t', CP_UTF8);
+      if(h == INVALID_HANDLE)
+         return;
+      if(FileSize(h) == 0)
+         FileWriteString(h, "run_id,module,version,magic,time,reason\n");
+      FileSeek(h, 0, SEEK_END);
+      FileWriteString(h, m_run_id + "," + s.name + "," + s.version + "," + IntegerToString(s.magic) + "," + T(now) +
+                      "," + reason + "\n");
+      FileClose(h);
+     }
+
    // the module's position: adopt a new one, finalize a closed one
    void              Sync(CGoldSlot *s)
      {
@@ -759,7 +801,7 @@ private:
             s.pos_id = PositionGetInteger(POSITION_IDENTIFIER);
             s.awaiting = false;
             if(s.dir == 0)               // adopted after a restart: what the framework did not send itself
-               s.dir = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+               Adopt(s);
             s.best_price = PositionGetDouble(POSITION_PRICE_OPEN);
            }
          return;
@@ -929,23 +971,27 @@ private:
       if(lots <= 0.0)
         {
          m_skip_lots++;
+         SkipLog(s, "lots", now);
          return;
         }
       double risk = m_risk.RiskMoney(sl_dist, lots);
       if(risk <= 0.0)                         // the loss at the stop cannot be priced: no R, no risk cap
         {
          m_skip_lots++;
+         SkipLog(s, "lots", now);
          return;
         }
       if(m_fixed_lots <= 0.0 && OpenRisk() + risk > balance * BG_MAX_OPEN_RISK_PCT / 100.0)
         {
          m_skip_risk++;
+         SkipLog(s, "open_risk", now);
          return;
         }
 #ifdef BOTTERTER_GOLD_LIVE
       if(InTrial(s) && risk > balance * BG_LIVE_TRIAL_MAX_RISK_PCT / 100.0)
         {
          m_skip_trial++;                      // the minimum lot risks more than the trial allows
+         SkipLog(s, "trial_risk", now);
          return;
         }
 #endif
@@ -992,26 +1038,31 @@ private:
       if(it.sl_dist <= 0.0 || it.tp_dist <= 0.0 || it.conviction <= 0.0)
         {
          m_skip_invalid++;
+         SkipLog(s, "invalid", now);
          return false;
         }
       if(m_day_halted || s.day_halted || s.trial_failed)
         {
          m_skip_loss++;
+         SkipLog(s, m_day_halted ? "account_loss" : (s.trial_failed ? "trial_failed" : "module_loss"), now);
          return false;
         }
       if(!m_risk.EntryClockOk(now))
         {
          m_skip_clock++;
+         SkipLog(s, "clock", now);
          return false;
         }
       if(m_news.InWindow(now) || m_news.Blocked(now))
         {
          m_skip_news++;
+         SkipLog(s, "news", now);
          return false;
         }
       if(!m_risk.SpreadOk(spread, SymbolInfoDouble(m_symbol, SYMBOL_POINT)))
         {
          m_skip_spread++;
+         SkipLog(s, "spread", now);
          return false;
         }
       return true;
