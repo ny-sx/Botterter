@@ -234,11 +234,34 @@ def test_the_confirmation_needs_cost_drawdown_and_no_shortfall():
           "closes": 30, "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28}
     assert FW.decide(ok, g)[0] == "alarm"
     for change in ({"days": 19}, {"closes": 29}, {"cost_ratio": 1.6}, {"cost_ratio": None}, {"dd_r": -11.0},
-                   {"e_short": 5.0}, {"r": 0.0}, {"r": -2.0}):
+                   {"e_short": 5.0}, {"r": 0.0, "days": 19}, {"r": -2.0, "days": 19}):
         assert FW.decide({**ok, **change}, g) == (None, ""), change
     assert FW.decide({**ok, "gate_dd_r": None}, g)[0] == "alarm"
     assert FW.decide({**ok, "dd_r": -21.0}, g)[0] == "removed"                  # 2 x the gate's: removed
     assert FW.decide({**ok, "status": "candidate"}, g) == (None, "")             # one alarm per version
+
+
+def test_a_forward_version_not_positive_after_20_business_days_leaves_its_slot():
+    """(human decision 2026-12-23) early removal: own net in R <= 0 after early_remove_days business days."""
+    from botterter.fx.gold.settings import _DEFAULTS
+
+    g = {"forward": dict(_DEFAULTS["forward"])}
+    assert g["forward"]["early_remove_days"] == 20
+    row = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 20,
+           "closes": 12, "cost_ratio": 1.0, "r": -0.5, "calendar_days": 28}
+    ev, why = FW.decide(row, g)
+    assert ev == "removed" and "-0.5 R <= 0 after 20 business days" in why
+    assert FW.decide({**row, "r": 0.0}, g)[0] == "removed"
+    assert FW.decide({**row, "days": 19}, g) == (None, "")                      # too early
+    assert FW.decide({**row, "r": 0.3}, g) == (None, "")                        # positive, too few closes: waits
+    assert FW.decide({**row, "status": "candidate"}, g) == (None, "")           # candidates are not removed by it
+    g0 = {"forward": {**g["forward"], "early_remove_days": 0}}
+    assert FW.decide(row, g0) == (None, "")                                     # 0 = off
+
+
+def test_early_remove_days_must_not_be_negative(tmp_path, root):
+    with pytest.raises(ValueError, match="early_remove_days"):
+        gold_cfg(tmp_path, root, gold={"forward": {"early_remove_days": -1}})
 
 
 def test_e_bh_spans_every_forward_version():

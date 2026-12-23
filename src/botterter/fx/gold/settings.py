@@ -36,7 +36,7 @@ _DEFAULTS: dict[str, Any] = {
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 2},
     "forward": {"start_balance": 100000, "max_modules": 10, "min_days": 20, "min_trades": 30, "e_alarm": 20,
                 "fdr_alpha": 0.10, "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20,
-                "confirm_e_short_max": 5, "max_days": 120, "restart": True},
+                "confirm_e_short_max": 5, "max_days": 120, "early_remove_days": 20, "restart": True},
     # forward (human decision 2026-12-22): the candidate rule confirms the gate (days, closes, cost, drawdown within
     # the gate's, e(far below) < confirm_e_short_max); e_alarm / fdr_alpha are only shown
     # forward.restart (human request 2026-12-22): restart the forward demo terminal once per build it did not load
@@ -170,6 +170,8 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.live.stale_min must be 1 .. 120")
     if not 0 < float(g["forward"]["fdr_alpha"]) < 1:
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
+    if int(g["forward"]["early_remove_days"]) < 0:
+        raise ValueError("gold.forward.early_remove_days must be >= 0 (0 = off)")
     g["server_time"] = cfg.get("server_time", "ny_close")
     return g
 
