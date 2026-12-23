@@ -6,11 +6,14 @@ number (78000 + its forward_slots id). A human attaches GoldHostFwd to a GOLD ch
 (config gold.forward_bridge, role ea_host); the worker regenerates and recompiles it when the set of versions
 changes. The running terminal does NOT reload it (found 2026-12-22): the worker's "host load" step compares the
 build the EA last initialised (its line in MQL5/Logs) with the newest one; a build not loaded yet gets one restart of
-the forward demo terminal (gold.forward.restart, human request 2026-12-22), and 30 min later it reports FAILED, which
+the forward demo terminal (gold.forward.restart, human request 2026-12-22) once the host is flat (its status file; human
+decision 2026-12-23: a position adopted after a restart loses its stop distance in the log, so R = 0), and 30 min
+later it reports FAILED, which
 the ops service posts on the GOLD channel, so the human attaches GoldHostFwd again. At most
 gold.forward.max_modules versions at a time.
 
-Daily (first worker cycle of a server day), per version, on complete server days since it entered:
+Daily (first worker cycle of a server day), per version, on server days since it entered (since 2026-12-23, human
+decision: the entry day too, with what closed after the entry; was: from the next complete day):
   - P&L from the account's deals (bridge POST /deals, read only) / the account balance at the day's start;
   - e(edge) = self_scaled_e of those daily returns; e(far below the backtest) = sequential test that its R per trade
     is below half the gate's out-of-sample R per trade (days with closes, scaled by the gate's R volatility);
@@ -233,6 +236,26 @@ def loaded_host(term: Path, max_files: int = 14) -> dict | None:
     return None
 
 
+FLAT_WAIT_MAX_S = 6 * 3600       # a host that never gets flat is restarted anyway this long after the build
+
+
+def forward_positions(g: dict, now_s: float | None = None) -> int | None:
+    """Open positions of the forward host from its status file (kind=forward), None when it has none or it is stale
+    (an older build that writes none, or a terminal that is down)."""
+    from .live import read_statuses, status_age_min       # live.py imports this module
+
+    rows = read_statuses(g, "forward")
+    if not rows:
+        return None
+    age = status_age_min(rows[0], now_s)
+    if age is None or age > float((g.get("live") or {}).get("stale_min", 5)):
+        return None
+    try:
+        return int(rows[0].get("positions") or 0)
+    except ValueError:
+        return None
+
+
 def _restart_forward(term: Path) -> str:
     from .live import restart_terminal       # live.py imports this module
 
@@ -246,7 +269,9 @@ def check_host_loaded(cfg: dict, g: dict, root: Path | None = None, now_s: float
 
     gold.forward.restart (human request 2026-12-22): a build the EA has not loaded yet gets one restart of the
     forward demo terminal (closed like its close button, started again portable; its chart comes back with the new
-    .ex5 and the host adopts open positions). The grace then counts from the restart; FAILED only after that."""
+    .ex5 and the host adopts open positions). The grace then counts from the restart; FAILED only after that.
+    Since 2026-12-23 (human decision) the restart waits until the host is flat (an adopted position is logged
+    without its stop distance), at most FLAT_WAIT_MAX_S after the build; no FAILED while it waits."""
     term = forward_terminal(cfg, g)
     if term is None:
         return "no gold.forward_bridge configured"
@@ -261,6 +286,10 @@ def check_host_loaded(cfg: dict, g: dict, root: Path | None = None, now_s: float
     now = now_s if now_s is not None else time.time()
     if (g.get("forward") or {}).get("restart") and "restarted" not in st and not research_session() \
             and (term / "terminal64.exe").exists():
+        held = forward_positions(g, now)
+        if held and now - float(st.get("ts", 0)) < FLAT_WAIT_MAX_S:
+            return (f"waiting until the forward host is flat ({held} position(s)) to restart it for {want} "
+                    f"(built {(now - float(st.get('ts', 0))) / 60:.0f} min ago)")
         try:
             msg = (restarter or _restart_forward)(term)
         except Exception as e:  # noqa: BLE001 - the build stands; the FAILED line below follows after the grace
@@ -350,7 +379,12 @@ def _dd_r(r: np.ndarray) -> float:
 
 
 def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFrame, g: dict, today_srv: date) -> list[dict]:
-    """One row per version that ever entered the forward host, on complete server days before today_srv."""
+    """One row per version that ever entered the forward host, on server days before today_srv.
+
+    Since 2026-12-23 (human decision) the day it entered counts too, with only what closed after it entered (was: from
+    the next complete server day). Trades of the host's log without a stop distance (a position adopted after a
+    terminal restart, logged with no risk) stay out of the R figures, and trades without a signal price out of the
+    entry cost."""
     fw = g["forward"]
     start_bal = float(fw["start_balance"])
     rule = g.get("server_time", "ny_close")
@@ -362,10 +396,15 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
         if not entered:
             continue
         removed = [e for e in evs if e["event"] == "removed"]
-        d0 = server_date(entered[0]["ts"], rule) + timedelta(days=1)
+        ent_ts = float(entered[0]["ts"])
+        d0 = server_date(ent_ts, rule)
+        ent_srv = pd.Timestamp(int(utc_to_server_ms(np.array([int(ent_ts * 1000)], dtype="int64"), rule)[0]),
+                               unit="ms")                                   # server clock, like the deals and the log
         d1 = server_date(removed[0]["ts"], rule) if removed else today_srv
         days = weekdays(d0, d1)
         mine = deals[(deals["magic"] == magic)] if len(deals) else deals
+        if len(mine):
+            mine = mine[pd.to_datetime(mine["time"].astype("int64"), unit="s") >= ent_srv]
         idx = pd.DatetimeIndex([pd.Timestamp(d) for d in days])
         pnl = mine.groupby("day")["net"].sum().reindex(idx).fillna(0.0) if len(idx) else pd.Series(dtype=float)
         rets = (pnl.to_numpy(dtype=float) / _start_balances(daily_all, idx, start_bal)) if len(idx) else np.array([])
@@ -374,17 +413,21 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
         summ = _gate_summary(reg, name, version)
         tt = trades[(trades["magic"].astype("int64") == magic)] if len(trades) else trades
         if len(tt):
-            tt = tt[tt["close_time"].dt.normalize().isin(idx)]
-        r_days = [(int(len(v)), float(v["r"].sum())) for _, v in tt.groupby(tt["close_time"].dt.normalize())] \
-            if len(tt) else []
+            tt = tt[tt["close_time"].dt.normalize().isin(idx) & (tt["close_time"] >= ent_srv)]
+        rt = tt[pd.to_numeric(tt["risk_money"], errors="coerce").fillna(0.0) > 0] \
+            if len(tt) and "risk_money" in tt.columns else tt               # adopted positions carry no risk
+        r_days = [(int(len(v)), float(v["r"].sum())) for _, v in rt.groupby(rt["close_time"].dt.normalize())] \
+            if len(rt) else []
         slip = None
-        if len(tt):
-            mid = (tt["signal_bid"] + tt["signal_ask"]) / 2
-            s = ((tt["open_price"] - mid) * np.where(tt["side"] == "buy", 1.0, -1.0)).dropna()
+        st_ = tt[(pd.to_numeric(tt["signal_bid"], errors="coerce").fillna(0.0) > 0)
+                 & (pd.to_numeric(tt["signal_ask"], errors="coerce").fillna(0.0) > 0)] if len(tt) else tt
+        if len(st_):
+            mid = (st_["signal_bid"] + st_["signal_ask"]) / 2
+            s = ((st_["open_price"] - mid) * np.where(st_["side"] == "buy", 1.0, -1.0)).dropna()
             slip = float(s.mean()) if len(s) else None
         t_slip = summ.get("tester_slippage")
         ratio = (slip / t_slip) if (slip is not None and t_slip and t_slip > 0) else None
-        dd_r = _dd_r(tt.sort_values("close_time")["r"].to_numpy(dtype=float)) if len(tt) else 0.0
+        dd_r = _dd_r(rt.sort_values("close_time")["r"].to_numpy(dtype=float)) if len(rt) else 0.0
         rows.append({
             "name": name, "version": version, "magic": magic, "status": reg.status(name, version),
             "entered": d0.isoformat(), "days": len(days), "closes": int(len(closes)),
@@ -392,7 +435,7 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
             "e_edge": self_scaled_e(rets), "e_short": _e_short(r_days, summ.get("avg_r_per_trade"),
                                                                  summ.get("sd_r_per_trade")),
             "slippage": slip, "tester_slippage": t_slip, "cost_ratio": ratio, "dd_r": dd_r,
-            "r": float(tt["r"].sum()) if len(tt) else 0.0,
+            "r": float(rt["r"].sum()) if len(rt) else 0.0,
             "gate_dd_r": summ.get("oos_max_dd_r"), "calendar_days": (d1 - d0).days,
             "removed": bool(removed), "log_trades": int(len(tt))})
     if rows:

@@ -650,6 +650,75 @@ def test_the_worker_restarts_the_forward_terminal_once_per_build_it_did_not_load
     assert FW.check_host_loaded(cfg, g, root, now + 5100, restarter=boom).startswith("waiting")
 
 
+def _fwd_status(g, positions: int, age_s: float = 0.0, login: str = "75648079") -> None:
+    from botterter.fx.gold import live as L
+
+    d = L.host_dir(g)
+    d.mkdir(parents=True, exist_ok=True)
+    s = {"kind": "forward", "build": "fwd-old", "ts_utc": str(int(time.time() - age_s)), "positions": str(positions),
+         "end": "1"}
+    (d / f"status_{login}.txt").write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
+
+
+def test_the_forward_restart_waits_until_the_host_is_flat(tmp_path, root):
+    """(human decision 2026-12-23) a position adopted after a restart is logged without its stop distance (R = 0)."""
+    cfg, g = _fwd_cfg(tmp_path, root)
+    g = {**g, "forward": {**g["forward"], "restart": True}}
+    calls, now = [], time.time()
+    restarter = lambda t: calls.append(t) or "forward terminal restarted"  # noqa: E731
+    _host_built(root, "fwd-aaaaaaaaaaaa", 2, now - 3600)
+    _fwd_status(g, positions=1)
+    msg = FW.check_host_loaded(cfg, g, root, now, restarter=restarter)
+    assert msg.startswith("waiting until the forward host is flat (1 position(s))") and calls == []
+    assert "FAILED" not in msg                                           # no alert while it waits, past the grace
+    _fwd_status(g, positions=0)
+    assert "forward terminal restarted" in FW.check_host_loaded(cfg, g, root, now, restarter=restarter)
+    assert len(calls) == 1
+    # a stale status (an older build, a terminal that is down) does not hold the restart
+    _host_built(root, "fwd-bbbbbbbbbbbb", 2, now - 60)
+    _fwd_status(g, positions=2, age_s=3600)
+    assert "forward terminal restarted" in FW.check_host_loaded(cfg, g, root, now, restarter=restarter)
+    # a host that never gets flat is restarted anyway FLAT_WAIT_MAX_S after the build
+    _host_built(root, "fwd-cccccccccccc", 2, now - FW.FLAT_WAIT_MAX_S - 60)
+    _fwd_status(g, positions=1)
+    assert "forward terminal restarted" in FW.check_host_loaded(cfg, g, root, now, restarter=restarter)
+    assert len(calls) == 3
+
+
+def test_the_forward_evaluation_counts_the_entry_day_after_the_entry_and_skips_unrisked_rows(tmp_path, root,
+                                                                                            monkeypatch):
+    """(human decision 2026-12-23) the day a version entered counts, with what closed after it entered; a trade the
+    host logged without a stop distance (adopted after a restart) stays out of R, one without a signal out of costs."""
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    day = date(2026, 9, 1)                                                # a Tuesday
+    srv_entry = _srv_s(day, 10)                                           # the entry at 10:00 server time
+    rule = g.get("server_time", "ny_close")
+    from botterter.fx.servertime import utc_to_server_ms
+    off_s = int(utc_to_server_ms(np.array([srv_entry * 1000], dtype="int64"), rule)[0]) // 1000 - srv_entry
+    magic = _enter(root, m, srv_entry - off_s)                            # real epoch of 10:00 server time
+
+    def deal(t, entry, profit):
+        return {"ticket": t, "position_id": t, "time": t, "entry": entry, "magic": magic, "profit": profit,
+                "commission": 0.0, "swap": 0.0, "fee": 0.0, "volume": 0.01, "price": 2000.0}
+    deals = [deal(_srv_s(day, 8), 0, 0.0), deal(_srv_s(day, 9), 1, -500.0),         # before the entry: not counted
+             deal(_srv_s(day, 11), 0, 0.0), deal(_srv_s(day, 12), 1, 700.0),
+             deal(_srv_s(day, 14), 0, 0.0), deal(_srv_s(day, 15), 1, -300.0)]
+
+    def row(h, r, risk, bid):
+        ct = pd.Timestamp(datetime.fromtimestamp(_srv_s(day, h), tz=timezone.utc).replace(tzinfo=None))
+        return {"run_id": "fwd-abc", "magic": magic, "side": "buy", "signal_bid": bid, "signal_ask": bid + 0.3 if bid
+                else 0.0, "open_price": 2000.25, "close_time": ct, "r": r, "net": r * 1000.0, "risk_money": risk}
+    trades = pd.DataFrame([row(9, -0.5, 1000.0, 2000.0), row(12, 0.7, 1000.0, 2000.0), row(15, 0.0, 0.0, 0.0)])
+    monkeypatch.setattr(FW, "host_trades", lambda g: trades)
+    FW.evaluate_forward(cfg, g, root, bridge=FakeBridge(deals), now_s=_srv_s(day + timedelta(days=1), 12) - off_s)
+    r = json.loads(FW.forward_state_path(root).read_text(encoding="utf-8"))["rows"][0]
+    assert r["entered"] == "2026-09-01" and r["days"] == 1
+    assert r["closes"] == 2 and r["net"] == 400.0                       # 11:00 and 14:00, not the 09:00 one
+    assert r["log_trades"] == 2 and r["r"] == 0.7                       # the unrisked 15:00 row is out of R
+    assert abs(r["slippage"] - 0.1) < 1e-9                              # only the row with a signal
+
+
 def test_the_forward_terminal_is_never_restarted_when_disabled_or_in_research(tmp_path, root, monkeypatch):
     cfg, g = _fwd_cfg(tmp_path, root)
     calls = []
