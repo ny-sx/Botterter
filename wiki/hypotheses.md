@@ -552,3 +552,4 @@ Explore = `botterter eq screen` on 2015-01 .. 2025-12-16 (moomoo costs: 0.132 % 
 - gold: 2026-12-23 | Asian 1-hour impulse (03-07 server, k sigma), follow, no H4 | k 1.5 +32 R / 486, k 1.25 +49 R / 692, k 1.0 +62 R / 885, k 2.0 -2 R; fade -42 R | module gold_asia_impulse
 - gold: 2026-12-23 | London 1-hour impulse follow / fade | -18 R / 410, -22 R / 413 | dropped
 - gold: 2026-12-23 | New York 1-hour impulse follow / fade | -8 R / 794, -20 R / 801 | dropped
+- gold: 2026-12-23 (interactive) | SILVER# (XM KIWAMI, swap-free) with gold's level-break rules | same participation / level logic as gold_level_break_vol | spread = 0.49 M5 ATR (gold ~0.1): M5 level breaks $1 / $0.5 / fractal with volume or high vol: -0.35..-0.56 R a trade (e.g. 1,432 trades -588 R); H1 Donchian 20 / 55 in the D1 trend held over weekday nights: PF 0.81-0.84 | dropped: no silver lane (wiki/fx_gold/roadmap_20261223.md)
