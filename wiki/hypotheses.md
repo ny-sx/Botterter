@@ -523,3 +523,32 @@ Explore = `botterter eq screen` on 2015-01 .. 2025-12-16 (moomoo costs: 0.132 % 
 - gold: 2026-12-23 | open-drive bars at 10:00 / 15:30 / 16:30 server with volume > 1.5, follow | +6 R / 837 | dropped
 - gold: 2026-12-23 | kijun bounce + cloud + H4 on M15 | +16 R / 730, newest 180 days -7 R | dropped
 - gold: 2026-12-23 | Ichimoku cloud breakout + chikou + H4 on M15 | -16 R / 845 | dropped
+- gold: 2026-12-23 | H1 BB(20,2) break, entry on the first M15 pullback bar | -19 R / 847, H4 side -14 R / 571 | dropped
+- gold: 2026-12-23 | M15 BB re-entry with the stop beyond the stretch extreme (rr 1.0 / 1.5) | H4 side -107 / -62 R per ~1,530, no filter -274 / -181 R; worse than the fixed ATR stop | dropped
+- gold: 2026-12-23 | first M15 close in the top / bottom 20 % of the week's range | follow -23 R / 1,067 (volume +5 R / 642, newest 180 days +11 R / 118), fade -50 R / 1,011 | dropped
+- gold: 2026-12-23 | week-anchored VWAP cross / bounce (busy M15 bar, Tue-Fri, no H4) | +37.5 R / 737 PF 1.12, placebo -20 R; seven other levels ~0; tester 2026-03-26..09-22 +2.7 R / 110, -410 JPY | module gold_week_vwap, not gated
+- gold: 2026-12-23 | momentum vote 4 h / 1 d / 5 d on M15 | -37 R / 2,217, volume -33 R, H4 -22 R | dropped
+- gold: 2026-12-23 | KAMA(10,2,30) +-0.5 ATR cross with volume > 1.5 (no H4) | +40.9 R / 1,441 PF 1.06, newest 180 days +22 R / 204, placebo -31 R; without volume -76 R / 5,130 | module gold_kama_vol
+- gold: 2026-12-23 | Vortex(14) cross M15 | -97 R / 3,532, volume -44 R, H4 -58 R | dropped
+- gold: 2026-12-23 | CCI(20) +-100 follow / +-150 return fade | -79 R / 4,154 and -105 R / 3,285 (volume -10 / -72 R) | dropped
+- gold: 2026-12-23 | Alligator + fractal break M15 | -43 R / 2,083, volume +8 R / 1,106, H4 -7 R | dropped
+- gold: 2026-12-23 | Elder triple screen (H1 MACD slope + force index(2)) | -249 R / 6,030; volume -132 R but newest 180 days +22 R / 487 (n = 3, 5: +1 / -5 R) | dropped (2026 only, fragile)
+- gold: 2026-12-23 | Choppiness > 61.8: range-edge fade / break | -51 R / 493, -56 R / 593 | dropped
+- gold: 2026-12-23 | Fibonacci 50-70 % retrace of a 5 ATR impulse | +3 R / 153 | dropped (too rare)
+- gold: 2026-12-23 | H1 RSI(14) 30 / 70 return / break | -24 R / 454, +12 R / 448 | dropped
+- gold: 2026-12-23 | band walk (3 closes beyond 1 sigma) | -49 R / 3,077, volume -6 R, H4 -1 R | dropped
+- gold: 2026-12-23 | regression channel dips / flat-channel fade (40 M15 bars) | -71 R / 1,324, -92 R / 856 | dropped
+- gold: 2026-12-23 | VWMA20 against SMA20 | -85 R / 2,794, H4 +15 R / 1,403 | dropped
+- gold: 2026-12-23 | OBV 40-bar break before price | -20 R / 2,037, volume +6 R, H4 +8 R | dropped
+- gold: 2026-12-23 | tight 8 h box break | -21 R / 909, H4 +25 R / 496 (newest 180 days +5 R / 110) | dropped
+- gold: 2026-12-23 | 3-day extreme break / rejection | +24 R / 811 (newest 180 days -10 R), -120 R / 1,016 | dropped
+- gold: 2026-12-23 | quiet stretch (1.5 ATR from EMA20, volume < 0.8) fade | -12 R / 581 (2026 +21 R) | dropped
+- gold: 2026-12-23 | strong H1 bar continued by M15 | -49 R / 771 | dropped
+- gold: 2026-12-23 | TRIX(15) zero cross M15 | -39 R / 1,282, H4 +16 R / 578 | dropped
+- gold: 2026-12-23 | busy bar at month VWAP / prior-day VWAP / prior-week VWAP | -1 R / 519, -40 R / 912, +7 R / 338 | dropped
+- gold: 2026-12-23 | busy bar at prior-day 50 % / D1 EMA20 | -23 R / 853, -22 R / 381 | dropped
+- gold: 2026-12-23 | busy bar at H1 EMA200 / H4 EMA50 | -21 R / 450, -7 R / 468 | dropped
+- gold: 2026-12-23 | H1 2-sigma stretch, quiet M15 reversal bar | +4 R / 306 | dropped (too rare)
+- gold: 2026-12-23 | Asian 1-hour impulse (03-07 server, k sigma), follow, no H4 | k 1.5 +32 R / 486, k 1.25 +49 R / 692, k 1.0 +62 R / 885, k 2.0 -2 R; fade -42 R | module gold_asia_impulse
+- gold: 2026-12-23 | London 1-hour impulse follow / fade | -18 R / 410, -22 R / 413 | dropped
+- gold: 2026-12-23 | New York 1-hour impulse follow / fade | -8 R / 794, -20 R / 801 | dropped
