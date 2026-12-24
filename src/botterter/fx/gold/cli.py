@@ -10,6 +10,7 @@
   probe                which days of the tester's history have real ticks
   profile              reports/fx_gold/profile.md
   forward              the forward host and evaluation now (--force: evaluate again today)
+  replace <old>:<new>  (2026-12-24) a human's decision: the waiting module <new> replaces <old> in the forward host
   build-live           a standalone copy of the live host with a procedure (e.g. for a VPS)
   live                 (2026-12-22) build GoldHostLive into the live terminal now (also with no module: the first
                        setup), evaluate the live versions (--force: again today) and show the live status
@@ -36,9 +37,9 @@ from .registry import GoldRegistry
 from .settings import common_files, load_gold_settings, paths
 
 log = logging.getLogger(__name__)
-ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward",
+ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
            "build-live", "live", "resume", "comments", "kill", "history", "screen")
-OPERATING_ONLY = ("worker", "import", "probe", "forward", "build-live", "live", "resume", "kill")
+OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "build-live", "live", "resume", "kill")
 KILL_FILE = "botterter_gold_kill"
 
 
@@ -133,15 +134,11 @@ def taint_step(g: dict, root: Path | None = None) -> list[str]:
     (test t202612210412478b5d, started 13:12:47 JST, scanned 13:15:47) tainted a recorded test. The scan now waits
     while the tester lock is fresh (same stale age as TesterLock) or a gold research run holds its lock; the journal
     keeps the lines, so a really unrecorded run is still tainted at the next scan."""
+    from .tester import tester_busy
+
     if research_lock_held(root):
         return ["a gold research run is going on: the journal scan waits"]
-    t = g.get("tester") or {}
-    stale_s = float(t.get("timeout_min", 60)) * 60 * 2 + 1800
-    try:
-        busy = time.time() - paths(root).tester_lock.stat().st_mtime < stale_s
-    except FileNotFoundError:
-        busy = False
-    if busy:
+    if tester_busy(g, root):
         return ["the tester is in use (tester.lock): the journal scan waits"]
     return scan_taints(g, root)
 
@@ -268,6 +265,9 @@ def run(args, cfg: dict, data_dir=None) -> None:
             print(update_host(cfg, g, root))
             print("\n".join(evaluate_forward(cfg, g, root, force=bool(getattr(args, "force", False)))) or
                   "forward evaluated")
+        elif action == "replace":
+            from .forward import replace_version
+            print(replace_version(_need(arg2, "replace <old module>:<new module>"), root))
         elif action == "build-live":
             from .forward import build_live
             print(f"live build in {build_live(cfg, g, root)} (README.md: the steps for the human)")

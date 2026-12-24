@@ -543,7 +543,7 @@ def retire_by_human(name: str, version: str, user_id, root: Path | None = None) 
         st = reg.status(name, version)
         if st not in LIVE_STATUSES:
             return f"already {st}" if st == "retired" else st
-        reg.forward_event(name, version, "live_retired", {"why": f"retired on Discord by {user_id}"})
+        reg.retire(name, version, user_id)
         return "retired"
 
 

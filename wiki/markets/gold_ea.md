@@ -32,6 +32,7 @@ mql5/Experts/Botterter/Gold/      GoldTest.mq5.tmpl (one module, tester) / GoldH
 botterter fx gold test            one tester run (research: end cut at the holdout; 10 per run, 6 per version)
 botterter fx gold gate            the one gate run of a file version -> queued -> the worker
 botterter fx gold worker          (operating PC, every 15 min) journal scan -> taints, gate jobs, forward host, evaluation
+botterter fx gold replace a:b     (operating PC, a human's decision) the waiting module b runs in the forward host instead of a
 state/fx/gold/                    registry.sqlite (records), runs/ (raw tester logs, holdout included: hidden from agents),
                                   modules/ (pinned gated files), manual/ (manual test packages), live/ (live builds)
 reports/fx_gold/                  gate/ (reports + the exact gated files), tests/, daily/, profile.md, forward.md, comments.md
@@ -159,7 +160,9 @@ human decision 2026-12-22: the forward confirms the gate instead of proving the 
 backtest) < 5, the forward's own net in R > 0 (added the same day: e(far below) measures against the gate's R per
 trade, which the recent-weighted gate lets be ≤ 0, e.g. gold_lowvol_fade −0.02 R) → one question on the GOLD approvals channel (本番に昇格 / 見送り, admins; the GOLD channel when it is not set). **Removed**: drawdown in R beyond 2 × the gate's, e(far
 below) ≥ 20, (human decision 2026-12-23, to free slots: ~2 passes a day, 10 slots) its own net in R ≤ 0 after 20
-business days (`early_remove_days`), no candidacy after 120 days, a 見送り, or an independent reviewer's reject.
+business days (`early_remove_days`), no candidacy after 120 days, a 見送り, an independent reviewer's reject, or a human's
+replacement by a waiting version (`fx gold replace <old>:<new>`, since 2026-12-24: the new one gets the free slot first
+and starts its own forward record; answering the question on Discord does not run it, a human runs the command).
 
 Why the rule changed (2026-12-22, simulated with the gate's numbers of the two passes, 4,000 paths): with the old rule
 (e ≥ 20 on daily returns, ≥ 50 closes) gold_level_break_vol at its backtest's strength (+0.14 R a trade, 1.5 trades a

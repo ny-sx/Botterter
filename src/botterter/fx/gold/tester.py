@@ -608,6 +608,19 @@ class TesterLock:
             self.held = False
 
 
+def lock_stale_s(g: dict) -> float:
+    """After this long a tester lock is a leftover of a process that died."""
+    return float((g.get("tester") or {}).get("timeout_min", 60)) * 60 * 2 + 1800
+
+
+def tester_busy(g: dict, root: Path | None = None) -> bool:
+    """A tester run is going on: the lock is held and not a leftover."""
+    try:
+        return time.time() - paths(root).tester_lock.stat().st_mtime < lock_stale_s(g)
+    except FileNotFoundError:
+        return False
+
+
 class Tester:
     def __init__(self, cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
                  data_dir: Path | None = None):
@@ -617,7 +630,7 @@ class Tester:
         self.launcher = launcher or Launcher()
         self.data_dir = data_dir
         self.common = common_files(g)
-        self.lock = TesterLock(self.p.tester_lock, float(g["tester"]["timeout_min"]) * 60 * 2 + 1800)
+        self.lock = TesterLock(self.p.tester_lock, lock_stale_s(g))
 
     @property
     def mql5(self) -> Path:
