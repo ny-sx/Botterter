@@ -281,9 +281,12 @@ gold:
                                 # not reload a recompiled EA; its charts come back with the new build)
     autostart: true             # (human request 2026-12-23) the worker starts the live terminal (/portable) when it is not
                                 # running (after a reboot / logon or a crash); false keeps it closed
-    same_trades_max: 0.5        # (human decision 2026-12-24) versions that make at least this share of their trades at the
+    # same_trades_max: 0.5      # (human decision 2026-12-24) versions that make at least this share of their trades at the
                                 # same time on the same side (measured on the forward demo): only one may be live. The
-                                # button 本番に昇格 is refused until the other one is taken out of live by a human
+                                # button 本番に昇格 is refused until the other one is taken out of live by a human.
+                                # 0.5 is the default (fx/gold/settings.py). The line is commented out because an ops
+                                # process started before 2026-12-25 rejects a key it does not know, and with it the
+                                # live stop button; set it only after ops was restarted
   # (human decision 2026-12-21: weigh the recent past) the holdout is the newest 90 days before the gate day, rolling;
   # research runs see everything before today's holdout start (tester tests and Python's fx_gold_m1 / XAUUSD rows)
   holdout_days: 90              # used when gold.history.xm_real_from is empty
