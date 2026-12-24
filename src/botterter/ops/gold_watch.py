@@ -194,7 +194,8 @@ class GoldWatch:
 
                 tier = f"{TIER_JA[d['tier']]}、" if d.get("tier") in TIER_JA else ""
                 await self.emit(f"▶ GOLD `{r['name']}` v{r['version']} をフォワード用ホストに組み込みました"
-                                f"（{tier}magic {d.get('magic')}、ビルド {d.get('build')}）\n{summary_line(r['name'], self.root)}")
+                                f"（{tier}magic {d.get('magic')}、ビルド {d.get('build')}）\n"
+                                f"{summary_line(r['name'], self.root)}")
             elif r["event"] == "alarm":
                 await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
                                 f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
