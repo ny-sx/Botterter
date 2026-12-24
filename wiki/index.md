@@ -84,3 +84,5 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 ## Logs
 - [Screened hypotheses](hypotheses.md) — one line per hypothesis file: mechanism, best exploration, decision
 - [Research log](research_log.md) — dated notes per agent run, incl. quick checks that never reached the gate
+- [gold_h1_bb_follow_h](fx_gold/gold_h1_bb_follow_h.md) — 2026-12-24, GOLD gold_h1_bb_follow entries with holding 240 / 360 min x break-even exit; tester 2026-03..09 +13.2 R / 125 (today +11.7 R / 124), 2025-09..2026-03 +2.6 R / 130; gate job 23
+- [gold_round_asia_h](fx_gold/gold_round_asia_h.md) — 2026-12-24, GOLD gold_round_asia held 180 instead of 120 min; one year +99.2 R against +95.6 R, not gated (no real difference)

@@ -595,3 +595,35 @@ Explore = `botterter eq screen` on 2015-01 .. 2025-12-16 (moomoo costs: 0.132 % 
 - gold: 2026-12-24 (interactive) | gold_level_break_vol_be: gold_level_break_vol entries, closed at entry + 0.05 stop once 50 % / 75 % of the way to the target; partial profit taking on 8 forward modules (Python) | tester over a year: be 50 +48.9 R DD 8.8 R vs +38.5 R DD 11.7 R; be 75 +48.1 R DD 11.0 R; partial -33 % R for -15 % DD | not gated: be 50 worsened the first half's DD; be 75 meets the pre-set rules, gate job 22 as gold_level_break_vol_be75; partial dropped
 - gold: 2026-12-24 (interactive) | cross-asset filters on the screen's triggers: dollar 4 h / 24 h (EURUSD, USDJPY), US500 24 h / 4 h shock, gold-silver 1 h gap; 5-min lead-lag | uplift vs the same combination: dollar / stocks within the random-filter range (both-period share 0.5-4.3 % vs 1.2-4.1 %); silver-led +0.031 R fit, -0.001 check, half-years +0.09 / +0.10 / -0.07 / +0.05 / -0.01 / +0.03; lead-lag |corr| < 0.02, sign flips | not built (stage 1 skipped); revisit silver-led only if it returns
 - gold: 2026-12-24 (interactive) | trade construction on the 10 forward modules' fixed entries (about 30 variants: limit / stop entries, swing stop, time cuts, profit lock, pyramiding, re-entry, reversal, loss streaks, equity filter, direction caps, day limits, state at entry) | base +644 R DD 48.7 R; holding time x1.5 +702 R (9 of 10 modules, 6 of 6 halves; whole-period DD 53.0 R); no entry against another module's open position +667 R DD 37.6 R (beats random thinning 100 % before, 93 % newest year); the rest worse or not stable | two leads, the rest dropped: wiki/fx_gold/technique_map.md
+- gold: 2026-12-24 (gold-20261224-041713) | 出口・組み合わせの基本手法 9 行（点検表 1〜9 番）と追加 5 件をフォワード中の 10 本で測定 | 採用なし。詳細は wiki/fx_gold/technique_map.md | not used
+- gold: 2026-12-24 (gold-20261224-041713) | アジアの $50 抜け後の最初の押し目 | +45.9R / 637、直近 180 日 +16R、gold_round_asia と 61% 重なる、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | $50 抜けを夜（19〜21 時）に | -31.5R / 314、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | $25 の端数の水準の抜け（アジア） | -10.7R / 963、dropped（効くのは $50 だけ） | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | アジアで前日高安 / 前の NY の高安 / 4 時間高安 / 前日終値を抜ける | -3.5R / -18.3R / -95.4R / +10.5R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 夜の 4 時間高安の抜け | -61.1R / 471、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | ロンドン午前の動きに 13:00 / 15:00 で順張り、NY の動きに 20:00 で順張り | -32.7R / +20.8R（直近 180 日 0R）/ -31.4R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | アジアとロンドンが同じ向き / ロンドンが打ち消した日の 15:00 | +19.2R / 238 / +2.6R / 94、回数不足、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 最初の 1 時間の動きに 2:00 で順張り | +6.4R / 307、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 大きく動いた日の翌朝 2:00 に順張り | +30.6R / 376、偶然の 98% / 直近 72% を上回る、直近 180 日 -2R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 総当たりの手がかり 6: ロンドンの前日高安抜け | +18.4R / 285（1日0.4回）、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 総当たりの手がかり 8: ロンドンの 24 時間高安抜け＋高ボラ | +31.9R / 157、偶然の 98% / 100% を上回るが 1 日 0.22 回で最終確認期間の 50 回に届かない。時間帯を広げると +4.5R、ボラ条件を外すと -19.9R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 48 時間高安の抜け | +10.8R / 1,340、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 大きな M5 足（アジア / ロンドン）に順張り | -19.3R / -47.5R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 狭い 3 時間の箱のアジアでの放れ | -62.4R / 1,051、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 大きな H1 足のアジアでの順張り、$50 をまたいだ H1 の引け | +0.7R / +10.1R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | アジアの包み足、PSAR 転換（フィルターなし） | +11.5R / +14.3R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | アジアの MACD クロス（フィルターなし） | +65.8R / 1,247、直近 180 日 +1R（偶然の 60%）、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 当日 VWAP から 1.5 ATR 離れたら順張り（アジア） | +33.9R / 1,210、直近 -15R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 米指標の後にアジアの向きへ入り直す | -27.9R / 301、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 総当たりの手がかり 13: NY の 1 時間の急な動きを H4 側へ逆張り | +8.8R / 494、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | gold_asia_impulse の入りで夜越しトレーリング 4 ATR / 3 ATR | +77.8R（DD 49.2R）/ -11.6R、幅を変えると崩れる、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | gold_h1_bb_follow の入りで夜越しトレーリング 2.5 ATR | +58.0R / 692、直近 180 日 +10R、同じ取引なので保留（フォワードの結果を見てから） | not used
+- gold: 2026-12-24 (gold-20261224-041713) | 金曜 15:00 に週の動きの逆張り / 順張り | -19.9R / -2.6R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 3 日続けて同じ向きの後の逆張り / 順張り | +19.3R / 143（回数不足）/ -8.1R、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 10:00 にアジアの値幅の外側 1/4 なら順張り | +54.3R / 364、gold_asia_follow と 86% 重なる、dropped | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 保有の途中で損切りを狭める / 利確を近づける、スプレッドが広い瞬間の見送り、同じ $50 を何度もまたいだときの見送り（10 本で測定） | +657R / +561R / +646R / +439〜482R（今の形 +652R） | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 同じ $50 を同じ日にまたいだ回数別の順張り（アジア / 9〜21 時） | アジア 1 回目 +64R / 301、2〜3 回目 +18R / 346、4 回目以降 +52R / 383（gold_round_asia と 83〜98% 重なる）。9〜21 時は 1 回目 +38R / 350（直近 180 日 0R）、4 回目以降 -22R | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | ロンドンの 12 / 24 時間高安抜けの条件違い | 高ボラの基準 1.1 / 1.2 / 1.3 倍で +21R / +32R / +16R、12 時間 +26R / 206。1 日 0.2〜0.3 回で回数不足 | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | 大きく動いた日（H1 ATR の 1.5 / 2.5 倍）の翌朝 2:00 に順張り | +34R / 457、+24R / 308、直近 180 日 -7R / -6R | dropped
+- gold: 2026-12-24 (gold-20261224-041713) | ロット固定 / 値動きで調整 / 1 回のリスクをそろえる（10 本、円の損益に当たる価格の幅で比較） | 損益÷DD 8.6 / 12.2 / 13.4、直近 1 年 6.0 / 6.5 / 10.6 | 今の設計（リスクをそろえる）を続ける
+- gold: 2026-12-24 (gold-20261224-041713) | 同じ戦略の逆向きの合図で乗り換える | +591R（今の形 +652R） | dropped
