@@ -37,6 +37,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [gold_level_break_vol_on](fx_gold/gold_level_break_vol_on.md) — 2026-12-24 (interactive), first OVERNIGHT: yes module, gold_level_break_vol entries held up to 3 days; tester over a year (2025-09-24..2026-09-23) +25.5 R (target 6) / +38.0 R (trailing) vs +38.6 R intraday: not gated
 - [technique_map](fx_gold/technique_map.md) — 2026-12-24, GOLD: checklist of the eight parts of a trade (entry, stop, target, management, after a loss, sizing, calendar), measured and untested; read before choosing ideas
 - [gold_level_break_vol_be](fx_gold/gold_level_break_vol_be.md) — 2026-12-24 (interactive), break-even exit on gold_level_break_vol, and partial profit taking on 8 forward modules: be 50 fails the pre-set drawdown rule, be 75 meets all rules (+48.1 R vs +38.5 R over a year), partial exits dropped; gate job 22 as gold_level_break_vol_be75
+- [gold_h15_be_20261224](fx_gold/gold_h15_be_20261224.md) — 2026-12-24 (interactive), break-even exit and 1.5x holding time in the tester: gold_level_break_hv fails with both, gold_bb_reentry with 270 min misses the drawdown rule by 0.14 R (human decides on the gate)
 - [gold_level_break_vol_x](fx_gold/gold_level_break_vol_x.md) — 2026-12-23 (interactive), exits of gold_level_break_vol (stop 1.0 / target 3, stop 1.5 / target 6); Python M1 looked +30-45 % better, tester 2026-03-24..09-23 worse (+7.0 R / +8.8 R vs +14.8 R): not gated
 
 ## Methods
