@@ -25,7 +25,8 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
   Common\\Files\\botterter_gold\\halt_<login>.txt        the live host halted itself (再開 button)
   Common\\Files\\botterter_gold_kill_live                 the live kill switch on / off
   Common\\Files\\botterter_gold\\status_<login>.txt      the live host not running, algo trading off, no
-                                                         calendar, disconnected, a demo login;
+                                                         calendar, disconnected, a demo login, (2026-12-25)
+                                                         no exchange rate for the loss at a stop;
                                                          (2026-12-24) a position still open inside a release's or a
                                                          rest's window, the EA's calendar unlike the collected one
   its results (2026-12-24)                             after every server day, week and month, kind gold_result ->
@@ -57,7 +58,7 @@ DOMAIN = "gold"
 WORKER_STALE_MIN = 60          # the worker runs every 15 min
 REALERT_S = 12 * 3600
 WORKER_OVER_S = 25 * 60        # a failed worker step that then worked in two runs (15 min apart) is over
-NEWS_CONFIRM_S = (60, 900)     # server seconds between two news_ok=0 reads that confirm each other
+NEWS_CONFIRM_S = (60, 900)     # server seconds between two reads of news_ok=0 (price_ok=0) that confirm each other
 ALL_KILL_FILE = "botterter_gold_kill"
 OPEN_IN_WINDOW_S = 120         # closing before a release takes the EA seconds
 CALENDAR_AHEAD_S = 5 * 86400   # the EA reads 7 days ahead
@@ -165,12 +166,20 @@ class GoldWatch:
         return time.time() - since.setdefault(key, time.time()) >= seconds
 
     def _news_unread(self, key: str, s: dict) -> bool:
-        """news_ok=0 in two reads 1-15 min apart on the server's clock (2026-12-24). The EA writes its status before
-        its first calendar read (at the start, and at the first tick after a weekend), so one read of 0 is normal for
-        ~30 s. The server's clock stands still while the market is closed: nothing is confirmed then, and a jump
-        (the reopening) starts over."""
+        return self._confirmed(key, s, s.get("news_ok") != "1")
+
+    def _unpriced(self, key: str, s: dict) -> bool:
+        """price_ok=0 (2026-12-25): the EA cannot turn the loss at a stop into the account's currency, so it opens
+        nothing. A build from before that day has no such line."""
+        return self._confirmed(key, s, s.get("price_ok") == "0")
+
+    def _confirmed(self, key: str, s: dict, bad: bool) -> bool:
+        """`bad` in two reads 1-15 min apart on the server's clock (2026-12-24). The EA writes its status before its
+        first calendar read (at the start, and at the first tick after a weekend) and before the terminal has the
+        exchange rate, so one bad read is normal for ~30 s. The server's clock stands still while the market is
+        closed: nothing is confirmed then, and a jump (the reopening) starts over."""
         pending = self.state.setdefault("news_pending", {})
-        if s.get("news_ok") == "1":
+        if not bad:
             pending.pop(key, None)
             return False
         if key in self.state["alerted"]:
@@ -419,7 +428,11 @@ class GoldWatch:
                    "⚠ GOLD フォワード用の MT5 で自動売買（アルゴリズム取引）がオフです: フォワードの EA は発注できません"),
                   ("fwd_conn", s.get("connected") != "1", "⚠ GOLD フォワード用の MT5 がサーバーに接続していません"),
                   ("fwd_news", self._news_unread("fwd_news", s),
-                   "⚠ GOLD フォワード用の EA が経済指標カレンダーを読めないため、新規エントリーを止めています")]
+                   "⚠ GOLD フォワード用の EA が経済指標カレンダーを読めないため、新規エントリーを止めています"),
+                  ("fwd_price", self._unpriced("fwd_price", s),
+                   "⚠ GOLD フォワード用の EA が、損切りのときの損失額を円に換算できません（ドル円のレートが無い）。ロットを"
+                   "決められないので、新規エントリーを見送っています。フォワード用の MT5 の「気配値表示」に USDJPY を"
+                   "表示してください")]
         for key, bad, text in checks:
             if bad:
                 await self._once(key, text, kind="alert")
@@ -580,6 +593,11 @@ class GoldWatch:
                   ("live_news", self._news_unread("live_news", s),
                    "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています",
                    "✅ GOLD 本番の EA がカレンダーを読めるようになりました（新規エントリーも再開）"),
+                  ("live_price", self._unpriced("live_price", s),
+                   "⚠ GOLD 本番の EA が、損切りのときの損失額を円に換算できません（ドル円のレートが無い）。ロットを"
+                   "決められないので、新規エントリーを見送っています。本番の MT5 の「気配値表示」に USDJPY を"
+                   "表示してください",
+                   "✅ GOLD 本番の EA が損失額を円に換算できるようになりました（新規エントリーも再開）"),
                   ("live_demo", s.get("trade_mode") == "demo" and not self.state["rehearsal"],
                    f"ℹ GOLD 本番ホスト EA がデモ口座（{s.get('login')}）で動いています",
                    "ℹ GOLD 本番ホスト EA がリアル口座で動いています")]

@@ -50,6 +50,10 @@
 //|    besides the kill switch (Control.mqh: no new trades, windows  |
 //|    without positions, a module taken out at once); the status    |
 //|    file names the open positions and is written at every change  |
+//|  - (2026-12-25) both hosts ask for the loss at a stop when they  |
+//|    start and on every timer, so the terminal has the exchange    |
+//|    rate before a signal needs it (Risk.mqh, CanPrice); an entry  |
+//|    without that price is skipped as no_price, not as lots        |
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
 //|    BOTTERTER_GOLD_LIVE (only `botterter fx gold build-live`      |
 //|    does, for human-approved modules)                             |
@@ -261,6 +265,7 @@ private:
    string            m_halt;          // why the live host halted itself ("" = not halted by itself)
    string            m_status_key;    // live: what the last status file said of stops and positions (StatusKey)
    bool              m_taken;         // rehearsal: this is the forward demo's account
+   bool              m_price_ok;      // hosts: the loss at a stop can be priced in the account's currency
 #ifdef BOTTERTER_GOLD_LIVE
    CGoldControl      m_control;       // what a human operates from Discord (2026-12-24)
 #endif
@@ -954,6 +959,9 @@ private:
                  "stopped=" + (m_stopped ? "1" : "0") + "\n" +
                  "day_halted=" + (m_day_halted ? "1" : "0") + "\n" +
                  "news_ok=" + (m_news.Blocked(now) ? "0" : "1") + "\n" +
+#ifdef BG_HOST
+                 "price_ok=" + (m_price_ok ? "1" : "0") + "\n" +
+#endif
                  "news_window=" + (m_news.InWindow(now) ? "1" : "0") + "\n" +
                  "next_news_from=" + (has_next ? IntegerToString((long)nf) : "") + "\n" +
                  "next_news_to=" + (has_next ? IntegerToString((long)nt) : "") + "\n" +
@@ -1363,14 +1371,14 @@ private:
       if(lots <= 0.0)
         {
          m_skip_lots++;
-         SkipLog(s, "lots", now);
+         SkipLog(s, m_risk.Priced() ? "lots" : "no_price", now);
          return;
         }
       double risk = m_risk.RiskMoney(sl_dist, lots);
       if(risk <= 0.0)                         // the loss at the stop cannot be priced: no R, no risk cap
         {
          m_skip_lots++;
-         SkipLog(s, "lots", now);
+         SkipLog(s, "no_price", now);
          return;
         }
 #ifndef BOTTERTER_GOLD_FORWARD                 // the forward demo: no module stops another one (2026-12-24)
@@ -1683,6 +1691,7 @@ public:
       m_halt = "";
       m_status_key = "";
       m_taken = false;
+      m_price_ok = true;
      }
 
    // takes ownership of sig (deleted in Deinit, or here when false is returned)
@@ -1710,6 +1719,17 @@ public:
       return true;
      }
 
+#ifdef BG_HOST
+   // the exchange rate behind every lot size (Risk.mqh, CanPrice): asked for at the start and every 5 s
+   void              CheckPrice(void)
+     {
+      bool ok = m_risk.CanPrice();
+      if(ok != m_price_ok)
+         Print("botterter gold: the loss at a stop ", ok ? "can be priced" : "cannot be priced: no entries until it can");
+      m_price_ok = ok;
+     }
+#endif
+
    int               Init(string run_id, double fixed_lots, bool probe_only, string build_hash)
      {
       m_tester = (MQLInfoInteger(MQL_TESTER) != 0);
@@ -1733,6 +1753,10 @@ public:
          return INIT_FAILED;
         }
       m_risk.Init(m_symbol);
+#ifdef BG_HOST
+      if(!m_tester)
+         CheckPrice();                    // before the positions: Adopt prices their stops
+#endif
       m_news.Init(m_tester);
       if(Idle())
         {
@@ -1817,6 +1841,9 @@ public:
      {
       if(m_tester || m_probe)
          return;
+#ifdef BG_HOST
+      CheckPrice();
+#endif
       if(Idle())
         {
          WriteStatus(false);

@@ -17,7 +17,7 @@ from test_fx_gold_live import _approved, _drain, _live_cfg, _status, portable_te
 from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
 from botterter.fx.gold import rehearse as RH
-from botterter.fx.gold.forward import HOST_DEFINES
+from botterter.fx.gold.forward import HOST_DEFINES, host_trades
 from botterter.fx.gold.gate import GoldRefused
 from botterter.fx.gold.mql import load_module, pin_module
 from botterter.fx.gold.registry import GoldRegistry
@@ -130,6 +130,39 @@ def test_the_rule_judges_the_rehearsals_trades(pc):
     assert [s["magic"] for s in C.read_control(pc.g)["stops"]] == [78002]
     with GoldRegistry(root=pc.root) as reg:
         assert reg.status(pc.b.name, pc.b.version) == "forward"
+
+
+def test_the_hosts_ask_for_the_price_of_a_stop_before_a_signal_needs_it():
+    """2026-12-25: on the rehearsal's account MT5 answered the first loss calculation after every start with 0 (USDJPY was
+    not loaded), and the first signal was skipped as `lots`. The terminal itself cannot be tested here: the text is."""
+    d = ROOT / "mql5" / "Include" / "Botterter" / "Gold"
+    fw, risk = ((d / f).read_text(encoding="utf-8") for f in ("Framework.mqh", "Risk.mqh"))
+    init = fw.split("int               Init(string run_id")[1].split("bool              CheckKill(void)")[0]
+    assert init.index("m_risk.Init(m_symbol);") < init.index("CheckPrice();") < init.index("RestorePos(s);")
+    timer = fw.split("void              Timer(void)")[1].split("void              Tick(void)")[0]
+    assert timer.index("CheckPrice();") < timer.index("if(Idle())")
+    for text in (init, timer):                                    # the tester's path stays as it was
+        assert re.search(r"#ifdef BG_HOST\s+(if\(!m_tester\)\s+)?CheckPrice\(\);", text)
+    entry = fw.split("void              Open(CGoldSlot *s, int dir")[1].split("ZeroMemory(req);")[0]
+    assert 'SkipLog(s, m_risk.Priced() ? "lots" : "no_price", now);' in entry and 'SkipLog(s, "no_price", now);' in entry
+    assert '"price_ok=" + (m_price_ok ? "1" : "0")' in fw
+    price = risk.split("double            LossPerLot(double sl_dist)")[1].split("double            RiskMoney")[0]
+    assert price.index("m_priced = false;") < price.index("OrderCalcProfit(") < price.index("m_priced = (profit < 0.0);")
+
+
+def test_an_account_without_a_trade_yet_has_an_empty_log(pc):
+    """(2026-12-24, seen when the first rehearsal began) On an account of its own for the first time, the EA's log has no
+    header on the disk before the first trade or the EA's end: the panel and every evaluation failed until then."""
+    _start(pc)
+    _on(pc, "777")
+    _trades(pc, pc.a, 78001, [1.0], "rehearse-x")
+    log = L.host_dir(pc.g) / "host_777.csv"
+    log.rename(log.with_name("host_776.csv"))
+    log.write_bytes(b"")
+    assert len(host_trades(pc.g, "rehearse-")) == 1                                    # the other accounts' still count
+    assert "リハーサル中" in P.panel_text(P.snapshot(pc.cfg, pc.g, pc.root))
+    log.with_name("host_776.csv").unlink()
+    assert len(host_trades(pc.g, "rehearse-")) == 0 and len(P.snapshot(pc.cfg, pc.g, pc.root)["trades"]) == 0
 
 
 def test_a_limit_can_be_tried_out(pc):
