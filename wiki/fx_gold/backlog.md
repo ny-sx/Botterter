@@ -6,6 +6,9 @@
 
 **入り以外の部品（注文の出し方、損切り、利確、保有中、負けた後、資金、暦）は `technique_map.md` の点検表を先に見る**（2026-12-24）。
 
+## 最初にやること（人間の決定 2026-12-25、済んだら節ごと消す）
+- **`gold_slow_break` v17f85084231d を、次の研究ランがゲートに送る**: `botterter fx gold gate strategies/gold/gold_slow_break.mqh`。人間が送付を承認し、研究のタイミングで送るよう指示した。このランの 3 回の枠のうち 1 回を使い、ほかのモジュールより先に送る。ファイルは変えない（変えると版が変わり、テスターの記録 2 回が使えなくなる）。90 日で 15〜49 回の見込みなので、遅いモジュールの決まり（`wiki/markets/gold_ea.md`「Old years」）で判定される。送ったら `gold_slow_break.md` にゲートの番号を書く。
+
 ## gold_breakout
 - 東京時間（アジア）レンジのロンドン寄りでのブレイク — module gold_asia_breakout（2025-07..2026-07 +13.3R、1日1回で回数不足）
 - ロンドン / NY 寄り 30 分 ORB — screened 2026-12-21 -23R、failed（gold_session_orb）
