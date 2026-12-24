@@ -112,7 +112,8 @@ def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None
         if not MAGIC_BASE < int(e["magic"]) <= MAGIC_MAX:
             raise ValueError(f"magic {e['magic']} outside {MAGIC_BASE + 1} .. {MAGIC_MAX}")
         incs.append(f"#include <Botterter/Gold/Modules/{host_module_file(m)}>")
-        sets = "".join(f'      if(!s.SetParam("{k}", {_fmt(v)}))\n         {{ delete s; return INIT_PARAMETERS_INCORRECT; }}\n'
+        sets = "".join(f'      if(!s.SetParam("{k}", {_fmt(v)}))\n'
+                       "         { delete s; return INIT_PARAMETERS_INCORRECT; }\n"
                        for k, v in sorted(e["params"].items()))
         adds.append(f"     {{\n      {host_class(m)} *s = new {host_class(m)}();\n{sets}"
                     f'      if(!g_fw.Add(s, "{m.name}", "{m.version}", {m.tf_enum}, {int(e["magic"])}, '
@@ -324,8 +325,8 @@ def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None
         m = load_pinned(name, version, root)
         summ = _gate_summary(reg, name, version)
         params = summ.get("params") or m.defaults()
-        entries.append({"name": name, "version": version, "module": m, "params": params,
-                        "magic": reg.slot(name, version) if (name, version) in entering else _magic_of(reg, name, version)})
+        magic = reg.slot(name, version) if (name, version) in entering else _magic_of(reg, name, version)
+        entries.append({"name": name, "version": version, "module": m, "params": params, "magic": magic})
     return entries, entering, leaving
 
 
@@ -515,8 +516,8 @@ def check_host_loaded(cfg: dict, g: dict, root: Path | None = None, now_s: float
     what = "restarted" if st.get("restarted") else "built"
     if age < HOST_LOAD_GRACE_S:
         return f"waiting for the forward EA to load {want} ({what} {age / 60:.0f} min ago)"
-    return (f"FAILED the forward EA still runs {got['build_id'] + ' (' + str(got['modules']) + ' modules)' if got else 'no botterter build'}"
-            f", not {want} ({n} modules, {what} {age / 3600:.1f} h ago"
+    runs = f"{got['build_id']} ({got['modules']} modules)" if got else "no botterter build"
+    return (f"FAILED the forward EA still runs {runs}, not {want} ({n} modules, {what} {age / 3600:.1f} h ago"
             + (f"; restart: {st.get('restart_result')}" if st.get("restarted") else "")
             + f"): in the terminal {term.name} remove "
             "GoldHostFwd from its GOLD# chart and attach it again (Navigator > Expert Advisors > Botterter > Gold)")
@@ -853,8 +854,8 @@ def evaluate_forward(cfg: dict, g: dict, root: Path | None = None, bridge=None, 
             ev, why = decide(r, g)
             if ev:
                 reg.forward_event(r["name"], r["version"], ev, {"why": why, **{k: r[k] for k in (
-                    "days", "closes", "net", "ret", "e_edge", "e_short", "cost_ratio", "dd_r", "r_trades", "live_closes",
-                    "live_r", "unseen_t")}})
+                    "days", "closes", "net", "ret", "e_edge", "e_short", "cost_ratio", "dd_r", "r_trades",
+                    "live_closes", "live_r", "unseen_t")}})
                 r["status"] = reg.status(r["name"], r["version"])
                 out.append(f"{r['name']} v{r['version']}: {ev} ({why})")
         _save_state(sp, today_srv, rows)

@@ -504,7 +504,9 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
     research_eq.md): no scanner inbox, the equity registry (state/eq_registry.sqlite), strategies/eq/, its own run log
     and 日報 (reports/eq_daily/), posted to the equity Discord channel only. domain 'fx' (2026-12-18): the MT5 / XM
     cycle (research_fx.md), the same shape with strategies/fx/, the FX gate (state/fx_registry.sqlite), reports/fx_daily/
-    and the FX Discord channel."""
+    and the FX Discord channel. domain 'gold' (2026-12-20): the GOLD EA lane (research_gold.md), strategies/gold/,
+    records of its own (fx/gold/registry.py; the worker runs its gate later), reports/fx_gold/daily/ and the GOLD
+    channels."""
     from ..scanners.runner import scan_and_store
     from ..scanners.store import CandidateStore
 

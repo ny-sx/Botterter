@@ -9,6 +9,7 @@
   import <job>         take in a manual gate job's logs
   probe                which days of the tester's history have real ticks
   profile              reports/fx_gold/profile.md
+  screen               (2026-12-23) the daily machine screen of triggers x filters x exits now (fx/gold/screen.py)
   forward              the forward host and evaluation now (--force: evaluate again today)
   replace <old>:<new>  (2026-12-24) a human's decision: the waiting module <new> replaces <old> in the forward host
   exclude <position>[,<position>]  (2026-12-24) a human's decision: forward trades that the kill switch closed do not

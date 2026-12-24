@@ -22,10 +22,10 @@ MAGIC_BASE = 78000
 MAGIC_MAX = 78999
 LIMITS_FILE = "fx_gold_risk_limits.yaml"
 
-# What each one means: config/fx.yaml, which holds the same values. (2026-12-25) A line lost there must not bring back an
-# old rule unnoticed, so tests/test_fx_gold.py compares the two; only what belongs to the PC (the terminals, folders and
-# the bridge) has no value here. A resident process with old code refuses a key it does not know, and with it the live stop
-# button: a new key goes into fx.yaml only after ops was restarted with the code that knows it.
+# What each one means: config/fx.yaml, which holds the same values. (2026-12-25) A line lost there must not bring back
+# an old rule unnoticed, so tests/test_fx_gold.py compares the two; only what belongs to the PC (the terminals, folders
+# and the bridge) has no value here. A resident process with old code refuses a key it does not know, and with it the
+# live stop button: a new key goes into fx.yaml only after ops was restarted with the code that knows it.
 _DEFAULTS: dict[str, Any] = {
     "symbol": "GOLD#",
     "server_time": "eet",                # null = fx.yaml server_time

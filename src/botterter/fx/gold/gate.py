@@ -1,22 +1,21 @@
 """Exploration tests and the gate of the GOLD EA lane (human decision 2026-12-20).
 
 `botterter fx gold test <module>` runs MT5's tester once, synchronously, for exploration. In a research session its
-end date is cut at BOTTERTER_BULK_CUTOFF_MS (the newest 365 days stay hidden, like fx_bars / fx_duka) and it counts
-against two budgets (gold.budget: per research run, per file version). Every run is recorded.
+end date is cut where the gate's holdout starts (BOTTERTER_GOLD_CUTOFF_MS, the newest gold.holdout_days, like Python's
+GOLD data) and it counts against two budgets (gold.budget: per research run, per file version). Every run is recorded.
 
 `botterter fx gold gate <module>` records the one gate call of that file version (state/fx/gold/registry.sqlite,
 unique name + version), pins the file (state/fx/gold/modules/) and queues a job. The worker (`fx gold worker`, every
 15 min on the operating PC) runs it:
   1. lint again, not tainted, compiles;
-  2. every grid point (<= 8) over the whole period with real ticks (gold.tester.history_from .. today), fixed lots,
-     the fixed delay;
+  2. every grid point (<= 8) on XM's real ticks from gold.history.from to the gate day, fixed lots, the fixed delay;
   3. walk-forward on the trade lists: the history before the newest `holdout_days` in 1 + wfo_folds chunks, each
      test window traded with the point whose daily Sharpe was best on everything before it;
   4. the checks below (values in gold.gate), a report in reports/fx_gold/gate/<name>_<ver>.md and one gate_results
      row. A pass enters the forward lane (fx/gold/forward.py) and the independent reviewer reads it. Since
      2026-12-21 (human decision: weigh the recent past, send more to the forward demo) a pass needs only
      gold.gate.required (the newest `recent_folds` windows, also with one more spread, and the holdout, besides the
-     data checks); the older windows and the DSR are reported. The forward lane's e-value rule judges live candidacy.
+     data checks); the older windows and the DSR are reported. The forward lane's rules decide what is asked for live.
      Since 2026-12-24 (human decision) a slow module, 15 .. 49 holdout trades instead of 50, passes when it also made
      money in 2021-2023, which no research run sees: one more tester run at the chosen point (old_years.py).
 The raw trade logs (holdout included) stay in state/fx/gold/runs/, which research agents cannot read.

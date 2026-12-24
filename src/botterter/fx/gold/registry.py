@@ -5,10 +5,12 @@ Record tables are insert-only (agent/integrity.py APPEND_ONLY verifies them afte
 written once, when its fact is known, and never updated. The worker's working state (gate_jobs) is the only mutable
 table; a module version's status is derived from the records, never stored:
 
-  tester_runs     one row per finished tester run (kind test | gate | probe; manual imports too)
+  tester_runs     one row per finished tester run (kind test | gate | probe | old; manual imports too)
   gate_calls      one row per gate request: the "one gate run per file version" rule (unique name + version)
   gate_results    one row per finished gate job (written by the worker, never during a gold research run)
-  forward_events  entered / alarm / removed (the worker; removed also by the reviewer step of the research wrapper)
+  forward_events  the worker's: entered, alarm (= a live candidate), removed (also by the reviewer step of the research
+                  wrapper), live_entered, live_trial_passed, live_retired; and two that change no status: regraded (the
+                  gate's evidence, forward.grade_passes), old_years (the tester on 2018-07 .. 2023, old_years.py)
   forward_slots   the magic number of each version that entered the forward host (78000 + id)
   taints          versions whose tester journal shows a run botterter did not record: the gate refuses them
   approvals       a human's Discord decision on a live candidate (approve | decline), written by the ops service;
