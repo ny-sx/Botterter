@@ -162,7 +162,8 @@ class Monitor:
         mon = settings.get("monitor", {}) or {}
         self.err_burst = int(mon.get("collector_error_burst", 3))          # new errors ...
         self.err_window_s = float(mon.get("collector_error_window_s", 600))  # ... within this window -> alert
-        self.failures = Incidents(lambda text: self.emit("alert", text), hard_grace_s=600, settle_s=0, remind_s=86400)
+        self.failures = Incidents(lambda text: self.emit("alert", text, once=True), hard_grace_s=600, settle_s=0,
+                                  remind_s=86400)
         self._err_seen: dict[str, int] = {}
         self._err_hist: dict[str, list[float]] = {}
 
@@ -178,7 +179,7 @@ class Monitor:
         last = self.state["alerted"].get(key, 0)
         if time.time() - last >= every_s:
             self.state["alerted"][key] = time.time()
-            await self.emit("alert", text)
+            await self.emit("alert", text, once=True)
 
     async def service_state(self, key: str, service: str, label: str, age_s: float, stale_s: float, impact: str,
                             why: str = "") -> bool:
@@ -189,7 +190,7 @@ class Monitor:
         if age_s <= stale_s:
             if told:
                 self.state["services"].pop(key)
-                await self.emit("alert", f"✅ {label}が動き始めました")
+                await self.emit("alert", f"✅ {label}が動き始めました", once=True)
             return True
         state = "paused" if service_paused(service) else "down"
         if told and told["state"] == state and (state == "paused" or now - told["at"] < 86400):
@@ -197,12 +198,12 @@ class Monitor:
         self.state["services"][key] = {"state": state, "at": now}
         if state == "paused":
             await self.emit("alert", f"⏸ {label}は停止中です（サービス {service} が手動起動の設定なので、意図した停止と"
-                                     f"みなします）。再開するまで通知しません。\n影響: {impact}")
+                                     f"みなします）。再開するまで通知しません。\n影響: {impact}", once=True)
         else:
             lasted = f"{duration(age_s)}更新されていません" if math.isfinite(age_s) else "状態ファイルがありません"
             await self.emit("alert", f"⚠ {label}が止まっています（{lasted}{why}）。\n影響: {impact}\n"
                                      f"対処: 管理者の PowerShell で `Restart-Service {service}`。意図した停止なら、起動の種類を"
-                                     "「手動」にすると通知しません。")
+                                     "「手動」にすると通知しません。", once=True)
         return False
 
     @staticmethod

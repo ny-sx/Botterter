@@ -37,7 +37,7 @@ class FxWatch:
         self.s = settings
         self.events = events
         self.root = root
-        self.failures = Incidents(lambda text: self.emit(text, kind="alert"), hard_grace_s=600, settle_s=0,
+        self.failures = Incidents(lambda text: self.emit(text, kind="alert", once=True), hard_grace_s=600, settle_s=0,
                                   remind_s=86400)
         self.state_path = root / "state" / "fx_watch.json"
         try:
@@ -84,8 +84,8 @@ class FxWatch:
     def _disabled(st: dict) -> set[str]:
         return {f"{n}@{b.get('version')}" for n, b in (st.get("books") or {}).items() if b.get("status") == "disabled"}
 
-    async def emit(self, text: str, file: str | None = None, kind: str = "daily") -> None:
-        ev = {"kind": kind, "text": text, "domain": DOMAIN}
+    async def emit(self, text: str, file: str | None = None, kind: str = "daily", **extra) -> None:
+        ev = {"kind": kind, "text": text, "domain": DOMAIN, **extra}
         if file:
             ev["file"] = file
         await self.events.put(ev)
@@ -94,7 +94,7 @@ class FxWatch:
         """An alert at most every REALERT_S per key."""
         if time.time() - float(self.state["alerted"].get(key, 0)) > REALERT_S:
             self.state["alerted"][key] = time.time()
-            await self.emit(text, kind="alert")
+            await self.emit(text, kind="alert", once=True)
 
     async def check_agent_runs(self) -> None:
         lines = _lines(self.root / "state" / "fx_agent_runs.jsonl")

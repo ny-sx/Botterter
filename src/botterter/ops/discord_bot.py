@@ -537,21 +537,30 @@ class OpsBot(discord.Client):
             if text is None:
                 log.info("repeated alert not posted: %s", ev["text"][:200])
                 continue
-            ev = {**ev, "text": text}
+            ev = {**ev, "text": text, "once": True}     # sent again later, it is not a repeat of itself
             await self._deliver(ev, channel)
 
     async def _deliver(self, ev: dict, channel: str) -> None:
-        """Post an event, again after a network fault (until 2026-12-24 one failed post lost it, buttons included)."""
+        """Post an event, again after a network fault (until 2026-12-24 one failed post lost it, buttons included).
+        Discord answering this post with an error again and again: it goes behind the waiting ones, a stop may be
+        among them. While Discord cannot be reached at all the order stays (a recovery never comes before its fault)."""
         n = 0
         while True:
             try:
                 return await self._post_event(ev, channel)
             except Exception as e:
+                if self.is_closed():            # replaced meanwhile ("Session is closed"): the next client posts it
+                    await self.events.put(ev)
+                    return
                 if not is_transient(e):
                     log.exception("discord post failed, event lost: %s", ev["text"][:300])
                     return
-                wait = POST_RETRY_S[min(n, len(POST_RETRY_S) - 1)]
                 n += 1
+                if n >= len(POST_RETRY_S) and isinstance(e, discord.HTTPException) and not self.events.empty():
+                    log.warning("discord post failed %d times (%s), others go first: %s", n, e, ev["text"][:200])
+                    await self.events.put(ev)
+                    return
+                wait = POST_RETRY_S[min(n, len(POST_RETRY_S)) - 1]
                 log.warning("discord post failed (%s): again in %d s", type(e).__name__, wait)
             await asyncio.sleep(wait)
             if self.is_closed():

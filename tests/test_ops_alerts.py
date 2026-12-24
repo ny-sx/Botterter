@@ -3,6 +3,7 @@ services paused on purpose, no lost posts."""
 import asyncio
 import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -168,10 +169,57 @@ def test_throttle_drops_repeats_only():
     assert "1 件省略" in th.text(ev("注文に失敗 BTC +3"))
 
 
+def _posted(q, th):
+    """What the Discord pump would post: the queued events through the throttle."""
+    return [t for t in (th.text(q.get_nowait()) for _ in range(q.qsize())) if t]
+
+
+def test_an_outage_that_comes_back_within_the_hour_is_told_again(tmp_path):
+    """Found 2026-12-24: the throttle dropped the second alert, the sender counted it as told: 6 h of silence."""
+    rt, q, clock = _live(tmp_path, True)
+    th = AL.Throttle(clock=clock)
+
+    async def main():
+        for _ in range(2):
+            for _ in range(20):
+                await rt.api_failed(_bad_gateway())
+                clock.t += 30
+            clock.t += 300
+            await rt.api.ok()
+    asyncio.run(main())
+    out = _posted(q, th)
+    assert ["復旧しました" in t for t in out] == [False, True, False, True]
+
+
+def test_a_check_and_a_service_that_fail_again_are_told_again(tmp_path, monkeypatch):
+    from botterter.ops.gold_watch import GoldWatch
+
+    th, q = AL.Throttle(), asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), q, root=tmp_path)
+    for m in (10, 12):
+        asyncio.run(w._once("fwd_stale", f"⚠ 状態が {m} 分更新されていません"))
+        asyncio.run(w._once("fwd_stale", f"⚠ 状態が {m} 分更新されていません"))
+        w.state["alerted"].pop("fwd_stale")                     # it recovered
+    assert len(_posted(q, th)) == 2
+    m, p = _monitor(tmp_path, monkeypatch, [False])
+    for age in (900, 5, 900):
+        p.write_text(json.dumps({"updated": time.time() - age, "stopped": False, "components": {}}))
+        asyncio.run(m.check_collector())
+    assert ["止まっています" in t for t in _posted(m.events, th)] == [True, False, True]
+
+
+def test_every_incident_passes_the_throttle():
+    """An Incident tells each fault once, so its alerts carry once=True (a new sender must do the same)."""
+    ops = Path(A.__file__).parent
+    lines = [(p.name, ln) for p in sorted(ops.glob("*.py")) for ln in p.read_text(encoding="utf-8").splitlines()
+             if "lambda text: self." in ln and '"alert"' in ln]
+    assert len(lines) >= 10 and [x for x in lines if "once=True" not in x[1]] == []
+
+
 def _monitor(tmp_path, monkeypatch, paused):
     monkeypatch.setattr(A, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(A, "service_paused", lambda n: paused[0])
-    (tmp_path / "state").mkdir()
+    (tmp_path / "state").mkdir(exist_ok=True)
     (tmp_path / "data").mkdir()
     m = A.Monitor(load_settings(), asyncio.Queue(), None)
     monkeypatch.setattr(type(m.s), "data_dir", property(lambda self: tmp_path / "data"), raising=False)
@@ -287,6 +335,63 @@ def test_a_closed_client_leaves_the_event_to_the_next_one():
         await asyncio.wait_for(t, 2)
     asyncio.run(main())
     assert bot.events.qsize() == 1
+
+
+def test_an_alert_waiting_for_its_retry_survives_a_new_client(monkeypatch):
+    """Found 2026-12-24: put back into the queue, the next client's throttle took the alert for its own repeat."""
+    from botterter.ops import discord_bot as D
+
+    monkeypatch.setattr(D, "POST_RETRY_S", (0,))
+    for error in (ConnectionResetError("x"), RuntimeError("Session is closed")):
+        closed = [False]
+        old, new = _bot(lambda: closed[0]), _bot()
+        new.events, new.throttle = old.events, old.throttle         # one queue and one throttle per process
+
+        async def refuse(ev, ch):
+            closed[0] = True                                        # the client is replaced during this post
+            raise error
+
+        async def post(ev, ch):
+            new.sent.append(ev["text"])
+        old._post_event, new._post_event = refuse, post
+
+        async def main():
+            await old.events.put({"kind": "alert", "text": "⚠ a"})
+            await asyncio.wait_for(old.pump(), 2)
+            t = asyncio.create_task(new.pump())
+            await asyncio.sleep(0.05)
+            t.cancel()
+        asyncio.run(main())
+        assert new.sent == ["⚠ a"]
+
+
+@pytest.mark.parametrize("refused,order", [(True, ["🛑 b", "✅ c", "⚠ a"]), (False, ["⚠ a", "🛑 b", "✅ c"])])
+def test_one_post_discord_refuses_does_not_hold_up_the_others(monkeypatch, refused, order):
+    """Discord answers one post with 5xx again and again: the others go first. No connection at all: the order stays."""
+    import discord
+
+    from botterter.ops import discord_bot as D
+
+    monkeypatch.setattr(D, "POST_RETRY_S", (0, 0, 0))
+    bot, tries = _bot(), []
+
+    async def post_event(ev, ch):
+        tries.append(ev["text"])
+        if refused and ev["text"] == "⚠ a" and tries.count("⚠ a") < 6:
+            raise discord.DiscordServerError(SimpleNamespace(status=503, reason="x"), "boom")
+        if not refused and len(tries) < 9:
+            raise ConnectionResetError("x")
+        bot.sent.append(ev["text"])
+    bot._post_event = post_event
+
+    async def main():
+        for t in ("⚠ a", "🛑 b", "✅ c"):
+            await bot.events.put({"kind": "alert", "text": t})
+        t = asyncio.create_task(bot.pump())
+        await asyncio.sleep(0.2)
+        t.cancel()
+    asyncio.run(main())
+    assert bot.sent == order
 
 
 def test_a_check_that_keeps_failing_is_told(tmp_path):

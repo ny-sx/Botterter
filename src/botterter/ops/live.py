@@ -647,7 +647,7 @@ class LiveRuntime:
         self._capital: dict[str, float] = {}
         self._flattened_for_kill = False
         self._flatten_attempts = 0
-        say = lambda text: self.emit("alert", text)   # noqa: E731 - late bound: tests replace emit
+        say = lambda text: self.emit("alert", text, once=True)   # noqa: E731 - late bound: tests replace emit
         # the HL API as every live loop sees it (guard, fast lane, venue watch): one outage = one message
         self.api = Incident(say, "本番口座の監視（Hyperliquid API への接続）")
         self.cycle_incident = Incident(say, "本番の定時売買", "この時間のリバランスを飛ばしました。建玉はそのままで、"
@@ -695,7 +695,7 @@ class LiveRuntime:
         if seen.get(key) != day:
             seen[key] = day
             self.risk._save()
-            await self.emit("alert", text)
+            await self.emit("alert", text, once=True)
 
     def _connect(self) -> bool:
         secrets = self._secrets if self._secrets is not None else load_secrets()
@@ -1189,7 +1189,7 @@ class LiveRuntime:
                     seen[c] = day
                 self.risk._save()
                 await self.emit("alert", "⚠ 本番の台帳と取引所の建玉が一致しません（取引所 − 台帳）: " + ", ".join(
-                    f"{c} {d:+g} (${d * mids.get(c, 0):+,.2f})" for c, d in new.items()))
+                    f"{c} {d:+g} (${d * mids.get(c, 0):+,.2f})" for c, d in new.items()), once=True)
         return gaps
 
     async def place_stops(self, acct: Account, mids: dict, szd: dict) -> int:

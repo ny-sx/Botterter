@@ -132,7 +132,7 @@ class FastLane:
         self.approvals_path = approvals_path
         self.ledger_check = ledger_check       # (hypothesis, horizon) -> (e_follow, e_fade) | None; None = real ledger
         self.step_seconds = step_seconds
-        say = lambda text: self.emit("alert", text)   # noqa: E731
+        say = lambda text: self.emit("alert", text, once=True)   # noqa: E731
         self.incident = Incident(say, "高速レーンの売買処理",
                                  "新規の建玉と満期の決済が遅れます（取引所側のストップは有効）", grace_s=900)
         self.hourly_incident = Incident(say, "高速レーンの停止ルールの確認（1時間ごと）",
@@ -263,7 +263,7 @@ class FastLane:
         if time.time() - float(seen.get(key, 0)) >= every_s:
             seen[key] = time.time()
             self.set_meta("alerted", seen)
-            await self.emit("alert", text)
+            await self.emit("alert", text, once=True)
 
     async def _enter(self, t, now: int, limits: FastLimits) -> None:
         from .live import PlannedOrder, round_size, round_size_up, valid_px, limit_price
@@ -394,8 +394,8 @@ class FastLane:
         else:
             r = await self.live._ioc(PlannedOrder(c, -t["qty"], True), mids, szd)
             if abs(r.filled) < 0.5 * abs(t["qty"]):
-                await self._alert_once(f"fast_close:{t['id']}", f"⚠ fast lane: could not close {c} "
-                                                               f"({r.error or 'no fill'}); retrying")
+                await self._alert_once(f"fast_close:{t['id']}", f"⚠ 高速レーン: {c} を決済できませんでした"
+                                                               f"（{r.error or '約定なし'}）。自動で再試行します")
                 return
             px = r.avg_px or mids[c]
             fees += abs(r.filled) * px * fee_rate

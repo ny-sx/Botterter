@@ -129,7 +129,7 @@ class LiveMonitor:
         except FileNotFoundError:
             self.state = {}
         runtime.monitor = self
-        self.incident = Incident(lambda text: self.rt.emit("alert", text), "本番戦略の成績監視（1時間ごと）",
+        self.incident = Incident(lambda text: self.rt.emit("alert", text, once=True), "本番戦略の成績監視（1時間ごと）",
                                  "損失予算・成績悪化による自動縮小と退役の判断が止まっています", grace_s=3000, settle_s=0)
 
     def _save(self) -> None:
