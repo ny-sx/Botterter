@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import time
 from datetime import date, datetime, timedelta
@@ -65,7 +66,8 @@ def _approved(root, name="gold_ema_cross", summary=None, **kw):
     return m
 
 
-def _status(g, login="123", **kw):
+def _status(g, login="123", whole=False, **kw):
+    """The live host's status file (whole: moved into place at once, as the EA does it, for tests with a second thread)."""
     d = L.host_dir(g)
     d.mkdir(parents=True, exist_ok=True)
     s = {"kind": "live", "build": "live-x", "ts_utc": str(int(time.time())), "server_time": str(int(time.time())),
@@ -73,7 +75,11 @@ def _status(g, login="123", **kw):
          "ea_trade_allowed": "1", "modules": "1", "positions": "0", "balance": "100000", "equity": "100000",
          "start_balance": "100000", "peak": "100000", "day_start_balance": "100000", "week_net": "0",
          "month_net": "0", "killed": "0", "halt": "", "news_ok": "1", **kw, "end": "1"}
-    (d / f"status_{login}.txt").write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
+    p = d / f"status_{login}.txt"
+    f = p.with_suffix(".tmp") if whole else p
+    f.write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
+    if whole:
+        os.replace(f, p)
 
 
 # ---------------------------------------------------------------- the live build
@@ -276,14 +282,14 @@ def test_the_watch_posts_live_entries_halts_kills_and_a_dead_live_host(tmp_path,
     asyncio.run(w.tick())
     evs = _drain(events)
     halt = next(e for e in evs if "自動停止" in e["text"])
-    assert halt["view"] == "halt" and "peak_dd" in halt["text"]
-    assert any("停止スイッチが入りました" in e["text"] for e in evs)
+    assert halt["view"] == "halt" and "最高値からの下落" in halt["text"]
+    assert any("全停止が入りました" in e["text"] for e in evs)
     asyncio.run(w.tick())
     assert not any("自動停止" in e["text"] for e in _drain(events))           # once
     L.resume_live(g)
     asyncio.run(w.tick())
     texts = [e["text"] for e in _drain(events)]
-    assert any("解除" in t for t in texts) and any("切れました" in t for t in texts)
+    assert any("自動停止が解除" in t for t in texts) and any("全停止が解除" in t for t in texts)
     # a new server day: yesterday's summary
     w.state["live_day"] = "2000-01-01"
     asyncio.run(w.tick())

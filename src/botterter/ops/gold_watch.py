@@ -17,8 +17,11 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
   (2026-12-24, human request) both in Japanese with a chart and the details as files: ops/gold_report.py
 - state/fx/gold/forward_status/<run>.md                  after each research run's 日報: the forward demo's trades and
                                                          P&L, to DISCORD_CHANNEL_GOLD_FORWARD (human request 2026-12-23)
-- (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_APPROVALS when set)
+- (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_OPS when set, else the GOLD
+  approvals channel; what a human did there on Discord was answered there and is not told again)
   forward_events live_entered / live_retired           a version entered / left the live host (buttons)
+  the removal rule (live.judge_live, 2026-12-24)       checked here every 2 minutes: the version is stopped on the live
+                                                         host at once, the worker records it and rebuilds
   Common\\Files\\botterter_gold\\halt_<login>.txt        the live host halted itself (再開 button)
   Common\\Files\\botterter_gold_kill_live                 the live kill switch on / off
   Common\\Files\\botterter_gold\\status_<login>.txt      the live host not running, algo trading off, no
@@ -72,6 +75,7 @@ class GoldWatch:
         self.state.setdefault("halts_seen", {})
         self.state.setdefault("live_kill", None)
         self.state.setdefault("live_day", None)
+        self.state.setdefault("live_stopped", [])
 
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -210,8 +214,12 @@ class GoldWatch:
                                 f"{d.get('closes')} 回、{float(d.get('net') or 0):+,.0f} 円）。これからは通常のルールで動きます",
                                 kind="gold_live")
             elif r["event"] == "live_retired":
-                await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} を本番から外します: {d.get('why', '')}"
-                                "（次の GOLD ワーカーで本番ホストを作り直し、ポジションは決済されます）", kind="gold_live")
+                # told already: by the answer of the button, or by the removal rule below
+                if not d.get("user_id") and key not in self.state["live_stopped"]:
+                    await self.emit(f"⏹ GOLD `{r['name']}` を本番から外します: {d.get('why', '')}"
+                                    "（本番ホストを作り直し、建玉が残っていれば閉じます）", kind="gold_live")
+                if key in self.state["live_stopped"]:
+                    self.state["live_stopped"].remove(key)
             elif r["event"] == "removed":
                 await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: "
                                 f"{d.get('why') or d.get('reason', '')}")
@@ -398,22 +406,28 @@ class GoldWatch:
         g = self._gold_settings()
         if g is None or not (g.get("live") or {}).get("terminal"):
             return
+        from ..fx.gold import control as C
         from ..fx.gold import live as L
+        from .gold_panel import halt_ja
 
+        # a kill or a resume on Discord was answered there: not told again
+        last = [o for o in C.read_ops(self.root, since_s=time.time() - 900) if o["op"] in (C.KILL, C.RESUME)][-1:]
+        told = {o["op"] for o in last if str(o["who"]).startswith("discord")}
         seen = self.state["halts_seen"]
         now_h = {h["login"]: h["reason"] for h in L.halts(g)}
         for login, reason in now_h.items():
             if seen.get(login) != reason:
-                await self.emit(f"⛔ GOLD 本番ホスト EA が自動停止しました（口座 {login}）: {reason}\n"
-                                "全ポジションを決済し、新規エントリーを止めています。人間が「再開」を押すまで止まったままです"
-                                "（再開すると損失の計測はその時点からやり直します）。", kind="gold_live", view="halt")
-        for login in set(seen) - set(now_h):
-            await self.emit(f"▶ GOLD 本番ホスト EA の停止が解除されました（口座 {login}）", kind="gold_live")
+                await self.emit(f"⛔ GOLD 本番が自動停止しました: {halt_ja(g, reason)}\n"
+                                "建玉をすべて閉じ、新規も止めています。「再開」を押すまで止まったままです"
+                                "（再開すると、損失の上限はその時点から数え直します）。", kind="gold_live", view="halt")
+        if set(seen) - set(now_h) and C.RESUME not in told:
+            await self.emit("▶ GOLD 本番の自動停止が解除されました", kind="gold_live")
         self.state["halts_seen"] = now_h
         kill = L.live_kill_path(g).exists()
-        if self.state["live_kill"] is not None and kill != self.state["live_kill"]:
-            await self.emit("🛑 GOLD 本番の停止スイッチが入りました（本番ホストは全決済・新規停止）" if kill else
-                            "▶ GOLD 本番の停止スイッチが切れました", kind="gold_live", view="halt" if kill else None)
+        if self.state["live_kill"] is not None and kill != self.state["live_kill"] and \
+                (C.KILL if kill else C.RESUME) not in told:
+            await self.emit("🛑 GOLD 本番の全停止が入りました（建玉をすべて閉じ、新規も止めます）" if kill else
+                            "▶ GOLD 本番の全停止が解除されました", kind="gold_live", view="halt" if kill else None)
         self.state["live_kill"] = kill
         term = L.live_terminal(g)
         try:
@@ -431,6 +445,7 @@ class GoldWatch:
             self.state["alerted"].pop("live_portable", None)
         if not L.live_state_path(self.root).exists():
             return                                  # the live host was never built: nothing to watch yet
+        await self._removals(g)
         s = L.live_status(g)
         age = L.status_age_min(s)
         stale = float(g["live"]["stale_min"])
@@ -465,6 +480,26 @@ class GoldWatch:
             await self.emit(self.live_summary(last), kind="gold_live")
         self.state["live_day"] = day
         self.state["live_last"] = s
+
+    async def _removals(self, g: dict) -> None:
+        """The removal rule (human decision 2026-12-24, 標準), every 2 minutes: the worker, which records it and rebuilds the
+        host, can be busy with a gate run for hours."""
+        from ..fx.gold import control as C
+        from ..fx.gold import live as L
+
+        rows = await asyncio.to_thread(L.judge_live, g, self.root)
+        L.stop_due(g, rows)
+        for r in rows:
+            key = f"{r['name']}@{r['version']}"
+            if not r["why"] or key in self.state["live_stopped"]:
+                continue
+            self.state["live_stopped"].append(key)
+            self._save()
+            e = await asyncio.to_thread(C.wait_effect, g, C.STOP, C.read_control(g)["id"], r["magic"])
+            C.log_op(C.STOP, f"`{r['name']}` を外す（自動: {r['why']}）", "rule", self.root, e.ok)
+            await self.emit(f"⛔ GOLD `{r['name']}` を本番から外します: {r['why']}\n"
+                            f"通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）。建玉を閉じ、新規も止めます。戻すには"
+                            f"ゲートからやり直しです。\n{'' if e.ok else '⚠ まだ効いていません: '}{e.text}", kind="gold_live")
 
     @staticmethod
     def live_summary(s: dict) -> str:

@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 CONTROL_FILE = "control_live.txt"
 KILL_ALL_FILE = "botterter_gold_kill"      # every GOLD EA on this PC (`fx gold kill`), not only the live one
 WAIT_S = 60.0
+POLL_S = 1.0
 START_MARGIN_S = 300            # a rest from now on starts this long ago: the PC's clock may run ahead of the server's
 MAX_AHEAD_DAYS = 60
 MAX_WINDOW_H = 7 * 24
@@ -286,7 +287,7 @@ def wait_effect(g: dict, op: str, control_id: int = 0, magic: int | None = None,
                                 + _others(s), s)
         if now - t0 >= wait_s:
             return Effect(False, _why_not(g, s, op, asked, now), s)
-        sleep(1.0)
+        sleep(POLL_S)
 
 
 # ------------------------------------------------------------------ the record

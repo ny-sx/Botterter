@@ -15,6 +15,7 @@
   live                 (2026-12-22) build GoldHostLive into the live terminal now (also with no module: the first
                        setup), evaluate the live versions and show the live status
   resume               lift the live kill switch and the live host's halts (Discord 再開 does the same)
+  restart-live         close the live MT5 gracefully and start it again (the task behind MT5 を再起動 on Discord)
   comments             rewrite reports/fx_gold/comments.md
   kill [--off] [--live]  the kill switch file every GOLD EA on this PC reads (Common\\Files\\botterter_gold_kill);
                        --live: only the live host (botterter_gold_kill_live)
@@ -38,8 +39,8 @@ from .settings import common_files, load_gold_settings, paths
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
-           "build-live", "live", "resume", "comments", "kill", "history", "screen")
-OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "build-live", "live", "resume", "kill")
+           "build-live", "live", "resume", "restart-live", "comments", "kill", "history", "screen")
+OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "build-live", "live", "resume", "restart-live", "kill")
 KILL_FILE = "botterter_gold_kill"
 
 
@@ -278,8 +279,13 @@ def run(args, cfg: dict, data_dir=None) -> None:
             print("\n".join(evaluate_live(g, root)) or "live evaluated: every version stays")
             print(live_status_text(g, root), end="")
         elif action == "resume":
+            from .control import RESUME, log_op
             from .live import resume_live
             print("\n".join(resume_live(g, "cli")))
+            log_op(RESUME, "再開（PC から）", "cli", root)
+        elif action == "restart-live":
+            from .live import restart_by_request
+            print(restart_by_request(g, root))
         elif action == "comments":
             from .comments import open_comments, render
             print(f"{render(root)}: {len(open_comments(root))} open")
@@ -300,9 +306,11 @@ def run(args, cfg: dict, data_dir=None) -> None:
                 print(H.import_days(cfg, g, root, max_days=10 ** 6, lock_wait_s=600))
             print(H.status_text(g, root), end="")
         elif action == "kill" and getattr(args, "live", False):
+            from .control import KILL, RESUME, log_op
             from .live import kill_live
             off = bool(getattr(args, "off", False))
             p = kill_live(g, not off, "cli")
+            log_op(RESUME if off else KILL, "全停止を解除（PC から）" if off else "本番を全停止（PC から）", "cli", root)
             print(f"live kill switch {'off' if off else 'ON'}: {p}" + (
                 "" if off else " (the live host closes its positions and stops within seconds; the demo keeps going)"))
         elif action == "kill":

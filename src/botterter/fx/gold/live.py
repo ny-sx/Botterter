@@ -217,6 +217,37 @@ def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S, label: str 
     return f"FAILED the {label} terminal was started {START_TRIES} times and does not run ({exe} /portable)"
 
 
+def restart_path(root: Path | None = None) -> Path:
+    return paths(root).state / "live_restart.json"
+
+
+def read_restart(root: Path | None = None) -> dict | None:
+    try:
+        return json.loads(restart_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def restart_by_request(g: dict, root: Path | None = None, restarter: Callable[[Path], str] | None = None) -> str:
+    """`fx gold restart-live` (human decision 2026-12-24): MT5 を再起動 on Discord. The ops service cannot start a desktop
+    program in the user's session, so it starts the user's on-demand task botterter-gold-live-restart, which runs this;
+    the result goes back in state/fx/gold/live_restart.json. Open positions keep their stop loss and take profit on XM's
+    server, and the host takes them over again when it is back."""
+    p = restart_path(root)
+    rec: dict = {"started": time.time(), "done": False}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(rec), encoding="utf-8")
+    term = live_terminal(g)
+    try:
+        text = (restarter or restart_terminal)(term) if term else "FAILED no gold.live.terminal configured"
+    except Exception as e:  # noqa: BLE001 - the human on Discord must hear it
+        log.exception("gold live: the restart failed")
+        text = f"FAILED {e!r}"
+    rec.update(done=True, finished=time.time(), ok=not text.startswith("FAILED"), text=text)
+    p.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    return text
+
+
 def _start_checked(term: Path, starter: Callable[[Path], None], pids: Callable[[Path], list[int]]) -> bool:
     """Start the terminal and check it still runs START_CHECK_S later; START_TRIES tries, START_RETRY_S apart."""
     exe = Path(term) / "terminal64.exe"
@@ -459,6 +490,10 @@ def parse_trials(s: dict | None) -> dict[int, dict]:
     return out
 
 
+def trial_failed_text(t: dict) -> str:
+    return f"試用期間の損失が枠に達しました（決済 {t['closes']} 回で {t['net']:+,.0f} 円、枠 -{t['limit']:,.0f} 円）"
+
+
 def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) -> list[str]:
     """Every worker cycle: a module whose live trial failed (the live host already stopped it) is retired, so the next
     build drops it; one that finished its trial gets a `live_trial_passed` record (once)."""
@@ -475,8 +510,7 @@ def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) 
                 continue
             evs = {e["event"] for e in reg.forward_events(name, version)}
             if t["state"] == "failed":
-                why = (f"試用期間の損失が枠に達しました（決済 {t['closes']} 回で {t['net']:+,.0f} 円、枠 "
-                       f"-{t['limit']:,.0f} 円）")
+                why = trial_failed_text(t)
                 reg.forward_event(name, version, "live_retired", {"why": why, **t})
                 out.append(f"{name} v{version}: live_retired ({why})")
             elif t["state"] == "passed" and "live_trial_passed" not in evs:
@@ -503,6 +537,8 @@ def decide_live(row: dict, g: dict) -> str | None:
     lv = g["live"]
     if row["status"] != "live":
         return f"フォワードデモから外れました（{STATUS_JA.get(row['status'], row['status'])}）"
+    if (row.get("trial") or {}).get("state") == "failed":        # the host stopped it by itself already
+        return trial_failed_text(row["trial"])
     limit = row["limit_r"]
     if -row["dd_r"] >= limit:
         return f"通算の R が最高点から {-row['dd_r']:.1f}R 下がり、外す基準の {limit:.1f}R に達しました"
@@ -541,7 +577,7 @@ def _known_risk(t: pd.DataFrame) -> pd.DataFrame:
 
 
 def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, trades: pd.DataFrame | None = None,
-               demo: pd.DataFrame | None = None) -> list[dict]:
+               demo: pd.DataFrame | None = None, status: dict | None = None) -> list[dict]:
     """One row per version on the live account, on its closed live trades so far (the host's log, builds live-*), with
     `why` it must leave (decide_live). Reads only."""
     rule = g["server_time"]
@@ -549,6 +585,7 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
     today = server_date(now_s, rule)
     trades = host_trades(g, "live-") if trades is None else trades
     demo = host_trades(g) if demo is None else demo
+    trials = parse_trials(live_status(g) if status is None else status)
     rows = []
     with GoldRegistry(root=root) as reg:
         for magic, (name, version) in sorted(reg.slots().items()):
@@ -573,7 +610,8 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
                    "limit_r": removal_limit(summ.get("oos_max_dd_r"), g), "e_short": _e_short(r_days, avg, sd),
                    "expected_r": avg * len(rs) if avg is not None else None,
                    "band_r": Z80 * sd * len(rs) ** 0.5 if sd else None,
-                   "cost_ratio": entry_cost(tt, summ)[1], "demo_pairs": pairs, "demo_gap_r": gap}
+                   "cost_ratio": entry_cost(tt, summ)[1], "demo_pairs": pairs, "demo_gap_r": gap,
+                   "trial": trials.get(magic)}
             row["why"] = decide_live(row, g)
             rows.append(row)
     return rows
@@ -682,6 +720,13 @@ def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -
         lines.append(f"LIVE KILL SWITCH ON ({live_kill_path(g)})")
     for h in halts(g):
         lines.append(f"HALTED {h['login']}: {h['reason']}")
+    from .control import jst_text, read_control        # control.py imports this module
+
+    ctl = read_control(g)
+    if ctl["pause"]:
+        lines.append("no new trades (新規だけ止める on Discord)")
+    lines += [f"no position {jst_text(g, w['from'])} - {jst_text(g, w['to'])} JST {w['name']}" for w in ctl["windows"]]
+    lines += [f"stopped until the next build: {x['name'] or x['magic']} ({x['why']})" for x in ctl["stops"]]
     trials = parse_trials(s)
     with GoldRegistry(root=root) as reg:
         slots = {v: k for k, v in reg.slots().items()}

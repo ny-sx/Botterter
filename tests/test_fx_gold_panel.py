@@ -1,0 +1,559 @@
+"""The GOLD operations panel on Discord (2026-12-24, ops/gold_panel.py): what it shows, what its buttons do to the files the
+live host reads, and what the human is told. A thread plays the live host."""
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import discord
+import pandas as pd
+import pytest
+
+from gold_helpers import ROOT
+from test_fx_gold_live import _drain, _live_cfg, _live_trades, _status, portable_terminal, root  # noqa: F401 - fixtures
+from test_fx_gold_live_control import _live_version
+
+from botterter.fx.gold import control as C
+from botterter.fx.gold import live as L
+from botterter.fx.gold import releases as R
+from botterter.fx.gold.gate import GoldRefused
+from botterter.fx.gold.registry import GoldRegistry
+from botterter.fx.gold.settings import load_gold_limits
+from botterter.ops import gold_panel as P
+
+LIM = load_gold_limits(ROOT)
+
+
+class LiveEa(threading.Thread):
+    """What Framework.mqh does with the files, every 10 ms: kill / halt / control -> positions -> status file."""
+
+    def __init__(self, g, positions=(), **status):
+        super().__init__(daemon=True)
+        self.g, self.positions, self.status, self.on = g, list(positions), status, True
+        self.id, self.pause, self.windows, self.stops = 0, False, [], []
+
+    def control(self):
+        p = C.control_path(self.g)
+        try:
+            lines = [ln.partition("=")[::2] for ln in p.read_text(encoding="utf-8").splitlines()]
+        except OSError:
+            return
+        d = dict(lines)
+        if d.get("end") == "1" and int(d["id"]) != self.id:
+            self.id, self.pause = int(d["id"]), d.get("pause") == "1"
+            self.windows = [tuple(map(int, v.split("-"))) for k, v in lines if k == "window"]
+            self.stops = [int(v) for k, v in lines if k == "stop"]
+
+    def run(self):
+        while self.on:
+            self.control()
+            now = C.server_now(self.g)
+            killed = (L.live_kill_path(self.g).exists() or (L.common_files(self.g) / C.KILL_ALL_FILE).exists()
+                      or bool(L.halts(self.g)))
+            window = any(a <= now < b for a, b in self.windows)
+            if self.status.get("terminal_trade_allowed", "1") == "1":
+                self.positions = [p for p in self.positions if not (killed or window or p[0] in self.stops)]
+            pos = ";".join(f"{m}:{side}:0.01:2650.10:2643.00:2664.00:120.00:1798117000" for m, side in self.positions)
+            try:
+                _status(self.g, whole=True, **{
+                    "server_time": str(now), "killed": str(int(killed)), "control": str(self.id),
+                    "paused": str(int(self.pause)), "manual_window": str(int(window)), "pos": pos,
+                    "positions": str(len(self.positions)), "day_start_equity": "100000", **self.status})
+            except PermissionError:                     # a reader has it open just now
+                pass
+            time.sleep(0.01)
+
+    def __enter__(self):
+        self.start()
+        time.sleep(0.05)
+        return self
+
+    def __exit__(self, *a):
+        self.on = False
+        self.join()
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(C, "POLL_S", 0.02)
+    monkeypatch.setattr(P, "settings", lambda: (_ for _ in ()).throw(AssertionError("the test must give the settings")))
+
+
+def _snap(cfg, g, root, now=None):  # noqa: F811
+    return P.snapshot(cfg, g, root, now)
+
+
+# ---------------------------------------------------------------- the operations
+def test_kill_closes_everything_and_resume_asks_what_it_lifts(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    with LiveEa(g, [(78001, "buy")]) as ea:
+        text = P.kill(g, "discord:42", root=root)
+        assert text.startswith("🛑") and "建玉 0 件" in text and ea.positions == []
+        assert "discord:42" in L.live_kill_path(g).read_text(encoding="utf-8")
+        C.set_pause(g, True)
+        P.rest(g, "1h", "discord:42", root)
+        q = P.resume_question(g)
+        assert "・全停止" in q and "・新規だけの停止" in q and "・休み: " in q and "数え直します" in q
+        assert P.resume(g, "discord:42", root).startswith("▶")
+        assert P.held(g) == [] and P.resume_question(g) is None and ea.pause is False and ea.windows == []
+        assert "止まっていません" in P.resume(g, "discord:42", root)
+    ops = C.read_ops(root)
+    assert [(o["op"], o["ok"]) for o in ops] == [("kill", True), ("rest", True), ("resume", True)]
+    assert ops[-1]["text"] == "再開（解除: 全停止、新規だけの停止、休み）" and ops[-1]["who"] == "discord:42"
+
+
+def test_resuming_a_pause_does_not_restart_the_loss_limits(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    with LiveEa(g):
+        peak = L.host_dir(g) / "peak_123.txt"
+        peak.write_text("120000", encoding="utf-8")
+        P.pause(g, True, "discord:42", root)
+        assert "数え直します" not in P.resume_question(g)
+        P.resume(g, "discord:42", root)
+        assert peak.exists()                                 # only a stop's resume measures from now on
+        (L.host_dir(g) / "halt_123.txt").write_text("week_loss: -8100 this week (-8.1% of 100000)\t2026.12.24 13:31:00\n",
+                                                    encoding="utf-8")
+        assert "今週の損失が上限を超えました（-8,100 円、-8.1%、12/24 20:31）" in P.resume_question(g) or \
+            g["server_time"] != "eet"
+        (L.common_files(g) / C.KILL_ALL_FILE).write_text("x", encoding="utf-8")
+        assert "PC 側の全体停止" in P.resume_question(g)
+        assert P.resume(g, "discord:42", root).startswith("▶")
+        assert not peak.exists() and L.halts(g) == [] and not (L.common_files(g) / C.KILL_ALL_FILE).exists()
+
+
+def test_pause_keeps_the_position_and_rest_closes_it(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    with LiveEa(g, [(78001, "buy")]) as ea:
+        assert "建玉 1 件" in P.pause(g, True, "discord:42", root) and len(ea.positions) == 1
+        assert P.pause(g, False, "discord:42", root).startswith("▶") and ea.pause is False
+        text = P.rest(g, "4h", "discord:42", root)
+        end = C.jst_text(g, C.server_now(g, time.time() + 4 * 3600))
+        assert text.startswith("💤") and end[-5:-1] in text and ea.positions == []
+
+
+def test_an_event_ahead_is_taken_and_can_be_cancelled(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    now = time.time()
+    with LiveEa(g, [(78001, "buy")]) as ea:
+        text = P.event(g, now + 3600, now + 7200, "FRB 議長の講演", "discord:42", root)
+        assert text.startswith("📅") and "FRB 議長の講演" in text and len(ea.positions) == 1
+        w = C.read_control(g)["windows"][0]
+        assert ea.windows == [(w["from"], w["to"])]
+        assert P.cancel(g, f"{w['from']}-{w['to']}", "discord:42", root).startswith("🗑") and ea.windows == []
+        with pytest.raises(GoldRefused, match="もうありません"):
+            P.cancel(g, f"{w['from']}-{w['to']}", "discord:42", root)
+        assert "建玉 0 件" in P.event(g, now - 60, now + 60, "今", "discord:42", root)        # it has begun: closed now
+
+
+def test_a_module_is_stopped_first_and_recorded(tmp_path, root):  # noqa: F811
+    _, g, m, magic, _, _ = _live_version(tmp_path, root)
+    with LiveEa(g, [(magic, "buy"), (78077, "sell")]) as ea:
+        text = P.remove(g, f"{m.name}@{m.version}", 42, root)
+        assert text.startswith("⏹") and ea.positions == [(78077, "sell")]              # only that module
+        with GoldRegistry(root=root) as reg:
+            assert reg.status(m.name, m.version) == "retired"
+        assert "本番にありません" in P.remove(g, f"{m.name}@{m.version}", 42, root)
+
+
+def test_a_module_that_cannot_be_stopped_at_once_is_still_recorded(tmp_path, root, monkeypatch):  # noqa: F811
+    _, g, m, _, _, _ = _live_version(tmp_path, root)
+
+    def busy(*a, **k):
+        raise C.ControlBusy("held")
+    monkeypatch.setattr(C, "stop_module", busy)
+    text = P.remove(g, f"{m.name}@{m.version}", 42, root)
+    assert text.startswith("⚠") and "本番を全停止" in text
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "retired"
+
+
+def test_an_operation_without_effect_says_why_and_how_to_close_by_phone(tmp_path, root, monkeypatch):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    monkeypatch.setattr(C.wait_effect, "__defaults__", (0, None, 0.3, None, time.time, time.sleep))
+    with LiveEa(g, [(78001, "buy")], terminal_trade_allowed="0"):
+        text = P.kill(g, "discord:42", root=root)
+    assert text.startswith("⚠") and "自動売買がオフ" in text and "スマホの MT5 アプリ" in text
+    assert C.read_ops(root)[-1]["ok"] is False
+
+
+# ---------------------------------------------------------------- restarting MT5
+def test_the_restart_runs_in_the_users_task_and_waits_for_the_ea(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    assert "restarted" in L.restart_by_request(g, root, restarter=lambda term: "live terminal restarted")
+    assert L.read_restart(root)["ok"] and L.read_restart(root)["done"]
+
+    def start():
+        L.restart_by_request(g, root, restarter=lambda term: "live terminal restarted")
+        return True, ""
+    with LiveEa(g, [(78001, "buy")]):
+        assert P.restart(g, "discord:42", root, start).startswith("🔄")
+    t = [time.time()]
+    quick_ = {"clock": lambda: t[0], "sleep": lambda s: t.__setitem__(0, t[0] + 30)}
+
+    def failed():
+        L.restart_by_request(g, root, restarter=lambda term: "FAILED the live terminal did not close within 90 s")
+        return True, ""
+    assert "did not close" in P.restart(g, "x", root, failed, **quick_)
+    t[0] = time.time() + 3600
+    assert "ログオン" in P.restart(g, "x", root, lambda: (True, ""), **quick_)               # nobody is logged on
+    assert "install_gold_restart_task.ps1" in P.restart(g, "x", root, lambda: (False, "no such task"), **quick_)
+    script = (ROOT / "scripts" / "install_gold_restart_task.ps1").read_text(encoding="utf-8")
+    assert P.RESTART_TASK in script and "restart-live" in script
+
+
+# ---------------------------------------------------------------- what a human types
+def test_an_event_is_typed_in_japan_time():
+    now = datetime(2026, 12, 24, 11, 40, tzinfo=timezone.utc).timestamp()            # 20:40 JST
+    jst = lambda *a: datetime(*a, tzinfo=C.JST).timestamp()                           # noqa: E731
+    at = lambda s, m="30/60": P.parse_event(s, m, now)                                # noqa: E731
+    assert at("12/26 23:30") == (jst(2026, 12, 26, 23, 0), jst(2026, 12, 27, 0, 30))
+    assert at("１２／２６　２３：３０", "１５") == (jst(2026, 12, 26, 23, 15), jst(2026, 12, 26, 23, 45))
+    assert at("2027-01-05 09:00", "0/30") == (jst(2027, 1, 5, 9), jst(2027, 1, 5, 9, 30))
+    assert at("1/5 9:00")[0] == jst(2027, 1, 5, 8, 30)                                # January, written in December
+    assert at("22:00")[0] == jst(2026, 12, 24, 21, 30) and at("08:00")[0] == jst(2026, 12, 25, 7, 30)
+    assert at("12/26 25:30")[0] == jst(2026, 12, 27, 1, 0)
+    assert at("20:30") == (jst(2026, 12, 24, 20, 0), jst(2026, 12, 24, 21, 30))       # it is going on now
+    for bad in ("あした", "13/40 10:00", "12/26 31:00", ""):
+        with pytest.raises(ValueError, match="日時"):
+            at(bad)
+    for bad in ("", "0", "30/60/90", "2000"):
+        with pytest.raises(ValueError, match="前後の分"):
+            at("12/26 23:30", bad)
+
+
+# ---------------------------------------------------------------- the text
+def test_the_room_left_is_what_the_ea_measures():
+    s = {"balance": "98000", "equity": "97000", "day_start_equity": "100000", "week_net": "-2000", "month_net": "3000",
+         "peak": "101000", "start_balance": "95000"}
+    r = P.room(s, LIM)
+    assert r["今日"] == 97000 - 95000                                  # halts below 5 % under the day's first equity
+    assert r["今週"] == pytest.approx(100000 * 0.08 - 2000 - 1000)     # open positions count
+    assert r["今月"] == pytest.approx(95000 * 0.15 + 3000 - 1000)
+    assert r["最高値から"] == pytest.approx(97000 - 80800) and r["開始時から"] == pytest.approx(97000 - 76000)
+
+
+def test_the_halt_reasons_are_told_in_japanese(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    g["server_time"] = "eet"
+    assert P.halt_ja(g, "peak_dd: equity 79000 is 21.0% below the balance peak 100000 at 2026.12.24 13:31:00") == \
+        "残高の最高値からの下落が上限を超えました（最高値 100,000 円から -21.0%、12/24 20:31）"
+    assert "今月の損失が上限を超えました（-15,100 円、-15.1%）" == P.halt_ja(g, "month_loss: -15100 this month (-15.1% of 100000)")
+    assert "開始時 100,000 円の 80% 未満" in P.halt_ja(g, "account_stop: equity 79999 < 80% of the start balance 100000")
+    assert P.halt_ja(g, "something else") == "something else"
+
+
+def test_the_panel_shows_what_holds_trading(tmp_path, root):  # noqa: F811
+    cfg, g, m, magic, start, _ = _live_version(tmp_path, root)
+    text = P.panel_text(_snap(cfg, g, root))
+    assert text.startswith("⚠") and "状態ファイルがありません" in text
+    ea = LiveEa(g, [(magic, "buy")], balance="300000", equity="300120", week_net="3400", month_net="5000",
+                trial=f"{magic}:12:900.00:5000.00:trial")
+    with ea:
+        text = P.panel_text(_snap(cfg, g, root))
+        assert text.startswith("🟢") and "**稼働中**" in text and "残高 **300,000 円**（含み損益 +120 円）" in text
+        assert "**建玉 1 件**" in text and f"`{m.name}` 買い 0.01 ロット @2,650.10 → 含み +120 円" in text
+        assert "**モジュール 1 本**" in text and "外す基準まで 9.0R、試用 12/30 回" in text
+        assert "今週 +3,400 円" in text and "損失の上限まで: 今日 " in text and "MT5: 接続 OK・自動売買 OK" in text
+        P.pause(g, True, "discord:42", root)
+        assert P.panel_text(_snap(cfg, g, root)).startswith("⏸")
+        P.rest(g, "1h", "discord:42", root)
+        text = P.panel_text(_snap(cfg, g, root))
+        assert text.startswith("💤") and "まで休み" in text and "新規だけ停止中" in text and "**建玉 0 件**" in text
+        P.kill(g, "discord:42", root=root)
+        assert P.panel_text(_snap(cfg, g, root)).startswith("🛑 **GOLD 本番の操作パネル**")
+    late = P.panel_text(_snap(cfg, g, root, time.time() + 1200))
+    assert "20 分応答がありません" in late
+    _status(g, balance="0", equity="0", modules="1")
+    L.kill_live(g, False)
+    C.set_pause(g, False)
+    assert "入金を待っています" in P.panel_text(_snap(cfg, g, root))
+
+
+def test_a_long_panel_stays_within_discords_limit(tmp_path, root):  # noqa: F811
+    cfg, g, _, magic, _, _ = _live_version(tmp_path, root)
+    _status(g, pos=";".join(f"{magic}:buy:0.01:2650.1:2643:2664:120:1" for _ in range(20)), positions="20")
+    s = _snap(cfg, g, root)
+    s["rows"] = [{**s["rows"][0], "name": f"gold_a_long_module_name_{i:02d}", "why": "通算の R が最高点から下がりました" * 2}
+                 for i in range(30)]
+    text = P.panel_text(s)
+    assert len(text) <= 1990 and "**モジュール 30 本**" in text and "・ほか " in text and "MT5: " in text
+
+
+# ---------------------------------------------------------------- the releases ahead
+def _cal(rows):
+    return pd.DataFrame([{"ts": int(pd.Timestamp(t, tz="UTC").timestamp() * 1000), "currency": cur, "time_mode": mode,
+                          "importance": imp, "event_code": code, "name": name} for t, cur, mode, imp, code, name in rows])
+
+
+def test_the_releases_ahead_have_the_eas_windows():
+    cal = _cal([("2026-12-24 13:30", "USD", 0, 3, "initial-jobless-claims", "新規失業保険申請件数"),
+                ("2026-12-24 13:30", "USD", 0, 3, "philadelphia-fed", "フィリー指数（Philly Fed Index）"),
+                ("2026-12-24 14:00", "EUR", 0, 3, "ecb", "ECB"), ("2026-12-24 15:00", "USD", 1, 3, "holiday", "休場"),
+                ("2026-12-24 16:00", "USD", 0, 2, "minor", "小さな指標"),
+                ("2026-12-25 13:30", "USD", 0, 3, "consumer-price-index-yy", "CPI前年比"),
+                ("2026-12-25 13:30", "USD", 0, 3, "consumer-price-index", "CPI"),
+                ("2026-12-25 13:30", "USD", 0, 3, "retail", "小売"),
+                ("2026-12-26 19:00", "USD", 0, 2, "fomc-minutes", "FOMC議事録")])
+    at = lambda t: pd.Timestamp(t, tz="UTC").timestamp()                              # noqa: E731
+    out = R.ahead(cal, LIM, at("2026-12-24 12:00"))
+    assert [(w["name"], w["major"]) for w in out] == [("フィリー指数 ほか 1 件", False), ("CPI ほか 2 件", True)]
+    assert (out[0]["from"], out[0]["to"]) == (at("2026-12-24 13:15"), at("2026-12-24 13:45"))
+    assert (out[1]["from"], out[1]["to"]) == (at("2026-12-25 13:00"), at("2026-12-25 14:30"))
+    extra = R.ahead(cal, {**LIM, "news_extra_codes": ["fomc-minutes"]}, at("2026-12-24 13:46"))
+    assert [w["name"] for w in extra] == ["CPI ほか 2 件", "FOMC議事録"]                   # the first window is over
+    assert R.ahead(None, LIM, 0) == [] and len(R.ahead(cal, LIM, at("2026-12-24 12:00"), hours=5)) == 1
+
+
+# ---------------------------------------------------------------- Discord
+class Reply:
+    def __init__(self, log):
+        self.log, self.done = log, False
+
+    def is_done(self):
+        return self.done
+
+    async def defer(self, **kw):
+        self.done = True
+        self.log.append(("defer", L.live_kill_path(self.g).exists() if hasattr(self, "g") else None))
+
+    async def send_message(self, text, view=None, ephemeral=False):
+        self.done = True
+        self.log.append(("ask" if ephemeral else "say", text, view))
+
+    async def edit_message(self, content=None, view=None):
+        self.done = True
+        self.log.append(("edit", content, view))
+
+    async def send_modal(self, modal):
+        self.done = True
+        self.log.append(("modal", modal, None))
+
+
+def _press(g, action, key="live", values=None, bot=None):
+    log = []
+    r = Reply(log)
+    r.g = g
+
+    async def send(text, **kw):
+        log.append(("answer", text, None))
+    i = SimpleNamespace(id=99, user=SimpleNamespace(id=42), response=r, followup=SimpleNamespace(send=send),
+                        data={"values": values} if values else {})
+    bot = bot or SimpleNamespace(gold_panel=SimpleNamespace(wake=asyncio.Event()), is_admin=lambda i: True)
+    asyncio.run(P.handle(bot, i, action, key))
+    return log
+
+
+def test_the_buttons(tmp_path, root, monkeypatch):  # noqa: F811
+    _, g, m, magic, _, _ = _live_version(tmp_path, root)
+    monkeypatch.setattr(P, "settings", lambda: ({}, g))
+    key = f"{m.name}@{m.version}"
+    with LiveEa(g, [(magic, "buy")]) as ea:
+        log = _press(g, "goldresume")
+        assert log[0][0] == "ask" and "止まっていません" in log[0][1]
+        log = _press(g, "goldkill")
+        assert log[0] == ("defer", True)                       # the stop file is there before anything is sent
+        assert log[1][0] == "answer" and log[1][1].startswith("<@42> 🛑") and ea.positions == []
+        kind, q, view = _press(g, "goldresume")[0]
+        assert kind == "ask" and "・全停止" in q and view.children[0].custom_id == "goldresumeyes:99:"
+        log = _press(g, "goldresumeyes", "99:")
+        assert log[0][0] == "edit" and log[0][2] is None and "▶" in log[1][1] and not L.live_kill_path(g).exists()
+        kind, q, view = _press(g, "goldpick", values=[key])[0]
+        assert kind == "ask" and "外しますか" in q and view.children[0].custom_id == f"goldretireyes:99:{key}"
+        with GoldRegistry(root=root) as reg:
+            assert reg.status(m.name, m.version) == "live"                                  # only asked
+        assert "⏹" in _press(g, "goldretireyes", f"99:{key}")[1][1]
+        with GoldRegistry(root=root) as reg:
+            assert reg.status(m.name, m.version) == "retired"
+        assert "⏸" in _press(g, "goldpause")[1][1] and "▶" in _press(g, "goldunpause")[1][1]
+        assert "💤" in _press(g, "goldrest", values=["1h"])[1][1]
+        w = C.read_control(g)["windows"][0]
+        assert "🗑" in _press(g, "goldcancel", values=[f"{w['from']}-{w['to']}"])[1][1]
+        assert "できませんでした" in _press(g, "goldcancel", values=[f"{w['from']}-{w['to']}"])[1][1]
+        assert "/gold" in _press(g, "goldrest", values=["-"])[0][1]                         # an old panel's empty choice
+        assert _press(g, "goldevent")[0][0] == "modal"
+
+
+def test_every_button_has_a_handler_and_fits(tmp_path, root):  # noqa: F811
+    from botterter.ops.discord_bot import GOLD_ACTIONS
+
+    cfg, g, m, magic, _, _ = _live_version(tmp_path, root)
+    C.add_window(g, time.time() + 3600, time.time() + 7200, "講演")
+    _status(g)
+
+    async def views():
+        return P.GoldPanelView(None), P.GoldPanelView(None, P.snapshot(cfg, g, root))
+    empty, full = asyncio.run(views())
+    ids = lambda v: [c.custom_id for c in v.children]                                  # noqa: E731
+    assert set(P.ACTIONS) <= set(GOLD_ACTIONS)
+    assert {i.split(":")[0] for i in ids(empty)} | {"goldresumeyes", "goldretireyes", "goldretire"} == set(P.ACTIONS)
+    assert set(ids(full)) < set(ids(empty)) and "goldunpause:live" not in ids(full)
+    assert len(full.to_components()) == 4 and len(empty.to_components()) == 5            # Discord takes 5 rows
+    pick = next(c for c in full.children if c.custom_id == "goldpick:live")
+    assert [o.value for o in pick.options] == [f"{m.name}@{m.version}"]
+    C.set_pause(g, True)
+    P.C.stop_module(g, magic, m.name, m.version, "x")
+    full = asyncio.run(views())[1]
+    assert "goldunpause:live" in ids(full) and "goldpause:live" not in ids(full) and "goldpick:live" not in ids(full)
+
+
+class Message:
+    def __init__(self, ch, id_):
+        self.ch, self.id = ch, id_
+
+    async def edit(self, content=None, view=None):
+        if self.ch.refuse is not None:
+            raise self.ch.refuse
+        self.ch.log.append(("edit", self.id))
+
+    async def delete(self):
+        self.ch.log.append(("delete", self.id))
+
+    async def pin(self):
+        self.ch.log.append(("pin", self.id))
+
+
+class Channel:
+    id = 7
+
+    def __init__(self):
+        self.log, self.n, self.refuse = [], 100, None
+
+    def get_partial_message(self, i):
+        return Message(self, i)
+
+    async def send(self, text, view=None, silent=False):
+        assert silent                                          # a panel never rings
+        self.n += 1
+        self.log.append(("send", self.n))
+        return Message(self, self.n)
+
+
+def test_one_panel_message_is_kept_up_to_date(tmp_path, root, monkeypatch):  # noqa: F811
+    cfg, g, _, _, _, _ = _live_version(tmp_path, root)
+    monkeypatch.setattr(P, "settings", lambda: (cfg, g))
+    ch = Channel()
+    bot = SimpleNamespace(ch_ids={"gold_ops": 7, "gold": 1}, state_file=tmp_path / "discord_state.json",
+                          get_channel=lambda i: ch if i == 7 else None)
+
+    async def show(new=False):
+        return await P.PanelPost(bot).show(new)
+    with LiveEa(g):
+        assert asyncio.run(show()) == 7 and ch.log == [("send", 101), ("pin", 101)]
+        ch.log.clear()
+        asyncio.run(show())
+        assert ch.log == []                                                       # nothing new: no edit
+        C.set_pause(g, True)
+        time.sleep(0.05)
+        asyncio.run(show())
+        assert ch.log == [("edit", 101)]
+        ch.log.clear()
+        C.set_pause(g, False)
+        time.sleep(0.05)
+        resp = SimpleNamespace(status=503, reason="x")
+        ch.refuse = discord.HTTPException(resp, {"code": 0, "message": "down"})
+        with pytest.raises(discord.HTTPException):                               # Discord is down: the message stays
+            asyncio.run(show())
+        ch.refuse = discord.HTTPException(SimpleNamespace(status=429, reason="x"), {"code": 30046, "message": "old"})
+        asyncio.run(show())
+        assert ch.log == [("send", 102), ("delete", 101), ("pin", 102)]
+        ch.log.clear()
+        asyncio.run(show(new=True))                                              # /gold
+        assert ch.log == [("send", 103), ("delete", 102), ("pin", 103)]
+    bot.ch_ids = {"gold": 7}
+    (tmp_path / "discord_state.json").unlink()
+    assert asyncio.run(show()) is None                                           # by itself only in its own channel
+
+
+def test_the_live_account_has_its_own_channels():
+    from botterter.ops.discord_bot import route
+
+    full = {"gold": 4, "gold_approvals": 7, "gold_ops": 8, "gold_results": 9}
+    assert route({"kind": "gold_live", "domain": "gold"}, full) == "gold_ops"
+    assert route({"kind": "gold_result", "domain": "gold"}, full) == "gold_results"
+    assert route({"kind": "gold_candidate", "domain": "gold"}, full) == "gold_approvals"
+    for kind in ("gold_live", "gold_result"):
+        assert route({"kind": kind, "domain": "gold"}, {"gold": 4, "gold_approvals": 7}) == "gold_approvals"
+        assert route({"kind": kind, "domain": "gold"}, {"gold": 4}) == "gold"
+        assert route({"kind": kind, "domain": "gold"}, {"approvals": 2}) is None
+    src = (ROOT / "src" / "botterter" / "ops" / "discord_bot.py").read_text(encoding="utf-8")
+    assert 'name="gold_stop"' in src and 'name="gold"' in src and src.count("Hyperliquid のみ: ") == 2
+    secrets = (ROOT / "scripts" / "setup_secrets.ps1").read_text(encoding="utf-8")
+    assert all(f"{k}=" in secrets for k in ("DISCORD_CHANNEL_GOLD_OPS", "DISCORD_CHANNEL_GOLD_RESULTS", "HEALTHCHECK_URL_GOLD"))
+
+
+# ---------------------------------------------------------------- the watch
+def test_the_rule_stops_a_module_within_one_check_and_tells_it_once(tmp_path, root, monkeypatch):  # noqa: F811
+    from botterter.ops.gold_watch import GoldWatch
+
+    _, g, m, magic, start, _ = _live_version(tmp_path, root)
+    trades = {"t": _live_trades(magic, start, 3, 0.5)}
+    monkeypatch.setattr(L, "host_trades", lambda g, prefix="fwd-": trades["t"] if prefix == "live-" else pd.DataFrame())
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    with LiveEa(g, [(magic, "buy")]) as ea:
+        asyncio.run(w.tick())
+        _drain(events)
+        assert C.read_control(g)["stops"] == []
+        trades["t"] = _live_trades(magic, start, 8, -1.0)
+        asyncio.run(w.tick())
+        told = [e for e in _drain(events) if "本番から外します" in e["text"]]
+        assert len(told) == 1 and "外す基準の 9.0R" in told[0]["text"] and "建玉 0 件" in told[0]["text"]
+        assert ea.positions == [] and C.read_ops(root)[-1]["who"] == "rule"
+        asyncio.run(w.tick())
+        assert "live_retired" in L.evaluate_live(g, root, trades=trades["t"])[0]            # the worker's record
+        asyncio.run(w.tick())
+        assert not [e for e in _drain(events) if "本番から外します" in e["text"]]
+
+
+def test_what_was_done_on_discord_is_not_told_again(tmp_path, root):  # noqa: F811
+    from botterter.ops.gold_watch import GoldWatch
+
+    _, g, m, magic, _, _ = _live_version(tmp_path, root)
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    with LiveEa(g, [(magic, "buy")]):
+        asyncio.run(w.tick())
+        _drain(events)
+        P.kill(g, "discord:42", root=root)
+        asyncio.run(w.tick())
+        assert not [e for e in _drain(events) if "全停止" in e["text"]]
+        P.resume(g, "discord:42", root)
+        P.remove(g, f"{m.name}@{m.version}", 42, root)
+        asyncio.run(w.tick())
+        assert not [e for e in _drain(events) if e["kind"] == "gold_live"]
+        L.kill_live(g, True)                                                     # from the PC: told, with 再開
+        C.log_op(C.KILL, "x", "cli", root)
+        asyncio.run(w.tick())
+        assert [e["view"] for e in _drain(events) if "全停止が入りました" in e["text"]] == ["halt"]
+
+
+def test_the_bot_knows_the_commands_and_only_admins_press(tmp_path, root, monkeypatch):  # noqa: F811
+    from botterter.ops.discord_bot import OpsBot
+
+    _, g = _live_cfg(tmp_path, root)
+    monkeypatch.setattr(P, "settings", lambda: ({}, g))
+    secrets = {"DISCORD_GUILD_ID": "1", "DISCORD_CHANNEL_ALERTS": "2", "DISCORD_CHANNEL_APPROVALS": "3",
+               "DISCORD_CHANNEL_DAILY": "4", "DISCORD_ADMIN_USER_IDS": "42", "DISCORD_CHANNEL_GOLD": "5",
+               "DISCORD_CHANNEL_GOLD_OPS": "8", "DISCORD_CHANNEL_GOLD_RESULTS": "9"}
+
+    async def go():
+        bot = OpsBot(secrets, asyncio.Queue())
+        try:
+            assert {"gold", "gold_stop", "kill", "resume"} <= {c.name for c in bot.tree.get_commands(guild=bot.guild)}
+            assert (bot.ch_ids["gold_ops"], bot.ch_ids["gold_results"]) == (8, 9)
+            log = []
+            for uid in (7, 42):
+                i = SimpleNamespace(id=1, user=SimpleNamespace(id=uid), response=Reply(log),
+                                    data={"custom_id": "goldresume:live"})
+                await bot.handle_button(i)
+            return log
+        finally:
+            await bot.close()
+    log = asyncio.run(go())
+    assert "権限がありません" in log[0][1] and "止まっていません" in log[1][1]

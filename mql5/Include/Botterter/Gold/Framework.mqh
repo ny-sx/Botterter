@@ -914,6 +914,7 @@ private:
                  "next_news_to=" + (has_next ? IntegerToString((long)nt) : "") + "\n" +
                  "next_news_major=" + (has_next && nm ? "1" : "0") + "\n" +
 #ifdef BOTTERTER_GOLD_LIVE
+                 "day_start_equity=" + D(m_day_equity, 2) + "\n" +
                  "trial=" + TrialText() + "\n" +
                  "skip_trial=" + IntegerToString(m_skip_trial) + "\n" +
                  m_control.Text(now) +
