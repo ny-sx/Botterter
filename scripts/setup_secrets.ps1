@@ -42,6 +42,8 @@ DISCORD_CHANNEL_GOLD_APPROVALS=
 # there) with the live alerts, and the daily / weekly / monthly results (empty = both go to DISCORD_CHANNEL_GOLD)
 DISCORD_CHANNEL_GOLD_OPS=
 DISCORD_CHANNEL_GOLD_RESULTS=
+# the manual of the GOLD channels, posted and kept up to date by the bot (View, Send, Read Message History; empty = none)
+DISCORD_CHANNEL_GOLD_MANUAL=
 # a ping URL of healthchecks.io: ops calls it every 2 minutes while the real account's EA answers; when the calls stop
 # (the PC, the network, ops or MT5 is down) that service tells you (empty = off). Nothing but the call is sent
 HEALTHCHECK_URL_GOLD=

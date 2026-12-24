@@ -375,6 +375,8 @@ class OpsBot(discord.Client):
         for k in ("gold_ops", "gold_results"):
             if secrets.get(f"DISCORD_CHANNEL_{k.upper()}"):
                 self.ch_ids[k] = int(secrets[f"DISCORD_CHANNEL_{k.upper()}"])
+        if secrets.get("DISCORD_CHANNEL_GOLD_MANUAL"):      # what the GOLD channels are for (human request 2026-12-24)
+            self.ch_ids["gold_manual"] = int(secrets["DISCORD_CHANNEL_GOLD_MANUAL"])
         self.gold_panel = None    # set by setup_hook (gold_panel.PanelPost)
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
@@ -529,6 +531,10 @@ class OpsBot(discord.Client):
             self.loop.create_task(self.gold_panel.loop())
         except Exception:
             log.exception("gold panel not started")
+        if "gold_manual" in self.ch_ids:
+            from .gold_manual import keep
+
+            self.loop.create_task(keep(self))
         self.loop.create_task(self._event_pump())
 
     async def on_ready(self) -> None:
