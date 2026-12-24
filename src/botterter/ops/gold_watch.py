@@ -255,7 +255,7 @@ class GoldWatch:
             self.state["forward_id"] = r["id"]
             await self._forward_event(r)
 
-    async def _forward_event(self, r) -> None:
+    async def _forward_event(self, r: sqlite3.Row) -> None:
         d = json.loads(r["detail_json"] or "{}")
         key = f"{r['name']}@{r['version']}"
         if r["event"] == "entered":
@@ -313,6 +313,7 @@ class GoldWatch:
                 self.state["rehearsal"]["event_id"] = r["id"]
                 if r["event"] != "live_entered":        # they came in with the rehearsal
                     await self._forward_event(r)
+
     async def check_taints(self) -> None:
         for r in _rows_after(self.db, "select * from taints where id > ? order by id", self.state["taint_id"]):
             self.state["taint_id"] = r["id"]
