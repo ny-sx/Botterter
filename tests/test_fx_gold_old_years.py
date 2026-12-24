@@ -217,7 +217,7 @@ def _slow_job(tmp_path, root, hidden=0.12, step=2):
     tst = T.Tester(cfg, g, root, launcher=fl)
     _res, text = G.run_test(p, None, "2024-01-01", "2024-06-01", cfg, g, root, tester=tst)
     assert ("a slow module" in text) is (step > 1), text
-    jid = G.request_gate(p, cfg, g, root)
+    jid = G.request_gate(p, g, root)
     return cfg, g, tst, fl, load_module(p, root), jid
 
 

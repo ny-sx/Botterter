@@ -352,13 +352,13 @@ def test_the_evidence_preview_uses_the_gates_windows_and_trials(tmp_path, root, 
     pl = plan(g, date(2026, 12, 24))
     a, h = pl["segments"][0][1], pl["holdout_start"]
     good = synthetic_trades(a, date(2026, 12, 24), 0.4, late_edge=-5.0, late_from=h)       # the hidden days lose
-    p = G.tier_preview(good, "gold_trend", grid=2, g=g, root=root)
+    p = G.tier_preview(good, grid=2, g=g, root=root)
     assert p["tier"] == "strong" and p["positive_folds"] == p["folds"] == 6 and p["n_trials"] == 2 and p["oos_r"] > 0
-    assert G.tier_preview(synthetic_trades(a, h, -0.2), "gold_trend", g=g, root=root)["tier"] == "weak"
+    assert G.tier_preview(synthetic_trades(a, h, -0.2), g=g, root=root)["tier"] == "weak"
     # every other gate trial of the lane, whatever its family, raises the bar, like in the gate
     with GoldRegistry(root=root) as reg:
         reg.request_gate("gold_other_aa", "aaaaaaaaaaaa", "gold_session", 40, None)
-    q = G.tier_preview(good, "gold_trend", grid=2, g=g, root=root)
+    q = G.tier_preview(good, grid=2, g=g, root=root)
     assert q["n_trials"] == 42 and q["dsr"] < p["dsr"] and q["oos_r"] == p["oos_r"]
 
 

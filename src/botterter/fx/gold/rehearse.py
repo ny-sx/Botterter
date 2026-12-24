@@ -140,7 +140,7 @@ def start(cfg: dict, g: dict, root: Path | None = None, raw_limits: dict | None 
             raise GoldRefused("別の処理が本番ホストを作っています。数分後に、もう一度実行してください")
         mark = running(root) or _open_books(root)
         write_json(folder(root) / MARK, {**mark, "limits": over})
-        text = build_host(cfg, g, root, force=True, **build)
+        text = build_host(g, root, force=True, **build)
         if not live_state_path(root).exists():
             (folder(root) / MARK).unlink()
             raise GoldRefused(f"リハーサルを始められませんでした: {text}")
@@ -188,7 +188,7 @@ def end(cfg: dict, g: dict, root: Path | None = None, force: bool = False, **bui
         sp = live_state_path(root)
         if sp.exists():                      # its .ex5 was replaced: built again, also with the same modules
             write_json(sp, {**read_json(sp), "build_hash": "", "ts": time.time()})
-        text = build_host(cfg, g, root, force=True, **build)
+        text = build_host(g, root, force=True, **build)
     log.warning("gold live: the rehearsal is over: %s", text)
     return ("リハーサルを終えました。Discord で登録した休み・イベントも消しました。\n"
             f"{text}\n「全停止」が入っていれば、そのまま残っています（操作パネルで確認してください）。")

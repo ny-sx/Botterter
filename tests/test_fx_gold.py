@@ -388,25 +388,25 @@ def test_the_gate_request_rules(tmp_path, root, monkeypatch):
     cfg, g = gold_cfg(tmp_path, root, gold={"budget": {"gates_per_run": 1}})
     p = write_module(root)
     with pytest.raises(G.GoldRefused, match="test"):
-        G.request_gate(p, cfg, g, root)
+        G.request_gate(p, g, root)
     tst = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=tst)
     monkeypatch.setenv(G.RUN_ENV, "R1")
-    jid = G.request_gate(p, cfg, g, root)
+    jid = G.request_gate(p, g, root)
     m = load_module(p, root)
     assert jid >= 1 and (paths(root).state / "modules" / f"{m.name}_{m.version}.mqh").exists()
     with pytest.raises(G.GoldRefused, match="already"):
-        G.request_gate(p, cfg, g, root)
+        G.request_gate(p, g, root)
     p2 = write_module(root, "gold_ema_two")
     G.run_test(p2, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=tst)
     with pytest.raises(G.GoldRefused, match="gates_per_run"):
-        G.request_gate(p2, cfg, g, root)
+        G.request_gate(p2, g, root)
     with GoldRegistry(root=root) as reg:
         reg.taint("gold_ema_two", load_module(p2, root).version, "journal")
         assert reg.status(m.name, m.version) == "gate queued"
     monkeypatch.delenv(G.RUN_ENV)
     with pytest.raises(G.GoldRefused, match="tainted"):
-        G.request_gate(p2, cfg, g, root)
+        G.request_gate(p2, g, root)
 
 
 # ---------------------------------------------------------------- the gate's rule on synthetic trade lists
@@ -478,7 +478,7 @@ def _gate_setup(tmp_path, root, launcher_kw=None, gold=None, edge=0.25):
                       **(launcher_kw or {}))
     tst = T.Tester(cfg, g, root, launcher=fl)
     G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=tst)
-    jid = G.request_gate(p, cfg, g, root)
+    jid = G.request_gate(p, g, root)
     return cfg, g, tst, fl, load_module(p, root), jid
 
 
@@ -550,10 +550,10 @@ def test_a_job_refused_during_a_research_run_gets_its_verdict_after_it(tmp_path,
             reg.taint(m.name, m.version, "x")
         else:
             (pinned_dir(root) / f"{m.name}_{m.version}.mqh").unlink()
-        assert G.process_job(reg, reg.job(jid), cfg, g, root, tst, 1e9) == "running"
+        assert G.process_job(reg, reg.job(jid), g, root, tst, 1e9) == "running"
         assert reg.gate_result(m.name, m.version) is None and reg.job(jid)["status"] == "queued"
         lock.unlink()
-        assert G.process_job(reg, reg.job(jid), cfg, g, root, tst, 1e9) == "done"
+        assert G.process_job(reg, reg.job(jid), g, root, tst, 1e9) == "done"
         assert what in reg.gate_result(m.name, m.version)["checks_json"]
 
 

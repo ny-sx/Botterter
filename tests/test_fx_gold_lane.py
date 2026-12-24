@@ -275,9 +275,8 @@ def test_e_bh_spans_every_forward_version():
     assert e_bh([25.0], 0.10) == [True]
 
 
-# ---------------------------------------------------------------- approvals and the live build
-def test_only_journaled_approvals_count_and_build_live_needs_one(tmp_path, root, monkeypatch):
-    cfg, g = _fwd_cfg(tmp_path, root)
+# ---------------------------------------------------------------- approvals
+def test_only_journaled_approvals_count(root):
     m = _passed(root)
     _enter(root, m, time.time() - 86400)
     with GoldRegistry(root=root) as reg:
@@ -289,23 +288,11 @@ def test_only_journaled_approvals_count_and_build_live_needs_one(tmp_path, root,
         reg.db.commit()
         assert reg.status(m.name, m.version) == "candidate" and reg.approved() == []
         assert reg.delete_after("approvals", mx) == 1
-    with pytest.raises(GoldRefused, match="no approved"):
-        FW.build_live(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     with GoldRegistry(root=root) as reg:
         reg.approve(m.name, m.version, "approve", 42, m.sha256)
         assert reg.status(m.name, m.version) == "approved" and len(reg.approved()) == 1
         assert reg.delete_after("approvals", mx) == 0          # journaled: kept
     assert (root / "secrets" / "gold_approvals.jsonl").exists()
-    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
-    with pytest.raises(GoldRefused, match="research"):
-        FW.build_live(cfg, g, root)
-    monkeypatch.delenv("BOTTERTER_RESEARCH_CUTOFF_MS")
-    d = FW.build_live(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
-    mq5 = next((d / "MQL5" / "Experts" / "Botterter" / "Gold").glob("GoldHostLive_*.mq5"))
-    text = mq5.read_text(encoding="utf-8")
-    assert "#define BOTTERTER_GOLD_LIVE" in text and m.version in text and mq5.with_suffix(".ex5").exists()
-    readme = (d / "README.md").read_text(encoding="utf-8")
-    assert "人間" in readme and "0 errors" in readme and m.name in readme
 
 
 def test_a_decline_frees_the_slot(tmp_path, root):

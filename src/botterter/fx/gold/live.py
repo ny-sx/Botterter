@@ -1,7 +1,5 @@
 """Live lane of the GOLD EA lane (human decision 2026-12-22): the real account is managed automatically.
 
-Before (2026-12-20) a human copied each `build-live` into the real terminal. Now:
-
   - A human sets up a portable MT5 for the real KIWAMI account once (`gold.live.terminal`, e.g. C:/MT5/xm_gold_live),
     started with /portable (else its data is in AppData and it never sees the build: nothing is built then and the
     ops service alerts), logs in, runs `botterter fx gold live` (it builds GoldHostLive, also with no module yet),
@@ -424,11 +422,11 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
     with RH.alone(root) as ok:
         if not ok:
             return "another process builds the live host: this one waits for the next cycle"
-        return build_host(cfg, g, root, launcher, now_s, force, restarter, portable)
+        return build_host(g, root, launcher, now_s, force, restarter, portable)
 
 
-def build_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
-               now_s: float | None = None, force: bool = False, restarter: Callable[[Path], str] | None = None,
+def build_host(g: dict, root: Path | None = None, launcher: Launcher | None = None, now_s: float | None = None,
+               force: bool = False, restarter: Callable[[Path], str] | None = None,
                portable: Callable[[Path], list[int]] | None = None) -> str:
     """update_live_host for a caller that holds rehearse.alone."""
     if research_session():

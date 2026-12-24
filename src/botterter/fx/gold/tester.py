@@ -873,7 +873,7 @@ def run_real_from(g: dict, spec: RunSpec, root: Path | None = None) -> date | No
     if d is None and h.get("source") == "dukascopy" and sym == h.get("custom_symbol"):
         from .history import first_imported
 
-        d = first_imported(g, root)
+        d = first_imported(root)
     return d
 
 

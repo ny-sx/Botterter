@@ -13,7 +13,6 @@
   replace <old>:<new>  (2026-12-24) a human's decision: the waiting module <new> replaces <old> in the forward host
   exclude <position>[,<position>]  (2026-12-24) a human's decision: forward trades that the kill switch closed do not
                        count in the forward record (fx/gold/excluded.py)
-  build-live           a standalone copy of the live host with a procedure (e.g. for a VPS)
   live                 (2026-12-22) build GoldHostLive into the live terminal now (also with no module: the first
                        setup), evaluate the live versions and show the live status
   live --rehearse      (2026-12-24, before money is deposited) every forward version in the live terminal, logged in
@@ -39,14 +38,14 @@ from .gate import (GoldRefused, import_manual, request_gate, research_lock_held,
                    run_test, scan_taints, today)
 from .mql import LintError, load_module
 from .registry import GoldRegistry
+from .control import KILL_ALL_FILE
 from .settings import common_files, load_gold_settings, paths
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
-           "exclude", "build-live", "live", "resume", "restart-live", "comments", "kill", "history", "screen")
-OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "exclude", "build-live", "live", "resume",
-                  "restart-live", "kill")
-KILL_FILE = "botterter_gold_kill"
+           "exclude", "live", "resume", "restart-live", "comments", "kill", "history", "screen")
+OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "exclude", "live", "resume", "restart-live",
+                  "kill")
 
 
 def _need(arg: str | None, usage: str) -> str:
@@ -171,7 +170,7 @@ def early_close_step(root: Path | None = None) -> list[str]:
 SCREEN_TIMEOUT_S = 1800
 
 
-def screen_step(cfg: dict, g: dict, root: Path | None = None, today: date | None = None, runner=None) -> list[str]:
+def screen_step(root: Path | None = None, today: date | None = None, runner=None) -> list[str]:
     """Once a day (2026-12-23): `fx gold screen` in a child process (its memory goes with it), not during a gold
     research run. One try a day: state/fx/gold/screen_last.json keeps the day, so a failure is posted once."""
     from ...child import failure, last_json, run_child
@@ -221,7 +220,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("host load", lambda: [check_host_loaded(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)),
                      ("comments", lambda: [str(render(root))]),
-                     ("screen", lambda: screen_step(cfg, g, root)),
+                     ("screen", lambda: screen_step(root)),
                      ("old years", lambda: old_years.check_passes(cfg, g, root))):      # last: a minute a version
         try:
             out += [f"{what}: {x}" for x in fn()]
@@ -243,7 +242,7 @@ def _rehearsal_limits(text: str | None) -> dict:
     return out
 
 
-def run(args, cfg: dict, data_dir=None) -> None:
+def run(args, cfg: dict) -> None:
     action = args.arg
     if action not in ACTIONS:
         raise SystemExit("usage: botterter fx gold <" + " | ".join(ACTIONS) + "> [module | job]")
@@ -267,7 +266,7 @@ def run(args, cfg: dict, data_dir=None) -> None:
                                   getattr(args, "to_date", None), cfg, g, root)
             print(text, end="")
         elif action == "gate":
-            jid = request_gate(_need(arg2, "gate strategies/gold/<name>.mqh"), cfg, g, root)
+            jid = request_gate(_need(arg2, "gate strategies/gold/<name>.mqh"), g, root)
             print(f"queued as gate job {jid}: the worker runs it on the operating PC (every 15 min); the result goes "
                   "to the GOLD Discord channel and reports/fx_gold/gate/")
         elif action == "status":
@@ -292,9 +291,6 @@ def run(args, cfg: dict, data_dir=None) -> None:
         elif action == "exclude":
             from .excluded import exclude
             print(exclude(_need(arg2, "exclude <position id>[,<position id>...]"), g, root))
-        elif action == "build-live":
-            from .forward import build_live
-            print(f"live build in {build_live(cfg, g, root)} (README.md: the steps for the human)")
         elif action == "live" and getattr(args, "rehearse", False):
             from .rehearse import end, start
             if getattr(args, "off", False):
@@ -342,7 +338,7 @@ def run(args, cfg: dict, data_dir=None) -> None:
             print(f"live kill switch {'off' if off else 'ON'}: {p}" + (
                 "" if off else " (the live host closes its positions and stops within seconds; the demo keeps going)"))
         elif action == "kill":
-            p = common_files(g) / KILL_FILE
+            p = common_files(g) / KILL_ALL_FILE
             if getattr(args, "off", False):
                 p.unlink(missing_ok=True)
                 print(f"kill switch off ({p} removed)")
