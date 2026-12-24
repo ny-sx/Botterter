@@ -605,6 +605,21 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
                  "run_ids": [new_run_id("gate") for _ in range(len(segs) * len(m.grid()))],
                  "done": [], "timeouts": 0}
         reg.update_job(jid, "running", state)
+    if state.get("fail"):                  # a failure found while a research run was going on: recorded now
+        if research_lock_held(root):
+            return "running"
+        _fail_job(reg, job, m, name, version, family, state["fail"][0], state["fail"][1], g, root)
+        return "done"
+
+    def fail(reason: str, detail: str) -> str:
+        """(2026-12-24) No verdict is written while a research run is going on: its wrapper removes every gate_results
+        row added meanwhile (research.GOLD_WORKER_TABLES). Job 22 passed 6 minutes into a run and lost its row."""
+        if research_lock_held(root):
+            reg.update_job(jid, "running", {"fail": [reason, detail]})
+            return "running"
+        _fail_job(reg, job, m, name, version, family, reason, detail, g, root)
+        return "done"
+
     specs = _job_specs(m, jid, state, g)
     t0 = time.time()
     for i, spec in enumerate(specs):
@@ -622,8 +637,7 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
         except TesterUnavailable as e:
             return _to_manual(reg, job, m, specs, str(e), tester)
         if res.status == "compile_error":
-            _fail_job(reg, job, m, name, version, family, "compile", res.message[:500], g, root)
-            return "done"
+            return fail("compile", res.message[:500])
         if res.status == "not_run":     # the tester agent never started (memory): the next worker run tries again
             log.info("gold gate job %s point %s did not start: %s", jid, i, res.message)
             return "running"
@@ -656,10 +670,11 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
                      GATE_NO_SUMMARY_RETRIES)
             return "running"
         if res.status != "done":
-            _fail_job(reg, job, m, name, version, family, "tester", f"point {i}: {res.message}", g, root)
-            return "done"
+            return fail("tester", f"point {i}: {res.message}")
         state["done"] = sorted(set(state["done"]) | {i})
         reg.update_job(jid, "running", {"done": state["done"]})
+    if research_lock_held(root):           # a run started during the last point: evaluated after it (see fail above)
+        return "running"
     return finish_job(reg, reg.job(jid), m, family, g, root, tester)
 
 
