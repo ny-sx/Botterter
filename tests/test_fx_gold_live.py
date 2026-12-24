@@ -479,7 +479,9 @@ def test_the_worker_starts_the_live_terminal_when_it_is_not_running(tmp_path, ro
     L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"), force=True)
     assert L.ensure_live_terminal(g, root, starter=starter, pids=lambda exe: [4242]) == \
         "the live terminal runs (pid 4242)" and started == []
-    msg = L.ensure_live_terminal(g, root, starter=starter, pids=lambda exe: [])
+    monkeypatch.setattr(L, "START_CHECK_S", 0)
+    monkeypatch.setattr(L, "START_RETRY_S", 0)
+    msg = L.ensure_live_terminal(g, root, starter=starter, pids=lambda exe: [4242] if started else [])
     assert msg.startswith("NOTICE the live terminal was not running") and started == [tmp_path / "LIVE"]
     off = {**g, "live": {**g["live"], "autostart": False}}
     assert "autostart off" in L.ensure_live_terminal(off, root, starter=starter, pids=lambda exe: [])
@@ -488,6 +490,21 @@ def test_the_worker_starts_the_live_terminal_when_it_is_not_running(tmp_path, ro
     assert len(started) == 1
     _, g0 = gold_cfg(tmp_path, root)
     assert L.ensure_live_terminal(g0, root) == "no gold.live.terminal configured"
+
+
+def test_a_live_terminal_that_crashes_at_start_is_tried_three_times(tmp_path, root, monkeypatch):
+    """2026-12-24: terminal64.exe crashes at start at times (0x80000004): the start is checked and tried again."""
+    cfg, g = _live_cfg(tmp_path, root)
+    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"), force=True)
+    monkeypatch.setattr(L, "START_CHECK_S", 0)
+    monkeypatch.setattr(L, "START_RETRY_S", 0)
+    started = []
+    msg = L.ensure_live_terminal(g, root, starter=started.append, pids=lambda exe: [9] if len(started) >= 2 else [])
+    assert msg.startswith("NOTICE") and len(started) == 2
+    started.clear()
+    msg = L.ensure_live_terminal(g, root, starter=started.append, pids=lambda exe: [])
+    assert msg.startswith("FAILED the live terminal was not running and was started 3 times") and len(started) == 3
+    assert "start it by hand" in msg
 
 
 def test_the_worker_runs_the_live_terminal_check_first(tmp_path, root, monkeypatch):

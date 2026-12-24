@@ -79,6 +79,7 @@ NO_SUMMARY = "the framework wrote no summary"   # a failed run without results: 
 NOT_RUN = "not_run"          # the tester agent never started (memory pressure, 2026-12-20): not counted as a test
 COMPILE_RETRY_S = 30
 RUN_RETRY_S = 60
+TERMINAL_CRASH_S = 30     # 2026-12-24: a tester terminal that ends this soon without a summary crashed at start
 
 
 def tester_errors(term_dir: Path, t0: float, t1: float) -> list[str]:
@@ -128,14 +129,17 @@ class Launcher:
 
     def run_terminal(self, terminal: Path, ini: Path, timeout_s: float) -> str:
         """'ok' | 'timeout' (the process was killed)."""
+        self.last_run_s = None
         if not Path(terminal).exists():
             raise TesterUnavailable(f"tester terminal not found: {terminal}")
         try:
             proc = subprocess.Popen([str(terminal), "/portable", f"/config:{ini}"])
         except OSError as e:
             raise TesterUnavailable(f"the tester terminal could not start: {e}") from None
+        t0 = time.time()
         try:
             proc.wait(timeout=timeout_s)
+            self.last_run_s = time.time() - t0
             return "ok"
         except subprocess.TimeoutExpired:
             proc.kill()
@@ -693,7 +697,12 @@ class Tester:
         if res.status == "failed" and not output_files(self.common, spec.run_id)["summary"].exists() \
                 and not (res.run_dir / output_files(self.common, spec.run_id)["summary"].name).exists():
             errs = tester_errors(terminal_dir(g), t0, time.time())
-            if any("agent authorization error" in e for e in errs):
+            ran_s = getattr(self.launcher, "last_run_s", None)
+            if ran_s is not None and ran_s < TERMINAL_CRASH_S:
+                res.status = NOT_RUN
+                res.message = (f"the tester terminal ended after {ran_s:.0f} s without running the test (it crashes "
+                               "at start at times, Windows 0x80000004). Not counted as a test")
+            elif any("agent authorization error" in e for e in errs):
                 res.status = NOT_RUN
                 res.message = (f"the tester agent did not start ({errs[-1]}; {self.launcher.free_mb():,.0f} MB of "
                                "memory free: the PC was probably short of memory). Not counted as a test")

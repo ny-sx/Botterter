@@ -58,6 +58,10 @@ LIVE_STATUSES = ("approved", "live")
 LOAD_GRACE_MIN = 15          # the live host should show a new build in its status file by then
 CLOSE_WAIT_S = 90
 START_CHECK_S = 8.0
+# 2026-12-24: terminal64.exe crashes at start at times (Windows: 0x80000004, any way it is started; dozens of times in
+# 3 days, cause unknown): a start is checked and tried START_TRIES times, START_RETRY_S apart
+START_TRIES = 3
+START_RETRY_S = 30.0
 
 
 # ------------------------------------------------------------------ files of the live host
@@ -201,12 +205,22 @@ def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S, label: str 
         pids = terminal_pids(exe)
     if pids:
         return f"FAILED the {label} terminal did not close within {close_wait_s:.0f} s (pid {pids}): not restarted"
-    for _ in range(2):          # 2026-12-23: a terminal started right after its old process ended was gone at once
-        start_terminal(term)
+    if _start_checked(term, start_terminal, terminal_pids):
+        return f"{label} terminal restarted"
+    return f"FAILED the {label} terminal was started {START_TRIES} times and does not run ({exe} /portable)"
+
+
+def _start_checked(term: Path, starter: Callable[[Path], None], pids: Callable[[Path], list[int]]) -> bool:
+    """Start the terminal and check it still runs START_CHECK_S later; START_TRIES tries, START_RETRY_S apart."""
+    exe = Path(term) / "terminal64.exe"
+    for i in range(START_TRIES):
+        if i:
+            time.sleep(START_RETRY_S)
+        starter(term)
         time.sleep(START_CHECK_S)
-        if terminal_pids(exe):
-            return f"{label} terminal restarted"
-    return f"FAILED the {label} terminal was started twice and does not run ({exe} /portable)"
+        if pids(exe):
+            return True
+    return False
 
 
 def start_terminal(term: Path) -> None:
@@ -236,7 +250,10 @@ def ensure_live_terminal(g: dict, root: Path | None = None, starter: Callable[[P
     running = (pids or terminal_pids)(exe)
     if running:
         return f"the live terminal runs (pid {', '.join(map(str, running))})"
-    (starter or start_terminal)(term)
+    if not _start_checked(term, starter or start_terminal, pids or terminal_pids):
+        log.warning("gold live: the live terminal was started %d times and does not run", START_TRIES)
+        return (f"FAILED the live terminal was not running and was started {START_TRIES} times, but it does not run "
+                f"({exe} /portable): start it by hand")
     log.warning("gold live: the live terminal was not running; started %s /portable", exe)
     return f"NOTICE the live terminal was not running (reboot, logon or a crash): started it ({exe} /portable)"
 

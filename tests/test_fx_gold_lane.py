@@ -808,13 +808,15 @@ def test_restart_terminal_names_the_terminal_it_restarts(tmp_path, monkeypatch):
     from botterter.fx.gold import live as L
 
     monkeypatch.setattr(L, "START_CHECK_S", 0)
+    monkeypatch.setattr(L, "START_RETRY_S", 0)
     starts, dies = [], [1]                          # the first start dies at once (2026-12-23), the second one stays
     monkeypatch.setattr(L.subprocess, "Popen", lambda *a, **k: starts.append(a))
     monkeypatch.setattr(L, "terminal_pids", lambda exe: [7] if len(starts) > dies[0] else [])
     assert L.restart_terminal(tmp_path / "FWD", label="forward") == "forward terminal restarted" and len(starts) == 2
     starts.clear()
     dies[0] = 9
-    assert "was started twice and does not run" in L.restart_terminal(tmp_path / "FWD", label="forward")
+    assert "was started 3 times and does not run" in L.restart_terminal(tmp_path / "FWD", label="forward")
+    assert len(starts) == 3                        # 2026-12-24: three tries, START_RETRY_S apart
     monkeypatch.setattr(L, "terminal_pids", lambda exe: [4242])
     monkeypatch.setattr(L, "_ps", lambda cmd, timeout_s=60: "")
     assert L.restart_terminal(tmp_path / "FWD", close_wait_s=0.01, label="forward").startswith(
