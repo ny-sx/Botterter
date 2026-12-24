@@ -326,11 +326,13 @@ def test_the_promotion_numbers_use_the_lots_of_the_ea():
     lim = load_gold_limits(ROOT)
     t = pd.DataFrame({"risk_money": [700.0, 2000.0, 4000.0, 9000.0], "lots": [0.01, 0.01, 0.01, 0.01],
                       "conviction": [1.0, 1.0, 1.0, 1.0]})
-    # 300,000 JPY risks 3,000: 0.04 lots of the first, one minimum lot of the others; the last is below half of one
+    # 300,000 JPY risks 3,000: 0.04 lots of the first, one minimum lot of the others, two of them above 1 %
     f = L.live_fit(t, 300000, lim)
-    assert f["n"] == 4 and f["risk_pct"] == pytest.approx(2800 / 3000) and f["trial_skips"] == 0.5
+    assert f == {"n": 4, "risk_pct": pytest.approx((2800 + 4000) / 2 / 3000), "largest_pct": pytest.approx(3.0),
+                 "above": 0.5}
+    assert L.live_fit(t.assign(conviction=0.3).tail(1), 300000, lim) is None              # the gate does not trade it
     assert L.live_fit(t, 0, lim) is None and L.live_fit(t.iloc[:0], 300000, lim) is None
-    assert L.halts_a_year(1) == 0.1 and 2.5 < L.halts_a_year(7) < 7.0
+    assert L.halts_a_year(1) == 0.3 and 5.3 < L.halts_a_year(7) < 9.0
 
 
 def test_the_promotion_question_names_the_risk_and_the_halts(tmp_path, root, monkeypatch):  # noqa: F811
@@ -344,10 +346,11 @@ def test_the_promotion_question_names_the_risk_and_the_halts(tmp_path, root, mon
     monkeypatch.setattr(F, "host_trades", lambda g, prefix="fwd-": t)
     text = w._live_fit_text(m.name, m.version)
     assert "残高 100,000 円なら" in text and "残高の 1.0% ほど" in text                 # not funded: the planned deposit
-    assert "15 回の取引のうち 0%" in text and "本番は今 1 本です。2 本にすると" in text and "0.3 回ほど" in text
+    assert "超えます" not in text and "本番は今 1 本です。2 本にすると" in text and "1.0 回ほど" in text
     _status(g, balance="60000")                                                 # a minimum lot risks 1.7 %
     text = w._live_fit_text(m.name, m.version)
-    assert "残高 60,000 円なら" in text and "うち 100%" in text and "⚠" in text
+    assert "残高 60,000 円なら" in text and "うち 100% は、0.01 ロットでも残高の 1% を超えます" in text
+    assert "0.01 ロットで入ります（最大で残高の 1.7%）" in text
 
 
 # ---------------------------------------------------------------- the EA
@@ -377,7 +380,7 @@ def test_only_live_builds_read_the_control_file():
     assert "m_control.Holds(s.magic, now)" in entry and "SkipLog(s, held, now);" in entry
     for reason in ("removed", "manual_window", "paused"):
         assert f'"{reason}"' in ctl.split("string            Holds(")[1].split("string            Text(")[0]
-    status = fw.split("void              WriteStatus(bool force)")[1].split("double            OpenRisk(void)")[0]
+    status = fw.split("void              WriteStatus(bool force)")[1].split("double            CapRisk(")[0]
     assert "m_control.Text(now)" in status and '"pos=" + open_positions' in status and "StatusKey(now)" in status
 
 

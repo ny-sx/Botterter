@@ -21,7 +21,7 @@ account (since 2026-12-22; before, a human loaded each build). It overrides "No 
 | research | its own run `botterter agent run --domain gold` (01:00 / 13:00 / 19:00 since 2026-12-21), prompt `agents/prompts/research_gold.md`, 日報 `reports/fx_gold/daily/`, Discord `DISCORD_CHANNEL_GOLD` / `DISCORD_CHANNEL_GOLD_STRATEGY`; every research tester run → `DISCORD_CHANNEL_GOLD_BACKTEST` (human request 2026-12-20); after each 日報 the forward demo's trades and P&L per strategy → `DISCORD_CHANNEL_GOLD_FORWARD`, gate results and manual gate jobs → `DISCORD_CHANNEL_GOLD_GATE` (else the GOLD channel) (human requests 2026-12-23; written by the research wrapper to `state/fx/gold/forward_status/`, not to `reports/`: research runs do not see forward P&L) |
 | comments | the human writes or replies in the GOLD channel; the bot stores admins' messages (`state/fx/gold/comments.sqlite`, insert-only), screenshots under `reports/fx_gold/comments/att/`; the next GOLD run must answer every open comment |
 | forward | one **host EA** on a KIWAMI demo account (¥100,000), attached once by the human; gate passes are added and it is recompiled automatically, but the running terminal does not reload it (found 2026-12-22): since 2026-12-22 (human request, `gold.forward.restart`) the worker's "host load" step restarts the forward demo terminal once per build the EA has not loaded (closed like its close button, started again; the chart comes back with the new build), since 2026-12-23 only once the host is flat (a position adopted after a restart is logged without its stop distance, R = 0; at most 6 h of waiting). The daily evaluation counts the entry day too, with what closed after the entry (human decision 2026-12-23), and keeps logged trades without a stop distance out of R and those without a signal price out of the entry cost; 30 min after that restart it alerts on the GOLD channel and the human attaches GoldHostFwd again |
-| live | capital ¥300,000 (human decision 2026-12-23, was ¥100,000: at 0.01 lots a trade risked ¥632-1,769 in the forward, so the live trial's 1 % cap would have skipped ~5 of 7 trades at ¥100,000); (human decision 2026-12-22) one host EA `GoldHostLive` on a portable terminal of the real KIWAMI account (`gold.live.terminal`), attached once by the human; approvals on `DISCORD_CHANNEL_GOLD_APPROVALS` go in automatically (`fx/gold/live.py`). Python never sends an order and never connects to the real account. Since 2026-12-23 the worker's first step starts the live terminal (/portable) when it is not running after a reboot / logon or a crash (`gold.live.autostart`; the worker itself runs only after a logon) and ops posts it |
+| live | capital ¥300,000 (human decision 2026-12-23, was ¥100,000: at 0.01 lots a trade risked ¥632-1,769 in the forward, so the live trial's 1 % cap of that day would have skipped ~5 of 7 trades at ¥100,000); (human decision 2026-12-24) 1 % of the balance at the stop, and 0.01 lot where the balance is too small for that, never a skip (**Lots** under "Live" below); (human decision 2026-12-22) one host EA `GoldHostLive` on a portable terminal of the real KIWAMI account (`gold.live.terminal`), attached once by the human; approvals on `DISCORD_CHANNEL_GOLD_APPROVALS` go in automatically (`fx/gold/live.py`). Python never sends an order and never connects to the real account. Since 2026-12-23 the worker's first step starts the live terminal (/portable) when it is not running after a reboot / logon or a crash (`gold.live.autostart`; the worker itself runs only after a logon) and ops posts it |
 
 ## Pieces
 ```
@@ -260,12 +260,14 @@ the 日報 and the reviews (commit 817bc14).
   as good as its backtest in 46 %.
 - **unseen t** = (net R of the holdout + of the forward) / (the gate's SD of R x sqrt(trades)); a candidacy needs
   ≥ `min_unseen_t` (1.0), on top of every earlier condition.
-- **Only trades the live account can take**: the closes, the R and unseen t of a candidacy leave out trades that the live
-  trial at 300,000 JPY (`gold.tester.deposit`) would skip (`live_risk`: the minimum lot above 1 % risk). Removal from the
-  forward still looks at every trade.
+- **Only trades the live account can take** (`live_risk`, at `gold.tester.deposit`) count for the closes, the R and
+  unseen t of a candidacy. Since the lot rule of the same day (**Lots** under "Live" below) those are all trades of
+  today's modules; before it, a trade whose minimum lot risked more than 1 % of 300,000 JPY did not count. Removal from
+  the forward looks at every trade.
 - **DSR**: N counts every gate trial of the lane. It decides the tier only, not the pass.
 - `grade_passes` (worker step `evidence`, before the host) grades each pass once from its recorded gate logs and writes a
-  `regraded` record; `gate_results` is not changed. An ungraded pass cannot become a candidate.
+  `regraded` record; `gate_results` is not changed. An ungraded pass cannot become a candidate. When the live account
+  begins to take other trades (`LIVE_RULE`), the holdout trades are added up once more; the first DSR and tier stay.
 - The holdout's figures stay in `state/` and in the posts to the human; `forward.md` has neither them nor unseen t.
 
 ## Live (`fx/gold/live.py`, `gold.live`; human decision 2026-12-22: automatic management)
@@ -289,15 +291,36 @@ the 日報 and the reviews (commit 817bc14).
   show the new build within 15 min. A build that adds a module waits while
   the live host holds a position (status file); a removal goes ahead. `live_entered` / `live_retired` in
   `forward_events`; statuses `approved` → `live` → `retired`.
+- **Lots** (human decision 2026-12-24: 「通常の資産管理でエントリーできる場合は今までと同じルールで管理」「資金不足による
+  エントリー拒否の場合のみ最小ロットである0.01でのエントリーを認める」): 1 % of the balance at the stop as before, at most 0.10
+  lot. Where that is less than the minimum lot the entry goes in with 0.01 lot, whatever it risks (before: refused below
+  half the minimum lot, and in the live trial whenever 0.01 lot risked more than 1 %). The open risk of all modules stays
+  at most 3 %; such a trade counts as 1 % in it (`CapRisk`), or the cap would refuse it for the small balance after all.
+  The daily limits, the halts, the release windows and the spread guard are unchanged. A year (to 2026-09-24) of the ten
+  forward modules at 300,000 JPY, M1 bars with costs (`research/gold_live_min_lot_20261224.py`), before → since:
+
+  | live modules | entries refused for size | day −5 % | halts until 再開 | largest risk of one trade |
+  |---:|---:|---:|---:|---:|
+  | 1 | 32 → 0 | 0.0 → 0.3 | 0.0 → 0.3 | 1.9 → 5.2 % |
+  | 3 | 57 → 0 | 0.8 → 2.5 | 1.1 → 2.3 | 2.0 → 5.9 % |
+  | 5 | 71 → 0 | 3.7 → 6.3 | 3.2 → 5.0 | 2.0 → 5.7 % |
+  | 10 | 96 → 0 | 16 → 19 | 9 → 11 | 2.0 → 4.5 % |
+
+  Entries whose 0.01 lot risked more than 1 %: gold_asia_follow 80 %, gold_h1_bb_follow 40 %, gold_kama_vol 30 %,
+  gold_bb_reentry, gold_psar_vol and gold_asia_impulse 21-23 %, gold_level_break_hv 16 %, gold_round_asia 14 %,
+  gold_level_break_vol 10 %, gold_lowvol_fade 2 %. The largest were in January to March 2026 (up to 11 % for
+  gold_asia_follow): there the account's day limit of 5 % closes the position before its stop.
 - **Live trial** (human decision 2026-12-22, option A; `live_trial_*` in config/fx_gold_risk_limits.yaml): each
   module's first 30 closes on the live account (counted from the account's deal history by magic, so a restart keeps
-  them). If its net in them plus its open trade loses 5 % of the balance (without its own trial trades), the host
-  closes it and takes no new trade for it at once, and the worker retires it (`check_trials`, every cycle, from
-  `trial=` in the status file). During the trial a trade whose risk at the stop exceeds 1 % of the balance is skipped
-  (`skip_trial`). A finished trial is recorded once (`live_trial_passed`, posted). Why not a smaller size: on
+  them). If its net in them plus its open trade loses 10 % of the balance (human decision 2026-12-24, was 5 %; without
+  its own trial trades), the host closes it and takes no new trade for it at once, and the worker retires it
+  (`check_trials`, every cycle, from `trial=` in the status file). A finished trial is recorded once
+  (`live_trial_passed`, posted). Why not a smaller size: on
   ~100,000 JPY the minimum lot (0.01) already risks ~500-2,500 JPY a trade (median ~1,300-1,500, gate logs of the two
   passes), so 0.25 % (250 JPY) would skip almost every trade; even "1 %" is in fact the minimum lot almost always.
-  A budget of 5 % ≈ 4 R can also retire a real edge on bad luck (the gate's drawdowns reach about −10 R).
+  Bad luck retires good modules too: of the stretches of 30 closes in the year above, 5 % of 300,000 JPY was lost in
+  50 % (gold_asia_follow), 37 % (gold_h1_bb_follow), 35 % (gold_bb_reentry) and 8-17 % (the others), 10 % in 12, 0, 5 and
+  0-1 %.
 - **Removal** (human decision 2026-12-24, 標準; `live.decide_live`, `gold.live.remove_*`): from the first live close, on
   the host's own trade log. A version leaves when its total R falls from its best by 1.5 × the gate's largest drawdown
   or by 15 R, whichever is less; when its total R is negative at the 60th close or at every 20th after it; when e(far
@@ -308,9 +331,9 @@ the 日報 and the reviews (commit 817bc14).
   live after it in 4 % of the cases (55 % with the rule before, 2 × the gate's drawdown), its mean effect on the balance
   is −1.7 % (−4.8 %); 47 % of the good ones leave by bad luck (10 %). The live version keeps running on the forward demo:
   the difference over the same signals is the real account's fills (`demo_gap`).
-- **Account halts by the number of live modules** (the 2025 gate trades, reshuffled, all as good as in the gate): about 1
-  a year with 3, 2-3 with 5, 7 with 10. The question 本番に昇格 says so, with the risk of one trade at today's balance
-  and the share of trades the trial would skip.
+- **Account halts by the number of live modules** (`HALTS_A_YEAR`, from the year under **Lots**, when all trade as
+  backtested): 0.3 a year with 1, 1 with 2, 2 with 3, 5 with 5, 11 with 10. The question 本番に昇格 says so, with the risk
+  of one trade at today's balance and the share of trades that go in with 0.01 lot above 1 %.
 - **Discord** (2026-12-24): only 本番に昇格 / 見送り go to the approvals channel. The operations channel
   (`DISCORD_CHANNEL_GOLD_OPS`) has the panel (`ops/gold_panel.py`: 本番を全停止, 再開, 新規だけ止める, 今すぐ決済して休む,
   イベントを登録, モジュールを外す, MT5 を再起動) and every alert of the real account; the results channel

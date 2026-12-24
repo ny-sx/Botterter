@@ -57,16 +57,18 @@ def test_unseen_t_adds_the_holdout_and_the_forward():
         assert FW.unseen_t(*bad) is None
 
 
-def test_only_trades_the_live_trial_can_take_are_counted(root):
+def test_a_small_balance_keeps_no_trade_from_counting(root):
+    """(human decision 2026-12-24) the live account takes with the minimum lot what its balance is too small for."""
     lim, g = load_gold_limits(root), {"tester": {"deposit": 300000}}
-    assert (lim["risk_per_trade_pct"], lim["live_trial_max_risk_pct"]) == (1.0, 1.0)
-    # the loss at the stop of 0.01 lot: 2,000 (0.67 %), 4,000 (1.33 %: rounded up to the minimum lot, not in a trial),
-    # 7,000 (less than half the minimum lot: never traded), unknown
-    t = pd.DataFrame({"risk_money": [2000.0, 4000.0, 7000.0, 0.0], "lots": 0.01, "conviction": 1.0,
-                      "r": [1.5, 5.0, 9.0, 2.0]})
+    assert lim["risk_per_trade_pct"] == 1.0
+    # the loss at the stop of 0.01 lot: 700 (0.04 lots fit into 1 %), 2,000, 4,000 and 7,000 (above 1 %), unknown; the
+    # last asks for less than half of the size: the gate does not trade it either
+    t = pd.DataFrame({"risk_money": [700.0, 2000.0, 4000.0, 7000.0, 0.0, 7000.0], "lots": 0.01,
+                      "conviction": [1.0, 1.0, 1.0, 0.5, 1.0, 0.4], "r": [0.25, 1.5, 5.0, 9.0, 2.0, 50.0]})
     x = FW.live_risk(t, 300000, lim)
-    assert list(x["live_traded"]) == [True, True, False] and list(x["live_trial"]) == [True, False, False]
-    assert FW._taken(t, g, lim) == (1, 1.5)
+    assert list(x["live_risk"]) == pytest.approx([28 / 30, 20 / 30, 40 / 30, 70 / 30, 70 / 30])
+    assert list(x["live_traded"]) == [True, True, True, True, False]
+    assert FW._taken(t, g, lim) == (4, 15.75)
     assert FW._taken(t.iloc[:0], g, lim) == (0, 0.0) and FW._taken(pd.DataFrame(), g, lim) == (0, 0.0)
 
 
@@ -105,6 +107,22 @@ def test_a_pass_is_graded_once_with_the_lanes_trials_and_its_status_stays(root, 
         assert json.loads(reg.gate_result(m.name, m.version)["summary_json"])["dsr"] == pytest.approx(s["dsr"])
         now = FW._gate_summary(reg, m.name, m.version)
     assert now["dsr"] == d["dsr"] and now["params"] == s["params"] and now["oos_max_dd_r"] == s["oos_max_dd_r"]
+
+
+def test_a_new_live_rule_counts_the_holdout_once_more_and_keeps_the_first_grading(root, monkeypatch):
+    g, m, s, results = _gated(root, monkeypatch, other_trials=400, risk=4000.0)          # 0.01 lot: above 1 %
+    _enter(root, m, 1.0)
+    first = {"dsr": 0.61, "n_eff": 60, "was": {"dsr": 0.9, "n_eff": 3, "tier": "strong"}, "tier": "strong"}
+    with GoldRegistry(root=root) as reg:                      # graded while live refused what its balance is too small for
+        reg.forward_event(m.name, m.version, FW.GRADED, {**first, "unseen": {"n": 0, "r": 0.0}})
+    out = FW.grade_passes(g, root)
+    assert len(out) == 1 and "FAILED" not in out[0], out
+    d = _graded(root, m)[-1]
+    h = results[s["chosen"]].trades
+    h = h[h["close_time"] >= pd.Timestamp(H)]
+    assert d["unseen"] == {"n": len(h), "r": pytest.approx(h["r"].sum())} and len(h) > 0
+    assert {k: d[k] for k in first} == first                  # the trials the lane has run since do not count against it
+    assert FW.grade_passes(g, root) == [] and len(_graded(root, m)) == 2
 
 
 def test_the_tier_follows_the_grading(root, monkeypatch):
@@ -150,10 +168,10 @@ def test_a_weak_holdout_keeps_a_good_forward_from_candidacy(tmp_path, root, monk
     assert "16.7" not in report and f"{row['unseen_t']:.1f}" not in report.split("| module |")[1]
 
 
-def test_trades_too_large_for_the_live_trial_make_no_candidate(tmp_path, root, monkeypatch):
+def test_trades_above_the_risk_per_trade_make_a_candidate_too(tmp_path, root, monkeypatch):
     m, out, row, report = _forward(tmp_path, root, monkeypatch, {"n": 60, "r": 20.0}, risk=4000.0)
-    assert row["r"] > 0 and row["r_trades"] == 75 and row["live_closes"] == 0 and _status(root, m) == "forward"
-    assert "| 0/75 |" in report
+    assert row["r"] > 0 and row["r_trades"] == row["live_closes"] == 75 and _status(root, m) == "candidate"
+    assert "| 75/75 |" in report
 
 
 def test_a_candidate_carries_its_evidence_into_the_question(tmp_path, root, monkeypatch):
