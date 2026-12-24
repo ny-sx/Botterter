@@ -381,7 +381,7 @@ def period_chart(kind: str, a: date, b: date, trades: pd.DataFrame, days: list[d
              f"この{name}の損益 {yen(money(t))}（{r_sum(t):+.1f} R）　取引 {len(t)} 回　残高 {shown[-1]['balance']:,.0f} 円")
     start = min([_day(shown[0]["day"]), *(upto["close_time"].dt.date.head(1) if len(upto) else [])])
     ax = fig.add_subplot(gs[0, :])
-    shade = (a - start).days > 0.4 * (b - start).days       # else it is mostly this period, and its label hits the title
+    shade = (a - start).days > 0.4 * (b - start).days       # else its label would hit the title
     GR._equity(ax, upto, start, b + timedelta(days=1), "通算の損益（円、入出金は含まない）", a if shade else None, f"この{name}")
     if (b - start).days < 200:                          # the house format (year / month) would repeat itself
         ax.xaxis.set_major_formatter(lambda x, _: f"{num2date(x).month}/{num2date(x).day}")
@@ -427,8 +427,8 @@ def render_child(kind: str, a: date, b: date, root: Path, prefix: str) -> dict:
     """render in a child process; {} when it failed (the post then goes out without the chart)."""
     try:
         p = subprocess.run([sys.executable, "-m", "botterter.ops.gold_live_report", kind, str(a), str(b), prefix,
-                            "--root", str(root)], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=RENDER_TIMEOUT_S, creationflags=NO_WINDOW,
+                            "--root", str(root)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=RENDER_TIMEOUT_S, creationflags=NO_WINDOW,
                            env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     except (OSError, subprocess.TimeoutExpired) as e:
         log.warning("gold live %s chart: %s", kind, e)

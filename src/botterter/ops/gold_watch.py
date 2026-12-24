@@ -30,6 +30,9 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
                                                          rest's window, the EA's calendar unlike the collected one
   its results (2026-12-24)                             after every server day, week and month, kind gold_result ->
                                                          DISCORD_CHANNEL_GOLD_RESULTS: ops/gold_live_report.py
+- HEALTHCHECK_URL_GOLD (2026-12-24, human decision)      called every 2 minutes while the live EA answers and is
+                                                         connected: healthchecks.io tells the human when that stops
+                                                         (the PC, the network, ops or MT5 is down)
 """
 from __future__ import annotations
 
@@ -37,6 +40,9 @@ import asyncio
 import json
 import logging
 import time
+import urllib.error
+import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
@@ -58,10 +64,41 @@ CALENDAR_AHEAD_S = 5 * 86400   # the EA reads 7 days ahead
 CALENDAR_GAP_S = 3600          # the two calendars' next windows start this far apart ...
 CALENDAR_GAP_FOR_S = 1800      # ... for this long (both are read every 10 minutes)
 CALENDAR_FRESH_S = 3600
+HEARTBEAT_TIMEOUT_S = 10
 CONN_LOST_S = 100              # seen in two checks: MT5 loses its connection for some seconds about once a day
 
 
+def ping(url: str) -> str:
+    """One call of the heartbeat address (nothing but the call is sent); the answer's text."""
+    try:
+        with urllib.request.urlopen(url, timeout=HEARTBEAT_TIMEOUT_S) as r:
+            return r.read(200).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return f"HTTP {e.code} {'not found' if e.code == 404 else ''}".strip()
+
+
+def why_silent(s: dict | None, now: float) -> str:
+    """What keeps the live EA silent, and what helps: nobody is logged on after a reboot, or MT5 / its EA is down."""
+    from .pc_state import boot_time, user_logged_on
+
+    try:
+        logged_on, boot = user_logged_on(), boot_time(now)
+    except Exception:                       # noqa: BLE001 - the alert goes out without the reason
+        log.warning("gold watch: the PC's state was not read", exc_info=True)
+        logged_on, boot = None, None
+    if logged_on is False:
+        since = ""
+        if boot is not None and boot > float((s or {}).get("ts_utc") or 0):
+            t = datetime.fromtimestamp(boot)
+            since = f"PC が {t.month}/{t.day} {t:%H:%M} に再起動しましたが、"
+        return (f"{since}PC に誰もログオンしていません。ログオンすると、15 分以内に GOLD ワーカーが本番の MT5 を起動します。"
+                "それまで EA は動きませんが、建玉の損切りと利確は XM のサーバーで効いています（指標前の決済は動きません）。")
+    return "MT5 が落ちているか、GoldHostLive がチャートから外れています。操作パネルの「MT5 を再起動」で戻せます。"
+
+
 class GoldWatch:
+    heartbeat_url: str | None = None        # HEALTHCHECK_URL_GOLD, given by run_ops: the secrets are read there
+
     def __init__(self, settings: Settings, events: asyncio.Queue, root: Path = PROJECT_ROOT):
         self.s = settings
         self.events = events
@@ -473,9 +510,8 @@ class GoldWatch:
         age = L.status_age_min(s)
         stale = float(g["live"]["stale_min"])
         if s is None or age is None or age > stale:
-            what = "状態ファイルがありません" if s is None else f"状態が {age:.0f} 分更新されていません"
-            await self._once("live_stale", f"⚠ GOLD 本番ホスト EA の{what}。MT5（{L.live_terminal(g)}）が落ちているか、"
-                                           "GoldHostLive がチャートから外れています。", kind="gold_live")
+            what = "状態ファイルがありません" if s is None or age is None else f"状態が {age:.0f} 分更新されていません"
+            await self._once("live_stale", f"⚠ GOLD 本番の EA の{what}。{why_silent(s, time.time())}", kind="gold_live")
             return
         load, load_text = L.load_state(g, self.root)
         if load == "failed":
@@ -503,6 +539,28 @@ class GoldWatch:
                 await self._over(key, over, kind="gold_live")
         await self._open_in_window(g, s)
         await self._calendars(g, s)
+
+    async def check_heartbeat(self) -> None:
+        g = self._gold_settings()
+        if not self.heartbeat_url or g is None:
+            return
+        from ..fx.gold import live as L
+
+        s = L.live_status(g)
+        age = L.status_age_min(s)
+        if s is None or age is None or age > float(g["live"]["stale_min"]) or s.get("connected") != "1":
+            return                                  # silence is the message
+        try:
+            answer = await asyncio.to_thread(ping, self.heartbeat_url)
+        except OSError as e:                        # no network: the other side notices by itself
+            log.warning("gold watch: the heartbeat was not sent: %r", e)
+            return
+        if "not found" in answer:
+            await self._once("heartbeat", "⚠ GOLD 本番の死活監視が働いていません: healthchecks.io に、設定した URL"
+                             "（HEALTHCHECK_URL_GOLD）のチェックがありません。PC が落ちても知らせが届かない状態です。",
+                             kind="gold_live")
+        else:
+            await self._over("heartbeat", "✅ GOLD 本番の死活監視が働くようになりました", kind="gold_live")
 
     async def _removals(self, g: dict) -> None:
         """The removal rule (human decision 2026-12-24, 標準), every 2 minutes: the worker, which records it and
@@ -603,7 +661,7 @@ class GoldWatch:
     async def tick(self) -> None:
         for fn in (self.check_agent_runs, self.check_agent_skips, self.check_gate, self.check_manual,
                    self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_live,
-                   self.check_live_report, self.check_forward_host):
+                   self.check_live_report, self.check_heartbeat, self.check_forward_host):
             try:
                 await fn()
                 await self.failures.ok(fn.__name__)

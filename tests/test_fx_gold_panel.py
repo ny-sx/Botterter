@@ -653,3 +653,73 @@ def test_a_short_loss_of_the_connection_is_not_told(tmp_path, root):  # noqa: F8
     assert _told(w, events, "接続していません") and not _told(w, events, "接続していません")
     _status(g)
     assert _told(w, events, "つながりました") and not _told(w, events, "つながりました")
+
+
+# ---------------------------------------------------------------- the PC or MT5 is down
+def test_the_heartbeat_is_sent_only_while_the_live_ea_answers(tmp_path, root, monkeypatch):  # noqa: F811
+    from botterter.ops import gold_watch as GW
+
+    _, g, _, _, _, _ = _live_version(tmp_path, root)
+    w, events = _watch(g, root)
+    calls, answer = [], ["OK"]
+
+    def ping(url):
+        calls.append(url)
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+    monkeypatch.setattr(GW, "ping", ping)
+    _status(g)
+    asyncio.run(w.check_heartbeat())
+    assert calls == []                                                       # no address, no call
+    w.heartbeat_url = "https://example.invalid/x"
+    asyncio.run(w.check_heartbeat())
+    assert calls == [w.heartbeat_url]
+    for kw in ({"ts_utc": str(int(time.time()) - 1200)}, {"connected": "0"}):
+        _status(g, **kw)
+        asyncio.run(w.check_heartbeat())
+    assert len(calls) == 1                                                   # silence is the message
+    _status(g)
+    answer[0] = OSError("no network")
+    asyncio.run(w.check_heartbeat())
+    assert events.empty()
+    answer[0] = "OK (not found)"
+    asyncio.run(w.check_heartbeat())
+    asyncio.run(w.check_heartbeat())
+    answer[0] = "OK"
+    asyncio.run(w.check_heartbeat())
+    asyncio.run(w.check_heartbeat())
+    assert [e["text"][:1] for e in _drain(events)] == ["⚠", "✅"]
+    src = (ROOT / "src" / "botterter" / "ops" / "app.py").read_text(encoding="utf-8")
+    assert 'gold_watch.heartbeat_url = secrets.get("HEALTHCHECK_URL_GOLD") or None' in src
+
+
+def test_a_wrong_heartbeat_address_is_an_answer_not_an_error(monkeypatch):
+    import io
+    import urllib.error
+
+    from botterter.ops import gold_watch as GW
+
+    def refuse(url, timeout):
+        raise urllib.error.HTTPError(url, 404, "x", {}, io.BytesIO())
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+    assert "not found" in GW.ping("https://example.invalid/x")
+    monkeypatch.setattr("urllib.request.urlopen", lambda url, timeout: io.BytesIO(b"OK (not found)"))
+    assert GW.ping("https://example.invalid/x") == "OK (not found)"
+
+
+def test_a_silent_ea_after_a_reboot_says_that_somebody_must_log_on(tmp_path, root, monkeypatch):  # noqa: F811
+    from botterter.ops import pc_state
+
+    _, g, _, _, _, _ = _live_version(tmp_path, root)
+    w, events = _watch(g, root)
+    monkeypatch.setattr(pc_state, "user_logged_on", lambda: False)
+    monkeypatch.setattr(pc_state, "boot_time", lambda now=None: time.time() - 600)
+    _status(g, ts_utc=str(int(time.time()) - 1200))
+    text = _told(w, events, "更新されていません")
+    assert len(text) == 1 and "に再起動しましたが、PC に誰もログオンしていません" in text[0] and "XM のサーバー" in text[0]
+    _status(g)
+    assert _told(w, events, "本番の EA が戻りました")
+    monkeypatch.setattr(pc_state, "user_logged_on", lambda: True)
+    _status(g, ts_utc=str(int(time.time()) - 1200))
+    assert "MT5 を再起動" in _told(w, events, "更新されていません")[0]
