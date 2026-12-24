@@ -599,7 +599,7 @@ class GoldWatch:
         from ..fx.gold import live as L
 
         rows = await asyncio.to_thread(L.judge_live, g, self.root)
-        L.stop_due(g, rows)
+        await asyncio.to_thread(L.stop_due, g, rows)         # it may wait for the control file's lock
         for r in rows:
             key = f"{r['name']}@{r['version']}"
             if not r["why"] or key in self.state["live_stopped"]:
