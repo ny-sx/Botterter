@@ -25,9 +25,11 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
   Common\\Files\\botterter_gold\\halt_<login>.txt        the live host halted itself (再開 button)
   Common\\Files\\botterter_gold_kill_live                 the live kill switch on / off
   Common\\Files\\botterter_gold\\status_<login>.txt      the live host not running, algo trading off, no
-                                                         calendar, disconnected, a demo login; a daily summary;
+                                                         calendar, disconnected, a demo login;
                                                          (2026-12-24) a position still open inside a release's or a
                                                          rest's window, the EA's calendar unlike the collected one
+  its results (2026-12-24)                             after every server day, week and month, kind gold_result ->
+                                                         DISCORD_CHANNEL_GOLD_RESULTS: ops/gold_live_report.py
 """
 from __future__ import annotations
 
@@ -83,7 +85,6 @@ class GoldWatch:
         self.state.setdefault("alerted", {})
         self.state.setdefault("halts_seen", {})
         self.state.setdefault("live_kill", None)
-        self.state.setdefault("live_day", None)
         self.state.setdefault("live_stopped", [])
 
     def _save(self) -> None:
@@ -502,16 +503,10 @@ class GoldWatch:
                 await self._over(key, over, kind="gold_live")
         await self._open_in_window(g, s)
         await self._calendars(g, s)
-        day = time.strftime("%Y-%m-%d", time.gmtime(int(s.get("server_time") or 0)))
-        last = self.state.get("live_last")
-        if self.state["live_day"] and day != self.state["live_day"] and last:
-            await self.emit(self.live_summary(last), kind="gold_live")
-        self.state["live_day"] = day
-        self.state["live_last"] = s
 
     async def _removals(self, g: dict) -> None:
-        """The removal rule (human decision 2026-12-24, 標準), every 2 minutes: the worker, which records it and rebuilds the
-        host, can be busy with a gate run for hours."""
+        """The removal rule (human decision 2026-12-24, 標準), every 2 minutes: the worker, which records it and
+        rebuilds the host, can be busy with a gate run for hours."""
         from ..fx.gold import control as C
         from ..fx.gold import live as L
 
@@ -530,8 +525,8 @@ class GoldWatch:
                             f"ゲートからやり直しです。\n{'' if e.ok else '⚠ まだ効いていません: '}{e.text}", kind="gold_live")
 
     async def _open_in_window(self, g: dict, s: dict) -> None:
-        """A position the live host should have closed for a release or a rest (human decision 2026-12-24). The EA closes it
-        within seconds, which is not told; one still open OPEN_IN_WINDOW_S after the window began is."""
+        """A position the live host should have closed for a release or a rest (human decision 2026-12-24). The EA
+        closes it within seconds, which is not told; one still open OPEN_IN_WINDOW_S after the window began is."""
         from ..fx.gold import control as C
         from ..fx.gold.registry import GoldRegistry
         from .gold_panel import position_line
@@ -558,9 +553,9 @@ class GoldWatch:
             + [position_line(p, names) for p in C.open_positions(s)[:8]] + [C.why_open(g, s)]), kind="gold_live")
 
     async def _calendars(self, g: dict, s: dict) -> None:
-        """The live host reads the calendar of its own terminal; the collecting terminals export theirs. Their next release
-        windows must agree (2026-12-23: a terminal that did not know its server's offset yet gave every release 2 h
-        early; the EA would hold positions through the release)."""
+        """The live host reads the calendar of its own terminal; the collecting terminals export theirs. Their next
+        release windows must agree (2026-12-23: a terminal that did not know its server's offset yet gave every
+        release 2 h early; the EA would hold positions through the release)."""
         from ..fx.gold import control as C
         from ..fx.gold import releases as R
         from ..fx.gold.settings import limits_hash, load_gold_limits
@@ -587,19 +582,28 @@ class GoldWatch:
         elif not bad:
             await self._over("live_calendar", "✅ GOLD 本番の EA と収集側の指標カレンダーが一致しました", kind="gold_live")
 
-    @staticmethod
-    def live_summary(s: dict) -> str:
-        f = lambda k: float(s.get(k) or 0)   # noqa: E731
-        day = f("balance") - f("day_start_balance")
-        return (f"📊 GOLD 本番 {time.strftime('%Y-%m-%d', time.gmtime(int(s.get('server_time') or 0)))}（サーバー日）: "
-                f"残高 {f('balance'):,.0f} 円（当日 {day:+,.0f}）、今週 {f('week_net'):+,.0f}、今月 {f('month_net'):+,.0f}、"
-                f"残高ピーク {f('peak'):,.0f}、モジュール {s.get('modules')} 個"
-                + (f"、停止中: {s.get('halt')}" if s.get("halt") else ""))
+    async def check_live_report(self) -> None:
+        """The real account's results after a server day, a week and a month (ops/gold_live_report.py)."""
+        g = self._gold_settings()
+        if g is None or not (g.get("live") or {}).get("terminal"):
+            return
+        from ..fx.settings import load_fx_settings
+        from . import gold_live_report as LR
+
+        posts, rows, prefix = await asyncio.to_thread(LR.make, load_fx_settings(self.root), g, self.root, self.state,
+                                                      time.time())
+        if rows:
+            LR.write_days(rows, self.root, prefix)      # first: a chart that fails must not bring the report again
+        for post in posts:
+            made = {}
+            if "period" in post:
+                made = await asyncio.to_thread(LR.render_child, *post["period"], self.root, prefix)
+            await self.emit(post["text"], file=made.get("md"), image=made.get("png"), kind="gold_result")
 
     async def tick(self) -> None:
         for fn in (self.check_agent_runs, self.check_agent_skips, self.check_gate, self.check_manual,
                    self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_live,
-                   self.check_forward_host):
+                   self.check_live_report, self.check_forward_host):
             try:
                 await fn()
                 await self.failures.ok(fn.__name__)

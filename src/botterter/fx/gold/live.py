@@ -571,7 +571,7 @@ def _own(t: pd.DataFrame, magic: int, d0) -> pd.DataFrame:
                                                                                                   kind="stable")
 
 
-def _known_risk(t: pd.DataFrame) -> pd.DataFrame:
+def known_risk(t: pd.DataFrame) -> pd.DataFrame:
     """The trades that have an R (a position adopted with its stop already in profit has none)."""
     return t[pd.to_numeric(t["risk_money"], errors="coerce").fillna(0.0) > 0] if len(t) else t
 
@@ -595,14 +595,14 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
                 continue
             d0 = server_date(entered[0]["ts"], rule)
             tt = _own(trades, magic, d0)
-            rt = _known_risk(tt)
+            rt = known_risk(tt)
             rs = [float(x) for x in rt["r"]] if len(rt) else []
             full = rt[rt["close_time"].dt.date < today] if len(rt) else rt      # complete days: the e-value's batches
             r_days = [(int(len(v)), float(v["r"].sum())) for _, v in full.groupby(full["close_time"].dt.normalize())] \
                 if len(full) else []
             summ = _gate_summary(reg, name, version)
             avg, sd = summ.get("avg_r_per_trade"), summ.get("sd_r_per_trade")
-            pairs, gap = demo_gap(rt, _known_risk(_own(demo, magic, d0)))
+            pairs, gap = demo_gap(rt, known_risk(_own(demo, magic, d0)))
             row = {"name": name, "version": version, "magic": magic, "status": reg.status(name, version),
                    "since": d0.isoformat(), "trades": int(len(tt)), "net": float(tt["net"].sum()) if len(tt) else 0.0,
                    "wins": int((tt["net"] > 0).sum()) if len(tt) else 0, "rs": rs, "r": float(np.sum(rs)),
@@ -669,7 +669,9 @@ def halts_a_year(modules: int) -> float:
 def live_fit(trades: pd.DataFrame, balance: float, lim: dict) -> dict | None:
     """What these trades (a host's log) would risk on a live account of this balance, with the EA's lots (Risk.mqh): n,
     the median risk of one trade in % of the balance, and the share the live trial would skip. None without trades."""
-    t = trades[(pd.to_numeric(trades["risk_money"], errors="coerce") > 0) & (trades["lots"] > 0)] if len(trades) else trades
+    t = trades
+    if len(t):
+        t = t[(pd.to_numeric(t["risk_money"], errors="coerce") > 0) & (t["lots"] > 0)]
     if not len(t) or balance <= 0:
         return None
     per_lot = (t["risk_money"] / t["lots"]).to_numpy(dtype=float)

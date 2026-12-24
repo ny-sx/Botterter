@@ -1,5 +1,6 @@
-"""GOLD EA lane, operating the live account from outside the terminal (human decision 2026-12-24): the control file the
-live host reads, what an operation answers, the rule that takes a module out of live, and the parts of the EA behind it."""
+"""GOLD EA lane, operating the live account from outside the terminal (human decision 2026-12-24): the control file
+the live host reads, what an operation answers, the rule that takes a module out of live, and the parts of the EA
+behind it."""
 from __future__ import annotations
 
 import asyncio
@@ -74,7 +75,8 @@ def test_a_new_id_after_the_file_was_lost_and_ended_windows_go(tmp_path, root):
 def test_windows_that_make_no_sense_are_refused(tmp_path, root):
     _, g = _live_cfg(tmp_path, root)
     now = time.time()
-    for a, b in ((now - 7200, now - 3600), (now + 100, now + 50), (now, now + 8 * 86400), (now + 61 * 86400, now + 61 * 86400 + 60)):
+    far = now + 61 * 86400
+    for a, b in ((now - 7200, now - 3600), (now + 100, now + 50), (now, now + 8 * 86400), (far, far + 60)):
         with pytest.raises(GoldRefused):
             C.add_window(g, a, b, "x")
     assert not C.control_path(g).exists()
@@ -123,7 +125,7 @@ def test_the_next_trading_day_skips_the_weekend(tmp_path, root):
     _, g = _live_cfg(tmp_path, root)
     g["server_time"] = "eet"
     utc = lambda *a: datetime(*a, tzinfo=timezone.utc).timestamp()      # noqa: E731
-    assert C.next_day_utc_s(g, utc(2026, 12, 23, 10)) == utc(2026, 12, 23, 22)      # Wed -> Thu 00:00 server = 07:00 JST
+    assert C.next_day_utc_s(g, utc(2026, 12, 23, 10)) == utc(2026, 12, 23, 22)     # Wed -> Thu 00:00 server = 07:00 JST
     assert C.next_day_utc_s(g, utc(2026, 12, 25, 10)) == utc(2026, 12, 27, 22)      # Fri -> Mon 00:00 server
     assert C.next_day_utc_s(g, utc(2027, 7, 1, 10)) == utc(2027, 7, 1, 21)          # summer: 06:00 JST
     assert C.jst_text(g, C.server_now(g, utc(2026, 12, 23, 22))) == "12/24 07:00"
@@ -255,7 +257,8 @@ def _live_version(tmp_path, root, days_ago=30):  # noqa: F811
     fake = FakeLauncher(root, tmp_path / "common")
     L.update_live_host(cfg, g, root, launcher=fake)
     with GoldRegistry(root=root) as reg:
-        reg.db.execute("update forward_events set ts = ? where event = 'live_entered'", (time.time() - days_ago * 86400,))
+        entered = time.time() - days_ago * 86400
+        reg.db.execute("update forward_events set ts = ? where event = 'live_entered'", (entered,))
         reg.db.commit()
         magic = reg.slot(m.name, m.version)
     start = server_date(time.time() - (days_ago - 1) * 86400, "ny_close")
@@ -270,7 +273,7 @@ def test_a_live_row_compares_with_the_gate_and_the_demo(tmp_path, root):  # noqa
     row = L.judge_live(g, root, trades=live, demo=demo)[0]
     assert row["limit_r"] == 9.0 and row["trades"] == 36 and row["net"] == pytest.approx(live["net"].sum())
     assert row["expected_r"] == pytest.approx(0.3 * 36) and row["band_r"] == pytest.approx(1.2816 * 6.0)
-    assert row["cost_ratio"] == pytest.approx(0.15 / 0.15)                   # filled 0.15 above the mid, as in the tester
+    assert row["cost_ratio"] == pytest.approx(0.15 / 0.15)                 # filled 0.15 above the mid, as in the tester
     assert (row["demo_pairs"], row["demo_gap_r"]) == (35, pytest.approx(-0.1))
     assert L.demo_gap(live, pd.DataFrame()) == (0, None)
 
@@ -297,7 +300,7 @@ def test_a_module_that_must_go_is_stopped_at_once_and_recorded_after_a_research_
     assert C.read_control(g)["stops"] == []
 
 
-def test_a_stop_that_cannot_be_written_is_reported_and_the_module_still_leaves(tmp_path, root, monkeypatch):  # noqa: F811
+def test_a_stop_that_cannot_be_written_is_reported_and_the_module_leaves(tmp_path, root, monkeypatch):  # noqa: F811
     _, g, m, magic, start, _ = _live_version(tmp_path, root)
 
     def busy(*a, **k):
@@ -347,9 +350,9 @@ def test_the_promotion_question_names_the_risk_and_the_halts(tmp_path, root, mon
 def test_only_live_builds_read_the_control_file():
     fw = (GOLD_INC / "Framework.mqh").read_text(encoding="utf-8")
     ctl = (GOLD_INC / "Control.mqh").read_text(encoding="utf-8")
-    assert "Control.mqh" in FRAMEWORK_FILES                              # copied to every terminal, part of the build hash
+    assert "Control.mqh" in FRAMEWORK_FILES                            # copied to every terminal, part of the build hash
     assert 'BG_CONTROL_FILE "botterter_gold\\\\' + C.CONTROL_FILE + '"' in ctl
-    depth, live = 0, []                                                   # every use sits in an #ifdef BOTTERTER_GOLD_LIVE
+    depth, live = 0, []                                                 # every use sits in an #ifdef BOTTERTER_GOLD_LIVE
     for line in fw.splitlines():
         s = line.strip()
         if s.startswith("#if"):

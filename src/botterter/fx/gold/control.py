@@ -1,14 +1,16 @@
-"""What a human operates on the live GOLD host besides the kill switch (human decision 2026-12-24): no new trades, a time
-without positions (a rest from now on, or around an event the calendar does not know), a module taken out at once.
+"""What a human operates on the live GOLD host besides the kill switch (human decision 2026-12-24): no new trades, a
+time without positions (a rest from now on, or around an event the calendar does not know), a module taken out at
+once.
 
 The live host reads Common\\Files\\botterter_gold\\control_live.txt every 5 s (the format:
-mql5/Include/Botterter/Gold/Control.mqh) and answers in its status file with control=<id>. Python only writes that file;
-every order is the EA's. The ops service (Discord, the removal rule) and the worker both write it, each change under a
-lock file next to it. The kill switch and the host's own halts are other files (fx/gold/live.py): a kill never waits here.
+mql5/Include/Botterter/Gold/Control.mqh) and answers in its status file with control=<id>. Python only writes that
+file; every order is the EA's. The ops service (Discord, the removal rule) and the worker both write it, each change
+under a lock file next to it. The kill switch and the host's own halts are other files (fx/gold/live.py): a kill never
+waits here.
 
-`wait_effect` watches the status file until the EA did what was asked, for at most WAIT_S, and otherwise says what is in
-the way. Operations and their results are lines in state/fx/gold/live_ops.jsonl (the daily report lists them; research
-sessions cannot read it).
+`wait_effect` watches the status file until the EA did what was asked, for at most WAIT_S, and otherwise says what is
+in the way. Operations and their results are lines in state/fx/gold/live_ops.jsonl (the daily report lists them;
+research sessions cannot read it).
 """
 from __future__ import annotations
 
@@ -310,7 +312,8 @@ def log_op(op: str, text: str, who: str, root: Path | None = None, ok: bool | No
     p = ops_log_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "a", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps({"ts": time.time(), "op": op, "text": text, "who": who, "ok": ok}, ensure_ascii=False) + "\n")
+        r = {"ts": time.time(), "op": op, "text": text, "who": who, "ok": ok}
+        f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
 def read_ops(root: Path | None = None, since_s: float = 0.0, until_s: float = float("inf")) -> list[dict]:

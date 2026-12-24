@@ -267,8 +267,8 @@ class GoldLiveView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
-GOLD_ACTIONS = ("goldcand", "goldskip", "goldkill", "goldresume", "goldresumeyes", "goldpause", "goldunpause", "goldevent",
-                "goldrestart", "goldrest", "goldpick", "goldretire", "goldretireyes", "goldcancel")
+GOLD_ACTIONS = ("goldcand", "goldskip", "goldkill", "goldresume", "goldresumeyes", "goldpause", "goldunpause",
+                "goldevent", "goldrestart", "goldrest", "goldpick", "goldretire", "goldretireyes", "goldcancel")
 
 
 HL_ROUTES = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
@@ -292,7 +292,7 @@ def route(ev: dict, ch_ids: dict) -> str | None:
         return "fx" if "fx" in ch_ids else None
     if ev.get("domain") == "gold":       # GOLD EA lane (2026-12-20): its own channels, nowhere else
         # (2026-12-22) promotion questions and the live account's events: the GOLD approvals channel when it is set;
-        # (2026-12-24, human decision) the live account's alerts and results have channels of their own when they are set
+        # (2026-12-24, human decision) the live account's alerts and results have their own channels when set
         own = {"gold_live": "gold_ops", "gold_result": "gold_results"}.get(ev.get("kind"))
         if own in ch_ids:
             return own
@@ -611,7 +611,7 @@ class OpsBot(discord.Client):
             return
 
         image = Path(ev["image"]) if ev.get("image") else None       # the chart of a GOLD backtest / gate post
-        if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate", "gold_results"):    # no buttons
+        if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate", "gold_results"):   # no buttons
             await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None, image=image)
             return
         if channel in ("gold", "gold_strategy", "gold_approvals", "gold_ops"):   # GOLD: promotion and live buttons only

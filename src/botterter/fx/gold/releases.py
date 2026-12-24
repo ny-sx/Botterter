@@ -1,5 +1,5 @@
-"""The US releases ahead with the windows the GOLD EAs keep around them (News.mqh), for people and for checks: the Discord
-panel, the daily report and the comparison with the live host's own calendar (human decision 2026-12-24).
+"""The US releases ahead with the windows the GOLD EAs keep around them (News.mqh), for people and for checks: the
+Discord panel, the daily report and the comparison with the live host's own calendar (human decision 2026-12-24).
 
 Read from the calendar the collecting terminal exports every 10 minutes (fx/calendar.py). The EAs read MT5's calendar
 themselves: nothing here decides a trade.
@@ -36,7 +36,8 @@ def ahead(cal: pd.DataFrame | None, lim: dict, now_s: float, hours: float = 72.0
     c = cal[(cal["currency"] == CURRENCY) & (cal["time_mode"] == EXACT)]
     code = c["event_code"].fillna("").astype(str)
     c = c.assign(event_code=code, major=code.str.startswith(tuple(lim["news_major_codes"])))
-    c = c[(c["importance"] >= lim["news_min_importance"]) | code.str.startswith(tuple(lim.get("news_extra_codes") or ()))]
+    extra = code.str.startswith(tuple(lim.get("news_extra_codes") or ()))
+    c = c[(c["importance"] >= lim["news_min_importance"]) | extra]
     out = []
     for ts, rows in c.groupby("ts"):
         major = bool(rows["major"].any())

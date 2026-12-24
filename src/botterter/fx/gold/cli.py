@@ -40,7 +40,8 @@ from .settings import common_files, load_gold_settings, paths
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
            "build-live", "live", "resume", "restart-live", "comments", "kill", "history", "screen")
-OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "build-live", "live", "resume", "restart-live", "kill")
+OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "build-live", "live", "resume", "restart-live",
+                  "kill")
 KILL_FILE = "botterter_gold_kill"
 
 

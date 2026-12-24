@@ -1,5 +1,5 @@
-"""The GOLD operations panel on Discord (2026-12-24, ops/gold_panel.py): what it shows, what its buttons do to the files the
-live host reads, and what the human is told. A thread plays the live host."""
+"""The GOLD operations panel on Discord (2026-12-24, ops/gold_panel.py): what it shows, what its buttons do to the
+files the live host reads, and what the human is told. A thread plays the live host."""
 from __future__ import annotations
 
 import asyncio
@@ -115,8 +115,8 @@ def test_resuming_a_pause_does_not_restart_the_loss_limits(tmp_path, root):  # n
         assert "数え直します" not in P.resume_question(g)
         P.resume(g, "discord:42", root)
         assert peak.exists()                                 # only a stop's resume measures from now on
-        (L.host_dir(g) / "halt_123.txt").write_text("week_loss: -8100 this week (-8.1% of 100000)\t2026.12.24 13:31:00\n",
-                                                    encoding="utf-8")
+        halt = "week_loss: -8100 this week (-8.1% of 100000)\t2026.12.24 13:31:00\n"
+        (L.host_dir(g) / "halt_123.txt").write_text(halt, encoding="utf-8")
         assert "今週の損失が上限を超えました（-8,100 円、-8.1%、12/24 20:31）" in P.resume_question(g) or \
             g["server_time"] != "eet"
         (L.common_files(g) / C.KILL_ALL_FILE).write_text("x", encoding="utf-8")
@@ -286,7 +286,8 @@ def test_a_long_panel_stays_within_discords_limit(tmp_path, root):  # noqa: F811
 # ---------------------------------------------------------------- the releases ahead
 def _cal(rows):
     return pd.DataFrame([{"ts": int(pd.Timestamp(t, tz="UTC").timestamp() * 1000), "currency": cur, "time_mode": mode,
-                          "importance": imp, "event_code": code, "name": name} for t, cur, mode, imp, code, name in rows])
+                          "importance": imp, "event_code": code, "name": name}
+                         for t, cur, mode, imp, code, name in rows])
 
 
 def test_the_releases_ahead_have_the_eas_windows():
@@ -373,7 +374,7 @@ def test_the_buttons(tmp_path, root, monkeypatch):  # noqa: F811
         w = C.read_control(g)["windows"][0]
         assert "🗑" in _press(g, "goldcancel", values=[f"{w['from']}-{w['to']}"])[1][1]
         assert "できませんでした" in _press(g, "goldcancel", values=[f"{w['from']}-{w['to']}"])[1][1]
-        assert "/gold" in _press(g, "goldrest", values=["-"])[0][1]                         # an old panel's empty choice
+        assert "/gold" in _press(g, "goldrest", values=["-"])[0][1]                       # an old panel's empty choice
         assert _press(g, "goldevent")[0][0] == "modal"
 
 
@@ -482,7 +483,8 @@ def test_the_live_account_has_its_own_channels():
     src = (ROOT / "src" / "botterter" / "ops" / "discord_bot.py").read_text(encoding="utf-8")
     assert 'name="gold_stop"' in src and 'name="gold"' in src and src.count("Hyperliquid のみ: ") == 2
     secrets = (ROOT / "scripts" / "setup_secrets.ps1").read_text(encoding="utf-8")
-    assert all(f"{k}=" in secrets for k in ("DISCORD_CHANNEL_GOLD_OPS", "DISCORD_CHANNEL_GOLD_RESULTS", "HEALTHCHECK_URL_GOLD"))
+    for k in ("DISCORD_CHANNEL_GOLD_OPS", "DISCORD_CHANNEL_GOLD_RESULTS", "HEALTHCHECK_URL_GOLD"):
+        assert f"{k}=" in secrets
 
 
 # ---------------------------------------------------------------- the watch
