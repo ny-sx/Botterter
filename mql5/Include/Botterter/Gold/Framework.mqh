@@ -973,8 +973,8 @@ private:
      }
 
    // what a trade counts in the open-risk cap: the money lost if its stop is hit now. (human decision 2026-12-24) On
-   // the live account one that was opened above its risk per trade, because there is no smaller lot, counts as that risk
-   // per trade: with its full risk the cap would refuse it, or the next entries, for the small balance after all
+   // the live account one that was opened above its risk per trade, because there is no smaller lot, counts as that
+   // risk per trade: with its full risk the cap would refuse it, or the next entries, for the small balance after all
    double            CapRisk(double risk_now, double risk_opened, double conviction, double balance)
      {
 #ifdef BOTTERTER_GOLD_LIVE

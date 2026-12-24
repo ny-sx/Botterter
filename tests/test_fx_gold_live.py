@@ -489,9 +489,10 @@ def test_a_small_balance_refuses_no_entry_on_the_live_account():
     head = fw.split("#include <Botterter/Gold/Risk.mqh>")[0]
     assert "#ifdef BOTTERTER_GOLD_LIVE\n#undef BOTTERTER_GOLD_FORWARD" in head and "\n#define BG_HOST\n" in head
     cap = fw.split("double            CapRisk(")[1].split("double            OpenRisk(double balance)")[0]
-    assert "#ifdef BOTTERTER_GOLD_LIVE\n      double meant = balance * BG_RISK_PER_TRADE_PCT / 100.0 * conviction;" in cap
+    assert ("#ifdef BOTTERTER_GOLD_LIVE\n"
+            "      double meant = balance * BG_RISK_PER_TRADE_PCT / 100.0 * conviction;") in cap
     assert "if(risk_opened > meant)\n         return MathMin(risk_now, meant);\n#endif\n      return risk_now;" in cap
-    assert fw.count("total += CapRisk(") == 2 and "total += m_risk" not in fw           # open, and sent but not seen yet
+    assert fw.count("total += CapRisk(") == 2 and "total += m_risk" not in fw      # open, and sent but not seen yet
     opening = fw.split("void              Open(CGoldSlot *s")[1].split("req.action = TRADE_ACTION_DEAL")[0]
     assert "OpenRisk(balance) + CapRisk(risk, risk, conviction, balance) > cap" in opening
 

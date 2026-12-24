@@ -113,7 +113,7 @@ def test_a_new_live_rule_counts_the_holdout_once_more_and_keeps_the_first_gradin
     g, m, s, results = _gated(root, monkeypatch, other_trials=400, risk=4000.0)          # 0.01 lot: above 1 %
     _enter(root, m, 1.0)
     first = {"dsr": 0.61, "n_eff": 60, "was": {"dsr": 0.9, "n_eff": 3, "tier": "strong"}, "tier": "strong"}
-    with GoldRegistry(root=root) as reg:                      # graded while live refused what its balance is too small for
+    with GoldRegistry(root=root) as reg:                      # graded while live refused what was too large for it
         reg.forward_event(m.name, m.version, FW.GRADED, {**first, "unseen": {"n": 0, "r": 0.0}})
     out = FW.grade_passes(g, root)
     assert len(out) == 1 and "FAILED" not in out[0], out
@@ -121,7 +121,7 @@ def test_a_new_live_rule_counts_the_holdout_once_more_and_keeps_the_first_gradin
     h = results[s["chosen"]].trades
     h = h[h["close_time"] >= pd.Timestamp(H)]
     assert d["unseen"] == {"n": len(h), "r": pytest.approx(h["r"].sum())} and len(h) > 0
-    assert {k: d[k] for k in first} == first                  # the trials the lane has run since do not count against it
+    assert {k: d[k] for k in first} == first                  # the lane's later trials do not count against it
     assert FW.grade_passes(g, root) == [] and len(_graded(root, m)) == 2
 
 

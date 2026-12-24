@@ -294,8 +294,9 @@ the 日報 and the reviews (commit 817bc14).
 - **Lots** (human decision 2026-12-24: 「通常の資産管理でエントリーできる場合は今までと同じルールで管理」「資金不足による
   エントリー拒否の場合のみ最小ロットである0.01でのエントリーを認める」): 1 % of the balance at the stop as before, at most 0.10
   lot. Where that is less than the minimum lot the entry goes in with 0.01 lot, whatever it risks (before: refused below
-  half the minimum lot, and in the live trial whenever 0.01 lot risked more than 1 %). The open risk of all modules stays
-  at most 3 %; such a trade counts as 1 % in it (`CapRisk`), or the cap would refuse it for the small balance after all.
+  half the minimum lot, and in the live trial whenever 0.01 lot risked more than 1 %). The open risk of all modules
+  stays at most 3 %; such a trade counts as 1 % in it (`CapRisk`), or the cap would refuse it for the small balance
+  after all. Checked on XM's real ticks (2026-08-10 .. 08-13, throwaway modules with stops of 4 .. 100 USD).
   The daily limits, the halts, the release windows and the spread guard are unchanged. A year (to 2026-09-24) of the ten
   forward modules at 300,000 JPY, M1 bars with costs (`research/gold_live_min_lot_20261224.py`), before → since:
 
@@ -319,8 +320,8 @@ the 日報 and the reviews (commit 817bc14).
   ~100,000 JPY the minimum lot (0.01) already risks ~500-2,500 JPY a trade (median ~1,300-1,500, gate logs of the two
   passes), so 0.25 % (250 JPY) would skip almost every trade; even "1 %" is in fact the minimum lot almost always.
   Bad luck retires good modules too: of the stretches of 30 closes in the year above, 5 % of 300,000 JPY was lost in
-  50 % (gold_asia_follow), 37 % (gold_h1_bb_follow), 35 % (gold_bb_reentry) and 8-17 % (the others), 10 % in 12, 0, 5 and
-  0-1 %.
+  50 % (gold_asia_follow), 37 % (gold_h1_bb_follow), 35 % (gold_bb_reentry) and 8-17 % (the others), 10 % in 12, 0, 5
+  and 0-1 %.
 - **Removal** (human decision 2026-12-24, 標準; `live.decide_live`, `gold.live.remove_*`): from the first live close, on
   the host's own trade log. A version leaves when its total R falls from its best by 1.5 × the gate's largest drawdown
   or by 15 R, whichever is less; when its total R is negative at the 60th close or at every 20th after it; when e(far

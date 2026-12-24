@@ -130,7 +130,7 @@ def test_limits_are_strict_and_rendered_with_their_hash(root):
     p.write_text(yaml.safe_dump({**raw, "risk_per_trade_pct": 50}), encoding="utf-8")
     with pytest.raises(ValueError, match="risk_per_trade_pct"):
         load_gold_limits(root)
-    for old in ({"live_trial_max_risk_pct": 1.0}, {}):          # retired 2026-12-24: the file may keep it, no rule reads it
+    for old in ({"live_trial_max_risk_pct": 1.0}, {}):          # retired 2026-12-24: the file may keep it, no rule left
         p.write_text(yaml.safe_dump({k: v for k, v in raw.items() if k != "live_trial_max_risk_pct"} | old),
                      encoding="utf-8")
         assert load_gold_limits(root) == lim and "live_trial_max_risk_pct" not in lim
