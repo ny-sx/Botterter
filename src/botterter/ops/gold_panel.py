@@ -119,10 +119,6 @@ def room(s: dict, lim: dict) -> dict[str, float]:
     return out
 
 
-def running(control: dict, now_srv: int) -> list[dict]:
-    return [w for w in control["windows"] if w["from"] <= now_srv < w["to"]]
-
-
 def states(snap: dict) -> list[tuple[str, str]]:
     """What holds trading now, the most serious first: (icon, text). Empty = it trades."""
     g, s, now, ctl = snap["g"], snap["status"], snap["now"], snap["control"]
@@ -152,7 +148,7 @@ def states(snap: dict) -> list[tuple[str, str]]:
         if s.get("day_halted") == "1":
             out.append(("⏸", "今日の損失が上限に達したので、翌営業日まで新規を止めています"))
     out += [("💤", f"**{C.jst_text(g, w['to'])} まで休み**（{w['name'] or '時刻指定'}。建玉なし・新規なし）")
-            for w in running(ctl, now_srv)]
+            for w in C.running(ctl, now_srv)]
     if ctl["pause"]:
         out.append(("⏸", "**新規だけ停止中**（いまの建玉は続けます）"))
     if fresh and s.get("news_window") == "1":
@@ -164,16 +160,18 @@ def states(snap: dict) -> list[tuple[str, str]]:
     return out
 
 
+def position_line(p: dict, names: dict) -> str:
+    return (f"・`{names.get(p['magic'], p['magic'])}` {'買い' if p['side'] == 'buy' else '売り'} {p['lots']:.2f} ロット "
+            f"@{p['price']:,.2f} → 含み {p['profit']:+,.0f} 円（損切り {p['sl']:,.2f}、利確 {p['tp']:,.2f}）"
+            ).replace(" 0.00", "なし")
+
+
 def _position_lines(snap: dict) -> list[str]:
     s = snap["status"]
     pos, n = C.open_positions(s), C.position_count(s)
     out = [f"**建玉 {n} 件**" + (f"（ほかに EA が触らない建玉 {int(num(s, 'other_positions'))} 件）"
                               if num(s, "other_positions") else "")]
-    for p in pos[:8]:
-        out.append(f"・`{snap['names'].get(p['magic'], p['magic'])}` {'買い' if p['side'] == 'buy' else '売り'} "
-                   f"{p['lots']:.2f} ロット @{p['price']:,.2f} → 含み {p['profit']:+,.0f} 円"
-                   f"（損切り {p['sl']:,.2f}、利確 {p['tp']:,.2f}）".replace(" 0.00", "なし"))
-    return out
+    return out + [position_line(p, snap["names"]) for p in pos[:8]]
 
 
 def module_line(r: dict, trial_n: int) -> str:
@@ -286,7 +284,7 @@ def held(g: dict, now_s: float | None = None) -> list[str]:
     out += ["自動停止: " + halt_ja(g, h["reason"]) for h in L.halts(g)]
     if ctl["pause"]:
         out.append("新規だけの停止")
-    out += [f"休み: {window_text(g, w)}" for w in running(ctl, C.server_now(g, now_s))]
+    out += [f"休み: {window_text(g, w)}" for w in C.running(ctl, C.server_now(g, now_s))]
     return out
 
 
@@ -308,7 +306,7 @@ def resume(g: dict, who: str, root: Path | None = None) -> str:
     now, ctl = C.server_now(g), C.read_control(g)
     if ctl["pause"]:
         ctl = C.set_pause(g, False)
-    for w in running(ctl, now):
+    for w in C.running(ctl, now):
         ctl = C.cancel_window(g, w["from"], w["to"])
     if L.live_kill_path(g).exists() or L.halts(g):
         L.resume_live(g, who)

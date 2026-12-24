@@ -557,3 +557,97 @@ def test_the_bot_knows_the_commands_and_only_admins_press(tmp_path, root, monkey
             await bot.close()
     log = asyncio.run(go())
     assert "権限がありません" in log[0][1] and "止まっていません" in log[1][1]
+
+
+# ---------------------------------------------------------------- releases and rests: what the watch tells
+def _watch(g, root):  # noqa: F811
+    from botterter.ops.gold_watch import GoldWatch
+
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    return w, events
+
+
+def _told(w, events, part):
+    asyncio.run(w.tick())
+    return [e["text"] for e in _drain(events) if part in e["text"]]
+
+
+def test_a_position_left_open_in_a_window_is_told_and_a_normal_close_is_not(tmp_path, root):  # noqa: F811
+    _, g, m, magic, _, _ = _live_version(tmp_path, root)
+    w, events = _watch(g, root)
+    now = C.server_now(g)
+    one = {"positions": "1", "pos": f"{magic}:buy:0.01:2650.10:2643.00:2664.00:120.00:1", "server_time": str(now)}
+    news = {"news_window": "1", "next_news_to": str(now + 900)}
+    _status(g, **one, **news, next_news_from=str(now - 60))                       # it is being closed
+    assert not _told(w, events, "残っています")
+    _status(g, **news, next_news_from=str(now - 200), server_time=str(now))       # closed
+    assert not _told(w, events, "残っています")
+    _status(g, **one, **news, next_news_from=str(now - 200))
+    text = _told(w, events, "残っています")
+    assert len(text) == 1 and text[0].startswith("🛑") and "経済指標の時間帯に入って 3 分" in text[0]
+    assert f"`{m.name}` 買い 0.01 ロット" in text[0] and "スマホの MT5 アプリ" in text[0]
+    assert not _told(w, events, "残っています")                                    # told once
+    _status(g, server_time=str(now))
+    assert _told(w, events, "残っていた建玉は閉じました")
+    # a rest asked for just now began START_MARGIN_S ago on purpose: that is not a delay
+    C.rest(g, time.time() + 3600)
+    rest = {"manual_window": "1", "control": str(C.read_control(g)["id"])}
+    _status(g, **one, **rest)
+    assert not _told(w, events, "残っています")
+    st = C.read_control(g)
+    st["id"] -= 600                                                              # written 10 minutes ago
+    C.control_path(g).write_text(C.render(st), encoding="utf-8")
+    _status(g, **one, **rest)
+    assert "決済して休む" in _told(w, events, "残っています")[0]
+    w.state["alerted"].clear()
+    _status(g, **{**one, "server_time": str(now - 600)}, **news, next_news_from=str(now - 1200))
+    assert not _told(w, events, "残っています")                                    # a closed market: nothing can be closed
+
+
+def test_two_calendars_that_differ_are_told_after_half_an_hour(tmp_path, root, monkeypatch):  # noqa: F811
+    from botterter.fx.gold.settings import limits_hash
+
+    _, g, _, _, _, _ = _live_version(tmp_path, root)
+    w, events = _watch(g, root)
+    shift = C.server_now(g) - int(time.time())
+    release = int(time.time()) + 30 * 3600
+    cal = pd.DataFrame([{"ts": release * 1000, "currency": "USD", "time_mode": 0, "importance": 3,
+                         "event_code": "consumer-price-index", "name": "CPI"}])
+    monkeypatch.setattr(R, "load", lambda cfg: (cal, time.time()))
+    monkeypatch.setattr("botterter.fx.settings.load_fx_settings", lambda root=None: {})
+
+    def status(ea_from, **kw):
+        _status(g, **{"server_time": str(C.server_now(g)), "limits": limits_hash(root),
+                      "next_news_from": "" if ea_from is None else str(ea_from + shift), **kw})
+    begin = release - 60 * LIM["news_major_before_min"]
+    status(begin)
+    assert not _told(w, events, "食い違って") and "live_calendar" not in w.state["since"]
+    status(begin - 2 * 3600)
+    assert not _told(w, events, "食い違って")                                       # not yet for half an hour
+    w.state["since"]["live_calendar"] -= 1801
+    text = _told(w, events, "食い違って")
+    assert len(text) == 1 and "CPI" in text[0] and "イベントを登録" in text[0]
+    status(begin)
+    assert _told(w, events, "一致しました")
+    for kw in ({"limits": "other"}, {"server_time": str(C.server_now(g) - 600)}, {"news_ok": "0"}):
+        w.state["since"]["live_calendar"] = 0
+        status(None, **kw)
+        assert not _told(w, events, "食い違って")                                   # nothing to compare just now
+    status(None)
+    assert "本番の EA: なし" in _told(w, events, "食い違って")[0]                    # the EA knows no release at all
+    monkeypatch.setattr(R, "load", lambda cfg: (cal.assign(ts=cal["ts"] + 6 * 86400 * 1000), time.time()))
+    assert _told(w, events, "一致しました")                                          # both see nothing for five days
+
+
+def test_a_short_loss_of_the_connection_is_not_told(tmp_path, root):  # noqa: F811
+    _, g, _, _, _, _ = _live_version(tmp_path, root)
+    w, events = _watch(g, root)
+    _status(g, connected="0")
+    assert not _told(w, events, "接続していません")
+    w.state["since"]["live_conn"] -= 120
+    _status(g, connected="0")
+    assert _told(w, events, "接続していません") and not _told(w, events, "接続していません")
+    _status(g)
+    assert _told(w, events, "つながりました") and not _told(w, events, "つながりました")

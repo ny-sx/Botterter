@@ -25,7 +25,9 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
   Common\\Files\\botterter_gold\\halt_<login>.txt        the live host halted itself (再開 button)
   Common\\Files\\botterter_gold_kill_live                 the live kill switch on / off
   Common\\Files\\botterter_gold\\status_<login>.txt      the live host not running, algo trading off, no
-                                                         calendar, disconnected, a demo login; a daily summary
+                                                         calendar, disconnected, a demo login; a daily summary;
+                                                         (2026-12-24) a position still open inside a release's or a
+                                                         rest's window, the EA's calendar unlike the collected one
 """
 from __future__ import annotations
 
@@ -48,6 +50,12 @@ REALERT_S = 12 * 3600
 WORKER_OVER_S = 25 * 60        # a failed worker step that then worked in two runs (15 min apart) is over
 NEWS_CONFIRM_S = (60, 900)     # server seconds between two news_ok=0 reads that confirm each other
 ALL_KILL_FILE = "botterter_gold_kill"
+OPEN_IN_WINDOW_S = 120         # closing before a release takes the EA seconds
+CALENDAR_AHEAD_S = 5 * 86400   # the EA reads 7 days ahead
+CALENDAR_GAP_S = 3600          # the two calendars' next windows start this far apart ...
+CALENDAR_GAP_FOR_S = 1800      # ... for this long (both are read every 10 minutes)
+CALENDAR_FRESH_S = 3600
+CONN_LOST_S = 100              # seen in two checks: MT5 loses its connection for some seconds about once a day
 
 
 class GoldWatch:
@@ -91,6 +99,19 @@ class GoldWatch:
         if time.time() - float(self.state["alerted"].get(key, 0)) > REALERT_S:
             self.state["alerted"][key] = time.time()
             await self.emit(text, kind=kind, once=True)
+
+    async def _over(self, key: str, text: str, kind: str = "alert") -> None:
+        """What was told under this key is over: told once, too."""
+        if self.state["alerted"].pop(key, None) is not None:
+            await self.emit(text, kind=kind, once=True)
+
+    def _lasts(self, key: str, bad: bool, seconds: float) -> bool:
+        """True while a fault has been there at every check for this long."""
+        since = self.state.setdefault("since", {})
+        if not bad:
+            since.pop(key, None)
+            return False
+        return time.time() - since.setdefault(key, time.time()) >= seconds
 
     def _news_unread(self, key: str, s: dict) -> bool:
         """news_ok=0 in two reads 1-15 min apart on the server's clock (2026-12-24). The EA writes its status before
@@ -461,19 +482,25 @@ class GoldWatch:
                                           "（ナビゲーター > エキスパートアドバイザ > Botterter > Gold）。", kind="gold_live")
         elif load == "ok":
             self.state["alerted"].pop("live_load", None)
+        await self._over("live_stale", "✅ GOLD 本番の EA が戻りました", kind="gold_live")
         checks = [("live_algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1",
-                   "⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は発注できません"),
-                  ("live_conn", s.get("connected") != "1", "⚠ GOLD 本番の MT5 がサーバーに接続していません"),
+                   "⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は注文も決済も出せません",
+                   "✅ GOLD 本番の MT5 の自動売買がオンに戻りました"),
+                  ("live_conn", self._lasts("live_conn", s.get("connected") != "1", CONN_LOST_S),
+                   "⚠ GOLD 本番の MT5 がサーバーに接続していません", "✅ GOLD 本番の MT5 がサーバーにつながりました"),
                   ("live_news", self._news_unread("live_news", s),
-                   "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています"),
+                   "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています",
+                   "✅ GOLD 本番の EA がカレンダーを読めるようになりました（新規エントリーも再開）"),
                   ("live_demo", s.get("trade_mode") == "demo",
-                   f"ℹ GOLD 本番ホスト EA がデモ口座（{s.get('login')}）で動いています")]
-        for key, bad, text in checks:
+                   f"ℹ GOLD 本番ホスト EA がデモ口座（{s.get('login')}）で動いています",
+                   "ℹ GOLD 本番ホスト EA がリアル口座で動いています")]
+        for key, bad, text, over in checks:
             if bad:
                 await self._once(key, text, kind="gold_live")
             else:
-                self.state["alerted"].pop(key, None)
-        self.state["alerted"].pop("live_stale", None)
+                await self._over(key, over, kind="gold_live")
+        await self._open_in_window(g, s)
+        await self._calendars(g, s)
         day = time.strftime("%Y-%m-%d", time.gmtime(int(s.get("server_time") or 0)))
         last = self.state.get("live_last")
         if self.state["live_day"] and day != self.state["live_day"] and last:
@@ -500,6 +527,64 @@ class GoldWatch:
             await self.emit(f"⛔ GOLD `{r['name']}` を本番から外します: {r['why']}\n"
                             f"通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）。建玉を閉じ、新規も止めます。戻すには"
                             f"ゲートからやり直しです。\n{'' if e.ok else '⚠ まだ効いていません: '}{e.text}", kind="gold_live")
+
+    async def _open_in_window(self, g: dict, s: dict) -> None:
+        """A position the live host should have closed for a release or a rest (human decision 2026-12-24). The EA closes it
+        within seconds, which is not told; one still open OPEN_IN_WINDOW_S after the window began is."""
+        from ..fx.gold import control as C
+        from ..fx.gold.registry import GoldRegistry
+        from .gold_panel import position_line
+
+        clock, n, begun = int(s.get("server_time") or 0), C.position_count(s), []
+        if s.get("news_window") == "1" and s.get("next_news_from"):
+            begun.append((int(s["next_news_from"]), "経済指標の時間帯"))
+        if s.get("manual_window") == "1":
+            ctl = C.read_control(g)
+            told = C.server_now(g, ctl["id"])               # the file's id is the time it was written
+            begun += [(max(int(w["from"]), told), f"休み（{w['name'] or '時刻指定'}）") for w in C.running(ctl, clock)]
+        if not n or not begun:
+            await self._over("live_open", "✅ GOLD 本番: 残っていた建玉は閉じました" if not n else
+                             f"ℹ GOLD 本番: 建玉 {n} 件を残したまま時間帯が終わりました。ここからは通常のルールで動きます",
+                             kind="gold_live")
+            return
+        start, what = min(begun)
+        if clock - start <= OPEN_IN_WINDOW_S or C.server_now(g) - clock > C.QUIET_S:      # closed market: nothing to do
+            return
+        with GoldRegistry(root=self.root) as reg:
+            names = {m: nv[0] for m, nv in reg.slots().items()}
+        await self._once("live_open", "\n".join(
+            [f"🛑 GOLD 本番: {what}に入って {(clock - start) // 60} 分たちましたが、建玉 {n} 件が残っています"]
+            + [position_line(p, names) for p in C.open_positions(s)[:8]] + [C.why_open(g, s)]), kind="gold_live")
+
+    async def _calendars(self, g: dict, s: dict) -> None:
+        """The live host reads the calendar of its own terminal; the collecting terminals export theirs. Their next release
+        windows must agree (2026-12-23: a terminal that did not know its server's offset yet gave every release 2 h
+        early; the EA would hold positions through the release)."""
+        from ..fx.gold import control as C
+        from ..fx.gold import releases as R
+        from ..fx.gold.settings import limits_hash, load_gold_limits
+        from ..fx.settings import load_fx_settings
+
+        now = time.time()
+        if C.server_now(g, now) - int(s.get("server_time") or 0) > C.QUIET_S or s.get("news_ok") != "1" \
+                or s.get("limits") != limits_hash(self.root):
+            return                                          # no ticks, told by live_news, or built with other limits
+        cal, at = await asyncio.to_thread(R.load, load_fx_settings(self.root))
+        if cal is None or now - at > CALENDAR_FRESH_S:
+            return
+        ours = next(iter(R.ahead(cal, load_gold_limits(self.root), now, hours=7 * 24)), None)
+        shift = C.server_now(g, now) - int(now)             # MT5 gives every release at the server's offset of today
+        ea = int(s["next_news_from"]) - shift if s.get("next_news_from") else float("inf")
+        col = ours["from"] if ours else float("inf")
+        bad = min(ea, col) - now < CALENDAR_AHEAD_S and not abs(ea - col) < CALENDAR_GAP_S
+        if self._lasts("live_calendar", bad, CALENDAR_GAP_FOR_S):
+            at_ = lambda t: "なし" if t == float("inf") else C.jst_text(g, C.server_now(g, t)) + " から"   # noqa: E731
+            await self._once("live_calendar", "⚠ GOLD 本番の EA と収集側で、次の指標の時間帯が 30 分以上食い違っています\n"
+                             f"本番の EA: {at_(ea)}\n収集側: {at_(col)}{'（' + ours['name'] + '）' if ours else ''}\n"
+                             "EA が指標を見落とすと、建玉を持ったまま発表を迎えます。操作パネルの「イベントを登録」で時間帯を足せます。",
+                             kind="gold_live")
+        elif not bad:
+            await self._over("live_calendar", "✅ GOLD 本番の EA と収集側の指標カレンダーが一致しました", kind="gold_live")
 
     @staticmethod
     def live_summary(s: dict) -> str:
