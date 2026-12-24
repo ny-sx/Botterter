@@ -13,7 +13,7 @@
 | costs_stressed | shown only | yes | one more spread round trip per trade: +99,318 JPY > 0 |
 | window_consistency | shown only | yes | 5 of 6 windows positive >= 4 |
 | min_trades_oos | shown only | yes | 568 trades >= 200 |
-| deflated_sharpe | shown only | yes | DSR 0.817 >= 0.5 (N=17 = grid 1 + earlier GOLD trials in the family 16 + earlier versions 0) |
+| deflated_sharpe | shown only | yes | DSR 0.791 >= 0.5 (N=21 = grid 1 + earlier GOLD trials in the family 20 + earlier versions 0) |
 | holdout | yes | yes | holdout from 2026-09-25: its figures are not shown to research runs |
 | recent_windows | yes | yes | the newest 2 windows (from 2026-03-30): +24,330 JPY and +13.2 R > 0 (199 trades) |
 | recent_costs_stressed | yes | yes | the newest 2 windows with one more spread round trip per trade: +15,168 JPY and +7.4 R > 0 |

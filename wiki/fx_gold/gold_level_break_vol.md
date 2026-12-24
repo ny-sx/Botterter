@@ -1,5 +1,6 @@
 # gold_level_break_vol（出来高で確かめた重要水準ブレイク、M5）
 
+- **2026-12-24 フォワードから外した**: ve4e0663e629b（magic 78001）を、建値での決済を足した gold_level_break_vol_be75 v173bfe86f3af と入れ替えた（人間の判断、不合格ではない）。ほぼ同じ取引なので並べて動かさない。詳細は [gold_level_break_vol_be.md](gold_level_break_vol_be.md)。
 - 作成: 2026-12-21（研究ラン gold-20261221-100107）
 - ファイル: `strategies/gold/gold_level_break_vol.mqh` vd11ecc68eab3（FAMILY gold_breakout、グリッド 2 通り: vol 1.5 / 2.0）
 
