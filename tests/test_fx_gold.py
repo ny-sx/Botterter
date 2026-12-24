@@ -423,7 +423,7 @@ H = TO - timedelta(days=365)
 def test_a_real_edge_passes(root, tmp_path):
     _cfg, g = gold_cfg(tmp_path, root)
     m, rs = _results(root, [synthetic_trades(F, TO, 0.25, seed=1), synthetic_trades(F, TO, 0.05, seed=2)], F, TO)
-    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     assert ok, {k: v for k, v in checks.items() if not v[0]}
     assert s["chosen"] == 0 and s["oos_trades"] >= 200 and s["holdout_trades"] >= 50 and s["tester_slippage"] > 0
     assert len(s["folds"]) == 6 and s["params"] == m.grid()[0]
@@ -452,7 +452,7 @@ def test_the_gate_fails_what_it_should(root, tmp_path, case, failing):
     else:
         pts, q = [synthetic_trades(F, TO, 0.25, seed=11), synthetic_trades(F, TO, 0.2, seed=12)], 0.6
     m, rs = _results(root, pts, F, TO, quality=q)
-    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     assert not ok and not checks[failing][0], checks
 
 
@@ -460,8 +460,8 @@ def test_more_trials_raise_the_dsr_bar(root, tmp_path):
     _cfg, g = gold_cfg(tmp_path, root)
     pts = [synthetic_trades(F, TO, 0.06, seed=13), synthetic_trades(F, TO, 0.05, seed=14)]
     m, rs = _results(root, pts, F, TO)
-    _ok, _c, s0 = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
-    _ok, _c, s1 = G.evaluate(rs, m.grid(), g, 400, 5, F, TO)
+    _ok, _c, s0 = G.evaluate(rs, m.grid(), g, 0, F, TO)
+    _ok, _c, s1 = G.evaluate(rs, m.grid(), g, 405, F, TO)
     assert s1["dsr"] < s0["dsr"] and s1["n_eff"] == 2 + 400 + 5
 
 

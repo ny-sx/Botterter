@@ -47,7 +47,7 @@ def _gate(root: Path, reg: GoldRegistry) -> int:
          "gate": {"wfo_folds": 6, "min_tick_quality": 0.95, "min_positive_folds": 4, "min_trades_oos": 50,
                   "min_dsr": 0.5, "holdout_min_trades": 20, "recent_folds": 2,
                   "required": ["recent_windows", "recent_costs_stressed"]}}
-    ok, checks, s = G.evaluate(results, grid, g, 0, 0, F, TO)
+    ok, checks, s = G.evaluate(results, grid, g, 0, F, TO)
     s["segments"] = []
     cur = reg.db.execute("insert into gate_results (job_id, name, version, passed, checks_json, summary_json) values "
                          "(7, 'gold_a', 'v1', ?, ?, ?)", (int(ok), json.dumps(checks, default=str),

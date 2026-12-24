@@ -200,14 +200,15 @@ def run_test(path: str | Path, params_spec: str | None, from_d, to_d, cfg: dict,
         return res, text
 
 
-def tier_preview(trades: pd.DataFrame, family: str, name: str = "", version: str = "", grid: int = 1,
+def tier_preview(trades: pd.DataFrame, family: str = "", name: str = "", version: str = "", grid: int = 1,
                  g: dict | None = None, root: Path | None = None) -> dict:
     """What evidence tier (forward.evidence_tier) the gate's walk-forward would give these trades: the same windows and
     the same deflated Sharpe on the same days before the holdout. (human decision 2026-12-24) A strong pass enters the
     forward demo at once, so research sends the modules that look strong here to the gate first.
 
     trades: close_time (server clock), net (money at fixed lots, any unit) and r, from `fx gold test` or a Python
-    simulation of the whole visible history (from gold.history.from). One parameter point: the gate picks a point of
+    simulation of the whole visible history (from gold.history.from). family: not used since 2026-12-24 (every gate
+    call of the lane counts as a trial, not only the family's). One parameter point: the gate picks a point of
     the grid before each window, so its own figures differ a little. grid: the combinations the module will have."""
     from .forward import evidence_tier
     from .history import plan
@@ -221,7 +222,7 @@ def tier_preview(trades: pd.DataFrame, family: str, name: str = "", version: str
     pnl = daily_pnl(t, from_d, h_start, float(g["tester"]["deposit"]))
     oos, folds, oos_t = walk_forward([pnl], [t], [{}], pnl.index, k)
     with GoldRegistry(root=root) as reg:
-        n = int(grid) + reg.prior_family_trials(name, family) + reg.prior_versions(name, version)
+        n = int(grid) + reg.lane_trials(name, version)
     out = {"oos_net": float(oos_t["net"].sum()), "oos_r": float(oos_t["r"].fillna(0.0).sum()),
            "positive_folds": sum(f["test_return"] > 0 for f in folds), "folds": len(folds), "n_trials": n,
            "dsr": deflated_sharpe(oos, n, 1.0 / max(len(oos) - 1, 1))["dsr"]}
@@ -327,7 +328,7 @@ def _net_r(t: pd.DataFrame) -> tuple[float, float]:
     return r, r - float((t["spread_cost"].fillna(0.0) / t["risk_money"]).sum())
 
 
-def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, n_versions: int,
+def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int,
              from_d: date, to_d: date, h_start: date | None = None) -> tuple[bool, dict, dict]:
     """The pass rule on the trade lists of every grid point (same window, fixed lots). Returns (passed, checks,
     summary); checks map name -> (ok, message). h_start: the holdout's first day (default: the newest
@@ -379,7 +380,7 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
     is_srs = [sharpe_per_bar(p) for p in pre_pnls]
     grid_var = float(np.var(is_srs, ddof=1)) if len(is_srs) > 1 else 0.0
     null_var = 1.0 / max(len(oos_pnl) - 1, 1)
-    n_eff = len(grid) + int(n_prior) + int(n_versions)
+    n_eff = len(grid) + int(n_prior)
     dsr = deflated_sharpe(oos_pnl, n_eff, max(grid_var, null_var))
 
     best = int(np.argmax(is_srs))
@@ -398,8 +399,8 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
         "folds": folds, "oos_net": oos_net, "oos_net_stressed": s_net, "oos_trades": n_oos,
         "oos_r": float(np.nansum(r_oos)), "oos_max_dd_r": _dd(np.nan_to_num(r_oos)),
         "oos_max_dd_jpy": _dd(oos_trades.sort_values("close_time")["net"].to_numpy(dtype=float)) if n_oos else 0.0,
-        "oos_sharpe": sr_ann, "dsr": dsr["dsr"], "n_eff": n_eff, "n_prior_family": int(n_prior),
-        "n_prior_versions": int(n_versions), "positive_folds": pos, "holdout_net": h_net, "holdout_trades": h_n,
+        "oos_sharpe": sr_ann, "dsr": dsr["dsr"], "n_eff": n_eff, "n_prior_lane": int(n_prior),
+        "positive_folds": pos, "holdout_net": h_net, "holdout_trades": h_n,
         "chosen": best, "params": grid[best], "tick_quality": quality, "evidence_years": years,
         "minbtl_years": None if math.isinf(need) else need,
         "avg_r_per_trade": float(np.nanmean(r_oos)) if n_oos else None,
@@ -423,8 +424,8 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
                                     f"{pos} of {len(folds)} windows positive >= {gg['min_positive_folds']}")
     checks["min_trades_oos"] = (n_oos >= int(gg["min_trades_oos"]), f"{n_oos} trades >= {gg['min_trades_oos']}")
     checks["deflated_sharpe"] = (dsr["dsr"] >= float(gg["min_dsr"]),
-                                 f"DSR {dsr['dsr']:.3f} >= {gg['min_dsr']:g} (N={n_eff} = grid {len(grid)} + earlier "
-                                 f"GOLD trials in the family {n_prior} + earlier versions {n_versions})")
+                                 f"DSR {dsr['dsr']:.3f} >= {gg['min_dsr']:g} (N={n_eff} = grid {len(grid)} + the "
+                                 f"other gate trials of the GOLD lane {n_prior})")
     checks["holdout"] = (h_net > 0 and h_r > 0 and h_n >= int(gg["holdout_min_trades"]),
                          f"holdout from {h_start} at the params chosen before it: {h_net:+,.0f} JPY and {h_r:+.1f} R > 0, "
                          f"{h_n} trades >= {gg['holdout_min_trades']}")
@@ -722,14 +723,18 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
     return finish_job(reg, reg.job(jid), m, family, g, root, tester)
 
 
+def job_results(job, m: Module, g: dict, tester: Tester) -> list[RunResult]:
+    """A finished job's result per grid point, read from its recorded runs."""
+    specs = _job_specs(m, int(job["id"]), json.loads(job["state_json"] or "{}"), g)
+    return combine_points([_load_result(tester, s) for s in specs], len(m.grid()))
+
+
 def finish_job(reg: GoldRegistry, job, m: Module, family: str, g: dict, root: Path | None, tester: Tester) -> str:
     state = json.loads(job["state_json"] or "{}")
-    specs = _job_specs(m, int(job["id"]), state, g)
-    results = combine_points([_load_result(tester, s) for s in specs], len(m.grid()))
+    results = job_results(job, m, g, tester)
     from_d, to_d = (date.fromisoformat(x) for x in state["window"])
     hs = date.fromisoformat(state["holdout_start"]) if state.get("holdout_start") else None
-    passed, checks, summary = evaluate(results, m.grid(), g, reg.prior_family_trials(m.name, family),
-                                       reg.prior_versions(m.name, m.version), from_d, to_d, hs)
+    passed, checks, summary = evaluate(results, m.grid(), g, reg.lane_trials(m.name, m.version), from_d, to_d, hs)
     summary["segments"] = [list(s) for s in state.get("segments", [])]
     _finish(reg, job, m, passed, checks, summary, results, g, root)
     return "done"

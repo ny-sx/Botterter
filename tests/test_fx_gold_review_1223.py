@@ -148,7 +148,7 @@ def _jpy_only(seed):
 def test_a_module_that_wins_in_jpy_but_loses_in_r_fails(tmp_path, root):
     _cfg, g = gold_cfg(tmp_path, root, gold=REQ)
     m, rs = _results(root, [_jpy_only(1), _jpy_only(2)])
-    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     assert s["recent_net"] > 0 and s["recent_net_stressed"] > 0 and s["holdout_net"] > 0
     assert s["recent_r"] < 0 and s["recent_r_stressed"] < s["recent_r"] and s["holdout_r"] < 0
     assert not ok and not any(checks[k][0] for k in ("recent_windows", "recent_costs_stressed", "holdout"))
@@ -157,7 +157,7 @@ def test_a_module_that_wins_in_jpy_but_loses_in_r_fails(tmp_path, root):
 def test_research_reads_no_figure_of_the_holdout(tmp_path, root):
     _cfg, g = gold_cfg(tmp_path, root, gold=REQ)
     m, rs = _results(root, [synthetic_trades(F, TO, 0.3, seed=5), synthetic_trades(F, TO, 0.2, seed=6)])
-    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     assert ok
     G.write_reports(m, 1, ok, checks, s, rs, g, root)
     seen = (root / "reports" / "fx_gold" / "gate" / f"{m.name}_{m.version}.md").read_text(encoding="utf-8")

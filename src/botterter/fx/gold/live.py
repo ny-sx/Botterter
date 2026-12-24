@@ -49,7 +49,7 @@ import numpy as np
 import pandas as pd
 
 from ...child import background_window, fast_cores
-from .forward import (STATUS_JA, _dd_r, _e_short, _gate_summary, _magic_of, build_hash, entry_cost, host_trades,
+from .forward import (STATUS_JA, _dd_r, _e_short, _gate_summary, _magic_of, build_hash, entry_cost, host_trades, live_risk,
                       install_host_sources, render_host, server_date)
 from .gate import GoldRefused, research_lock_held, research_session
 from .mql import load_pinned
@@ -669,17 +669,12 @@ def halts_a_year(modules: int) -> float:
 def live_fit(trades: pd.DataFrame, balance: float, lim: dict) -> dict | None:
     """What these trades (a host's log) would risk on a live account of this balance, with the EA's lots (Risk.mqh): n,
     the median risk of one trade in % of the balance, and the share the live trial would skip. None without trades."""
-    t = trades[(pd.to_numeric(trades["risk_money"], errors="coerce") > 0) & (trades["lots"] > 0)] if len(trades) else trades
-    if not len(t) or balance <= 0:
+    t = live_risk(trades, balance, lim)
+    if not len(t):
         return None
-    per_lot = (t["risk_money"] / t["lots"]).to_numpy(dtype=float)
-    want = balance * lim["risk_per_trade_pct"] / 100 * t["conviction"].to_numpy(dtype=float) / per_lot
-    lots = np.maximum(np.floor(np.minimum(want, lim["max_lots"]) * 100 + 1e-9) / 100, 0.01)
-    risk = lots * per_lot / balance * 100
-    traded = want >= 0.005
-    in_trial = traded & (risk <= lim["live_trial_max_risk_pct"])
-    return {"n": len(t), "risk_pct": float(np.median(risk[traded])) if traded.any() else None,
-            "trial_skips": float(1 - in_trial.mean())}
+    risk = t.loc[t["live_traded"], "live_risk"]
+    return {"n": len(t), "risk_pct": float(risk.median()) if len(risk) else None,
+            "trial_skips": float(1 - t["live_trial"].mean())}
 
 
 def retire_by_human(name: str, version: str, user_id, root: Path | None = None) -> str:

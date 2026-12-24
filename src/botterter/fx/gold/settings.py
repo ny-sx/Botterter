@@ -49,6 +49,11 @@ _DEFAULTS: dict[str, Any] = {
                 # the windows positive) -> strong_min_days / strong_min_trades; weak (out of sample <= 0 in JPY or R,
                 # or DSR < weak_max_dsr) -> weak_min_days / weak_min_trades; the rest min_days / min_trades. Waiting
                 # versions enter the host strongest first.
+                # min_unseen_t (human decision 2026-12-24): the holdout's and the forward's trades together, net R / (SD of
+                # R x sqrt(trades)). Simulated: 22 -> 15 % of the modules without an edge become a candidate, 46 -> 40 %
+                # of those as good as their backtest. A default, not in fx.yaml: an ops process started before that day
+                # rejects a key it does not know
+                "min_unseen_t": 1.0,
                 "strong_min_dsr": 0.5, "strong_min_folds": 4, "strong_min_days": 10, "strong_min_trades": 20,
                 "weak_max_dsr": 0.2, "weak_min_days": 40, "weak_min_trades": 60},
     # forward (human decision 2026-12-22): the candidate rule confirms the gate (days, closes, cost, drawdown within
@@ -211,6 +216,8 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.live.remove_check_from and remove_check_every must be >= 1")
     if not 0 < float(g["forward"]["fdr_alpha"]) < 1:
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
+    if not 0 <= float(g["forward"]["min_unseen_t"]) <= 5:
+        raise ValueError("gold.forward.min_unseen_t must be 0 .. 5")
     if int(g["forward"]["early_remove_days"]) < 0:
         raise ValueError("gold.forward.early_remove_days must be >= 0 (0 = off)")
     g["server_time"] = check_rule(g["server_time"] or cfg.get("server_time", "ny_close"))
