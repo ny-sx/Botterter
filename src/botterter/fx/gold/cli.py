@@ -196,7 +196,7 @@ def screen_step(cfg: dict, g: dict, root: Path | None = None, today: date | None
 def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .comments import render
     from .forward import check_host_loaded, evaluate_forward, update_host
-    from .live import ensure_live_terminal, evaluate_live, update_live_host
+    from .live import ensure_live_terminal, ensure_other_terminals, evaluate_live, update_live_host
 
     out: list[str] = []
     from .history import worker_step
@@ -204,6 +204,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .xm_ticks import worker_step as keep_xm_ticks
 
     for what, fn in (("live terminal", lambda: [ensure_live_terminal(g, root)]),     # first: a gate run takes 40 min
+                     ("terminals", lambda: ensure_other_terminals(cfg, g)),
                      ("calendar", lambda: calendar_step(cfg)), ("early closes", lambda: early_close_step(root)), ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),

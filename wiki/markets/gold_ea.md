@@ -74,6 +74,8 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
 
 - (2026-12-24) **Market closed (10018):** the framework sends no order and no stop change for `BG_CLOSED_WAIT_S` (60 s) after a "market closed" refusal, and a failed trailing-stop change waits `BG_RETRY_S` like a failed close. Before, an overnight module's trailing stop asked once a tick over the daily break (5,768 refused requests in one tester run); on a real account that is a stream of requests to the broker.
 
+- (2026-12-24) **Terminals the lane needs:** the worker (every 15 min) starts the live, the forward and the collector's terminal (the calendar source) again when one does not run, 3 tries 30 s apart, NOTICE / FAILED to Discord (`ensure_live_terminal`, `ensure_other_terminals`).
+
 ## The gate (`fx/gold/gate.py`, values in `config/fx.yaml` `gold.gate`)
 Every grid point over the whole real-tick history (`gold.tester.history_from` .. today; `fx gold probe` shows where
 real ticks begin), fixed lots, 250 ms. Walk-forward on daily P&L before the newest 365 days: 1 + 6 chunks, each test
