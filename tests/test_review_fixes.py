@@ -132,7 +132,7 @@ def test_partial_fills_are_booked_as_filled(tmp_path, monkeypatch):
     asyncio.run(rt.cycle(0))
     book = rt.ledger.positions("s")
     assert book["BTC"] == pytest.approx(client.pos["BTC"]) and book["ETH"] == pytest.approx(client.pos["ETH"])
-    assert not any("mismatch" in t for _, t in events)            # reconciled
+    assert not any("一致しません" in t for _, t in events)            # reconciled
     rt.kill.engage("t", "pytest")
     client.ratio = 1.0
     asyncio.run(rt.flatten_all("t"))
@@ -148,7 +148,7 @@ def test_reconcile_alerts_on_gap(tmp_path, monkeypatch):
     asyncio.run(rt.cycle(0))
     client.pos["BTC"] += 0.001                                    # someone traded on the account
     gaps = asyncio.run(rt.reconcile(client.account(), client.mids()))
-    assert "BTC" in gaps and any("mismatch" in t for _, t in events)
+    assert "BTC" in gaps and any("一致しません" in t for _, t in events)
 
 
 def test_maker_then_taker_remainder(tmp_path, monkeypatch):

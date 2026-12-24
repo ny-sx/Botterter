@@ -32,7 +32,10 @@ from ..adapters.hyperliquid import HyperliquidAdapter
 from ..config import PROJECT_ROOT, Settings
 from ..data.query import duck, range_sql
 from ..pipeline.registry import Registry
+from .alerts import Incident, Incidents, service_paused
 from .protected import RUNTIME_DIR, KillSwitch
+
+SIGNALS_SERVICE = "botterter-signals"
 
 log = logging.getLogger(__name__)
 HOUR = 3_600_000
@@ -243,6 +246,11 @@ class PaperRuntime:
         self.hl = HyperliquidAdapter(weight_per_minute=float(p.get("hl_weight_per_minute", 200)))
         risk = yaml.safe_load((PROJECT_ROOT / "config" / "risk_limits.yaml").read_text(encoding="utf-8"))
         self.max_gross = float(risk.get("max_leverage", 3))
+        say = lambda text: self.emit("alert", text)   # noqa: E731
+        # hourly jobs without money: told when two runs in a row fail (a bug: at once)
+        self.cycle_incident = Incident(say, "ペーパー運用の定時処理", "ペーパーの記録がその時間だけ欠けます（実際の注文はありません）",
+                                       grace_s=3000, settle_s=0, remind_s=86400)
+        self.incidents = Incidents(say, grace_s=3000, settle_s=0, remind_s=86400)
 
     async def emit(self, kind: str, text: str, **extra) -> None:
         log.info("[%s] %s", kind, text)
@@ -262,9 +270,9 @@ class PaperRuntime:
         for row in strategies:
             try:
                 await self._run_strategy(row, hour_open_ms, mids, funding)
+                await self.incidents.ok(row["name"])
             except Exception as e:
-                log.exception("paper %s failed", row["name"])
-                await self.emit("alert", f"paper runtime error in {row['name']}: {type(e).__name__}: {e}")
+                await self.incidents.fail(row["name"], f"戦略 `{row['name']}` のペーパー運用", e)
         self.write_summary()
 
     async def _run_strategy(self, row, hour_open_ms: int, mids: dict, funding: dict) -> None:
@@ -287,9 +295,14 @@ class PaperRuntime:
             sig = await wait_for_signal(signal_name, hour_open_ms, self.max_gross, self.signal_wait_s)
         except SignalError as e:
             self.ledger.commit()
-            await self.emit("alert", f"paper {name}: no usable signal for bar "
-                                     f"{pd.Timestamp(hour_open_ms, unit='ms', tz='UTC')}: {e}")
+            if service_paused(SIGNALS_SERVICE):      # no signals on purpose: the ops monitor said so once
+                log.info("paper %s: no signal, %s is paused: %s", name, SIGNALS_SERVICE, e)
+                return
+            await self.incidents.fail(f"signal:{name}", f"戦略 `{name}` のペーパー用シグナルの取得", e,
+                                      "この戦略のペーパー運用は止まっています。botterter-signals サービスを確認してください",
+                                      hard_grace_s=3000)
             return
+        await self.incidents.ok(f"signal:{name}")
         stop_now = False
         if row["status"] == "rejected":         # human paper-only exception: the signal must be the pinned code
             from .signals import paper_only_cfg
@@ -298,8 +311,8 @@ class PaperRuntime:
             pin = pc.get("code_hash")
             if not pin or sig["code_hash"] != pin:
                 self.ledger.commit()
-                await self.emit("alert", f"paper {name}: signal code {sig['code_hash']} is not the paper-only pin "
-                                         f"{pin}: skipped")
+                await self.emit("alert", f"⚠ ペーパー限定の `{name}` を見送りました: 戦略コード（{sig['code_hash']}）が登録時の"
+                                         f"もの（{pin}）と違います。")
                 return
             # pre-registered stop (2026-12-12): paper drawdown beyond stop_drawdown ends the exception (flatten once)
             stopped = _stopped()
@@ -312,9 +325,9 @@ class PaperRuntime:
                 stop_now = True
                 stopped[name] = {"ts": time.time(), "max_drawdown": dd}
                 _save_stopped(stopped)
-                await self.emit("alert", f"paper-only {name}: paper drawdown {dd:.1%} beyond the pre-registered stop "
-                                         f"{-abs(float(lim)):.1%}: flattened, exception ended (remove it from "
-                                         f"config paper.human_paper_only)")
+                await self.emit("alert", f"⏹ ペーパー限定の `{name}` を終了しました: ドローダウン {dd:.1%} が事前登録の停止線 "
+                                         f"{-abs(float(lim)):.1%} を超えました（config の paper.human_paper_only から"
+                                         f"外してください）。")
         target_w, prev_w = sig["weights"], sig["prev_weights"]
         if stop_now:
             target_w, prev_w = pd.Series(dtype=float), None
@@ -413,7 +426,7 @@ class PaperRuntime:
             next_run = (hour_open + 2 * HOUR) + delay_ms
             try:
                 await self.cycle(hour_open)
+                await self.cycle_incident.ok()
             except Exception as e:
-                log.exception("paper cycle failed")
-                await self.emit("alert", f"paper cycle failed: {type(e).__name__}: {e}")
+                await self.cycle_incident.fail(e)
             await asyncio.sleep(max(30.0, (next_run - int(time.time() * 1000)) / 1000))

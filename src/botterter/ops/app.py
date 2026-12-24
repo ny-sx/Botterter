@@ -13,6 +13,7 @@ import yaml
 
 from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
+from .alerts import Incidents, clean_text, duration, explain, service_paused
 from .paper import PaperLedger, PaperRuntime
 from .protected import KillSwitch, SecretsUnavailable, load_secrets
 
@@ -161,6 +162,7 @@ class Monitor:
         mon = settings.get("monitor", {}) or {}
         self.err_burst = int(mon.get("collector_error_burst", 3))          # new errors ...
         self.err_window_s = float(mon.get("collector_error_window_s", 600))  # ... within this window -> alert
+        self.failures = Incidents(lambda text: self.emit("alert", text), hard_grace_s=600, settle_s=0, remind_s=86400)
         self._err_seen: dict[str, int] = {}
         self._err_hist: dict[str, list[float]] = {}
 
@@ -168,6 +170,8 @@ class Monitor:
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
 
     async def emit(self, kind: str, text: str, **extra) -> None:
+        if kind == "alert":
+            log.info("[alert] %s", text)
         await self.events.put({"kind": kind, "text": text, **extra})
 
     async def alert_once(self, key: str, text: str, every_s: float = 1800) -> None:
@@ -176,6 +180,31 @@ class Monitor:
             self.state["alerted"][key] = time.time()
             await self.emit("alert", text)
 
+    async def service_state(self, key: str, service: str, label: str, age_s: float, stale_s: float, impact: str,
+                            why: str = "") -> bool:
+        """A resident service by the age of its status file; True while it is up. Told once per change (kept across
+        ops restarts): stopped by itself, paused by the human (manual start: then silent), back. Broken: again daily."""
+        told = self.state.setdefault("services", {}).get(key)
+        now = time.time()
+        if age_s <= stale_s:
+            if told:
+                self.state["services"].pop(key)
+                await self.emit("alert", f"✅ {label}が動き始めました")
+            return True
+        state = "paused" if service_paused(service) else "down"
+        if told and told["state"] == state and (state == "paused" or now - told["at"] < 86400):
+            return False
+        self.state["services"][key] = {"state": state, "at": now}
+        if state == "paused":
+            await self.emit("alert", f"⏸ {label}は停止中です（サービス {service} が手動起動の設定なので、意図した停止と"
+                                     f"みなします）。再開するまで通知しません。\n影響: {impact}")
+        else:
+            lasted = f"{duration(age_s)}更新されていません" if math.isfinite(age_s) else "状態ファイルがありません"
+            await self.emit("alert", f"⚠ {label}が止まっています（{lasted}{why}）。\n影響: {impact}\n"
+                                     f"対処: 管理者の PowerShell で `Restart-Service {service}`。意図した停止なら、起動の種類を"
+                                     "「手動」にすると通知しません。")
+        return False
+
     @staticmethod
     def _agent_run_count() -> int:
         p = PROJECT_ROOT / "state" / "agent_runs.jsonl"
@@ -183,12 +212,16 @@ class Monitor:
 
     async def check_collector(self) -> None:
         p = self.s.data_dir / "_status.json"
-        if not p.exists():
-            return await self.alert_once("collector_missing", "⚠ collector status file missing")
-        d = json.loads(p.read_text(encoding="utf-8"))
-        age = time.time() - d["updated"]
-        if age > 300 or d.get("stopped"):
-            await self.alert_once("collector_stale", f"⚠ collector not updating ({age:.0f}s). Check the botterter-collector service.")
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            age = time.time() - d["updated"]
+        except (FileNotFoundError, KeyError):
+            d, age = {}, float("inf")
+        if d.get("stopped"):
+            age = max(age, 301.0)               # a clean stop counts at once
+        if not await self.service_state("collector", "botterter-collector", "市場データの収集", age, 300,
+                                        "Hyperliquid などの市場データが溜まりません（GOLD EA には影響なし）"):
+            return
         # alert on a burst (>= err_burst new errors within err_window_s), not on the cumulative counter: since
         # 2026-12-10, after 5 errors since start every single websocket reconnect used to raise an alert
         now = time.time()
@@ -202,8 +235,10 @@ class Monitor:
             h = [t for t in hist.get(name, []) if now - t < self.err_window_s] + [now] * min(n - prev, 50)
             hist[name] = h
             if len(h) >= self.err_burst:
-                await self.alert_once(f"err:{name}", f"⚠ {name}: {len(h)} errors in {self.err_window_s / 60:.0f} min "
-                                                     f"({n} since start), last: {c.get('last_error', '')[:300]}", 3600)
+                await self.alert_once(f"err:{name}", f"⚠ 市場データの収集 `{name}` でエラーが続いています: {self.err_window_s / 60:.0f}分で "
+                                                     f"{len(h)} 件（起動から {n} 件）。直近: "
+                                                     f"{clean_text(c.get('last_error') or '不明')}\n自動で再接続を続けます。",
+                                      6 * 3600)
 
     async def check_signal_worker(self) -> None:
         """The signal worker (separate low-privilege service) must refresh state/signals/_worker.json hourly."""
@@ -219,9 +254,8 @@ class Monitor:
             age = time.time() - json.loads(p.read_text(encoding="utf-8"))["updated"]
         except (FileNotFoundError, json.JSONDecodeError, KeyError):
             age = float("inf")
-        if age > 2 * 3600:
-            await self.alert_once("signals_stale", f"⚠ signal worker not updating ({age / 3600:.1f}h). "
-                                                   f"Paper/live get no targets. Check the botterter-signals service.", 3600)
+        await self.service_state("signals", "botterter-signals", "シグナル計算", age, 2 * 3600,
+                                 "Hyperliquid の戦略（ペーパー・本番）に新しい目標が出ません（GOLD EA には影響なし）")
 
     async def check_agent_runs(self) -> None:
         p = PROJECT_ROOT / "state" / "agent_runs.jsonl"
@@ -240,7 +274,7 @@ class Monitor:
             await self.emit("daily", f"📓 研究エージェント run `{r['run_id']}` 完了（{mins:.1f}分, API換算 ${r.get('cost_usd_equiv') or 0:.2f}）\n"
                                      f"検証: {strat}", file=str(report) if report.exists() else None)
             for w in r.get("warnings", []):
-                await self.emit("alert", f"⚠ agent run {r['run_id']}: {w}")
+                await self.emit("alert", f"⚠ 研究エージェント `{r['run_id']}`: {w}")
             await self.emit_strategy_status(r["started"], "hl")
         self.state["agent_runs_seen"] = len(lines)
 
@@ -388,8 +422,8 @@ class Monitor:
             if not st:
                 continue
             if st["max_drawdown"] < -risk["max_drawdown_pct"] / 100:
-                await self.alert_once(f"paperdd:{r['name']}", f"⚠ paper {r['name']} drawdown {st['max_drawdown']:.1%} "
-                                                              f"exceeds the live limit ({risk['max_drawdown_pct']}%)", 6 * 3600)
+                await self.alert_once(f"paperdd:{r['name']}", f"⚠ ペーパー戦略 `{r['name']}` のドローダウン {st['max_drawdown']:.1%} が"
+                                                              f"本番の上限（{risk['max_drawdown_pct']}%）を超えています", 24 * 3600)
             from .live import strategy_gate_oos
             from .live_monitor import expected_hourly
 
@@ -489,10 +523,10 @@ class Monitor:
             on = str(c.get("regate_on") or "")
             if on and today >= on and name not in done:
                 done.append(name)
-                await self.emit("alert", f"📅 paper-only `{name}`: today is its pre-registered re-gate date ({on}). "
-                                         f"The next research run re-runs the SAME file once (`botterter backtest "
-                                         f"strategies/{name}.py`, no edits). PASS -> the normal review / pilot path "
-                                         f"({c.get('capital_note', '')}); FAIL -> remove it from paper.human_paper_only.")
+                await self.emit("alert", f"📅 ペーパー限定の `{name}` は、今日が事前登録したゲート再判定の日です（{on}）。"
+                                         f"次の研究で同じファイルを変更せずに1回だけ再判定します（`botterter backtest "
+                                         f"strategies/{name}.py`）。合格なら通常のレビューとパイロットへ"
+                                         f"（{c.get('capital_note', '')}）、不合格なら paper.human_paper_only から外してください。")
 
     async def check_backup(self) -> None:
         """Once a day: state/ (registries, GOLD approvals / gate / forward records, ledgers that are not in git) into
@@ -507,7 +541,7 @@ class Monitor:
             res = await asyncio.to_thread(backup_state)
         except Exception as e:  # noqa: BLE001 - the next day tries again; the human hears of it
             log.exception("state backup failed")
-            await self.alert_once("backup", f"⚠ state/ のバックアップに失敗しました: {e!r}", every_s=86400)
+            await self.alert_once("backup", f"⚠ state/ のバックアップに失敗しました（明日もう一度試します）: {explain(e)}", every_s=86400)
             return
         if res["failed"]:
             await self.alert_once("backup", "⚠ state/ のバックアップで一部のファイルを写せませんでした: "
@@ -524,6 +558,9 @@ class Monitor:
 
         try:
             await asyncio.to_thread(run_tca)
+        except Exception as e:  # noqa: BLE001 - once a day: the next minute's success would hide it
+            log.exception("tca failed")
+            await self.alert_once("tca", f"⚠ 約定コストの日次集計（reports/tca.md）に失敗しました: {explain(e)}", 86400)
         finally:                    # the equity report (reports/eq_tca.md, since 2026-12-17) runs even if HL's fails
             await asyncio.to_thread(run_eq)
 
@@ -559,8 +596,10 @@ class Monitor:
                        self.check_hibernating, self.check_tca, self.check_backup):
                 try:
                     await fn()
-                except Exception:
-                    log.exception("monitor %s failed", fn.__name__)
+                    await self.failures.ok(fn.__name__)
+                except Exception as e:
+                    await self.failures.fail(fn.__name__, f"ops の定期チェック `{fn.__name__}`", e,
+                                             "このチェックが出すはずの通知が届きません")
             self._save()
             await asyncio.sleep(60)
 
@@ -575,15 +614,15 @@ async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay
         t0 = time.monotonic()
         try:
             await factory()
-            why = "returned"
+            why = "が終了しました"
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.exception("ops task %s crashed", name)
-            why = f"crashed: {type(e).__name__}: {e}"
+            why = f"がエラーで止まりました: {explain(e)}"
         if time.monotonic() - t0 >= healthy_after:
             delay = base_delay
-        text = f"⚠ ops task `{name}` {why}"[:1500] + f" — restarting in {delay:.0f} s"
+        text = f"⚠ ops の処理 `{name}` {why}"[:1500] + f"\n{delay:.0f} 秒後に自動で再起動します。"
         log.warning(text)
         if events is not None:
             await events.put({"kind": "alert", "text": text,

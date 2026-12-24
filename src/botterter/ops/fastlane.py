@@ -40,6 +40,7 @@ from pathlib import Path
 import yaml
 
 from ..config import PROJECT_ROOT, Settings
+from .alerts import Incident, clean_text, explain, is_transient
 from .events import _slip, event_bots, read_events, scanner_fingerprint
 from .protected import FAST_PREFIX, RUNTIME_DIR, fast_approvals, record_approval
 
@@ -131,6 +132,11 @@ class FastLane:
         self.approvals_path = approvals_path
         self.ledger_check = ledger_check       # (hypothesis, horizon) -> (e_follow, e_fade) | None; None = real ledger
         self.step_seconds = step_seconds
+        say = lambda text: self.emit("alert", text)   # noqa: E731
+        self.incident = Incident(say, "高速レーンの売買処理",
+                                 "新規の建玉と満期の決済が遅れます（取引所側のストップは有効）", grace_s=900)
+        self.hourly_incident = Incident(say, "高速レーンの停止ルールの確認（1時間ごと）",
+                                        "成績が悪い bot の自動停止が遅れます", grace_s=3000, settle_s=0)
         path = db_path or (RUNTIME_DIR / "fast_lane.sqlite")
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
@@ -241,8 +247,8 @@ class FastLane:
             for t in pending:
                 self._skip(t, "LIVE_ENABLED off")
             if self.open_trades():
-                await self._alert_once("fast_live_off", "⚠ fast lane: LIVE_ENABLED is off but fast-lane trades are "
-                                                        "open (they stay until it is on again or closed by hand)")
+                await self._alert_once("fast_live_off", "⚠ 高速レーン: LIVE_ENABLED がオフですが建玉が残っています"
+                                                        "（オンに戻すか手で決済するまで残ります）")
             return
         async with self.live._lock:
             await self._book_funding()
@@ -314,9 +320,10 @@ class FastLane:
                                 (f"hedge failed ({h.error}); coin leg closed", abs(r.filled) * px, r.filled, now, px,
                                  mids[c], now, bpx, mids[c], fees + abs(back.filled) * bpx * fee_rate, loss, t["id"]))
                 self.db.commit()
-                await self.emit("alert", f"⚠ fast lane {t['bot']} {c}: BTC hedge failed ({h.error}); coin leg closed "
-                                         f"({loss:+.2f} USD)" + ("" if back.filled == r.filled else
-                                                                 " — coin leg NOT fully closed, check the account"))
+                closed = abs(back.filled + r.filled) < 1e-9
+                await self.emit("alert", f"{'⚠' if closed else '🛑'} 高速レーン `{t['bot']}` {c}: BTC ヘッジに失敗したため"
+                                         f"建玉を閉じました（{loss:+.2f} USD、{clean_text(h.error)}）"
+                                         + ("" if closed else "。**閉じきれていません。口座を確認してください**"))
                 return
             hq, hpx = h.filled, h.avg_px or mids[HEDGE]
             fees += abs(hq) * hpx * fee_rate
@@ -329,9 +336,9 @@ class FastLane:
                 s = await asyncio.to_thread(client.stop, c, -r.filled, trig, lim)
                 oid = s.oid
                 if s.error:
-                    await self.emit("alert", f"⚠ fast lane {c}: catastrophe stop failed: {s.error}")
+                    await self.emit("alert", f"🛑 高速レーン {c}: 取引所側の破綻防止ストップを置けませんでした: {clean_text(s.error)}")
             except Exception as e:
-                await self.emit("alert", f"⚠ fast lane {c}: catastrophe stop failed: {type(e).__name__}: {e}")
+                await self.emit("alert", f"🛑 高速レーン {c}: 取引所側の破綻防止ストップを置けませんでした: {explain(e)}")
         self.db.execute("update trades set status = 'open', notional = ?, qty = ?, entry_ts = ?, entry_px = ?, "
                         "entry_mid = ?, hedge_qty = ?, hedge_entry_px = ?, hedge_entry_mid = ?, stop_oid = ?, "
                         "exit_due = ?, fees = ? where id = ?",
@@ -603,10 +610,18 @@ class FastLane:
         while True:
             try:
                 await self.step()
-                if time.time() - last_hour >= 3600:
-                    last_hour = time.time()
-                    await self.hourly()
+                await self.incident.ok()
             except Exception as e:
-                log.exception("fast lane step failed")
-                await self._alert_once("fast_step_error", f"⚠ fast lane error: {type(e).__name__}: {e}")
+                # an outage the guard already posted is the same fault: do not tell it twice
+                if is_transient(e) and self.live.api.posted_at is not None:
+                    log.warning("fast lane step failed (HL API outage): %s", explain(e))
+                else:
+                    await self.incident.fail(e)
+            if time.time() - last_hour >= 3600:         # on its own: a failing step does not hold up the stop rules
+                last_hour = time.time()
+                try:
+                    await self.hourly()
+                    await self.hourly_incident.ok()
+                except Exception as e:
+                    await self.hourly_incident.fail(e)
             await asyncio.sleep(self.step_seconds)

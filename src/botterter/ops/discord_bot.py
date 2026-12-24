@@ -12,6 +12,7 @@ from discord import app_commands
 
 from ..config import PROJECT_ROOT, load_settings
 from ..pipeline.registry import Registry
+from .alerts import Throttle, is_transient
 from .protected import KillSwitch, record_approval
 
 
@@ -317,7 +318,13 @@ def gold_intents(secrets: dict[str, str], comments: bool = True) -> discord.Inte
     return intents
 
 
+POST_RETRY_S = (5, 15, 60, 300)     # waits after a network fault, the last one repeated until the post goes through
+
+
 class OpsBot(discord.Client):
+    announced = False                   # the start was posted by this process
+    throttle = Throttle()               # shared by the clients of this process (a crashed one is replaced)
+
     def __init__(self, secrets: dict[str, str], events: asyncio.Queue, gold_comments: bool = True):
         intents = gold_intents(secrets, gold_comments)
         super().__init__(intents=intents)
@@ -385,7 +392,7 @@ class OpsBot(discord.Client):
                 return await interaction.response.send_message("権限がありません", ephemeral=True)
             self.kill.engage(reason, f"discord:{interaction.user.id}")
             await interaction.response.send_message(f"🛑 キルスイッチ ON（{reason}）。新規ポジションは取らず、paper/live はフラット化します。")
-            await self.post("alerts", f"🛑 KILL SWITCH ENGAGED by <@{interaction.user.id}>: {reason}")
+            await self.post("alerts", f"🛑 <@{interaction.user.id}> がキルスイッチを入れました: {reason}")
 
         @self.tree.command(name="resume", description="キルスイッチ解除", guild=g)
         async def resume(interaction: discord.Interaction):
@@ -393,7 +400,7 @@ class OpsBot(discord.Client):
                 return await interaction.response.send_message("権限がありません", ephemeral=True)
             self.kill.release(f"discord:{interaction.user.id}")
             await interaction.response.send_message("✅ キルスイッチ解除")
-            await self.post("alerts", f"✅ kill switch released by <@{interaction.user.id}>")
+            await self.post("alerts", f"✅ <@{interaction.user.id}> がキルスイッチを解除しました")
 
         @self.tree.command(name="live_test", description="テストネット専用: BTC/ETH を $12 ずつ建て、ストップ置き直しと funding 読取を確認して決済", guild=g)
         async def live_test(interaction: discord.Interaction):
@@ -493,8 +500,11 @@ class OpsBot(discord.Client):
 
     async def on_ready(self) -> None:
         log.info("discord connected as %s", self.user)
-        await self.post("alerts", f"🟢 botterter ops online ({time.strftime('%Y-%m-%d %H:%M')}). kill switch: "
-                                  f"{'ON' if self.kill.engaged else 'off'}")
+        if OpsBot.announced:            # on_ready comes again after every lost gateway session: one post per process
+            return
+        OpsBot.announced = True
+        await self.post("alerts", f"🟢 botterter ops を起動しました（{time.strftime('%Y-%m-%d %H:%M')}、キルスイッチ "
+                                  f"{'**ON**' if self.kill.engaged else 'オフ'}）")
 
     # ---- helpers ----------------------------------------------------------------
     def is_admin(self, interaction: discord.Interaction) -> bool:
@@ -515,45 +525,71 @@ class OpsBot(discord.Client):
         await self.wait_until_ready()
         while not self.is_closed():
             ev = await self.events.get()   # {"kind", "text", optional "strategy", optional "file"}
+            if self.is_closed():            # this client was replaced while it waited: the event is the new one's
+                await self.events.put(ev)
+                return
             channel = route(ev, self.ch_ids)
             if channel is None:
                 need = DROP_NEED.get(ev.get("domain"), "the channel")
                 log.warning("%s event dropped (%s not set): %s", ev.get("domain"), need, ev["text"][:200])
                 continue
-            kind = ev["kind"] if channel != "equity" else "info"   # no HL buttons on equity messages
+            text = self.throttle.text(ev)
+            if text is None:
+                log.info("repeated alert not posted: %s", ev["text"][:200])
+                continue
+            ev = {**ev, "text": text}
+            await self._deliver(ev, channel)
+
+    async def _deliver(self, ev: dict, channel: str) -> None:
+        """Post an event, again after a network fault (until 2026-12-24 one failed post lost it, buttons included)."""
+        n = 0
+        while True:
             try:
-                from .eq_discord import BUTTONS as EQ_BUTTONS
+                return await self._post_event(ev, channel)
+            except Exception as e:
+                if not is_transient(e):
+                    log.exception("discord post failed, event lost: %s", ev["text"][:300])
+                    return
+                wait = POST_RETRY_S[min(n, len(POST_RETRY_S) - 1)]
+                n += 1
+                log.warning("discord post failed (%s): again in %d s", type(e).__name__, wait)
+            await asyncio.sleep(wait)
+            if self.is_closed():
+                await self.events.put(ev)
+                return
 
-                if ev["kind"] in ("autofix", "decision") and ev.get("strategy"):   # every domain's channel
-                    await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None,
-                                    view=AutofixView(self, ev["strategy"], ev["kind"]))
-                    continue
+    async def _post_event(self, ev: dict, channel: str) -> None:
+        kind = ev["kind"] if channel != "equity" else "info"   # no HL buttons on equity messages
+        from .eq_discord import BUTTONS as EQ_BUTTONS
 
-                if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate"):    # never carry buttons
-                    await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None)
-                    continue
-                if channel in ("gold", "gold_strategy", "gold_approvals"):   # GOLD: promotion and live buttons only
-                    view = (GoldView(self, ev["strategy"]) if ev["kind"] == "gold_candidate" and ev.get("strategy")
-                            else GoldLiveView(self, ev["view"], ev.get("strategy"))
-                            if ev["kind"] == "gold_live" and ev.get("view") in ("halt", "module", "panel")
-                            else None)
-                    sent = await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None,
-                                           view=view)
-                    self._gold_record_posts(sent, ev)
-                    continue
-                if channel == "equity":
-                    view = (EqView(self, ev["strategy"], ev["kind"]) if ev["kind"] in EQ_BUTTONS and ev.get("strategy")
-                            else None)
-                    await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None, view=view)
-                    continue
-                view = (ApprovalView(self, ev["strategy"]) if kind == "approval"
-                        else PilotView(self, ev["strategy"]) if kind == "pilot"
-                        else FastLaneView(self, ev["strategy"]) if kind == "fast"
-                        else ReviewView(self, ev["strategy"]) if kind == "review" else None)
-                file = Path(ev["file"]) if ev.get("file") else None
-                await self.post(channel, ev["text"], file=file, view=view)
-            except Exception:
-                log.exception("discord post failed")
+        if ev["kind"] in ("autofix", "decision") and ev.get("strategy"):   # every domain's channel
+            await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None,
+                            view=AutofixView(self, ev["strategy"], ev["kind"]))
+            return
+
+        if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate"):    # never carry buttons
+            await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None)
+            return
+        if channel in ("gold", "gold_strategy", "gold_approvals"):   # GOLD: promotion and live buttons only
+            view = (GoldView(self, ev["strategy"]) if ev["kind"] == "gold_candidate" and ev.get("strategy")
+                    else GoldLiveView(self, ev["view"], ev.get("strategy"))
+                    if ev["kind"] == "gold_live" and ev.get("view") in ("halt", "module", "panel")
+                    else None)
+            sent = await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None,
+                                   view=view)
+            self._gold_record_posts(sent, ev)
+            return
+        if channel == "equity":
+            view = (EqView(self, ev["strategy"], ev["kind"]) if ev["kind"] in EQ_BUTTONS and ev.get("strategy")
+                    else None)
+            await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None, view=view)
+            return
+        view = (ApprovalView(self, ev["strategy"]) if kind == "approval"
+                else PilotView(self, ev["strategy"]) if kind == "pilot"
+                else FastLaneView(self, ev["strategy"]) if kind == "fast"
+                else ReviewView(self, ev["strategy"]) if kind == "review" else None)
+        file = Path(ev["file"]) if ev.get("file") else None
+        await self.post(channel, ev["text"], file=file, view=view)
 
     async def handle_button(self, interaction: discord.Interaction) -> None:
         action, strategy = interaction.data["custom_id"].split(":", 1)

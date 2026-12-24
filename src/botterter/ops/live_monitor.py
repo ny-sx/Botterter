@@ -39,6 +39,7 @@ import yaml
 
 from ..config import PROJECT_ROOT
 from ..pipeline.registry import Registry
+from .alerts import Incident, explain
 from .paper import HOUR, PaperLedger
 from .protected import RUNTIME_DIR, record_approval
 
@@ -128,6 +129,8 @@ class LiveMonitor:
         except FileNotFoundError:
             self.state = {}
         runtime.monitor = self
+        self.incident = Incident(lambda text: self.rt.emit("alert", text), "本番戦略の成績監視（1時間ごと）",
+                                 "損失予算・成績悪化による自動縮小と退役の判断が止まっています", grace_s=3000, settle_s=0)
 
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -201,7 +204,7 @@ class LiveMonitor:
             await self.rt.cycle(hour)
         except Exception as e:
             log.exception("rebalance after monitor action failed")
-            await self.rt.emit("alert", f"monitor rebalance failed: {type(e).__name__}: {e}")
+            await self.rt.emit("alert", f"⚠ 監視の判断後のリバランスに失敗しました（次の定時にやり直します）: {explain(e)}")
 
     @staticmethod
     def _wiki_note(name: str, text: str) -> None:
@@ -372,9 +375,9 @@ class LiveMonitor:
             try:
                 if self.rt._connect():
                     await self.check()
+                await self.incident.ok()
             except Exception as e:
-                log.exception("live monitor failed")
-                await self.rt.emit("alert", f"live monitor error: {type(e).__name__}: {e}")
+                await self.incident.fail(e)
 
 
 def portfolio_factors(rets: dict[str, list[float]], cfg: MonitorConfig) -> dict[str, float]:

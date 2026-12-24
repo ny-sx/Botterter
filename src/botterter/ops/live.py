@@ -38,6 +38,7 @@ import yaml
 from ..fsutil import replace_atomic
 from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
+from .alerts import Incident, Incidents, clean_text, explain, same_text_key
 from .paper import HOUR, Fill, PaperLedger
 from .protected import (RUNTIME_DIR, KillSwitch, SecretsUnavailable, approval_matches, approvals,
                         load_secrets, pilots)
@@ -514,7 +515,7 @@ class RiskManager:
                 log.warning("live risk state restored from %s (%s)", p.name, "; ".join(problems) or "main file missing")
             return d
         if problems:
-            self.lost = "live risk state (high-water mark) unreadable: " + "; ".join(problems)
+            self.lost = "リスク管理の記録（最高値）を読み取れません: " + "; ".join(problems)
             log.error(self.lost)
         return {}
 
@@ -534,12 +535,12 @@ class RiskManager:
         for name in sorted(signals)[: L.max_concurrent_bots]:
             kept, frac = deployability(signals[name], capital[name], L.min_order_usd, L.round_up_ratio)
             if frac < L.min_deployable:
-                skipped[name] = (f"only {frac:.0%} of target gross is representable with ${capital[name]:.0f} "
-                                 f"bot capital and the ${L.min_order_usd:.0f} minimum order")
+                skipped[name] = (f"bot資金 ${capital[name]:.0f} と最小注文 ${L.min_order_usd:.0f} では目標の建玉の "
+                                 f"{frac:.0%} しか再現できません")
                 continue
             per[name] = kept.to_dict()
         for name in sorted(signals)[L.max_concurrent_bots:]:
-            skipped[name] = f"max_concurrent_bots={L.max_concurrent_bots} reached"
+            skipped[name] = f"同時に動かせる bot の上限（max_concurrent_bots={L.max_concurrent_bots}）に達しています"
         total: dict[str, float] = {}
         for book in per.values():
             for c, n in book.items():
@@ -569,10 +570,10 @@ class RiskManager:
         out = []
         dd = equity / self.state["hwm"] - 1 if self.state["hwm"] > 0 else 0.0
         if dd <= -self.limits.max_drawdown_pct / 100:
-            out.append(f"drawdown {dd:.1%} from high-water mark ${self.state['hwm']:.2f} (limit {self.limits.max_drawdown_pct}%)")
+            out.append(f"最高値 ${self.state['hwm']:.2f} からの下落 {dd:.1%}（上限 {self.limits.max_drawdown_pct}%）")
         dl = equity / self.state["day_start_equity"] - 1 if self.state["day_start_equity"] > 0 else 0.0
         if dl <= -self.limits.daily_loss_pct / 100:
-            out.append(f"daily loss {dl:.1%} since 00:00 UTC (limit {self.limits.daily_loss_pct}%)")
+            out.append(f"当日（UTC 0時から）の損失 {dl:.1%}（上限 {self.limits.daily_loss_pct}%）")
         return out
 
 
@@ -646,6 +647,12 @@ class LiveRuntime:
         self._capital: dict[str, float] = {}
         self._flattened_for_kill = False
         self._flatten_attempts = 0
+        say = lambda text: self.emit("alert", text)   # noqa: E731 - late bound: tests replace emit
+        # the HL API as every live loop sees it (guard, fast lane, venue watch): one outage = one message
+        self.api = Incident(say, "本番口座の監視（Hyperliquid API への接続）")
+        self.cycle_incident = Incident(say, "本番の定時売買", "この時間のリバランスを飛ばしました。建玉はそのままで、"
+                                       "取引所側のストップは有効です。次の定時にやり直します", grace_s=0, settle_s=0)
+        self.signal_incidents = Incidents(say, grace_s=0, hard_grace_s=0, settle_s=0)
         self.monitor = None       # LiveMonitor sets itself here; supplies per-bot size multipliers
         self.fast = None          # FastLane sets itself here: its positions and stops are not ours (ops/fastlane.py)
 
@@ -661,6 +668,25 @@ class LiveRuntime:
         log.info("[%s] %s", kind, text)
         if self.events is not None:
             await self.events.put({"kind": kind, "text": text, **extra})
+
+    def exposed(self) -> bool:
+        """The books (strategies or fast lane) hold positions: an outage matters sooner."""
+        try:
+            return bool(self.managed_coins() or (self.fast is not None and self.fast.open_positions()))
+        except Exception:  # noqa: BLE001 - unknown counts as exposed
+            return True
+
+    async def api_failed(self, e: BaseException) -> None:
+        """A failed account read of the guard loop. With positions (or a flatten under way) the human hears of it
+        after 2 minutes, without after 10."""
+        if self.kill.engaged:
+            await self.api.fail(e, grace_s=60, impact="**キルスイッチ ON の全決済を完了できていません**。建玉が残っている"
+                                                      "可能性があります。取引所の画面で確認してください")
+        elif self.exposed():
+            await self.api.fail(e, grace_s=120, impact="**建玉がある状態で**口座の損失上限を確認できません"
+                                                       "（取引所側のストップは有効）")
+        else:
+            await self.api.fail(e, impact="口座の損失上限を確認できません（本番の建玉はありません）")
 
     async def _alert_daily(self, key: str, text: str) -> None:
         """Alert at most once per UTC day per key (hourly cycles would repeat it)."""
@@ -699,7 +725,7 @@ class LiveRuntime:
         px = limit_price(mids[o.coin], o.size > 0, self.max_slippage, szd[o.coin])
         r = await asyncio.to_thread(self.client.ioc, o.coin, o.size, px, o.reduce_only)
         if r.error:
-            await self.emit("alert", f"live order {o.coin} {o.size:+g} failed: {r.error}")
+            await self.emit("alert", f"⚠ 本番の注文に失敗しました: {o.coin} {o.size:+g}（{clean_text(r.error)}）")
         return r
 
     async def _execute(self, orders: list[PlannedOrder], mids: dict, szd: dict,
@@ -885,7 +911,7 @@ class LiveRuntime:
                 n = await asyncio.to_thread(self.client.cancel_all)
             except Exception as e:
                 ok, n = False, 0
-                problems.append(f"cancel_all failed: {type(e).__name__}: {e}")
+                problems.append(f"注文の取消に失敗: {explain(e)}")
             acct = await asyncio.to_thread(self.client.account)
             mids = await asyncio.to_thread(self.client.mids)
             szd = self.client.sz_decimals()
@@ -902,11 +928,10 @@ class LiveRuntime:
             self._flatten_attempts = 0 if ok else self._flatten_attempts + 1
             k = self._flatten_attempts
             if ok or k <= 3 or k % 20 == 0:     # a stuck flatten retries every guard tick: do not flood Discord
-                await self.emit("alert", f"🛑 live flatten ({reason}){'' if ok else f' attempt {k}, will retry'}: "
-                                         f"cancelled {n} orders, sent {len(orders)} closes, "
-                                         f"filled {sum(1 for r in res.values() if r.filled)}; "
-                                         f"remaining positions: {left or 'none'}"
-                                         + (f"; {'; '.join(problems)}" if problems else ""))
+                await self.emit("alert", f"🛑 本番の全決済{'が完了しました' if ok else f'が終わっていません（{k} 回目、再試行します）'}"
+                                         f"（理由: {reason}）\n注文の取消 {n} 件、決済注文 {len(orders)} 件のうち約定 "
+                                         f"{sum(1 for r in res.values() if r.filled)} 件、残りの建玉: {left or 'なし'}"
+                                         + (f"\n{'; '.join(problems)}" if problems else ""))
             return ok
 
     async def smoke_test(self, usd: float = 12.0, hold_seconds: float = 5.0) -> str:
@@ -1000,14 +1025,16 @@ class LiveRuntime:
         try:
             sig = await wait_for_signal(r["name"], hour_open_ms, self.risk.limits.max_leverage, self.signal_wait_s)
         except SignalError as e:
-            await self.emit("alert", f"live {r['name']}: no usable signal ({e}) — holding positions")
+            await self.signal_incidents.fail(r["name"], f"本番戦略 `{r['name']}` のシグナル取得", e,
+                                             "建玉はそのまま維持し、売買しません。botterter-signals サービスを確認してください")
             return None
+        await self.signal_incidents.ok(r["name"])
         rec = approvals().get(r["name"]) or pilots().get(r["name"])
         why = approval_matches(rec, sig["code_hash"], json.loads(r["params_json"] or "{}"))
         if why is None and sig["params"] != json.loads(r["params_json"] or "{}"):
             why = "signal params differ from the registry"
         if why:
-            await self.emit("alert", f"🛑 live {r['name']} NOT traded: {why}. Its positions are being closed.")
+            await self.emit("alert", f"🛑 本番戦略 `{r['name']}` を停止し、建玉を決済します: {why}")
             return pd.Series(dtype=float)
         return sig["weights"]
 
@@ -1047,9 +1074,9 @@ class LiveRuntime:
                     fitted = pilot_fit(w, full, min(target, L.pilot_scale()), L)
                     if fitted is None:
                         await self._alert_daily(f"pilot_unfit:{name}",
-                                                f"🧪 pilot {name} not traded: even its smallest deployable size is more "
-                                                f"than {L.pilot_max_scale_ratio:g}x the pilot size (too many names for "
-                                                f"the ${L.min_order_usd:.0f} minimum order). Paper continues.")
+                                                f"🧪 パイロット `{name}` は取引しません: 銘柄数が多く、最小注文 "
+                                                f"${L.min_order_usd:.0f} を満たすサイズがパイロットの "
+                                                f"{L.pilot_max_scale_ratio:g} 倍を超えます。ペーパー運用は続けます。")
                         continue
                     signals[name], capital[name], notes[name] = fitted
                     notes[name] = "pilot " + notes[name]
@@ -1058,7 +1085,8 @@ class LiveRuntime:
             self._capital = capital
             sizing = self.risk.size(signals, acct.equity, capital)
             for name, why in sizing.skipped.items():
-                await self.emit("alert", f"live {name} not traded: {why}")
+                await self._alert_daily(f"skipped:{name}:{same_text_key(str(why))}",
+                                        f"⚠ 本番戦略 `{name}` はこの回の売買を見送りました: {why}")
             orders, plan_notes = plan_orders(sizing.targets, acct, mids, szd, self.managed_coins(),
                                              L.min_order_usd, buffer=1 + self.max_slippage + 0.005)
             for n in plan_notes:
@@ -1160,7 +1188,7 @@ class LiveRuntime:
                 for c in new:
                     seen[c] = day
                 self.risk._save()
-                await self.emit("alert", "⚠ live ledger vs exchange mismatch: " + ", ".join(
+                await self.emit("alert", "⚠ 本番の台帳と取引所の建玉が一致しません（取引所 − 台帳）: " + ", ".join(
                     f"{c} {d:+g} (${d * mids.get(c, 0):+,.2f})" for c, d in new.items()))
         return gaps
 
@@ -1174,8 +1202,8 @@ class LiveRuntime:
             old = [o for o in await asyncio.to_thread(self.client.open_orders)
                    if o.get("isTrigger") and o.get("reduceOnly") and o.get("oid") not in theirs]
         except Exception as e:
-            await self.emit("alert", f"live: could not refresh protective stops (existing ones stay): "
-                                     f"{type(e).__name__}: {e}")
+            await self.emit("alert", f"⚠ 本番の保護ストップを更新できませんでした（既存のストップは有効です）: "
+                                     f"{explain(e)}")
             return 0
         # new stop first, then remove the old one: a position is never without a stop between the two calls,
         # and if the new one fails the old one (reduce-only, so it can only close) keeps protecting
@@ -1189,11 +1217,13 @@ class LiveRuntime:
                 r = await asyncio.to_thread(self.client.stop, c, -q, trig, lim,
                                             **({} if self.stop_market else {"is_market": False}))
             except Exception as e:
-                r = PostResult(None, 0.0, f"{type(e).__name__}: {e}")
+                r = PostResult(None, 0.0, explain(e))
             if r.error:
-                await self.emit("alert", f"live: protective stop {c} failed: {r.error}"
-                                         + (" (previous stop kept)" if any(o.get("coin") == c for o in old) else
-                                            " — position has NO exchange-side stop"))
+                kept = any(o.get("coin") == c for o in old)
+                await self.emit("alert", f"{'⚠' if kept else '🛑'} 本番の {c} に保護ストップを置けませんでした: "
+                                         f"{clean_text(r.error)}。"
+                                         + ("前回のストップが残っています" if kept else
+                                            "**この建玉には取引所側のストップがありません**"))
             else:
                 placed.add(c)
         for o in old:
@@ -1222,8 +1252,8 @@ class LiveRuntime:
                         # the drawdown limit cannot be enforced without the saved high-water mark: stop instead
                         # of silently restarting it from today's equity. /resume starts a new mark knowingly.
                         self.kill.engage(self.risk.lost, "risk_manager")
-                        await self.emit("alert", f"🛑 {self.risk.lost} — kill switch engaged, flattening. "
-                                                 "`/resume` restarts the high-water mark from the current equity.")
+                        await self.emit("alert", f"🛑 キルスイッチを自動で入れ、全建玉を決済します: {self.risk.lost}\n"
+                                                 "`/resume` で再開すると、最高値は今の残高から数え直します。")
                     self.risk.lost = None if self.kill.engaged else self.risk.lost
                     if self.kill.engaged:
                         if not self._flattened_for_kill:
@@ -1236,14 +1266,14 @@ class LiveRuntime:
                             acct.equity, account_id=f"{self.client.network}:{getattr(self.client, 'address', '')}")
                         if breaches:
                             self.kill.engage("; ".join(breaches), "risk_manager")
-                            await self.emit("alert", "🛑 RISK LIMIT: " + "; ".join(breaches) +
-                                                     " — kill switch engaged, flattening. `/resume` after review.")
+                            await self.emit("alert", "🛑 損失上限に達したため、キルスイッチを自動で入れ、全建玉を決済します: "
+                                                     + "; ".join(breaches) + "\n原因を確認してから `/resume` で再開してください。")
+                    await self.api.ok()
             except SecretsUnavailable as e:
                 log.warning("live disabled: %s", e)
                 await asyncio.sleep(600)
             except Exception as e:
-                log.exception("live guard failed")
-                await self.emit("alert", f"live guard error: {type(e).__name__}: {e}")
+                await self.api_failed(e)
             await asyncio.sleep(self.guard_seconds)
 
     async def run(self) -> None:
@@ -1254,9 +1284,9 @@ class LiveRuntime:
             next_run = hour_open + 2 * HOUR + delay_ms
             try:
                 await self.cycle(hour_open)
+                await self.cycle_incident.ok()
             except SecretsUnavailable as e:
                 log.warning("live disabled: %s", e)
             except Exception as e:
-                log.exception("live cycle failed")
-                await self.emit("alert", f"live cycle failed: {type(e).__name__}: {e}")
+                await self.cycle_incident.fail(e)
             await asyncio.sleep(max(30.0, (next_run - int(time.time() * 1000)) / 1000))

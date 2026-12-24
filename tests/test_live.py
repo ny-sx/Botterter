@@ -66,12 +66,12 @@ def test_account_guard(tmp_path):
     t0 = 1_800_000_000
     assert rm.check_account(500, t0) == []
     assert rm.check_account(480, t0 + 60) == []             # -4% day
-    assert "daily loss" in rm.check_account(470, t0 + 120)[0]
+    assert "当日" in rm.check_account(470, t0 + 120)[0]
     rm2 = RiskManager(LIMITS, tmp_path / "s2.json")
     rm2.check_account(500, t0)
     rm2.check_account(600, t0 + 86400)                       # new HWM, next day
     b = rm2.check_account(470, t0 + 2 * 86400)               # -21.7% from HWM, new day start = 470
-    assert any("drawdown" in x for x in b)
+    assert any("最高値" in x for x in b)
 
 
 def test_account_guard_resets_on_account_switch(tmp_path):
@@ -79,7 +79,7 @@ def test_account_guard_resets_on_account_switch(tmp_path):
     t0 = 1_800_000_000
     assert rm.check_account(0.0, t0, "testnet:0xa") == []              # equity read as 0 (old bug)
     assert rm.check_account(1000.0, t0 + 30, "testnet:0xa") == []      # day start re-armed, not stuck at 0
-    assert "daily loss" in rm.check_account(940.0, t0 + 60, "testnet:0xa")[0]
+    assert "当日" in rm.check_account(940.0, t0 + 60, "testnet:0xa")[0]
     assert rm.check_account(500.0, t0 + 90, "mainnet:0xb") == []       # testnet HWM $1000 not carried over
     assert rm.state["hwm"] == 500.0
 
@@ -314,7 +314,7 @@ def test_stops_placed_before_old_ones_cancelled_and_kept_on_failure(tmp_path, mo
     client.stop_fails = {"ETH"}
     asyncio.run(rt.cycle(2 * 3_600_000))
     assert all(oid in client.orders for oid in eth_before)
-    assert any("previous stop kept" in e for e in events)
+    assert any("前回のストップが残っています" in e for e in events)
 
 
 def test_flatten_continues_when_cancel_fails_and_guard_retries(tmp_path, monkeypatch):
@@ -323,7 +323,7 @@ def test_flatten_continues_when_cancel_fails_and_guard_retries(tmp_path, monkeyp
     client.cancel_all_raises = True
     assert asyncio.run(rt.flatten_all("t")) is False             # closes went out, but not clean
     assert client.pos == {}
-    assert any("cancel_all failed" in e for e in events)
+    assert any("注文の取消に失敗" in e for e in events)
     client.cancel_all_raises = False
     assert asyncio.run(rt.flatten_all("t")) is True
 
@@ -354,7 +354,7 @@ def test_risk_state_backup_and_lost_hwm_engages_kill(tmp_path, monkeypatch):
         await asyncio.sleep(0.05)
         task.cancel()
     asyncio.run(one_guard_tick())
-    assert rt.kill.engaged and "unreadable" in rt.kill.state()["reason"]
+    assert rt.kill.engaged and "読み取れません" in rt.kill.state()["reason"]
     assert rt.risk.lost is None
 
 

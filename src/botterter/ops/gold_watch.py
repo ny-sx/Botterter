@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
+from .alerts import Incidents
 from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
 
 log = logging.getLogger(__name__)
@@ -74,6 +75,8 @@ class GoldWatch:
         self.s = settings
         self.events = events
         self.root = root
+        self.failures = Incidents(lambda text: self.emit(text, kind="alert"), hard_grace_s=600, settle_s=0,
+                                  remind_s=86400)
         self.db = root / "state" / "fx" / "gold" / "registry.sqlite"
         self.state_path = root / "state" / "gold_watch.json"
         try:
@@ -413,8 +416,10 @@ class GoldWatch:
                    self.check_forward_host):
             try:
                 await fn()
-            except Exception:
-                log.exception("gold watch %s failed", fn.__name__)
+                await self.failures.ok(fn.__name__)
+            except Exception as e:
+                await self.failures.fail(fn.__name__, f"GOLD の定期チェック `{fn.__name__}`", e,
+                                         "このチェックが出すはずの通知が届きません")
         self._save()
 
     async def run(self) -> None:

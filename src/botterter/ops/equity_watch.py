@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
+from .alerts import Incidents
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +74,8 @@ class EquityWatch:
         self.s = settings
         self.events = events
         self.root = root
+        self.failures = Incidents(lambda text: self.emit(text), hard_grace_s=600, settle_s=0,
+                                  remind_s=86400)
         self.state_path = root / "state" / "eq_watch.json"
         try:
             self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -196,8 +199,10 @@ class EquityWatch:
                    self.check_discovery):
             try:
                 await fn()
-            except Exception:
-                log.exception("equity watch %s failed", fn.__name__)
+                await self.failures.ok(fn.__name__)
+            except Exception as e:
+                await self.failures.fail(fn.__name__, f"株 の定期チェック `{fn.__name__}`", e,
+                                         "このチェックが出すはずの通知が届きません")
         self._save()
 
     async def run(self) -> None:

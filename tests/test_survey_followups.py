@@ -104,7 +104,7 @@ def test_agent_expiry_alarm():
     ag = [{"address": "0xAbC", "name": "bot", "validUntil": now + 5 * 86_400_000}]
     assert VW.agent_expiry_problems(ag, "0xabc", now, 14)
     assert not VW.agent_expiry_problems(ag, "0xabc", now, 3)
-    assert "not among" in VW.agent_expiry_problems([], "0xabc", now, 14)[0]
+    assert "一覧にありません" in VW.agent_expiry_problems([], "0xabc", now, 14)[0]
 
 
 def test_venue_changes_report_each_change_once():
@@ -113,7 +113,7 @@ def test_venue_changes_report_each_change_once():
     assert m == []
     uni2 = [{"name": "AAA", "maxLeverage": 5, "isDelisted": True}, {"name": "BBB", "maxLeverage": 5}]
     m, seen = VW.venue_changes(uni2, {"AAA", "BBB"}, seen, {"BBB"})
-    assert any("DELISTED" in x for x in m) and any("leverage cut" in x for x in m) and any("cap" in x for x in m)
+    assert any("上場廃止" in x for x in m) and any("最大レバレッジ" in x for x in m) and any("建玉上限" in x for x in m)
     m, _ = VW.venue_changes(uni2, {"AAA", "BBB"}, seen, {"BBB"})
     assert m == []
 

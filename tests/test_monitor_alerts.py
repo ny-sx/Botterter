@@ -31,4 +31,5 @@ def test_single_reconnects_do_not_alert_but_a_burst_does(tmp_path, monkeypatch):
     assert m.events.empty()
     _write(p, 17)                           # third new error inside the window
     asyncio.run(m.check_collector())
-    assert "3 errors in 10 min" in m.events.get_nowait()["text"]
+    text = m.events.get_nowait()["text"]
+    assert "10分で 3 件" in text and "websocket closed" in text
