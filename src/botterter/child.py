@@ -11,7 +11,10 @@ log file as well); its tail comes back to the caller for error messages.
 """
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import json
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -30,6 +33,57 @@ def background_window():
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow = 7                                      # SW_SHOWMINNOACTIVE
     return si
+
+
+def _core_masks(buf: bytes) -> dict[int, int]:
+    """Efficiency class -> logical processor mask, from GetLogicalProcessorInformationEx(RelationProcessorCore)."""
+    out: dict[int, int] = {}
+    o = 0
+    while o + 40 <= len(buf):
+        size = struct.unpack_from("<I", buf, o + 4)[0]
+        if size <= 0:
+            break
+        out[buf[o + 9]] = out.get(buf[o + 9], 0) | struct.unpack_from("<Q", buf, o + 32)[0]
+        o += size
+    return out
+
+
+def _fast_mask() -> int | None:
+    """The performance cores of a CPU with two kinds of cores; None on any other CPU or system."""
+    if sys.platform != "win32":
+        return None
+    f = ctypes.WinDLL("kernel32").GetLogicalProcessorInformationEx
+    n = ctypes.c_ulong(0)
+    f(0, None, ctypes.byref(n))
+    buf = ctypes.create_string_buffer(n.value)
+    if not n.value or not f(0, buf, ctypes.byref(n)):
+        return None
+    masks = _core_masks(buf.raw[:n.value])
+    return masks[max(masks)] if len(masks) > 1 else None
+
+
+@contextlib.contextmanager
+def fast_cores():
+    """Start MT5 programs inside this: this process runs on the performance cores meanwhile, and a program started
+    now inherits that for its whole life. terminal64.exe and MetaEditor64.exe (builds 6363, 6410) die at start with
+    0x80000004 when they start on an efficiency core (i7-12700F, measured 2026-12-24: performance cores 19 of 19
+    starts fine, efficiency cores or no choice 6 of 38). Does nothing where that cannot be set."""
+    mask = _fast_mask()
+    if mask is None:
+        yield
+        return
+    k = ctypes.WinDLL("kernel32")
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    k.GetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    k.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    me, old, system = k.GetCurrentProcess(), ctypes.c_size_t(0), ctypes.c_size_t(0)
+    changed = bool(k.GetProcessAffinityMask(me, ctypes.byref(old), ctypes.byref(system)) and old.value & mask
+                   and k.SetProcessAffinityMask(me, old.value & mask))
+    try:
+        yield
+    finally:
+        if changed:
+            k.SetProcessAffinityMask(me, old.value)
 
 
 def run_hidden(argv: list[str], log: Path) -> int:

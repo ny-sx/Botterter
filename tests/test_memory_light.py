@@ -228,6 +228,47 @@ def test_background_window_is_minimised_without_focus():
         assert si is None
 
 
+def test_core_masks_and_fast_cores_are_restored(monkeypatch):
+    import struct
+    import subprocess
+
+    from botterter import child
+
+    def core(eff, mask):
+        return struct.pack("<IIBB20xHQ8x", 0, 48, 1, eff, 1, mask)
+
+    assert child._core_masks(core(1, 0b11) + core(1, 0b1100) + core(0, 0b10000)) == {1: 0b1111, 0: 0b10000}
+    if sys.platform != "win32":
+        assert child._fast_mask() is None
+        return
+
+    def mine():
+        import ctypes
+
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        a, b = ctypes.c_size_t(0), ctypes.c_size_t(0)
+        assert k.GetProcessAffinityMask(ctypes.c_void_p(k.GetCurrentProcess()), ctypes.byref(a), ctypes.byref(b))
+        return a.value
+
+    before = mine()
+    low = before & -before                                   # one allowed processor stands for the performance cores
+    monkeypatch.setattr(child, "_fast_mask", lambda: low)
+    code = ("import ctypes; k = ctypes.WinDLL('kernel32'); k.GetCurrentProcess.restype = ctypes.c_void_p; "
+            "a, b = ctypes.c_size_t(0), ctypes.c_size_t(0); "
+            "k.GetProcessAffinityMask(ctypes.c_void_p(k.GetCurrentProcess()), ctypes.byref(a), ctypes.byref(b)); "
+            "print(a.value)")
+    with pytest.raises(RuntimeError):
+        with child.fast_cores():
+            assert mine() == low
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout
+            raise RuntimeError
+    assert int(out) == low and mine() == before              # inherited by the program, restored here
+    monkeypatch.setattr(child, "_fast_mask", lambda: None)
+    with child.fast_cores():
+        assert mine() == before
+
+
 def test_run_child_timeout_kills(tmp_path, monkeypatch):
     from botterter import child
 

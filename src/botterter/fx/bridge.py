@@ -31,6 +31,8 @@ import math
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from ..child import fast_cores
+
 log = logging.getLogger(__name__)
 
 SYMBOL_FIELDS = ("name", "path", "description", "currency_base", "currency_profit", "currency_margin", "digits",
@@ -106,7 +108,9 @@ class MT5Terminal:
             return
         self._up = False
         self._selected.clear()
-        if not self.mt5.initialize(path=self.path, portable=self.portable, timeout=60_000):
+        with fast_cores():                  # initialize starts the terminal when it does not run
+            ok = self.mt5.initialize(path=self.path, portable=self.portable, timeout=60_000)
+        if not ok:
             raise BridgeError(f"initialize({self.path}): {self.mt5.last_error()}")
         self._up = True
 

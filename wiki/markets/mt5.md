@@ -414,6 +414,12 @@ every process (terminals labelled by folder); `fx engine-status` shows the engin
 human decision with the measurements: "Max bars in chart" (Unlimited), M1 bars of the stock CFDs, stock CFDs in Market
 Watch.
 
+**Cause of the 0x80000004 crashes found (2026-12-24):** terminal64.exe and MetaEditor64.exe (builds 6363, 6410) die about
+2 s after a start on one of the CPU's efficiency cores (i7-12700F), always at the same offset. Isolated copies:
+performance cores 19 of 19 starts fine; efficiency cores 3 of 19; no choice (Windows picks) 3 of 19. Letting a started
+terminal use every core afterwards is fine (9 of 9). So every start by our code runs inside `child.fast_cores()` (the
+program inherits the performance cores). By hand: `cmd /c start "" /affinity FFFF C:\MT5\<name>\terminal64.exe /portable`.
+
 Windows on the desktop (2026-12-24, human request): MT5 has no headless mode, so our code starts terminals minimised and
 without focus (`child.background_window`; not hidden: a hidden terminal has no main window and the worker's graceful
 restart closes it through that window; checked on a copy of terminal64.exe, a minimised one closes, one with an open

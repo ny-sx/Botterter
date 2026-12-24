@@ -42,7 +42,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ...child import background_window
+from ...child import background_window, fast_cores
 from .mql import FRAMEWORK_FILES, Module, framework_hash, module_file_name, render_test_wrapper, set_file_text, \
     test_expert_name
 from .settings import common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
@@ -120,8 +120,10 @@ class Launcher:
         if not Path(metaeditor).exists():
             raise TesterUnavailable(f"MetaEditor not found: {metaeditor}")
         try:
-            r = subprocess.run([str(metaeditor), "/portable", f"/compile:{mq5}", f"/inc:{inc}", f"/log:{log_path}"],
-                               timeout=timeout_s, capture_output=True, startupinfo=background_window())
+            with fast_cores():
+                r = subprocess.run([str(metaeditor), "/portable", f"/compile:{mq5}", f"/inc:{inc}",
+                                    f"/log:{log_path}"], timeout=timeout_s, capture_output=True,
+                                   startupinfo=background_window())
             self.last_rc = r.returncode
         except subprocess.TimeoutExpired:
             raise TesterUnavailable(f"MetaEditor did not finish within {timeout_s:.0f} s") from None
@@ -138,7 +140,9 @@ class Launcher:
         if not Path(terminal).exists():
             raise TesterUnavailable(f"tester terminal not found: {terminal}")
         try:
-            proc = subprocess.Popen([str(terminal), "/portable", f"/config:{ini}"], startupinfo=background_window())
+            with fast_cores():
+                proc = subprocess.Popen([str(terminal), "/portable", f"/config:{ini}"],
+                                        startupinfo=background_window())
         except OSError as e:
             raise TesterUnavailable(f"the tester terminal could not start: {e}") from None
         t0 = time.time()

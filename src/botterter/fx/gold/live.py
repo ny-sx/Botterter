@@ -43,7 +43,7 @@ from typing import Callable
 
 import pandas as pd
 
-from ...child import background_window
+from ...child import background_window, fast_cores
 from .forward import (_dd_r, _e_short, _gate_summary, _magic_of, build_hash, host_trades, install_host_sources,
                       render_host, server_date)
 from .gate import GoldRefused, research_lock_held, research_session
@@ -63,6 +63,7 @@ START_CHECK_S = 8.0
 # 3 days, cause unknown): a start is checked and tried START_TRIES times, START_RETRY_S apart
 START_TRIES = 3
 START_RETRY_S = 30.0
+# (later the same day) the cause: a start on an efficiency core; child.fast_cores avoids it, the tries stay as a net
 
 
 # ------------------------------------------------------------------ files of the live host
@@ -228,8 +229,9 @@ def start_terminal(term: Path) -> None:
     """Start a portable terminal detached from the worker (its charts come back with their EAs), minimised."""
     exe = Path(term) / "terminal64.exe"
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen([str(exe), "/portable"], cwd=str(term), creationflags=flags, close_fds=True,
-                     startupinfo=background_window())
+    with fast_cores():
+        subprocess.Popen([str(exe), "/portable"], cwd=str(term), creationflags=flags, close_fds=True,
+                         startupinfo=background_window())
 
 
 def ensure_live_terminal(g: dict, root: Path | None = None, starter: Callable[[Path], None] | None = None,
