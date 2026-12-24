@@ -104,8 +104,9 @@ Discord から効かないときの最後の手段。**入金の前に、本番�
 3. 「Change Schedule…」で Simple を選び、Period を 5 minutes、Grace Time を 10 minutes にする。最初の値は 1 日と 1 時間なので、必ず変える。
 4. 「How To Ping」の `https://hc-ping.com/…` をクリックしてコピーする（`HEALTHCHECK_URL_GOLD` に書く値）。知っている人は偽の合図を送れるので、
    チャットや Discord に貼らない。
-5. 「Integrations」で、登録したメールの「Test!」を押して届くか確かめる。スマホで気づきやすいのは Discord: 「Add More」の Discord から
-   「Connect Discord」で、サーバーと操作用チャンネルを選ぶ。Healthchecks.io が直接送るので、PC が落ちていても届く。
+5. 画面上部のタブ「Integrations」で、登録したメールの「Test!」を押して届くか確かめる。スマホで気づきやすいのは Discord: 同じページを下に
+   スクロールすると見出し「Add More」があり、その一覧の Discord の「Add Integration」→「Connect Discord」で、サーバーと操作用チャンネルを
+   選ぶ。Healthchecks.io が直接送るので、PC が落ちていても届く。
 6. ops を再起動して数分後、チェックが New から Up に変われば、合図が届いている。
 7. 通知を一度受け取っておく: 本番のモジュールが動いていないときに、管理者の PowerShell で `nssm stop botterter-ops`。約 15 分で down の知らせが
    来る。`nssm start botterter-ops` で戻すと up の知らせが来る。止めている間は、操作パネルも警報も動かない。
