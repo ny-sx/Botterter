@@ -146,6 +146,3 @@ live_peak_dd_pct: 20.0
 # would have lost 5 % in up to half of the stretches of 30 closes in the last year, 10 % in at most one of eight
 live_trial_trades: 30
 live_trial_loss_pct: 10.0
-# no rule any more (human decision 2026-12-24): the trial refuses no trade for its size. The line stays until ops was
-# restarted, because a process started before that day refuses a file without it
-live_trial_max_risk_pct: 1.0

@@ -130,10 +130,21 @@ def test_limits_are_strict_and_rendered_with_their_hash(root):
     p.write_text(yaml.safe_dump({**raw, "risk_per_trade_pct": 50}), encoding="utf-8")
     with pytest.raises(ValueError, match="risk_per_trade_pct"):
         load_gold_limits(root)
-    for old in ({"live_trial_max_risk_pct": 1.0}, {}):          # retired 2026-12-24: the file may keep it, no rule left
-        p.write_text(yaml.safe_dump({k: v for k, v in raw.items() if k != "live_trial_max_risk_pct"} | old),
-                     encoding="utf-8")
-        assert load_gold_limits(root) == lim and "live_trial_max_risk_pct" not in lim
+
+
+def test_the_defaults_are_the_values_of_the_config():
+    """2026-12-25: a line lost in config/fx.yaml must not bring an old rule back unnoticed: change both together."""
+    from botterter.fx.gold.settings import _DEFAULTS
+
+    def flat(d: dict) -> dict:
+        return {(k, kk): x for k, v in d.items() for kk, x in (v.items() if isinstance(v, dict) else [("", v)])}
+    own = {("tester", "terminal"), ("tester", "metaeditor"), ("tester", "common_files"), ("forward_bridge", ""),
+           ("live", "terminal"), ("live", "metaeditor")}                                     # this PC's: no default
+    # the running ops service refuses a key it does not know: into fx.yaml only after its restart
+    later = {("terminals_autostart", "")}
+    raw = flat(yaml.safe_load((ROOT / "config" / "fx.yaml").read_text(encoding="utf-8"))["gold"])
+    ours = {k: v for k, v in flat(_DEFAULTS).items() if k not in own | later}
+    assert {k: v for k, v in raw.items() if k not in own} == ours
 
 
 def test_gold_settings_are_checked(tmp_path, root):

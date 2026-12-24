@@ -808,7 +808,7 @@ def test_the_worker_starts_the_forward_and_the_collector_terminal_too(tmp_path, 
     cfg = {"bridges": {"xm_std_demo": {"terminal": str(tmp_path / "STD" / "terminal64.exe"), "collect": True},
                        "xm_kiwami_demo": {"terminal": str(tmp_path / "KIWAMI" / "terminal64.exe"), "collect": False},
                        "xm_gold_fwd": {"terminal": str(tmp_path / "FWD" / "terminal64.exe"), "collect": False}}}
-    g = {"forward_bridge": "xm_gold_fwd"}
+    g = {"forward_bridge": "xm_gold_fwd", "terminals_autostart": True}
     assert [lab for lab, _ in L.other_terminals(cfg, g)] == ["forward", "xm_std_demo (collector, calendar)"]
     monkeypatch.setattr(L, "START_CHECK_S", 0)
     monkeypatch.setattr(L, "START_RETRY_S", 0)

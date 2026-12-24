@@ -333,7 +333,7 @@ def ensure_other_terminals(cfg: dict, g: dict, starter: Callable[[Path], None] |
     """(2026-12-24, human OK) the forward and the collector's terminal crash at times (0x80000004) and their bridges
     cannot start them again: the worker starts a terminal that does not run (checked, START_TRIES tries).
     gold.terminals_autostart: false turns this off. Never from research sessions."""
-    if not g.get("terminals_autostart", True):
+    if not g["terminals_autostart"]:
         return ["terminal autostart off (gold.terminals_autostart)"]
     if research_session():
         return ["terminals are never started from research sessions"]

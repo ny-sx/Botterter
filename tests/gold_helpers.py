@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -44,6 +45,13 @@ def write_module(root: Path, name: str = "gold_ema_cross", **kw) -> Path:
     return p
 
 
+# what the tests' figures were made for: the lane's first rules, not today's defaults
+FIRST = {"symbol": "GOLD", "server_time": None, "holdout_days": 365,
+         "tester": {"deposit": 100000, "fixed_lots": 0.10, "history_from": "2022-01-03"},
+         "gate": {"required": None}, "budget": {"gates_per_run": 2},
+         "forward": {"start_balance": 100000, "restart": False}}   # no terminal is restarted unless a test asks (a fake)
+
+
 def gold_cfg(tmp: Path, root: Path, gold: dict | None = None, bridges: dict | None = None,
              install: bool = True) -> tuple[dict, dict]:
     mt5 = tmp / "MT5"
@@ -52,9 +60,8 @@ def gold_cfg(tmp: Path, root: Path, gold: dict | None = None, bridges: dict | No
     if install:
         term.write_text("", encoding="utf-8")
         meta.write_text("", encoding="utf-8")
-    g = {"tester": {"terminal": str(term), "metaeditor": str(meta), "common_files": str(tmp / "common"),
-                    "history_from": "2022-01-03"},
-         "forward": {"restart": False}}        # tests never restart a terminal unless they ask (and fake it)
+    g = deepcopy(FIRST)
+    g["tester"].update(terminal=str(term), metaeditor=str(meta), common_files=str(tmp / "common"))
     for k, v in (gold or {}).items():
         g[k] = {**g.get(k, {}), **v} if isinstance(v, dict) else v
     cfg = {"bridges": bridges or {}, "server_time": "ny_close", "gold": g}

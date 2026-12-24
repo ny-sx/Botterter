@@ -281,12 +281,19 @@ gold:
                                 # not reload a recompiled EA; its charts come back with the new build)
     autostart: true             # (human request 2026-12-23) the worker starts the live terminal (/portable) when it is not
                                 # running (after a reboot / logon or a crash); false keeps it closed
-    # same_trades_max: 0.5      # (human decision 2026-12-24) versions that make at least this share of their trades at the
-                                # same time on the same side (measured on the forward demo): only one may be live. The
-                                # button 本番に昇格 is refused until the other one is taken out of live by a human.
-                                # 0.5 is the default (fx/gold/settings.py). The line is commented out because an ops
-                                # process started before 2026-12-25 rejects a key it does not know, and with it the
-                                # live stop button; set it only after ops was restarted
+    same_trades_max: 0.5        # (human decision 2026-12-24) versions that make at least this share of their trades at the
+                                # same time on the same side (measured on the forward demo) may all run there, but only
+                                # one may be live. The button 本番に昇格 is refused until the other one is taken out of
+                                # live by a human
+    # (human decision 2026-12-24, 標準) when a module leaves the real account, from its first live close (fx/gold/live.py
+    # decide_live): its R falls from its best by remove_dd_mult x the gate's largest drawdown or by remove_dd_max_r,
+    # whichever is less, or its R is negative at the remove_check_from-th close and every remove_check_every closes after.
+    # Simulated over a year at 300,000 JPY: 4 % of the modules without an edge are still live after it (55 % with 2 x the
+    # gate's drawdown alone); 47 % of the good ones leave by bad luck, and come back only through the gate
+    remove_dd_mult: 1.5
+    remove_dd_max_r: 15
+    remove_check_from: 60
+    remove_check_every: 20
   # (human decision 2026-12-21: weigh the recent past) the holdout is the newest 90 days before the gate day, rolling;
   # research runs see everything before today's holdout start (tester tests and Python's fx_gold_m1 / XAUUSD rows)
   holdout_days: 90              # used when gold.history.xm_real_from is empty
@@ -325,6 +332,10 @@ gold:
     recent_folds: 2
     required: [history, log_matches_tester, recent_windows, recent_costs_stressed, holdout]
     holdout_min_trades: 50
+    # (human decision 2026-12-24) a slow module, with fewer holdout trades than that but at least slow_holdout_min_trades,
+    # passes when 2021-2023 are above 0 as well (fx/gold/old_years.py), over at least slow_old_min_trades trades
+    slow_holdout_min_trades: 15
+    slow_old_min_trades: 50
     min_tick_quality: 0.95
   budget:
     tests_per_run: 10           # `fx gold test` per research run
@@ -346,8 +357,21 @@ gold:
     min_days: 20                # business days (~4 weeks; was 5 with the e-value rule, 2026-12-20)
     min_trades: 30              # was 50
     confirm_e_short_max: 5
-    e_alarm: 20                 # shown only since 2026-12-22 (no longer part of the rule)
-    fdr_alpha: 0.10             # shown only since 2026-12-22
+    min_unseen_t: 1.0           # (human decision 2026-12-24) the trades no research run saw, the gate's holdout and the
+                                # forward's together: net R / (SD of R x sqrt(trades)). Simulated: 22 -> 15 % of the
+                                # modules without an edge become a candidate, 46 -> 40 % of those as good as their backtest
+    # (human decision 2026-12-23) evidence tiers: how strong the gate's own evidence is sets how long the forward runs.
+    # strong = walk-forward out of sample > 0 in JPY and R, DSR >= strong_min_dsr and >= strong_min_folds windows positive;
+    # weak = out of sample <= 0 in JPY or R, or DSR < weak_max_dsr; the rest: min_days / min_trades above. Waiting versions
+    # enter the host strongest first
+    strong_min_dsr: 0.5
+    strong_min_folds: 4
+    strong_min_days: 10
+    strong_min_trades: 20
+    weak_max_dsr: 0.2
+    weak_min_days: 40
+    weak_min_trades: 60
+    fdr_alpha: 0.10             # shown only since 2026-12-22 (e-BH over all versions, no part of the rule)
     max_cost_ratio: 1.5         # measured cost vs the tester's (median slippage from the signal mid)
     remove_dd_mult: 2.0         # remove when the forward drawdown (in R) exceeds this x the gate's
     remove_e_short: 20          # remove when e(forward far below the backtest) reaches this
