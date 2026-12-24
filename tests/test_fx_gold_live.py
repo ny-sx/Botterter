@@ -238,7 +238,7 @@ def test_live_kill_and_resume_files(tmp_path, root):
 
 # ---------------------------------------------------------------- Discord
 def test_only_promotion_questions_go_to_the_gold_approvals_channel():
-    from botterter.ops.discord_bot import GOLD_ACTIONS, route
+    from botterter.ops.discord_bot import route
 
     full = {"alerts": 1, "approvals": 2, "gold": 4, "gold_approvals": 7}
     assert route({"kind": "gold_candidate", "domain": "gold"}, full) == "gold_approvals"
@@ -248,7 +248,6 @@ def test_only_promotion_questions_go_to_the_gold_approvals_channel():
     no = {"alerts": 1, "approvals": 2, "gold": 4}
     assert route({"kind": "gold_live", "domain": "gold"}, no) == "gold"        # never the HL approvals channel
     assert route({"kind": "gold_live", "domain": "gold"}, {"approvals": 2}) is None
-    assert {"goldcand", "goldskip", "goldresume", "goldkill", "goldretire"} <= set(GOLD_ACTIONS)
     src = (ROOT / "src" / "botterter" / "ops" / "discord_bot.py").read_text(encoding="utf-8")
     assert '"本番に昇格"' in src and "DISCORD_CHANNEL_GOLD_APPROVALS" in src
     assert "DISCORD_CHANNEL_GOLD_APPROVALS=" in (ROOT / "scripts" / "setup_secrets.ps1").read_text(encoding="utf-8")

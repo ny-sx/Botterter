@@ -21,8 +21,10 @@ from botterter.fx.gold import gate as G
 from botterter.fx.gold.mql import framework_hash, load_module
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import load_gold_limits, load_gold_settings, render_limits_mqh
+from botterter.ops import gold_panel as P
 from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, synthetic_trades, write_module
 from test_fx_gold_lane import _AcctBridge, _enter, _fwd_cfg, _host_built, _host_log, _passed, _srv_s
+from test_fx_gold_panel import _press as press
 
 STRONG = {"oos_net": 9e4, "oos_r": 40.0, "dsr": 0.8, "positive_folds": 5}
 STANDARD = {"oos_net": 2e4, "oos_r": 10.0, "dsr": 0.3, "positive_folds": 4}
@@ -256,42 +258,30 @@ def _two_versions(tmp_path, root, monkeypatch, second_times=None):
     return cfg, g, old, new
 
 
-class _Resp:
-    def __init__(self):
-        self.sent = []
-
-    async def send_message(self, text, ephemeral=False):
-        self.sent.append((text, ephemeral))
-
-
-def _press(root, monkeypatch, g, action: str, m) -> tuple[str, bool]:
-    from botterter.fx.gold import mql, registry, settings
-    from botterter.ops.discord_bot import OpsBot
-
-    real = registry.GoldRegistry
-    monkeypatch.setattr(registry, "GoldRegistry", lambda *a, **k: real(root=root))
-    monkeypatch.setattr(settings, "load_gold_settings", lambda *a, **k: g)
-    pinned = mql.load_pinned
-    monkeypatch.setattr(mql, "load_pinned", lambda n, v, r=None: pinned(n, v, root))
-    r = _Resp()
-    asyncio.run(OpsBot._gold_button(SimpleNamespace(), SimpleNamespace(user=SimpleNamespace(id=42), response=r),
-                                    action, f"{m.name}@{m.version}"))
-    monkeypatch.undo()
-    return r.sent[-1]
+def _press(root, monkeypatch, g, action: str, m) -> str:
+    """The channel's answer to a press on a candidate's question. Discord's own "thinking" answer comes first: it waits
+    3 s, and the overlap check reads the whole forward log (2026-12-25)."""
+    with monkeypatch.context() as mp:
+        mp.setattr("botterter.fx.gold.settings.PROJECT_ROOT", root)
+        mp.setattr(P, "settings", lambda: ({}, g))
+        log = press(g, action, f"{m.name}@{m.version}")
+    assert [x[0] for x in log] == ["defer", "answer"]
+    return log[1][1]
 
 
 def test_only_one_of_the_versions_with_the_same_trades_goes_live(tmp_path, root, monkeypatch):
     cfg, g, old, new = _two_versions(tmp_path, root, monkeypatch)
-    text, private = _press(root, monkeypatch, g, "goldcand", new)
-    assert private and "昇格していません" in text and f"`{old.name}`" in text and "100%" in text
+    text = _press(root, monkeypatch, g, "goldcand", new)
+    assert "昇格していません" in text and f"`{old.name}`" in text and "100%" in text
     assert _status(root, old, new) == ["approved", "candidate"]
     # the human takes the old one out of live: the same button now works
     _event(root, old, "live_entered")
     cfg, g2 = cfg, g
     from botterter.fx.gold.live import retire_by_human
     assert retire_by_human(old.name, old.version, 42, root) == "retired"
-    text, private = _press(root, monkeypatch, g2, "goldcand", new)
-    assert not private and "本番に昇格しました" in text and _status(root, new) == ["approved"]
+    text = _press(root, monkeypatch, g2, "goldcand", new)
+    assert text.startswith("<@42> ✅") and "本番に昇格しました" in text and _status(root, new) == ["approved"]
+    assert "本番候補ではありません（いまの状態: 昇格済み）" in _press(root, monkeypatch, g2, "goldskip", new)
 
 
 def test_different_trades_do_not_stop_a_promotion_but_an_unreadable_log_does(tmp_path, root, monkeypatch):
@@ -299,10 +289,14 @@ def test_different_trades_do_not_stop_a_promotion_but_an_unreadable_log_does(tmp
     cfg, g, old, new = _two_versions(tmp_path, root, monkeypatch, other)
     with monkeypatch.context() as mp:
         mp.setattr(FW, "host_trades", lambda g, prefix="fwd-": 1 / 0)
-        text, private = _press(root, mp, g, "goldcand", new)
-    assert private and "確認できなかった" in text and _status(root, new) == ["candidate"]
-    text, private = _press(root, monkeypatch, g, "goldcand", new)
-    assert not private and _status(root, old, new) == ["approved", "approved"]
+        text = _press(root, mp, g, "goldcand", new)
+    assert "昇格も見送りもしていません" in text and _status(root, new) == ["candidate"]
+    assert "✅" in _press(root, monkeypatch, g, "goldcand", new) and _status(root, old, new) == ["approved", "approved"]
+
+
+def test_a_candidate_can_be_passed_over(tmp_path, root, monkeypatch):
+    cfg, g, old, new = _two_versions(tmp_path, root, monkeypatch)
+    assert "⏭" in _press(root, monkeypatch, g, "goldskip", new) and _status(root, new) == ["declined"]
 
 
 def test_the_promotion_question_names_the_versions_with_the_same_trades(tmp_path, root, monkeypatch):

@@ -378,9 +378,35 @@ def test_the_buttons(tmp_path, root, monkeypatch):  # noqa: F811
         assert _press(g, "goldevent")[0][0] == "modal"
 
 
-def test_every_button_has_a_handler_and_fits(tmp_path, root):  # noqa: F811
-    from botterter.ops.discord_bot import GOLD_ACTIONS
+def test_every_gold_button_reaches_its_operation(tmp_path, root, monkeypatch):  # noqa: F811
+    """The buttons of the panel, of the alerts and of a candidate's question, as the bot gets them."""
+    from botterter.ops.discord_bot import GoldLiveView, GoldView, OpsBot
 
+    _, g = _live_cfg(tmp_path, root)
+    monkeypatch.setattr(P, "settings", lambda: ({}, g))
+    monkeypatch.setattr(P, "resume_question", lambda g: "?")
+    asked = []
+
+    async def run(bot, interaction, fn, *args):
+        asked.append(fn.__name__)
+
+    async def views():
+        return [P.GoldPanelView(None), GoldView(None, "gold_x@1"), GoldLiveView(None, "halt"),
+                GoldLiveView(None, "module", "gold_x@1"), P.ConfirmView(None, "x", "goldresumeyes", 1),
+                P.ConfirmView(None, "x", "goldretireyes", 1, "gold_x@1")]
+    monkeypatch.setattr(P, "run", run)
+    values = {"goldrest": ["1h"], "goldcancel": ["1-2"], "goldpick": ["gold_x@1"]}
+    bot = SimpleNamespace(is_admin=lambda i: True, gold_panel=None)
+    for cid in {c.custom_id for v in asyncio.run(views()) for c in v.children}:
+        log = []
+        i = SimpleNamespace(id=99, user=SimpleNamespace(id=42), response=Reply(log),
+                            data={"custom_id": cid, "values": values.get(cid.split(":")[0], [])})
+        asyncio.run(OpsBot.handle_button(bot, i))
+        assert not any(kind in ("ask", "say") and "/gold" in text for kind, text, _ in log), cid
+    assert set(asked) == {"kill", "pause", "rest", "cancel", "remove", "restart", "resume", "decide"}
+
+
+def test_the_panel_fits_and_shows_what_can_be_done(tmp_path, root):  # noqa: F811
     cfg, g, m, magic, _, _ = _live_version(tmp_path, root)
     C.add_window(g, time.time() + 3600, time.time() + 7200, "講演")
     _status(g)
@@ -389,8 +415,6 @@ def test_every_button_has_a_handler_and_fits(tmp_path, root):  # noqa: F811
         return P.GoldPanelView(None), P.GoldPanelView(None, P.snapshot(cfg, g, root))
     empty, full = asyncio.run(views())
     ids = lambda v: [c.custom_id for c in v.children]                                  # noqa: E731
-    assert set(P.ACTIONS) <= set(GOLD_ACTIONS)
-    assert {i.split(":")[0] for i in ids(empty)} | {"goldresumeyes", "goldretireyes", "goldretire"} == set(P.ACTIONS)
     assert set(ids(full)) < set(ids(empty)) and "goldunpause:live" not in ids(full)
     assert len(full.to_components()) == 4 and len(empty.to_components()) == 5            # Discord takes 5 rows
     pick = next(c for c in full.children if c.custom_id == "goldpick:live")
