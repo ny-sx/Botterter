@@ -709,6 +709,40 @@ def test_a_run_that_never_starts_says_why_and_does_not_count(tmp_path, root, no_
         assert reg.count_tests(version=m.version) == 0 and len(reg.runs(kind="test")) == 1
 
 
+class _CrashOnce(FakeLauncher):
+    """The first tester terminal ends at once without output, like the start crashes of 2026-12-24."""
+    def run_terminal(self, terminal, ini, timeout_s):
+        if not getattr(self, "_crashed", False):
+            self._crashed = True
+            self.runs.append(Path(ini))
+            self.last_run_s = 4.0
+            return "ok"
+        self.last_run_s = None
+        return super().run_terminal(terminal, ini, timeout_s)
+
+
+def test_a_tester_terminal_that_crashes_at_start_is_retried_and_not_counted(tmp_path, root, no_retry_pause):
+    cfg, g = gold_cfg(tmp_path, root)
+    p = write_module(root)
+    fl = _CrashOnce(root, tmp_path / "common")
+    res, _ = G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=T.Tester(cfg, g, root, launcher=fl))
+    assert res.status == "done" and len(fl.runs) == 2
+    spec = T.RunSpec("test", load_module(p, root), {}, date(2024, 1, 1), date(2024, 2, 1))
+    fl2 = _CrashOnce(root, tmp_path / "common2")
+    res2 = T.Tester(cfg, g, root, launcher=fl2)._execute(spec)
+    assert res2.status == T.NOT_RUN and "ended after 4 s" in res2.message and "Not counted" in res2.message
+    # an EA that fails to start still logs its test: that quick end is a failed run, not a start crash
+    fl3 = _CrashOnce(root, tmp_path / "common3")
+    logs = Path(g["tester"]["terminal"]).parent / "Tester" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    from datetime import datetime
+    now = datetime.now()
+    with open(logs / f"{now:%Y%m%d}.log", "a", encoding="utf-8") as fh:
+        fh.write(f"PE\t0\t{now:%H:%M:%S}.964\tCore 01\tGOLD#,M5: testing of Experts\\x.ex5 started\n")
+    res3 = T.Tester(cfg, g, root, launcher=fl3)._execute(spec)
+    assert res3.status == "failed"
+
+
 def test_a_run_without_a_summary_is_recorded_but_not_counted(tmp_path, root, monkeypatch):
     """Human decision gold-nosummary-test-budget (a), 2026-12-21."""
     cfg, g = gold_cfg(tmp_path, root)

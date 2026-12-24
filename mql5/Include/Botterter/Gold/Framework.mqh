@@ -30,6 +30,10 @@
 //|    risk, signal) is kept in botterter_gold\pos_<login>_<magic>    |
 //|    .txt, so a reload keeps it and a trade closed meanwhile is     |
 //|    logged; a close that failed is tried again every BG_RETRY_S    |
+//|  - (2026-12-24) "market closed" (10018): no order or stop change |
+//|    is sent for BG_CLOSED_WAIT_S (tester logs held 5,768 refused  |
+//|    trailing-stop changes in one run, one a tick over the break); |
+//|    a failed trailing-stop change waits BG_RETRY_S                |
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
 //|    BOTTERTER_GOLD_LIVE (only `botterter fx gold build-live`      |
 //|    does, for human-approved modules)                             |
@@ -56,6 +60,7 @@
 #define BG_STATUS_S 30
 #define BG_GUARD_S 30
 #define BG_RETRY_S 5
+#define BG_CLOSED_WAIT_S 60
 #define BG_HISTORY_WAIT_S 3600
 #ifdef BOTTERTER_GOLD_LIVE
 #define BG_STOP_PCT BG_LIVE_ACCOUNT_STOP_PCT
@@ -111,6 +116,7 @@ public:
    double            best_price;
    string            close_reason;
    datetime          close_failed;    // the last close order that failed (the next try after BG_RETRY_S)
+   datetime          trail_failed;    // the last trailing-stop change that failed (the next try after BG_RETRY_S)
    datetime          final_since;     // charts: closed, its closing deal not in the history yet (GMT)
    // per server day
    long              day;
@@ -157,6 +163,7 @@ public:
       best_price = 0.0;
       close_reason = "";
       close_failed = 0;
+      trail_failed = 0;
       final_since = 0;
      }
   };
@@ -201,6 +208,7 @@ private:
    int               m_skip_lots;
    int               m_skip_invalid;
    int               m_send_failed;
+   datetime          m_closed_until;  // "market closed": nothing is sent before this (server time)
    // live account guard and the status file (charts only, 2026-12-22)
    double            m_peak;          // the balance's high-water mark since the start or the last resume
    double            m_week_net;      // closed trades this server week (since a resume), account currency
@@ -442,11 +450,32 @@ private:
 #endif
      }
 
+   // "market closed" (10018): nothing is sent for BG_CLOSED_WAIT_S, instead of one refused order a tick
+   bool              MarketClosed(void)
+     {
+      return m_closed_until != 0 && TimeCurrent() < m_closed_until;
+     }
+
+   void              NoteClosed(uint retcode)
+     {
+      if(retcode != TRADE_RETCODE_MARKET_CLOSED)
+         return;
+      if(!MarketClosed())
+         PrintFormat("botterter gold: market closed: orders wait %d s", BG_CLOSED_WAIT_S);
+      m_closed_until = TimeCurrent() + BG_CLOSED_WAIT_S;
+     }
+
    bool              Send(MqlTradeRequest &req, MqlTradeResult &res)
      {
       if(!CanSend())
         {
          Print("botterter gold: order refused: not a DEMO account and not a live build");
+         return false;
+        }
+      if(MarketClosed())
+        {
+         ZeroMemory(res);
+         res.retcode = TRADE_RETCODE_MARKET_CLOSED;
          return false;
         }
       for(int a = 0; a < 3; a++)
@@ -460,6 +489,7 @@ private:
          if(res.retcode != TRADE_RETCODE_INVALID_FILL)
            {
             PrintFormat("botterter gold: order failed retcode %d (%s)", res.retcode, res.comment);
+            NoteClosed(res.retcode);
             return false;
            }
         }
@@ -1053,6 +1083,8 @@ private:
      {
       if(s.entry.trail_dist <= 0.0 || s.pos_ticket == 0 || !PositionSelectByTicket(s.pos_ticket))
          return;
+      if(MarketClosed() || (s.trail_failed != 0 && TimeCurrent() - s.trail_failed < BG_RETRY_S))
+         return;
       double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
       double stops = (double)SymbolInfoInteger(m_symbol, SYMBOL_TRADE_STOPS_LEVEL) * point;
       double step = MathMax(MathMax(s.entry.trail_dist * 0.2, stops), 10 * point);
@@ -1087,9 +1119,16 @@ private:
          return;
       ZeroMemory(res);
       if(!OrderSend(req, res))
+        {
          PrintFormat("botterter gold: trailing stop of %s failed (%d)", s.name, res.retcode);
+         s.trail_failed = TimeCurrent();
+         NoteClosed(res.retcode);
+        }
       else
+        {
+         s.trail_failed = 0;
          SavePos(s);
+        }
      }
 
    // a new position for module s; every check happened before
@@ -1355,6 +1394,7 @@ public:
       m_skip_lots = 0;
       m_skip_invalid = 0;
       m_send_failed = 0;
+      m_closed_until = 0;
       m_peak = 0.0;
       m_week_net = 0.0;
       m_month_net = 0.0;

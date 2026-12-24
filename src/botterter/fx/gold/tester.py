@@ -79,12 +79,19 @@ NO_SUMMARY = "the framework wrote no summary"   # a failed run without results: 
 NOT_RUN = "not_run"          # the tester agent never started (memory pressure, 2026-12-20): not counted as a test
 COMPILE_RETRY_S = 30
 RUN_RETRY_S = 60
+TERMINAL_CRASH_S = 30     # 2026-12-24: a tester terminal that ends this soon, without a summary and without one line
+                          # in the tester's log, crashed at start (an EA that fails to start still logs its test)
 
 
 def tester_errors(term_dir: Path, t0: float, t1: float) -> list[str]:
     """Error lines of the tester manager's log (`Tester/logs/YYYYMMDD.log`) between t0 and t1 (local clock), without
     their prefix. Only lines MT5 marks as errors (level != 0) or that say "error": never prices or test dates."""
-    out: list[str] = []
+    return [msg for level, msg in _tester_log(term_dir, t0, t1) if level not in ("", "0") or "error" in msg.lower()]
+
+
+def _tester_log(term_dir: Path, t0: float, t1: float) -> list[tuple[str, str]]:
+    """(level, message) of every line of the tester manager's log between t0 and t1 (local clock)."""
+    out: list[tuple[str, str]] = []
     days = sorted({time.strftime("%Y%m%d", time.localtime(t)) for t in (t0, t1)})
     for day in days:
         p = Path(term_dir) / "Tester" / "logs" / f"{day}.log"
@@ -100,9 +107,7 @@ def tester_errors(term_dir: Path, t0: float, t1: float) -> list[str]:
                 continue
             if not (t0 - 2 <= ts <= t1 + 2):
                 continue
-            msg = "\t".join(parts[3:]).strip()
-            if parts[1].strip() not in ("", "0") or "error" in msg.lower():
-                out.append(msg)
+            out.append((parts[1].strip(), "\t".join(parts[3:]).strip()))
     return out
 
 
@@ -128,14 +133,17 @@ class Launcher:
 
     def run_terminal(self, terminal: Path, ini: Path, timeout_s: float) -> str:
         """'ok' | 'timeout' (the process was killed)."""
+        self.last_run_s = None
         if not Path(terminal).exists():
             raise TesterUnavailable(f"tester terminal not found: {terminal}")
         try:
             proc = subprocess.Popen([str(terminal), "/portable", f"/config:{ini}"])
         except OSError as e:
             raise TesterUnavailable(f"the tester terminal could not start: {e}") from None
+        t0 = time.time()
         try:
             proc.wait(timeout=timeout_s)
+            self.last_run_s = time.time() - t0
             return "ok"
         except subprocess.TimeoutExpired:
             proc.kill()
@@ -693,7 +701,12 @@ class Tester:
         if res.status == "failed" and not output_files(self.common, spec.run_id)["summary"].exists() \
                 and not (res.run_dir / output_files(self.common, spec.run_id)["summary"].name).exists():
             errs = tester_errors(terminal_dir(g), t0, time.time())
-            if any("agent authorization error" in e for e in errs):
+            ran_s = getattr(self.launcher, "last_run_s", None)
+            if ran_s is not None and ran_s < TERMINAL_CRASH_S and not _tester_log(terminal_dir(g), t0, time.time()):
+                res.status = NOT_RUN
+                res.message = (f"the tester terminal ended after {ran_s:.0f} s without running the test (it crashes "
+                               "at start at times, Windows 0x80000004). Not counted as a test")
+            elif any("agent authorization error" in e for e in errs):
                 res.status = NOT_RUN
                 res.message = (f"the tester agent did not start ({errs[-1]}; {self.launcher.free_mb():,.0f} MB of "
                                "memory free: the PC was probably short of memory). Not counted as a test")
