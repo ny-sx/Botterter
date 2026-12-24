@@ -36,6 +36,7 @@ private:
    int               m_close_min;
    int               m_friday_min;
    bool              m_early_today;   // today is in early_closes
+   bool              m_priced;        // LossPerLot's last answer was a price
 
    void              LoadEarlyCloses(void)
      {
@@ -120,6 +121,7 @@ public:
       m_close_min = 0;
       m_friday_min = 0;
       m_early_today = false;
+      m_priced = false;
       LoadEarlyCloses();
      }
 
@@ -168,16 +170,28 @@ public:
    // money (account currency) lost by 1 lot if the stop at distance sl_dist is hit. OrderCalcProfit converts the
    // profit currency (USD for GOLD) to the account's (JPY) at the current rate; SYMBOL_TRADE_TICK_VALUE does not
    // in the strategy tester (2026-12-20, XM GOLD# on a JPY account: 1.0 = USD per 0.01, so 1 % of 100,000 JPY
-   // was sized as 1,000 USD and every trade hit BG_MAX_LOTS). 0 when it cannot be computed.
+   // was sized as 1,000 USD and every trade hit BG_MAX_LOTS). 0 when it cannot be computed (Priced() is false then).
    double            LossPerLot(double sl_dist)
      {
+      m_priced = false;
       double px = SymbolInfoDouble(m_symbol, SYMBOL_BID);
       if(sl_dist <= 0.0 || px <= sl_dist)
          return 0.0;
       double profit = 0.0;
       if(!OrderCalcProfit(ORDER_TYPE_BUY, m_symbol, 1.0, px, px - sl_dist, profit))
          return 0.0;
-      return (profit < 0.0) ? -profit : 0.0;
+      m_priced = (profit < 0.0);
+      return m_priced ? -profit : 0.0;
+     }
+
+   bool              Priced(void) { return m_priced; }
+
+   // Can a stop be priced now? A JPY account needs the USDJPY rate for it. Where Market Watch does not show that symbol
+   // the terminal loads it with the first question and answers that one with 0, without an error (rehearsal, 2026-12-25:
+   // the first signal after every start of the terminal was skipped). So the hosts ask before a signal has to.
+   bool              CanPrice(void)
+     {
+      return LossPerLot(SymbolInfoDouble(m_symbol, SYMBOL_BID) * 0.001) > 0.0;
      }
 
    // money (account currency) lost if the stop at distance sl_dist is hit with `lots`

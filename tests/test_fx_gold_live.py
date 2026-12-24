@@ -746,6 +746,43 @@ def test_the_watch_alerts_on_an_unread_calendar_only_when_it_lasts(tmp_path, roo
     assert alerts(t0 + 400360, "0") == 1                                    # a new failure after a recovery
 
 
+def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root):
+    """Rehearsal 2026-12-25: without the USDJPY rate no lot size can be computed, and every signal is skipped. One read
+    is normal (the terminal loads the rate after its start); a build from before that day has no price_ok line."""
+    from botterter.ops.gold_watch import GoldWatch
+
+    fwd = tmp_path / "FWD"
+    fwd.mkdir()
+    cfg, g = _live_cfg(tmp_path, root)
+    g["forward_bridge"] = "xm_gold_fwd"
+    cfg.setdefault("bridges", {})["xm_gold_fwd"] = {"terminal": str(fwd / "terminal64.exe"), "role": "ea_host", "port": 1}
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    _approved(root)
+    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    hp = root / "state" / "fx" / "gold" / "host_fwd.json"
+    hp.write_text(json.dumps({"build_id": "fwd-x", "ts": time.time(), "modules": []}), encoding="utf-8")
+    t0 = 1798086000
+
+    def told(s: int, **kw) -> list[str]:
+        _status(g, server_time=str(t0 + s), **kw)
+        _fwd_status(g, server_time=str(t0 + s), **kw)
+        asyncio.run(w.tick())
+        return [e["text"] for e in _drain(events) if "円に換算でき" in e["text"]]
+
+    assert told(0) == [] and told(120) == []                                      # an older build
+    assert told(240, price_ok="0") == [] and told(360, price_ok="1") == []        # the rate comes after the start
+    assert told(480, price_ok="0") == [] and told(480, price_ok="0") == []        # closed market: nothing is confirmed
+    first = told(600, price_ok="0")
+    assert len(first) == 2 and all("USDJPY" in t for t in first)                   # it lasts: both hosts, once
+    assert sum("本番の EA" in t for t in first) == 1 and sum("フォワード用の EA" in t for t in first) == 1
+    assert told(720, price_ok="0") == []
+    over = told(840, price_ok="1")
+    assert len(over) == 1 and over[0].startswith("✅ GOLD 本番の EA")
+    assert told(960, price_ok="0") == [] and len(told(1080, price_ok="0")) == 2   # a new failure after a recovery
+
+
 def test_the_live_calendar_alert_also_needs_a_second_read(tmp_path, root):
     from botterter.ops.gold_watch import GoldWatch
 
