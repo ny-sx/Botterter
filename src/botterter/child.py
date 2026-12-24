@@ -19,6 +19,33 @@ from pathlib import Path
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)      # Windows: no console window for the child
 
 
+def background_window():
+    """STARTUPINFO for a desktop program started unattended (the MT5 terminals, 2026-12-24): its window opens
+    minimised and does not take the focus. Minimised, not hidden: a hidden terminal has no main window, and
+    fx/gold/live.restart_terminal closes it through that window (checked 2026-12-24: a minimised one closes).
+    None outside Windows."""
+    if not hasattr(subprocess, "STARTUPINFO"):
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 7                                      # SW_SHOWMINNOACTIVE
+    return si
+
+
+def run_hidden(argv: list[str], log: Path) -> int:
+    """Run `python -m botterter <argv>` in a hidden console and return its exit code. For scheduled commands that
+    start console programs (git, powershell, claude): from a console-less process each of those would open its own
+    window, but they share the hidden console of this child. Output goes to `log` (overwritten). No time limit here:
+    the scheduled task has one. (`conhost.exe --headless` was tried 2026-12-24: it returns 0 when the command fails.)"""
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe":                   # pythonw never gets a console, not even a hidden one
+        exe = exe.with_name("python.exe")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "w", encoding="utf-8", errors="replace") as f:
+        return subprocess.run([str(exe), "-m", "botterter", *argv], stdin=subprocess.DEVNULL, stdout=f,
+                              stderr=subprocess.STDOUT, creationflags=NO_WINDOW).returncode
+
+
 def child_cmd(argv: list[str]) -> list[str]:
     return [sys.executable, "-m", "botterter", *argv]
 

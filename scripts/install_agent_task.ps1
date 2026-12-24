@@ -33,6 +33,9 @@ $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root ".venv\Scripts\botterter.exe"
 if (-not (Test-Path $exe)) { throw "not found: $exe" }
 
+# botterterw.exe: no console window during a run (2026-12-24; output: logs\agent_run.console.log)
+$exew = Join-Path $root ".venv\Scripts\botterterw.exe"
+if (Test-Path $exew) { $exe = $exew }
 $action = New-ScheduledTaskAction -Execute $exe -Argument "agent run --skip-if-busy --domain $Domain" -WorkingDirectory $root
 $triggers = @($At | ForEach-Object { New-ScheduledTaskTrigger -Daily -At $_ })
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) `
