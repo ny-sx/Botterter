@@ -731,6 +731,16 @@ def test_a_tester_terminal_that_crashes_at_start_is_retried_and_not_counted(tmp_
     fl2 = _CrashOnce(root, tmp_path / "common2")
     res2 = T.Tester(cfg, g, root, launcher=fl2)._execute(spec)
     assert res2.status == T.NOT_RUN and "ended after 4 s" in res2.message and "Not counted" in res2.message
+    # an EA that fails to start still logs its test: that quick end is a failed run, not a start crash
+    fl3 = _CrashOnce(root, tmp_path / "common3")
+    logs = Path(g["tester"]["terminal"]).parent / "Tester" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    from datetime import datetime
+    now = datetime.now()
+    with open(logs / f"{now:%Y%m%d}.log", "a", encoding="utf-8") as fh:
+        fh.write(f"PE\t0\t{now:%H:%M:%S}.964\tCore 01\tGOLD#,M5: testing of Experts\\x.ex5 started\n")
+    res3 = T.Tester(cfg, g, root, launcher=fl3)._execute(spec)
+    assert res3.status == "failed"
 
 
 def test_a_run_without_a_summary_is_recorded_but_not_counted(tmp_path, root, monkeypatch):

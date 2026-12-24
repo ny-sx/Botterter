@@ -79,13 +79,19 @@ NO_SUMMARY = "the framework wrote no summary"   # a failed run without results: 
 NOT_RUN = "not_run"          # the tester agent never started (memory pressure, 2026-12-20): not counted as a test
 COMPILE_RETRY_S = 30
 RUN_RETRY_S = 60
-TERMINAL_CRASH_S = 30     # 2026-12-24: a tester terminal that ends this soon without a summary crashed at start
+TERMINAL_CRASH_S = 30     # 2026-12-24: a tester terminal that ends this soon, without a summary and without one line
+                          # in the tester's log, crashed at start (an EA that fails to start still logs its test)
 
 
 def tester_errors(term_dir: Path, t0: float, t1: float) -> list[str]:
     """Error lines of the tester manager's log (`Tester/logs/YYYYMMDD.log`) between t0 and t1 (local clock), without
     their prefix. Only lines MT5 marks as errors (level != 0) or that say "error": never prices or test dates."""
-    out: list[str] = []
+    return [msg for level, msg in _tester_log(term_dir, t0, t1) if level not in ("", "0") or "error" in msg.lower()]
+
+
+def _tester_log(term_dir: Path, t0: float, t1: float) -> list[tuple[str, str]]:
+    """(level, message) of every line of the tester manager's log between t0 and t1 (local clock)."""
+    out: list[tuple[str, str]] = []
     days = sorted({time.strftime("%Y%m%d", time.localtime(t)) for t in (t0, t1)})
     for day in days:
         p = Path(term_dir) / "Tester" / "logs" / f"{day}.log"
@@ -101,9 +107,7 @@ def tester_errors(term_dir: Path, t0: float, t1: float) -> list[str]:
                 continue
             if not (t0 - 2 <= ts <= t1 + 2):
                 continue
-            msg = "\t".join(parts[3:]).strip()
-            if parts[1].strip() not in ("", "0") or "error" in msg.lower():
-                out.append(msg)
+            out.append((parts[1].strip(), "\t".join(parts[3:]).strip()))
     return out
 
 
@@ -698,7 +702,7 @@ class Tester:
                 and not (res.run_dir / output_files(self.common, spec.run_id)["summary"].name).exists():
             errs = tester_errors(terminal_dir(g), t0, time.time())
             ran_s = getattr(self.launcher, "last_run_s", None)
-            if ran_s is not None and ran_s < TERMINAL_CRASH_S:
+            if ran_s is not None and ran_s < TERMINAL_CRASH_S and not _tester_log(terminal_dir(g), t0, time.time()):
                 res.status = NOT_RUN
                 res.message = (f"the tester terminal ended after {ran_s:.0f} s without running the test (it crashes "
                                "at start at times, Windows 0x80000004). Not counted as a test")
