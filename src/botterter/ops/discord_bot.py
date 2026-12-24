@@ -611,7 +611,7 @@ class OpsBot(discord.Client):
             return
 
         image = Path(ev["image"]) if ev.get("image") else None       # the chart of a GOLD backtest / gate post
-        if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate", "gold_results"):   # no buttons
+        if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate", "gold_results"):  # no buttons
             await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None, image=image)
             return
         if channel in ("gold", "gold_strategy", "gold_approvals", "gold_ops"):   # GOLD: promotion and live buttons only

@@ -354,9 +354,9 @@ def test_the_promotion_question_names_the_risk_and_the_halts(tmp_path, root, mon
 def test_only_live_builds_read_the_control_file():
     fw = (GOLD_INC / "Framework.mqh").read_text(encoding="utf-8")
     ctl = (GOLD_INC / "Control.mqh").read_text(encoding="utf-8")
-    assert "Control.mqh" in FRAMEWORK_FILES                            # copied to every terminal, part of the build hash
+    assert "Control.mqh" in FRAMEWORK_FILES           # copied to every terminal, part of the build hash
     assert 'BG_CONTROL_FILE "botterter_gold\\\\' + C.CONTROL_FILE + '"' in ctl
-    depth, live = 0, []                                                 # every use sits in an #ifdef BOTTERTER_GOLD_LIVE
+    depth, live = 0, []                                # every use sits in an #ifdef BOTTERTER_GOLD_LIVE
     for line in fw.splitlines():
         s = line.strip()
         if s.startswith("#if"):
