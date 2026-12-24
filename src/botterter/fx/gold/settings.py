@@ -36,8 +36,12 @@ _DEFAULTS: dict[str, Any] = {
     "history": {"source": "xm", "custom_symbol": "GOLD_DK", "instrument": "XAUUSD", "scale": 1000,
                 "from": "2025-01-01", "prehistory_days": 14, "xm_real_from": None, "spread_floor_points": 23, "sleep_s": 3.0,
                 "files_per_run": 480, "download_budget_min": 6, "import_min_days": 20, "import_timeout_min": 30},
+    # slow_*: (human decision 2026-12-24) a module with fewer holdout trades than holdout_min_trades, but at least
+    # slow_holdout_min_trades, passes when 2021-2023 are above 0 as well (old_years.py), over at least
+    # slow_old_min_trades trades. Defaults, not in fx.yaml: an ops process started before rejects a key it does not know
     "gate": {"max_grid": 8, "wfo_folds": 6, "min_trades_oos": 200, "min_positive_folds": 4, "min_dsr": 0.5,
-             "holdout_min_trades": 50, "min_tick_quality": 0.95, "recent_folds": 2, "required": None},
+             "holdout_min_trades": 50, "min_tick_quality": 0.95, "recent_folds": 2, "required": None,
+             "slow_holdout_min_trades": 15, "slow_old_min_trades": 50},
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 2},
     # forward.max_modules (30 since 2026-12-24, human decision; was 10): versions that still have to show something;
     # approved and live ones run on too without taking a slot, and a strong pass takes the slot of a weaker version
@@ -178,6 +182,9 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.gate.min_positive_folds must be <= wfo_folds")
     if not 1 <= int(gt["recent_folds"]) <= int(gt["wfo_folds"]):
         raise ValueError("gold.gate.recent_folds must be 1 .. wfo_folds")
+    if not 1 <= int(gt["slow_holdout_min_trades"]) <= int(gt["holdout_min_trades"]) or \
+            int(gt["slow_old_min_trades"]) < 1:
+        raise ValueError("gold.gate.slow_holdout_min_trades must be 1 .. holdout_min_trades, slow_old_min_trades >= 1")
     if gt["required"] is not None:
         from .gate import CHECK_NAMES
 

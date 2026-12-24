@@ -125,6 +125,11 @@ def check_text(key: str, msg: str, s: dict) -> str:
     elif key == "holdout" and "holdout_net" in s:
         val = f"{money('holdout_net', 'holdout_r')}・{s.get('holdout_trades')} 回" + \
             (f"（{need} 回以上）" if need else "")
+        if s.get("slow"):
+            old = s.get("old_years")
+            val += "。取引が少ない戦略なので、2021〜2023 年もプラスが条件: " + (
+                "まだ確かめていません" if old is None else "結果が出ませんでした" if "hidden" not in old else
+                f"1 回平均 {old['hidden']['avg_r']:+.2f} R・{old['hidden']['n']} 回")
     elif key == "history" and (m := re.search(r"([\d.]+%)", msg or "")):
         val = f"{m[1]}{at_least}"
     elif key == "oos_net" and "oos_net" in s:

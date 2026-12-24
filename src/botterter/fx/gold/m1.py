@@ -7,6 +7,7 @@ raising MaxBars for that session only (common.ini keeps its value), reads GOLD# 
 MetaTrader5 package, and stops the terminal again. Files: data/fx_gold_m1/<YYYY-MM>.parquet, ts = bar open (UTC ms),
 bid OHLC, tick_volume, spread (points). A month is done once it holds enough bars; the current and the previous
 month are refreshed once a day (the worker). Research sees the view only up to the GOLD holdout (data/query.py).
+The months before the tester's real ticks go into a dataset of their own, read once (old_years.py, 2026-12-24).
 """
 from __future__ import annotations
 
@@ -35,12 +36,12 @@ DONE_FRACTION = 0.7                    # a month with fewer bars than this share
 MAX_BARS = 5_000_000
 
 
-def month_path(data_dir: Path, month: date) -> Path:
-    return Path(data_dir) / DIR / f"{month:%Y-%m}.parquet"
+def month_path(data_dir: Path, month: date, dataset: str = DIR) -> Path:
+    return Path(data_dir) / dataset / f"{month:%Y-%m}.parquet"
 
 
-def _state_path(data_dir: Path) -> Path:
-    return Path(data_dir) / DIR / "_state.json"
+def _state_path(data_dir: Path, dataset: str = DIR) -> Path:
+    return Path(data_dir) / dataset / "_state.json"
 
 
 def months(start: date, today: date) -> list[date]:
@@ -128,10 +129,10 @@ class TerminalSession:
 OLD_RULE = "ny_close"        # the rule of the files written before the state file named one (2026-12-23)
 
 
-def reclock(data_dir: Path, old: str, new: str) -> int:
+def reclock(data_dir: Path, old: str, new: str, dataset: str = DIR) -> int:
     """The bars on disk were converted to UTC with server-clock rule `old`: converted back and again with `new`, and
     put into their months again (every file replaced once the whole set is ready). Returns the bars."""
-    files = sorted((Path(data_dir) / DIR).glob("*.parquet"))
+    files = sorted((Path(data_dir) / dataset).glob("*.parquet"))
     if not files:
         return 0
     df = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
@@ -141,7 +142,7 @@ def reclock(data_dir: Path, old: str, new: str) -> int:
     month = pd.to_datetime(df["ts"], unit="ms").dt.strftime("%Y-%m")
     tmps = []
     for m, part in df.groupby(month):
-        p = Path(data_dir) / DIR / f"{m}.parquet"
+        p = Path(data_dir) / dataset / f"{m}.parquet"
         tmp = p.with_suffix(".tmp")
         part.reset_index(drop=True).to_parquet(tmp, index=False)
         tmps.append((tmp, p))
@@ -153,29 +154,31 @@ def reclock(data_dir: Path, old: str, new: str) -> int:
 
 def update(cfg: dict, g: dict, data_dir: Path | None = None, root: Path | None = None, now_ms: int | None = None,
            opener: Callable[[Path], object] | None = None, launcher: Launcher | None = None,
-           force: bool = False) -> str:
-    """Fetch the months not yet done (and refresh the current and previous month), once a day."""
+           force: bool = False, dataset: str = DIR, start: date | None = None, end: date | None = None) -> str:
+    """Fetch the months not yet done (and refresh the current and previous month), once a day. dataset, start and end
+    (exclusive): a fixed range into a folder of its own, every month of it read once (old_years.py)."""
     from ...config import load_settings
 
     data_dir = Path(data_dir) if data_dir else (Path(root) / "data" if root else load_settings().data_dir)
     now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     today = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).date()
-    sp = _state_path(data_dir)
+    sp = _state_path(data_dir, dataset)
     st = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
     rule = g.get("server_time") or cfg["server_time"]
     if st and st.get("rule", OLD_RULE) != rule:
-        reclock(data_dir, st.get("rule", OLD_RULE), rule)
+        reclock(data_dir, st.get("rule", OLD_RULE), rule, dataset)
         st["rule"] = rule
         _save(sp, st)
     st["rule"] = rule
     if not force and st.get("day") == today.isoformat():
         return "m1 bars: done today"
-    start = date.fromisoformat(str(g["tester"].get("history_from") or "2024-01-01"))
+    start = start or date.fromisoformat(str(g["tester"].get("history_from") or "2024-01-01"))
     done = set(st.get("done", []))
     cur = date(today.year, today.month, 1)
     prev = cur - timedelta(days=1)
     recent = {cur, date(prev.year, prev.month, 1)}
-    todo = [m for m in months(start, today) if m.isoformat() not in done or m in recent]
+    last = min(today, end - timedelta(days=1)) if end else today
+    todo = [m for m in months(start, last) if m.isoformat() not in done or m in recent]
     if not todo:
         st["day"] = today.isoformat()
         _save(sp, st)
@@ -205,7 +208,7 @@ def update(cfg: dict, g: dict, data_dir: Path | None = None, root: Path | None =
                 df = df[(df["ts"] >= f_ms) & (df["ts"] <= t_ms)]
                 if df.empty:
                     continue
-                p = month_path(data_dir, m)
+                p = month_path(data_dir, m, dataset)
                 p.parent.mkdir(parents=True, exist_ok=True)
                 tmp = p.with_suffix(".tmp")
                 df.to_parquet(tmp, index=False)

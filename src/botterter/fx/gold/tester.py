@@ -76,6 +76,7 @@ class CompileError(TesterError):
         self.log_text = log_text
 
 
+REAL_TICKS = 4               # the ini's Model: every tick based on real ticks (1 = 1 minute OHLC, old_years.py)
 NO_SUMMARY = "the framework wrote no summary"   # a failed run without results: not counted (decision 2026-12-21)
 NOT_RUN = "not_run"          # the tester agent never started (memory pressure, 2026-12-20): not counted as a test
 COMPILE_RETRY_S = 30
@@ -309,7 +310,7 @@ def ini_to_date(to_date: date) -> date:
 
 
 def ini_text(g: dict, expert_rel: str, set_name: str, timeframe: str, from_date: date, to_date: date,
-             report_rel: str, symbol: str | None = None) -> str:
+             report_rel: str, symbol: str | None = None, model: int = REAL_TICKS, deposit: float | None = None) -> str:
     t = g["tester"]
     return "\n".join([
         "[Experts]", "AllowLiveTrading=0", "AllowDllImport=0", "Enabled=1", "",
@@ -319,12 +320,12 @@ def ini_text(g: dict, expert_rel: str, set_name: str, timeframe: str, from_date:
         f"Symbol={symbol or g['symbol']}",
         f"Period={timeframe}",
         "Optimization=0",
-        "Model=4",
+        f"Model={int(model)}",
         f"ExecutionMode={int(t['delay_ms'])}",
         f"FromDate={from_date.strftime(DATE_FMT)}",
         f"ToDate={ini_to_date(to_date).strftime(DATE_FMT)}",
         "ForwardMode=0",
-        f"Deposit={int(t['deposit'])}",
+        f"Deposit={int(deposit or t['deposit'])}",
         f"Currency={t['currency']}",
         "ProfitInPips=0",
         f"Leverage=1:{int(t['leverage'])}",
@@ -531,7 +532,7 @@ def slippage(t: pd.DataFrame) -> pd.Series:
 # ------------------------------------------------------------------ one run
 @dataclass
 class RunSpec:
-    kind: str                         # test | gate | probe
+    kind: str                         # test | gate | probe | old (old_years.py)
     module: Module
     params: dict[str, float]
     from_date: date
@@ -541,6 +542,8 @@ class RunSpec:
     job_id: int | None = None
     fixed_lots: float | None = None
     symbol: str | None = None         # None = gold.symbol (XM's GOLD#); the custom symbol for Dukascopy history
+    model: int = REAL_TICKS
+    deposit: float | None = None      # None = gold.tester.deposit
 
     def __post_init__(self):
         self.run_id = self.run_id or new_run_id(self.kind)
@@ -704,7 +707,8 @@ class Tester:
         ini = self.p.runs / spec.run_id / "tester.ini"
         ini.parent.mkdir(parents=True, exist_ok=True)
         ini.write_text(ini_text(g, f"Botterter\\Gold\\{test_expert_name(m)}.ex5", set_name, m.timeframe,
-                                spec.from_date, spec.to_date, report_rel, spec.symbol), encoding="utf-8")
+                                spec.from_date, spec.to_date, report_rel, spec.symbol, spec.model, spec.deposit),
+                       encoding="utf-8")
         t0 = time.time()
         outcome = self.launcher.run_terminal(Path(g["tester"]["terminal"]), ini, float(g["tester"]["timeout_min"]) * 60)
         res = RunResult(spec, "done", run_dir=ini.parent)
@@ -757,8 +761,7 @@ class Tester:
         if problems:
             res.status, res.message = "failed", "; ".join(problems)
             return res
-        deposit = float(self.g["tester"]["deposit"])
-        res.stats = trade_stats(res.trades, deposit)
+        res.stats = trade_stats(res.trades, float(spec.deposit or self.g["tester"]["deposit"]))
         res.real_from = run_real_from(self.g, spec, self.root)
         write_real_from(res.run_dir, res.real_from)
         res.quality = tick_quality(res.daily, spec.from_date, spec.to_date, int(self.g["tester"]["min_ticks_per_day"]),
