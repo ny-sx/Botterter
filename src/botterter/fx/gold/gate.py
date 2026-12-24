@@ -190,11 +190,55 @@ def run_test(path: str | Path, params_spec: str | None, from_d, to_d, cfg: dict,
             rec["started"] = time.time()
             reg.record_run(rec)
         text = test_text(res, g, note)
+        preview = _preview_line(res, g, root)
+        if preview:
+            text += "\n" + preview + "\n"
         if res.status == "done" and m.path.parent == paths(root).strategies.resolve():
             out = paths(root).reports / "tests" / f"{m.name}_{spec.run_id}.md"
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(text, encoding="utf-8")
         return res, text
+
+
+def tier_preview(trades: pd.DataFrame, family: str, name: str = "", version: str = "", grid: int = 1,
+                 g: dict | None = None, root: Path | None = None) -> dict:
+    """What evidence tier (forward.evidence_tier) the gate's walk-forward would give these trades: the same windows and
+    the same deflated Sharpe on the same days before the holdout. (human decision 2026-12-24) A strong pass enters the
+    forward demo at once, so research sends the modules that look strong here to the gate first.
+
+    trades: close_time (server clock), net (money at fixed lots, any unit) and r, from `fx gold test` or a Python
+    simulation of the whole visible history (from gold.history.from). One parameter point: the gate picks a point of
+    the grid before each window, so its own figures differ a little. grid: the combinations the module will have."""
+    from .forward import evidence_tier
+    from .history import plan
+    from .settings import load_gold_settings
+
+    g = g or load_gold_settings(root=root)
+    pl, k = plan(g, today()), int(g["gate"]["wfo_folds"])
+    from_d, h_start = pl["segments"][0][1], pl["holdout_start"]
+    t = trades[(trades["close_time"] >= pd.Timestamp(from_d)) & (trades["close_time"] < pd.Timestamp(h_start))].copy()
+    t["entry"] = t["close_time"].dt.normalize()
+    pnl = daily_pnl(t, from_d, h_start, float(g["tester"]["deposit"]))
+    oos, folds, oos_t = walk_forward([pnl], [t], [{}], pnl.index, k)
+    with GoldRegistry(root=root) as reg:
+        n = int(grid) + reg.prior_family_trials(name, family) + reg.prior_versions(name, version)
+    out = {"oos_net": float(oos_t["net"].sum()), "oos_r": float(oos_t["r"].fillna(0.0).sum()),
+           "positive_folds": sum(f["test_return"] > 0 for f in folds), "folds": len(folds), "n_trials": n,
+           "dsr": deflated_sharpe(oos, n, 1.0 / max(len(oos) - 1, 1))["dsr"]}
+    return {**out, "tier": evidence_tier(out, g["forward"])}
+
+
+def _preview_line(res: RunResult, g: dict, root: Path | None) -> str | None:
+    """tier_preview of a test that covers all the gate's days before the holdout, else None."""
+    from .history import plan
+
+    s, pl = res.spec, plan(g, today())
+    if res.status != "done" or s.from_date > pl["segments"][0][1] or s.to_date < pl["holdout_start"]:
+        return None
+    p = tier_preview(res.trades, s.module.family, s.module.name, s.module.version, len(s.module.grid()), g, root)
+    return (f"- gate preview (the gate's {p['folds']} windows before the holdout, this one point): "
+            f"{p['positive_folds']} of {p['folds']} windows positive, {p['oos_r']:+.1f} R, DSR {p['dsr']:.2f} "
+            f"(N={p['n_trials']}): a pass would be {p['tier']}")
 
 
 def _fmt_jpy(x) -> str:

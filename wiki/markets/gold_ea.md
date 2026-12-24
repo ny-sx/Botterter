@@ -40,10 +40,15 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
 
 ## The framework (what a module never does itself)
 - **Sizing**: lots = risk % × balance × conviction ÷ (stop distance × value of 1 lot per price unit); below half the
-  minimum lot → skip, half to one → the minimum lot; capped by `max_lots` and the open-risk cap. In the tester: fixed
+  minimum lot → skip (the forward demo: the minimum lot), half to one → the minimum lot; capped by `max_lots` and the
+  open-risk cap (not on the forward demo). In the tester: fixed
   lots (`gold.tester.fixed_lots`) so every grid point and window is comparable; results are also given in R.
 - **Orders**: market orders with server-side stop and target, magic 78000 + id (the tester: 78000; forward: 78000 + its
-  forward slot), comment `bg:<name>`, filling mode fallback.
+  forward slot), comment `bg:<name>`, filling mode fallback. On charts (since 2026-12-24) entries are sent without
+  waiting for the server's answer (`OrderSendAsync`; the answer comes to `Transaction`, a refused order is sent once
+  more when that can help, else logged as the skip `order_failed`) and the modules without a position are worked first:
+  with several modules on one tick the 2nd and 3rd order had filled ~0.3 worse than the 1st (20 fills). The tester
+  keeps the waiting call.
 - **Spread guard**: no entry when the spread is above `spread_guard_max_points` or `spread_guard_mult` × the recent median.
 - **US releases**: importance ≥ `news_min_importance`, `news_before_min` / `news_after_min`: no new entries and positions
   closed when the window starts. (2026-12-22, human decision) The major releases — event codes starting with
@@ -55,8 +60,8 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
   use `CalendarValueHistory`.
 - **Clock**: flat `eod_flat_min` before the daily break, no entries `no_entry_before_close_min` before it or
   `open_quiet_min` after the open, flat on Friday from `friday_flat_hour`, `max_hold_min` per trade.
-- **Loss limits**: per module per day, per account per day, the account stop (from the start balance, kept in a file
-  so a recompile does not reset it). Since 2026-12-22 a reload on a chart rebuilds today's losses from the deal
+- **Loss limits**: per module per day, per account per day (not on the forward demo since 2026-12-24), the account
+  stop (from the start balance, kept in a file so a recompile does not reset it). Since 2026-12-22 a reload on a chart rebuilds today's losses from the deal
   history. Live builds only (human decision 2026-12-22): the week (−8 %), the month (−15 %), the balance peak (−20 %)
   and the start balance (80 %, `live_account_stop_pct`) **halt** the live host: `botterter_gold\halt_<login>.txt`,
   every position closed, no entry until a human presses 再開 (Discord) or runs `fx gold resume`; the measurements
@@ -64,8 +69,8 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
 - **Kill switch**: `Common\Files\botterter_gold_kill` (`botterter fx gold kill`) → close everything and stop; live
   builds also read `botterter_gold_kill_live` (`fx gold kill --live`, Discord 本番を全停止: the live account only). Checked every 5 s on ticks and, since 2026-12-20, on a 5 s timer too (a quiet or closed market sends no ticks; found in handoff Step 7-5).
 - **Real accounts refused** unless the build defines `BOTTERTER_GOLD_LIVE` (only the live builds do, only for approved
-  versions). A live host closes positions with a GOLD-lane magic that none of its modules owns (a module dropped from
-  the build).
+  versions). A host (live, and since 2026-12-24 the forward one) closes positions with a GOLD-lane magic that none of
+  its modules owns (a module dropped from the build).
 - **Status file** (charts, 2026-12-22): `botterter_gold\status_<login>.txt` every 30 s (on the timer, so also without
   ticks): build, login, demo / real, algo trading switches, balance, equity, day / week / month, peak, halts, calendar
   state, the next release window. The ops service alerts on it.
@@ -151,7 +156,8 @@ package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `
   conservative; the XM holdout is the check that the edge exists on XM's own prices.
 
 ## Forward (`fx/gold/forward.py`, `gold.forward`)
-The host runs every gate pass (max 10), each pinned to its file and the parameters chosen before the holdout, on the
+The host runs the gate passes (30 slots since 2026-12-24, see "Strong passes enter at once" below; was 10), each pinned
+to its file and the parameters chosen before the holdout, on the
 `xm_gold_fwd` demo account (bridge role `ea_host`: the engine and the lab may not use it). Daily, on complete server
 days: P&L from the account's deals (bridge `POST /deals`, read only) ÷ the balance at the day's start → e(edge)
 (`self_scaled_e`); e(R per trade below half the gate's); entry cost vs the tester's. **Live candidate (pre-registered;
@@ -159,10 +165,37 @@ human decision 2026-12-22: the forward confirms the gate instead of proving the 
 ≥ 30 closes, cost ≤ 1.5 × the tester's, drawdown in R within the gate's out-of-sample maximum, e(far below the
 backtest) < 5, the forward's own net in R > 0 (added the same day: e(far below) measures against the gate's R per
 trade, which the recent-weighted gate lets be ≤ 0, e.g. gold_lowvol_fade −0.02 R) → one question on the GOLD approvals channel (本番に昇格 / 見送り, admins; the GOLD channel when it is not set). **Removed**: drawdown in R beyond 2 × the gate's, e(far
-below) ≥ 20, (human decision 2026-12-23, to free slots: ~2 passes a day, 10 slots) its own net in R ≤ 0 after 20
-business days (`early_remove_days`), no candidacy after 120 days, a 見送り, an independent reviewer's reject, or a human's
-replacement by a waiting version (`fx gold replace <old>:<new>`, since 2026-12-24: the new one gets the free slot first
-and starts its own forward record; answering the question on Discord does not run it, a human runs the command).
+below) ≥ 20, (human decision 2026-12-23, to free slots: ~2 passes a day) its own net in R ≤ 0 after 20
+business days (`early_remove_days`), no candidacy after 120 days, a 見送り, an independent reviewer's reject, a strong pass
+that takes its slot, or a human's replacement by a waiting version (`fx gold replace <old>:<new>`, since 2026-12-24: the
+new one gets the free slot first and starts its own forward record; answering the question on Discord does not run it, a
+human runs the command).
+
+### Strong passes enter at once (human decision 2026-12-24)
+The human: 「強い戦略をどんどんfwdテストしていくべき」. With 10 slots, all taken (half of them by standard and weak passes), a
+strong pass would have waited about four weeks. Now:
+- **30 slots** (`gold.forward.max_modules`); versions approved for live or live keep running here without a slot.
+- **Full host**: a strong pass enters at once and the weakest version leaves (`removed`, final): weak passes before
+  standard ones, the lowest forward R of the last daily evaluation first; never a strong one or a live candidate.
+  Standard and weak passes wait for a free slot (`plan_host`).
+- **The demo's own limits** (`forward_*` in `config/fx_gold_risk_limits.yaml`; builds with `BOTTERTER_GOLD_FORWARD`):
+  0.3 % risk a trade (was 1 %), 1.2 % daily loss per module (was 2 %), the minimum lot instead of a skip, no open-risk cap
+  and no daily limit of the account. Simulated with the framework's rules on the gate trades of 2026-01 .. 09-21 (30
+  modules, 11 of them doubled): the old limits stop 41 % of the entries, 0.3 % with the shared limits 6 %, the new rules
+  none (0 of 7,368); the worst day −8 % of the balance. The 50 % account stop stays. R and every rule in R are unchanged.
+- **Checked in the tester on real ticks (2026-12-24)**: the 10 forward modules in one host, 2026-08-03 .. 08-13: all 134
+  entries of their gate runs. 19 modules in the worst week for the old limits (2026-03-16 .. 19): no entry stopped by a
+  limit (old rules: 20), and the same 83 entries when the modules run in two halves. Refused, requoted and unanswered
+  entries were played through with a patched copy. The gate is unchanged: three modules alone under the gate's wrapper
+  gave the same trades as before the change in every column (7, 36 and 49 trades).
+- **Improved versions run beside the old one**, without a question. On the **real account** only one of the versions that
+  make the same trades: at least half of the entries (`gold.live.same_trades_max`) on the same side within 15 min, the
+  larger share of the two, on the forward demo since both entered (`same_as` in `fx/gold/forward.py`). The promotion
+  question names them, and 本番に昇格 is refused while the other one is approved or live (このモジュールを外す first).
+- **The gate first gets the modules that look strong** (`tier_preview` in `fx/gold/gate.py`, also printed by `fx gold test`
+  for a test over the whole visible history): the gate's windows, deflated Sharpe and trial count on one parameter point.
+  On the 21 modules gated until then it gave the gate's tier for 16; the other five were near a border.
+- A new build waits at most 6 h for a flat host, counted from the oldest build the EA has not loaded (`waiting_since`).
 
 Why the rule changed (2026-12-22, simulated with the gate's numbers of the two passes, 4,000 paths): with the old rule
 (e ≥ 20 on daily returns, ≥ 50 closes) gold_level_break_vol at its backtest's strength (+0.14 R a trade, 1.5 trades a
@@ -194,8 +227,8 @@ forward length (`evidence_tier`, `tier_needs` in `fx/gold/forward.py`; keys `str
 | weak | out of sample ≤ 0 in JPY or R, or DSR < 0.2 | 40 business days, 60 closes |
 
 The other conditions (cost, drawdown, e(far below) < 5, own net in R > 0) and the early removal after 20 business days
-are unchanged. When the host is full, waiting passes enter strongest first (tier, DSR, out-of-sample R), not in pass
-order. On 2026-12-23: gold_level_break_vol and gold_psar_vol strong, gold_level_break_hv standard (DSR 0.41), the three
+are unchanged. Waiting passes enter strongest first (tier, DSR, out-of-sample R), not in pass
+order (since 2026-12-24 a strong one does not wait, see above). On 2026-12-23: gold_level_break_vol and gold_psar_vol strong, gold_level_break_hv standard (DSR 0.41), the three
 above weak.
 
 Same day: research runs must show that an idea beats the random H4-direction busy-bar baseline (+0.03 R a trade) and
@@ -217,7 +250,7 @@ the 日報 and the reviews (commit 817bc14).
   today's baselines are taken from the first balance after the deposit (`Funded()` in the framework), so the stops
   measure from the deposit without a reload.
 - **Promotion**: 本番に昇格 on Discord (journaled in `secrets/gold_approvals.jsonl` by the ops service: only such
-  approvals count) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
+  approvals count; since 2026-12-24 refused while a live version makes the same trades) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
   the forward magic) into the live terminal and recompiles. A running terminal does not reload a recompiled EA
   (found on the forward terminal 2026-12-22), so the worker then closes the live terminal gracefully and starts it
   again (`gold.live.restart`); its chart comes back with the new build. Ops alerts when the status file does not
@@ -253,8 +286,8 @@ the 日報 and the reviews (commit 817bc14).
   such rows out of R).
 - Skipped entry signals are logged per module in `Common\Files\botterter_gold\skips_<login>.csv` (charts only). The
   forward evaluation counts them per module (`skips`, `skips_shared` = `open_risk` + `account_loss`, the skips that
-  the other modules on the shared demo account caused and the tester never has); `reports/fx_gold/forward.md` shows
-  them.
+  the other modules on the shared demo account caused and the tester never has; no new ones since 2026-12-24, when the
+  demo lost its shared limits); `reports/fx_gold/forward.md` shows them.
 - Ops watches the forward host's status file too (stale > 10 min, algo trading off, disconnected, no calendar).
 - A host that does not compile is a FAILED worker line (posted on the GOLD channel); the old build keeps running.
 - Backups (human decision 2026-12-23): the ops service copies state/ once a day (every *.sqlite through SQLite's

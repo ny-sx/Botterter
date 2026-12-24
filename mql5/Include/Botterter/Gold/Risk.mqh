@@ -9,6 +9,16 @@
 #define BOTTERTER_GOLD_RISK_MQH
 
 #define BG_SPREAD_SAMPLES 360
+// (human decision 2026-12-24) the forward demo host runs many modules on one account, and a forward test must take what
+// the module takes alone in the gate: a smaller risk per trade, its own daily limit (forward_* in the yaml), and none
+// of the limits the modules would share (Framework.mqh: open risk, the account's day)
+#ifdef BOTTERTER_GOLD_FORWARD
+#define BG_USE_RISK_PCT BG_FORWARD_RISK_PER_TRADE_PCT
+#define BG_USE_MODULE_DAY_PCT BG_FORWARD_MODULE_DAILY_LOSS_PCT
+#else
+#define BG_USE_RISK_PCT BG_RISK_PER_TRADE_PCT
+#define BG_USE_MODULE_DAY_PCT BG_MODULE_DAILY_LOSS_PCT
+#endif
 
 class CGoldRisk
   {
@@ -117,7 +127,8 @@ public:
 
    // ---- lots: risk_per_trade_pct of the balance lost at the stop, x conviction. fixed_lots > 0 (tester gate
    // runs): fixed_lots x conviction instead (no compounding). Below half the minimum lot: 0 (skip); half .. 1
-   // minimum lot: the minimum lot. Capped at BG_MAX_LOTS and the symbol's maximum.
+   // minimum lot: the minimum lot. Capped at BG_MAX_LOTS and the symbol's maximum. The forward demo host takes the
+   // minimum lot instead of a skip, for the convictions the gate trades (0.01 lots x conviction: from 0.5).
    double            Lots(double sl_dist, double conviction, double balance, double fixed_lots)
      {
       double vmin = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN);
@@ -130,7 +141,7 @@ public:
          raw = fixed_lots * conviction;
       else
         {
-         double risk_money = balance * BG_RISK_PER_TRADE_PCT / 100.0 * conviction;
+         double risk_money = balance * BG_USE_RISK_PCT / 100.0 * conviction;
          double loss_per_lot = LossPerLot(sl_dist);
          if(loss_per_lot <= 0.0)
             return 0.0;                         // no price to convert with: skip rather than guess
@@ -140,7 +151,11 @@ public:
       if(vmax > 0.0)
          raw = MathMin(raw, vmax);
       if(raw < vmin * 0.5)
+#ifdef BOTTERTER_GOLD_FORWARD
+         return (conviction >= 0.5) ? vmin : 0.0;
+#else
          return 0.0;
+#endif
       if(raw < vmin)
          return vmin;
       double lots = MathFloor(raw / step + 1e-9) * step;

@@ -907,12 +907,12 @@ def test_the_forward_status_lists_each_version_with_trades_and_pnl(tmp_path, roo
     pos = [x for x in deals if x["entry"] == 1]
     net = sum(x["profit"] for x in pos)
     wins = sum(x["profit"] > 0 for x in pos)
-    assert f"`{m.name}`" in text and f"決済 {len(pos)} 回（勝ち {wins}・負け {len(pos) - wins}" in text
-    assert f"{net:+,.0f} 円" in text and "口座残高 3,001,234 円" in text
+    assert f"- `{m.name}`：" in text and f"決済 {len(pos)} 回（勝ち {wins}）" in text
+    assert f"{net:+,.0f} 円" in text and "口座残高 3,001,234 円" in text and "動いている戦略 1 本（枠 1/30）" in text
     today = [x for x in pos if FW.server_date(x["time"], g.get("server_time", "ny_close"))
              == FW.server_date(now, g.get("server_time", "ny_close"))]
-    assert f"今日 {len(today)} 回" in text and today            # today's closes count (the daily evaluation's do not)
-    assert "本番候補まで：あと 営業日 5/" in text               # entry day + 4 days before today; today not counted
+    assert today and f"、今日 {sum(x['profit'] for x in today):+,.0f} 円" in text   # today's closes count here
+    assert f"候補まで 5/{g['forward']['min_days']} 日・" in text   # entry day + 4 days before today; today not counted
     p = FW.write_forward_status(now, cfg, g, root, bridge=_AcctBridge(deals), now_s=now)
     assert p.parent == root / "state" / "fx" / "gold" / "forward_status" and p.read_text(encoding="utf-8") == text
     with GoldRegistry(root=root) as reg:                     # read-only: no events, no state

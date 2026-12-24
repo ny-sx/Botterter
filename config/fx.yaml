@@ -281,6 +281,9 @@ gold:
                                 # not reload a recompiled EA; its charts come back with the new build)
     autostart: true             # (human request 2026-12-23) the worker starts the live terminal (/portable) when it is not
                                 # running (after a reboot / logon or a crash); false keeps it closed
+    same_trades_max: 0.5        # (human decision 2026-12-24) versions that make at least this share of their trades at the
+                                # same time on the same side (measured on the forward demo): only one may be live. The
+                                # button 本番に昇格 is refused until the other one is taken out of live by a human
   # (human decision 2026-12-21: weigh the recent past) the holdout is the newest 90 days before the gate day, rolling;
   # research runs see everything before today's holdout start (tester tests and Python's fx_gold_m1 / XAUUSD rows)
   holdout_days: 90              # used when gold.history.xm_real_from is empty
@@ -327,7 +330,11 @@ gold:
   forward:
     start_balance: 3000000      # the forward demo account's balance (JPY): 3,000,000 since 2026-12-23 (human: no minimum-lot
                                 # rounding; was 100,000 until then, so the days before carry a slightly smaller return)
-    max_modules: 10             # modules in the host EA at once (more wait for a slot)
+    max_modules: 30             # (human decision 2026-12-24: strong passes enter at once; was 10) versions in the
+                                # host EA that still have to show something; approved and live ones run on without
+                                # taking a slot. When it is full a strong pass takes the slot of the weakest version
+                                # (weak passes before standard ones, the worst forward result first), others wait.
+                                # The demo's own risk limits: forward_* in config/fx_gold_risk_limits.yaml
     # Live candidate (human decision 2026-12-22: the forward confirms the gate instead of proving the edge again; an
     # e-value >= 20 took > 1 year at the modules' backtest strength): >= min_days business days, >= min_trades closes,
     # cost <= max_cost_ratio, drawdown in R within the gate's, e(far below the backtest) < confirm_e_short_max, the

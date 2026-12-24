@@ -38,7 +38,9 @@ _DEFAULTS: dict[str, Any] = {
     "gate": {"max_grid": 8, "wfo_folds": 6, "min_trades_oos": 200, "min_positive_folds": 4, "min_dsr": 0.5,
              "holdout_min_trades": 50, "min_tick_quality": 0.95, "recent_folds": 2, "required": None},
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 2},
-    "forward": {"start_balance": 100000, "max_modules": 10, "min_days": 20, "min_trades": 30, "e_alarm": 20,
+    # forward.max_modules (30 since 2026-12-24, human decision; was 10): versions that still have to show something;
+    # approved and live ones run on too without taking a slot, and a strong pass takes the slot of a weaker version
+    "forward": {"start_balance": 100000, "max_modules": 30, "min_days": 20, "min_trades": 30, "e_alarm": 20,
                 "fdr_alpha": 0.10, "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20,
                 "confirm_e_short_max": 5, "max_days": 120, "early_remove_days": 20, "restart": True,
                 # (human decision 2026-12-23, evidence tiers) the gate's own evidence sets how long the forward runs:
@@ -54,7 +56,10 @@ _DEFAULTS: dict[str, Any] = {
     # (human decision 2026-12-22, fx/gold/live.py) the real account's portable terminal: the worker builds GoldHostLive
     # into it; stale_min = the live host's status file older than this counts as not running; restart = restart the
     # live terminal after a new build (a running terminal does not reload a recompiled EA)
-    "live": {"terminal": None, "metaeditor": None, "stale_min": 5, "restart": True, "autostart": True},
+    # same_trades_max (human decision 2026-12-24): versions that make at least this share of their trades at the same
+    # time on the same side may all run on the forward demo, but only one of them on the real account
+    "live": {"terminal": None, "metaeditor": None, "stale_min": 5, "restart": True, "autostart": True,
+             "same_trades_max": 0.5},
 }
 
 # key: (lowest, highest, integer)
@@ -65,6 +70,9 @@ LIMIT_KEYS: dict[str, tuple[float, float, bool]] = {
     "account_daily_loss_pct": (0.1, 50.0, False),
     "account_stop_pct": (1.0, 99.0, False),
     "max_lots": (0.01, 10.0, False),
+    # (human decision 2026-12-24) the forward demo host: many modules on one account, none may stop another one
+    "forward_risk_per_trade_pct": (0.01, 5.0, False),
+    "forward_module_daily_loss_pct": (0.1, 50.0, False),
     "spread_guard_mult": (1.0, 20.0, False),
     "spread_guard_max_points": (1, 10000, True),
     "news_min_importance": (1, 3, True),
@@ -184,6 +192,8 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.live.terminal must not be the tester's terminal")
     if not 1 <= float(lv["stale_min"]) <= 120:
         raise ValueError("gold.live.stale_min must be 1 .. 120")
+    if not 0 < float(lv["same_trades_max"]) <= 1:
+        raise ValueError("gold.live.same_trades_max must be in (0, 1]")
     if not 0 < float(g["forward"]["fdr_alpha"]) < 1:
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
     if int(g["forward"]["early_remove_days"]) < 0:
