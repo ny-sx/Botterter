@@ -626,3 +626,42 @@ def test_the_live_calendar_alert_also_needs_a_second_read(tmp_path, root):
         asyncio.run(w.tick())
         seen.append(sum("経済指標カレンダーを読めない" in e["text"] for e in _drain(events)))
     assert seen == [0, 1]
+
+
+def test_the_worker_starts_the_forward_and_the_collector_terminal_too(tmp_path, monkeypatch):
+    """2026-12-24 (human OK): the forward host's and the collector's (calendar) terminal are started again when they
+    crashed; a bridge with collect: false (stopped on purpose) is never started."""
+    for name in ("STD", "FWD", "KIWAMI"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "terminal64.exe").write_text("x")
+    cfg = {"bridges": {"xm_std_demo": {"terminal": str(tmp_path / "STD" / "terminal64.exe"), "collect": True},
+                       "xm_kiwami_demo": {"terminal": str(tmp_path / "KIWAMI" / "terminal64.exe"), "collect": False},
+                       "xm_gold_fwd": {"terminal": str(tmp_path / "FWD" / "terminal64.exe"), "collect": False}}}
+    g = {"forward_bridge": "xm_gold_fwd"}
+    assert [lab for lab, _ in L.other_terminals(cfg, g)] == ["forward", "xm_std_demo (collector, calendar)"]
+    monkeypatch.setattr(L, "START_CHECK_S", 0)
+    monkeypatch.setattr(L, "START_RETRY_S", 0)
+    monkeypatch.setattr(L, "research_session", lambda: False)
+    started = []
+    alive = {tmp_path / "STD"}                          # the collector's terminal runs, the forward one crashed
+    pids = lambda exe: [5] if (exe.parent in alive or exe.parent in started) else []
+    out = L.ensure_other_terminals(cfg, g, starter=started.append, pids=pids)
+    assert started == [tmp_path / "FWD"]
+    assert out[0].startswith("NOTICE the forward terminal was not running") and "runs (pid 5)" in out[1]
+    started.clear()
+    out = L.ensure_other_terminals(cfg, g, starter=started.append, pids=lambda exe: [])
+    assert len(started) == 2 * L.START_TRIES and all(o.startswith("FAILED") for o in out)
+    assert "start it by hand" in out[0]
+    assert L.ensure_other_terminals(cfg, {**g, "terminals_autostart": False}, starter=started.append) == \
+        ["terminal autostart off (gold.terminals_autostart)"]
+    monkeypatch.setattr(L, "research_session", lambda: True)
+    assert "never started from research" in L.ensure_other_terminals(cfg, g, starter=started.append)[0]
+
+
+def test_the_worker_checks_the_other_terminals_right_after_the_live_one():
+    import inspect
+
+    from botterter.fx.gold import cli
+
+    src = inspect.getsource(cli.worker)
+    assert src.index('("live terminal"') < src.index('("terminals"') < src.index('("gate"')

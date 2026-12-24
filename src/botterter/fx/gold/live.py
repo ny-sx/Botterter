@@ -258,6 +258,51 @@ def ensure_live_terminal(g: dict, root: Path | None = None, starter: Callable[[P
     return f"NOTICE the live terminal was not running (reboot, logon or a crash): started it ({exe} /portable)"
 
 
+def other_terminals(cfg: dict, g: dict) -> list[tuple[str, Path]]:
+    """(label, folder) of the terminals the GOLD lane needs besides the live one: the forward host's and every
+    collecting bridge's (the collector's terminal writes the economic calendar the gate's tester reads)."""
+    from .forward import forward_terminal
+
+    out: list[tuple[str, Path]] = []
+    fwd = forward_terminal(cfg, g)
+    if fwd is not None:
+        out.append(("forward", fwd))
+    for name, b in (cfg.get("bridges") or {}).items():
+        if b.get("collect", True) and b.get("terminal"):
+            folder = Path(b["terminal"]).parent
+            if all(folder != f for _, f in out):
+                out.append((f"{name} (collector, calendar)", folder))
+    return out
+
+
+def ensure_other_terminals(cfg: dict, g: dict, starter: Callable[[Path], None] | None = None,
+                           pids: Callable[[Path], list[int]] | None = None) -> list[str]:
+    """(2026-12-24, human OK) the forward and the collector's terminal crash at times (0x80000004) and their bridges
+    cannot start them again: the worker starts a terminal that does not run (checked, START_TRIES tries).
+    gold.terminals_autostart: false turns this off. Never from research sessions."""
+    if not g.get("terminals_autostart", True):
+        return ["terminal autostart off (gold.terminals_autostart)"]
+    if research_session():
+        return ["terminals are never started from research sessions"]
+    out = []
+    for label, term in other_terminals(cfg, g):
+        exe = Path(term) / "terminal64.exe"
+        if not exe.exists():
+            out.append(f"the {label} terminal is not installed ({term})")
+            continue
+        running = (pids or terminal_pids)(exe)
+        if running:
+            out.append(f"the {label} terminal runs (pid {', '.join(map(str, running))})")
+        elif _start_checked(term, starter or start_terminal, pids or terminal_pids):
+            log.warning("gold: the %s terminal was not running; started %s /portable", label, exe)
+            out.append(f"NOTICE the {label} terminal was not running (a crash, reboot or logon): started it "
+                       f"({exe} /portable)")
+        else:
+            out.append(f"FAILED the {label} terminal was not running and was started {START_TRIES} times, but it "
+                       f"does not run ({exe} /portable): start it by hand")
+    return out
+
+
 def load_state(g: dict, root: Path | None = None, now_s: float | None = None) -> tuple[str, str]:
     """('ok' | 'waiting' | 'failed' | 'none', text): does the live host run the newest build?"""
     sp = live_state_path(root)
