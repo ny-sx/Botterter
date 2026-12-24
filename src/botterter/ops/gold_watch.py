@@ -278,7 +278,8 @@ class GoldWatch:
             await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
                             f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
                             "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
-                            f"{self._trial_text()}）{_evidence_text(d)}{self._live_fit_text(r['name'], r['version'])}"
+                            f"{self._trial_text()}）{_evidence_text(d)}{self._old_years_text(r['name'], r['version'])}"
+                            f"{self._live_fit_text(r['name'], r['version'])}"
                             f"{self._same_trades_text(r['name'], r['version'])}",
                             kind="gold_candidate", strategy=key)
         elif r["event"] == "live_entered":
@@ -467,6 +468,18 @@ class GoldWatch:
                         f"{fit['largest_pct']:.1f}%）。")
         return out + (f"\n本番は今 {n} 本です。{n + 1} 本にすると、どれも想定どおりに稼いでいても、口座全体の自動停止が年に "
                       f"{L.halts_a_year(n + 1):.1f} 回ほど起きる試算です（残高 30 万円、2026 年 9 月までの 1 年の値動きで計算）。")
+
+    def _old_years_text(self, name: str, version: str) -> str:
+        """How this candidate did in 2018-07 .. 2023, before the years it was chosen on (human decision 2026-12-24)."""
+        try:
+            from ..fx.gold import old_years
+            from ..fx.gold.registry import GoldRegistry
+
+            with GoldRegistry(root=self.root) as reg:
+                return old_years.text_ja(old_years.of(reg, name, version))
+        except Exception:                   # noqa: BLE001 - the question goes out without the line
+            log.exception("gold old years not read")
+            return ""
 
     def _same_trades_text(self, name: str, version: str) -> str:
         """The versions on their way to live, or there, that make the same trades as this candidate (2026-12-24)."""

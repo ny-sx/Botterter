@@ -42,7 +42,16 @@ EQ_DATASETS = {
     "fx_calendar": ("fx_calendar/calendar.parquet", False),
     # XM's GOLD# M1 bars (fx/gold/m1.py, the GOLD EA lane, 2026-12-20): cut like fx_duka (GOLD runs: the GOLD cut)
     "fx_gold_m1": ("fx_gold_m1/*.parquet", False),
+    # the same bars before the tester's real ticks, 2015-08 .. 2023-12 (fx/gold/old_years.py, 2026-12-24): see below
+    "fx_gold_m1_old": ("fx_gold_m1_old/*.parquet", False),
 }
+# (human decision 2026-12-24) research sessions see the old GOLD# bars up to here: 2021-2023 are kept unseen, the gate
+# checks the modules with few trades on them (fx/gold/old_years.py)
+GOLD_OLD_VIEW = "fx_gold_m1_old"
+GOLD_OLD_HIDDEN_FROM = "2021-01-01"
+# XM's history of 2015-08 .. 2018-04 holds 658 "minutes" at 00:00 server time with the range, the volume and the close
+# of the whole day that begins there (26,000 ticks and more; a real minute of those years has up to 1,034): left out
+GOLD_OLD_MAX_TICKS = 20_000
 # GOLD EA lane research runs only (human decision 2026-12-20, "gold-python-data-cutoff" (b)): fx_duka's XAUUSD rows
 # and fx_calendar end where the GOLD gate's holdout starts (gold.history.xm_real_from) instead of at the bulk cut,
 # so Python sees the same days as the tester. Set by agent/research.py for `--domain gold` only; never longer than
@@ -160,6 +169,12 @@ def _split_partitions(data_dir: Path, dataset: str) -> tuple[list[Path], list[Pa
     return clean, dirty
 
 
+def _day_ms(day: str) -> int:
+    from datetime import datetime, timezone
+
+    return int(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
 def _gold_where(ds: str, gcut: int, bcut: int | None) -> str:
     """The view filter of a GOLD research run: XAUUSD in fx_duka, fx_calendar and fx_gold_m1 end before gcut, the rest
     as usual."""
@@ -223,6 +238,10 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
         if any(data_dir.glob(pattern)):
             src = (data_dir / pattern).as_posix()
             w = _gold_where(ds, gcut, bcut) if gcut is not None else bwhere
+            if ds == GOLD_OLD_VIEW:
+                w = f" where tick_volume < {GOLD_OLD_MAX_TICKS}"
+                if gcut is not None or bcut is not None:                # any research session
+                    w += f" and ts < {_day_ms(GOLD_OLD_HIDDEN_FROM)}"
             con.execute(f"create view {ds} as select * from read_parquet('{src}', hive_partitioning={str(hive).lower()}, "
                         f"union_by_name=true){w}")
     # HL builder-code fills (data/builder_fills.py): cut like the HL-collected data (the research holdout), not like

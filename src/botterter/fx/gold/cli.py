@@ -203,6 +203,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
 
     out: list[str] = []
     from .history import worker_step
+    from . import old_years
     from .m1 import update as m1_update
     from .xm_ticks import worker_step as keep_xm_ticks
 
@@ -213,13 +214,15 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("terminals", lambda: ensure_other_terminals(cfg, g)),
                      ("calendar", lambda: calendar_step(cfg)), ("early closes", lambda: early_close_step(root)), ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
+                     ("old bars", lambda: old_years.fetch(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("evidence", lambda: grade_passes(g, root)),       # before the host: its slots follow the tier
                      ("host", lambda: [update_host(cfg, g, root)]),
                      ("host load", lambda: [check_host_loaded(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)),
                      ("comments", lambda: [str(render(root))]),
-                     ("screen", lambda: screen_step(cfg, g, root))):
+                     ("screen", lambda: screen_step(cfg, g, root)),
+                     ("old years", lambda: old_years.check_passes(cfg, g, root))):      # last: a minute a version
         try:
             out += [f"{what}: {x}" for x in fn()]
         except Exception as e:  # noqa: BLE001 - one failing step must not stop the others

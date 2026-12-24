@@ -17,6 +17,8 @@ unique name + version), pins the file (state/fx/gold/modules/) and queues a job.
      2026-12-21 (human decision: weigh the recent past, send more to the forward demo) a pass needs only
      gold.gate.required (the newest `recent_folds` windows, also with one more spread, and the holdout, besides the
      data checks); the older windows and the DSR are reported. The forward lane's e-value rule judges live candidacy.
+     Since 2026-12-24 (human decision) a slow module, 15 .. 49 holdout trades instead of 50, passes when it also made
+     money in 2021-2023, which no research run sees: one more tester run at the chosen point (old_years.py).
 The raw trade logs (holdout included) stay in state/fx/gold/runs/, which research agents cannot read.
 
 The worker writes nothing while state/fx/gold/research.lock exists (a gold research run is going on): the research
@@ -38,6 +40,7 @@ import pandas as pd
 from ...backtest.gate import min_backtest_years, walk_forward
 from ...backtest.metrics import deflated_sharpe, sharpe_per_bar
 from ...data.query import bulk_cutoff_ms, research_cutoff_ms
+from . import old_years
 from .mql import LintError, Module, load_module, load_pinned, pin_module
 from .registry import GoldRegistry
 from .settings import limits_hash, paths
@@ -51,6 +54,7 @@ log = logging.getLogger(__name__)
 RUN_ENV = "BOTTERTER_GOLD_RUN"          # set by the research wrapper for a gold run: the per-run budgets
 LOCK_STALE_S = 6 * 3600
 GATE_NO_SUMMARY_RETRIES = 3     # per job: tester runs that stopped without the framework's logs, run again
+GATE_OLD_YEARS_TRIES = 6        # per job: runs on the old years without a result before the module fails
 TEST_DEFAULT_DAYS = 180
 
 
@@ -292,6 +296,12 @@ def test_text(res: RunResult, g: dict, note: str | None = None) -> str:
             lines.append(f"- WARNING: {res.summary['violations']} reads of an unclosed bar (shift < 1) were clamped "
                          "to shift 1: fix the module")
         lines += [""] + stats_lines(res.stats, deposit)
+        days, gg = (s.to_date - s.from_date).days, g["gate"]
+        per_holdout = len(res.trades) * int(g["holdout_days"]) / days if days else 0.0
+        if 0 < per_holdout < int(gg["holdout_min_trades"]):
+            lines += ["", f"- a slow module: about {per_holdout:.0f} trades in the gate's {g['holdout_days']} holdout "
+                          f"days; below {gg['holdout_min_trades']} it needs {gg['slow_holdout_min_trades']} and "
+                          "2021-2023 above 0"]
     return "\n".join(lines) + "\n"
 
 
@@ -333,11 +343,22 @@ def _net_r(t: pd.DataFrame) -> tuple[float, float]:
     return r, r - float((t["spread_cost"].fillna(0.0) / t["risk_money"]).sum())
 
 
-def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int,
-             from_d: date, to_d: date, h_start: date | None = None) -> tuple[bool, dict, dict]:
+def _old_years_ok(old: dict | None, gg: dict) -> tuple[bool, str]:
+    """Did a slow module make money in 2021-2023? No figures (not run, no result) = no."""
+    n = int(gg["slow_old_min_trades"])
+    need = f"2021-2023 must be above 0 over at least {n} trades: "
+    if not old or "hidden" not in old:
+        return False, need + (old or {}).get("failed", "not run")
+    h = old["hidden"]
+    return h["avg_r"] > 0 and h["n"] >= n, need + f"{h['avg_r']:+.3f} R a trade, {h['n']} trades"
+
+
+def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, from_d: date, to_d: date,
+             h_start: date | None = None, old: dict | None = None) -> tuple[bool, dict, dict]:
     """The pass rule on the trade lists of every grid point (same window, fixed lots). Returns (passed, checks,
     summary); checks map name -> (ok, message). h_start: the holdout's first day (default: the newest
-    gold.holdout_days; with the Dukascopy history, XM's first real-tick day)."""
+    gold.holdout_days; with the Dukascopy history, XM's first real-tick day). old: the chosen point on the old years
+    (old_years.figures), needed by a slow module only."""
     gg, deposit = g["gate"], float(g["tester"]["deposit"])
     k = int(gg["wfo_folds"])
     h_start = h_start or to_d - timedelta(days=int(g["holdout_days"]))
@@ -431,9 +452,16 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int,
     checks["deflated_sharpe"] = (dsr["dsr"] >= float(gg["min_dsr"]),
                                  f"DSR {dsr['dsr']:.3f} >= {gg['min_dsr']:g} (N={n_eff} = grid {len(grid)} + the "
                                  f"other gate trials of the GOLD lane {n_prior})")
-    checks["holdout"] = (h_net > 0 and h_r > 0 and h_n >= int(gg["holdout_min_trades"]),
+    need_n, slow_n = int(gg["holdout_min_trades"]), int(gg["slow_holdout_min_trades"])
+    enough, count = h_n >= need_n, f"{h_n} trades >= {need_n}"
+    summary["slow"] = slow_n <= h_n < need_n
+    if summary["slow"]:
+        enough, why = _old_years_ok(old, gg)
+        count = f"{h_n} trades >= {slow_n}, fewer than {need_n}, so {why}"
+        summary["old_years"] = old
+    checks["holdout"] = (h_net > 0 and h_r > 0 and enough,
                          f"holdout from {h_start} at the params chosen before it: {h_net:+,.0f} JPY and {h_r:+.1f} R > 0, "
-                         f"{h_n} trades >= {gg['holdout_min_trades']}")
+                         f"{count}")
     # (human decision 2026-12-21) the newest walk-forward windows weigh most: gold's regime changes, so a module only
     # has to work in the recent past (and the holdout); the older windows and the DSR are shown, not required
     n_rec = min(int(gg.get("recent_folds") or len(folds)), len(folds))
@@ -505,6 +533,9 @@ def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dic
                   f"{summary['oos_max_dd_jpy']:+,.0f} JPY, annualised Sharpe {summary['oos_sharpe']:.2f}, "
                   f"{summary['trades_per_day']:.2f} trades per day",
                   f"- entry vs the signal's mid in the tester: {summary['tester_slippage']} (price units)"]
+        if "seen" in (summary.get("old_years") or {}):
+            lines.append("- the chosen point on the old years (M1 bars, costs as today): "
+                         + old_years.line(summary["old_years"], research))
         best = results[summary["chosen"]]
         lines += ["", "## Chosen point " + ("before the holdout" if research else "over the whole window")] + \
             stats_lines(trade_stats(seen(best.trades), deposit), deposit)
@@ -734,12 +765,53 @@ def job_results(job, m: Module, g: dict, tester: Tester) -> list[RunResult]:
     return combine_points([_load_result(tester, s) for s in specs], len(m.grid()))
 
 
+def _wants_old_years(checks: dict, summary: dict, g: dict) -> bool:
+    """Only the small number of holdout trades keeps this module from a pass."""
+    req = required_checks(g)
+    return bool(summary.get("slow")) and summary["holdout_net"] > 0 and summary["holdout_r"] > 0 and \
+        all(ok for k, (ok, _) in checks.items() if k != "holdout" and (req is None or k in req))
+
+
+def _run_old_years(reg: GoldRegistry, job, m: Module, state: dict, summary: dict, trades: pd.DataFrame,
+                   tester: Tester) -> dict | None:
+    """The chosen point on the old years, kept in the job's state. None = no result yet: the next worker run tries
+    again, GATE_OLD_YEARS_TRIES times at most (a version has one gate run, and the terminal can crash at start)."""
+    jid = int(job["id"])
+    try:
+        old, why = old_years.run(tester, reg, m, summary["params"],
+                                 trades[trades["close_time"] < pd.Timestamp(summary["holdout_start"])], jid)
+    except TesterBusy as e:
+        log.info("gold gate job %s waits: %s", jid, e)
+        reg.update_job(jid, "running")
+        return None
+    except TesterUnavailable as e:
+        old, why = None, str(e)
+    if old is None:
+        tries = int(state.get("old_years_tries", 0)) + 1
+        log.info("gold gate job %s: no result on the old years (%s of %s): %s", jid, tries, GATE_OLD_YEARS_TRIES, why)
+        if tries < GATE_OLD_YEARS_TRIES:
+            reg.update_job(jid, "running", {"old_years_tries": tries})
+            return None
+        old = {"failed": f"no result in {tries} tester runs ({why})"}
+    reg.update_job(jid, "running", {"old_years": old})
+    return old
+
+
 def finish_job(reg: GoldRegistry, job, m: Module, family: str, g: dict, root: Path | None, tester: Tester) -> str:
     state = json.loads(job["state_json"] or "{}")
     results = job_results(job, m, g, tester)
     from_d, to_d = (date.fromisoformat(x) for x in state["window"])
     hs = date.fromisoformat(state["holdout_start"]) if state.get("holdout_start") else None
-    passed, checks, summary = evaluate(results, m.grid(), g, reg.lane_trials(m.name, m.version), from_d, to_d, hs)
+
+    def judge(old: dict | None) -> tuple[bool, dict, dict]:
+        return evaluate(results, m.grid(), g, reg.lane_trials(m.name, m.version), from_d, to_d, hs, old)
+
+    passed, checks, summary = judge(state.get("old_years"))
+    if "old_years" not in state and _wants_old_years(checks, summary, g):
+        old = _run_old_years(reg, job, m, state, summary, results[summary["chosen"]].trades, tester)
+        if old is None or research_lock_held(root):      # a run began meanwhile: the verdict waits for its end
+            return "running"
+        passed, checks, summary = judge(old)
     summary["segments"] = [list(s) for s in state.get("segments", [])]
     _finish(reg, job, m, passed, checks, summary, results, g, root)
     return "done"
@@ -788,7 +860,9 @@ def import_manual(job_id: int, cfg: dict, g: dict, root: Path | None = None, tes
             return "still missing:\n" + "\n".join(missing)
         no_research_run()                  # one may have started while the logs were read
         call = reg._one("select family from gate_calls where name = ? and version = ?", (m.name, m.version))
-        finish_job(reg, reg.job(job_id), m, call["family"] if call else m.family, g, root, t)
+        st = finish_job(reg, reg.job(job_id), m, call["family"] if call else m.family, g, root, t)
+        if st != "done":
+            return f"{m.name} v{m.version}: imported; the worker still has to run it on the old years"
         r = reg.gate_result(m.name, m.version)
         return f"{m.name} v{m.version}: {'PASS' if r['passed'] else 'FAIL'} ({r['report']})"
 
