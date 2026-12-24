@@ -549,10 +549,11 @@ def fetch_deals(bridge, from_day: date, to_day: date, chunk_days: int = 30) -> l
 
 def host_trades(g: dict, prefix: str = "fwd-") -> pd.DataFrame:
     """The host EAs' own trade logs (Common\\Files\\botterter_gold\\host_<login>.csv), the builds whose id starts with
-    prefix (fwd- forward, live- live)."""
+    prefix (fwd- forward, live- live). A log is empty while its account has no trade yet: the EA's first start there
+    writes the header, which reaches the disk with the first trade or when the EA ends."""
     d = common_files(g) / LOG_DIR
-    frames = [read_trades(p) for p in sorted(d.glob("host_*.csv"))] if d.exists() else []
-    frames = [f for f in frames if len(f)]
+    logs = [p for p in sorted(d.glob("host_*.csv")) if p.stat().st_size] if d.exists() else []
+    frames = [f for f in map(read_trades, logs) if len(f)]
     if not frames:
         return pd.DataFrame()
     t = pd.concat(frames, ignore_index=True)

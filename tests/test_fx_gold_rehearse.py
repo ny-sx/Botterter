@@ -17,7 +17,7 @@ from test_fx_gold_live import _approved, _drain, _live_cfg, _status, portable_te
 from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
 from botterter.fx.gold import rehearse as RH
-from botterter.fx.gold.forward import HOST_DEFINES
+from botterter.fx.gold.forward import HOST_DEFINES, host_trades
 from botterter.fx.gold.gate import GoldRefused
 from botterter.fx.gold.mql import load_module, pin_module
 from botterter.fx.gold.registry import GoldRegistry
@@ -130,6 +130,21 @@ def test_the_rule_judges_the_rehearsals_trades(pc):
     assert [s["magic"] for s in C.read_control(pc.g)["stops"]] == [78002]
     with GoldRegistry(root=pc.root) as reg:
         assert reg.status(pc.b.name, pc.b.version) == "forward"
+
+
+def test_an_account_without_a_trade_yet_has_an_empty_log(pc):
+    """(2026-12-24, seen when the first rehearsal began) On an account of its own for the first time, the EA's log has no
+    header on the disk before the first trade or the EA's end: the panel and every evaluation failed until then."""
+    _start(pc)
+    _on(pc, "777")
+    _trades(pc, pc.a, 78001, [1.0], "rehearse-x")
+    log = L.host_dir(pc.g) / "host_777.csv"
+    log.rename(log.with_name("host_776.csv"))
+    log.write_bytes(b"")
+    assert len(host_trades(pc.g, "rehearse-")) == 1                                    # the other accounts' still count
+    assert "リハーサル中" in P.panel_text(P.snapshot(pc.cfg, pc.g, pc.root))
+    log.with_name("host_776.csv").unlink()
+    assert len(host_trades(pc.g, "rehearse-")) == 0 and len(P.snapshot(pc.cfg, pc.g, pc.root)["trades"]) == 0
 
 
 def test_a_limit_can_be_tried_out(pc):
