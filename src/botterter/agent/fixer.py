@@ -405,24 +405,18 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
         head = _git(["rev-parse", "HEAD"], wt)
         files = changed_files(wt, base, head)
         if not files:
-            _git(["branch", "-D", rec["branch"]], PROJECT_ROOT, check=False)
             return rec if (rec["items"] or rec["warnings"]) else None
         rec.update(sha=head, files=files)
         bad = policy_violations(files)
         if bad:
             rec["status"] = "rejected_policy"
             rec["warnings"].append(f"fix touched human-owned files {bad}: branch discarded")
-            _git(["branch", "-D", rec["branch"]], PROJECT_ROOT, check=False)
             return rec
         ok, tail = run_tests(wt, float(cfg.get("test_timeout_minutes", 25)) * 60)
         rec["tests"] = {"passed": ok, "tail": tail}
         rec["status"] = "proposed" if ok else "tests_failed"
         rec["diffstat"] = _git(["diff", "--stat", f"{base}..{head}"], wt)
         _write_report(rec, _git(["diff", f"{base}..{head}"], wt, timeout=300))
-        if not ok:                                  # the report keeps the diff; only passing branches stay
-            _remove_worktree(wt)
-            wt = None
-            _git(["branch", "-D", rec["branch"]], PROJECT_ROOT, check=False)
         return rec
     except Exception as e:
         log.exception("autofix failed")
@@ -442,7 +436,9 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
             rec["warnings"].append(f"fixer changed the main checkout (restored {ir.restored}, "
                                    f"quarantined {ir.quarantined})")
         if wt is not None:
-            _remove_worktree(wt)
+            _remove_worktree(wt)            # first: git does not delete a branch that is checked out
+            if rec["status"] != "proposed":  # only passing branches stay; after an error (-d) also one with commits
+                _git(["branch", "-d" if rec["status"] == "error" else "-D", rec["branch"]], PROJECT_ROOT, check=False)
         if rec.get("status") != "no_change" or rec["items"] or rec["warnings"]:
             AUTOFIX_DIR.mkdir(parents=True, exist_ok=True)
             with PROPOSALS.open("a", encoding="utf-8") as f:
