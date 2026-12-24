@@ -12,17 +12,26 @@
 # may ask for less, conviction 0 .. 1). Lots below half the minimum lot are skipped; half .. 1 minimum lot trade the
 # minimum lot.
 risk_per_trade_pct: 1.0
-# Sum of the open risk (distance to the stop x lots) of every module at once, % of the balance
+# Sum of the open risk (distance to the stop x lots) of every module at once, % of the balance (the live account; not
+# the forward demo since 2026-12-24, see forward_* below)
 max_open_risk_pct: 3.0
 # A module that lost this much of the balance today (server day) takes no new trade until the next day
 module_daily_loss_pct: 2.0
-# The whole account: losing this much today closes every position and stops new trades until the next day
+# The whole account: losing this much today closes every position and stops new trades until the next day (the live
+# account; not the forward demo since 2026-12-24)
 account_daily_loss_pct: 5.0
 # Equity below this % of the starting balance (the balance when the EA started) closes everything and stops the EA
 # until a human restarts it
 account_stop_pct: 50.0
 # Largest position of one trade, in lots
 max_lots: 0.10
+# The forward demo account only (human decision 2026-12-24: up to 30 modules share it, and each must take there what it
+# takes alone in the gate). A smaller risk per trade and a module's own daily limit replace the two values above, and
+# the two limits the modules would share (max_open_risk_pct, account_daily_loss_pct) are not applied; the account stop
+# stays. Lots below half the minimum trade the minimum lot. Simulated on 2026-01 .. 09 with 30 modules: the old values
+# would have stopped 41 % of the entries, these none; the worst day -8 %
+forward_risk_per_trade_pct: 0.3
+forward_module_daily_loss_pct: 1.2
 # Spread guard: no entry while the spread exceeds spread_guard_mult x its recent median, or spread_guard_max_points
 spread_guard_mult: 3.0
 spread_guard_max_points: 80

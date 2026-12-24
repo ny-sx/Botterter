@@ -9,8 +9,15 @@ build the EA last initialised (its line in MQL5/Logs) with the newest one; a bui
 the forward demo terminal (gold.forward.restart, human request 2026-12-22) once the host is flat (its status file; human
 decision 2026-12-23: a position adopted after a restart loses its stop distance in the log, so R = 0), and 30 min
 later it reports FAILED, which
-the ops service posts on the GOLD channel, so the human attaches GoldHostFwd again. At most
-gold.forward.max_modules versions at a time.
+the ops service posts on the GOLD channel, so the human attaches GoldHostFwd again.
+
+Slots (human decision 2026-12-24: strong passes go into the forward at once, one after another): at most
+gold.forward.max_modules versions that still have to show something (status forward / candidate; approved and live ones
+keep running here without taking a slot). A strong pass that finds no free slot takes the one of the weakest version:
+weak passes before standard ones, the worst forward result first (plan_host). A new version of a module enters beside
+the old one; only the live account keeps one of the versions that make the same trades (same_trades).
+Limits on this account (forward_* in config/fx_gold_risk_limits.yaml): a smaller risk per trade, a daily limit per
+module and none for all of them together, so no module misses an entry because of another one.
 
 Daily (first worker cycle of a server day), per version, on server days since it entered (since 2026-12-23, human
 decision: the entry day too, with what closed after the entry; was: from the next complete day):
@@ -28,8 +35,8 @@ once on the GOLD approvals channel (本番に昇格 / 見送り, admins only; si
 automatically: fx/gold/live.py).
 Removal: drawdown in R beyond remove_dd_mult x the gate's, e(far below) >= remove_e_short, its own net in R <= 0
 after early_remove_days business days (human decision 2026-12-23: frees slots for newer passes), no candidacy after
-max_days, a human's 見送り, or a human's replacement by a waiting version (replace_version) -> `removed`; the next
-host build drops it.
+max_days, a human's 見送り, a human's replacement by a waiting version (replace_version), or a strong pass that takes
+its slot (plan_host) -> `removed`; the next host build drops it.
 
 Live: since 2026-12-22 (human decision) the worker builds the approved versions into the live terminal itself
 (fx/gold/live.py). `botterter fx gold build-live` still writes a standalone copy with a procedure into
@@ -62,7 +69,10 @@ from .tester import (LOG_DIR, CompileError, Launcher, TesterUnavailable, _copy_c
 log = logging.getLogger(__name__)
 FWD_EXPERT = "GoldHostFwd"
 ACTIVE = ("forward", "candidate", "approved", "live")   # live versions keep running on the demo too
+IN_A_SLOT = ("forward", "candidate")                    # they take one of the max_modules slots
 OUT_ENTRIES = (1, 2, 3)          # DEAL_ENTRY_OUT, _INOUT, _OUT_BY
+# what the framework builds: a live build may trade a real account, a forward build has the forward demo's limits
+HOST_DEFINES = {"live": "#define BOTTERTER_GOLD_LIVE", "forward": "#define BOTTERTER_GOLD_FORWARD"}
 
 
 # ------------------------------------------------------------------ host generation
@@ -108,7 +118,7 @@ def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None
     note = ", ".join(f"{e['name']} v{e['version']} #{e['magic']}" for e in sorted(entries, key=lambda e: e["magic"]))
     return (tmpl.replace("{{BUILD_ID}}", build_id).replace("{{BUILD_NOTE}}", note or "no modules")
             .replace("{{KIND}}", kind)
-            .replace("{{LIVE_DEFINE}}", "#define BOTTERTER_GOLD_LIVE" if kind == "live" else "// forward build: demo only")
+            .replace("{{HOST_DEFINE}}", HOST_DEFINES[kind])
             .replace("{{INCLUDES}}", "\n".join(incs)).replace("{{BUILD_HASH}}", build_hash(entries, root))
             .replace("{{ADD_MODULES}}", "\n".join(adds)))
 
@@ -161,16 +171,33 @@ def tier_needs(tier: str | None, fw: dict) -> tuple[int, int]:
     return int(fw["min_days"]), int(fw["min_trades"])
 
 
+TIERS = ("strong", "standard", "weak")          # the order in which waiting versions enter
+
+
 def _priority(summ: dict, fw: dict) -> tuple:
-    rank = {"strong": 0, "standard": 1, "weak": 2}[evidence_tier(summ, fw)]
-    return rank, -float(summ.get("dsr") or 0.0), -float(summ.get("oos_r") or 0.0)
+    return TIERS.index(evidence_tier(summ, fw)), -float(summ.get("dsr") or 0.0), -float(summ.get("oos_r") or 0.0)
 
 
-def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None) -> tuple[list[dict], list[tuple[str, str]]]:
-    """(the versions the forward host should run, the versions that enter now). Waiting versions enter while there
-    is room: first the ones a human put in the place of a removed version (replace_version), then the strongest gate
-    evidence (evidence_tier, then DSR, then out-of-sample R; human decision 2026-12-23; before, in the order they
-    passed)."""
+def forward_r(root: Path | None = None) -> dict[tuple[str, str], float]:
+    """The forward's own net in R per version, from the last daily evaluation (state/fx/gold/forward_state.json)."""
+    try:
+        rows = json.loads(forward_state_path(root).read_text(encoding="utf-8")).get("rows") or []
+    except (OSError, ValueError):
+        return {}
+    return {(r["name"], r["version"]): float(r.get("r") or 0.0) for r in rows}
+
+
+def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None
+              ) -> tuple[list[dict], list[tuple[str, str]], dict[tuple[str, str], tuple[str, str]]]:
+    """(the versions the forward host should run, the versions that enter now, the versions that leave for one of
+    those: {leaving: entering}). Waiting versions enter while there is room: first the ones a human put in the place of
+    a removed version (replace_version), then the strongest gate evidence (evidence_tier, then DSR, then out-of-sample
+    R; human decision 2026-12-23; before, in the order they passed).
+
+    (human decision 2026-12-24) Without room a strong pass takes the slot of the weakest version instead of waiting:
+    weak passes before standard ones, the lowest forward R (the last daily evaluation) first. Never a strong one, and
+    never one a human is asked about (candidate)."""
+    fw = g["forward"]
     passed = [r for r in reg.gate_results(passed=True)]
     seen, active, waiting = set(), [], []
     for r in passed:
@@ -183,20 +210,26 @@ def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None) -> tuple[lis
             active.append(key)
         elif st == "waiting":
             waiting.append(key)
-    room = max(int(g["forward"]["max_modules"]) - len(active), 0)
+    status = {k: reg.status(*k) for k in active}
+    room = max(int(fw["max_modules"]) - sum(st in IN_A_SLOT for st in status.values()), 0)
     chosen = {json.loads(e["detail_json"] or "{}").get("replaced_by")
               for e in reg.forward_events() if e["event"] == "removed"}
-    waiting.sort(key=lambda k: ("@".join(k) not in chosen,             # stable: equal ones keep their order
-                                *_priority(_gate_summary(reg, *k), g["forward"])))
-    entering = waiting[:room]
+    rank = {k: _priority(_gate_summary(reg, *k), fw) for k in active + waiting}
+    waiting.sort(key=lambda k: ("@".join(k) not in chosen, *rank[k]))  # stable: equal ones keep their order
+    entering, late = waiting[:room], [k for k in waiting[room:] if rank[k][0] == TIERS.index("strong")]
+    r_now = forward_r(root)
+    weaker = sorted((k for k in active if status[k] == "forward" and rank[k][0] > TIERS.index("strong")),
+                    key=lambda k: (-rank[k][0], r_now.get(k, 0.0), [-x for x in rank[k][1:]]))
+    leaving = dict(zip(weaker, late))
+    entering += leaving.values()
     entries = []
-    for name, version in active + entering:
+    for name, version in [k for k in active if k not in leaving] + entering:
         m = load_pinned(name, version, root)
         summ = _gate_summary(reg, name, version)
         params = summ.get("params") or m.defaults()
         entries.append({"name": name, "version": version, "module": m, "params": params,
                         "magic": reg.slot(name, version) if (name, version) in entering else _magic_of(reg, name, version)})
-    return entries, entering
+    return entries, entering, leaving
 
 
 def _magic_of(reg: GoldRegistry, name: str, version: str) -> int:
@@ -209,8 +242,8 @@ def _magic_of(reg: GoldRegistry, name: str, version: str) -> int:
 def replace_version(spec: str, root: Path | None = None) -> str:
     """A human's decision to run a waiting version instead of one in the forward host. spec: "<old>:<new>", module names
     (<module>@<version> when a name has several). `old` gets its `removed` record, and the next host build gives `new`
-    the first free slot. Without it (gold_level_break_vol and its break-even version, 2026-12-24) `new` waits while the
-    slots are full, and runs beside `old`, the same idea at twice the risk, as soon as any slot is free."""
+    the first free slot. For a human who wants `old` out: without it an improved version runs beside the old one
+    (human decision 2026-12-24)."""
     sides = [x.strip().partition("@") for x in spec.split(":")]
     if len(sides) != 2 or not all(name for name, _, _ in sides):
         raise GoldRefused(f"<old module>:<new module> is needed, got {spec!r}")
@@ -246,7 +279,7 @@ def update_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher
     if research_lock_held(root):
         return "a gold research run is going on: the host waits"
     with GoldRegistry(root=root) as reg:
-        entries, entering = plan_host(reg, g, root)
+        entries, entering, leaving = plan_host(reg, g, root)
         bh = build_hash(entries, root)
         sp = host_state_path(root)
         prev = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
@@ -268,16 +301,29 @@ def update_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher
             return "FAILED the forward host does not compile (the old build keeps running): " + "; ".join(e.errors[:5])
         except TesterUnavailable as e:
             return f"FAILED the forward host was not compiled (the old build keeps running, tried again every run): {e}"
+        r_now = forward_r(root)
+        for old, new in leaving.items():
+            tier = TIER_JA[evidence_tier(_gate_summary(reg, *old), g["forward"])]
+            reg.forward_event(*old, "removed", {
+                "why": f"枠がいっぱいなので、強い合格の `{new[0]}` v{new[1]} に譲ります（{tier}、フォワードの損益 "
+                       f"{r_now.get(old, 0.0):+.1f}R）", "displaced_by": "@".join(new)})
         for e in entries:
             if (e["name"], e["version"]) in entering:
-                reg.forward_event(e["name"], e["version"], "entered",
-                                  {"magic": e["magic"], "params": e["params"], "build": build_id})
+                reg.forward_event(e["name"], e["version"], "entered", {
+                    "magic": e["magic"], "params": e["params"], "build": build_id,
+                    "tier": evidence_tier(_gate_summary(reg, e["name"], e["version"]), g["forward"])})
+        now = time.time()
+        # a build that replaces one the EA has not loaded yet keeps its place in the wait for a flat host
+        got = loaded_host(term)
+        since = now if not prev or (got and got["build_id"] == prev.get("build_id")) \
+            else float(prev.get("waiting_since") or prev.get("ts") or now)
         sp.parent.mkdir(parents=True, exist_ok=True)
-        sp.write_text(json.dumps({"build_hash": bh, "build_id": build_id, "ts": time.time(),
+        sp.write_text(json.dumps({"build_hash": bh, "build_id": build_id, "ts": now, "waiting_since": since,
                                   "modules": [{k: e[k] for k in ("name", "version", "magic", "params")}
                                               for e in entries]}, indent=1), encoding="utf-8")
         return f"host {build_id} compiled with {len(entries)} modules" + (
-            f" ({len(entering)} entered)" if entering else "")
+            f" ({len(entering)} entered)" if entering else "") + (
+            f", {len(leaving)} left for a stronger one" if leaving else "")
 
 
 # ------------------------------------------------------------------ is the new build running? (2026-12-22)
@@ -303,7 +349,8 @@ def loaded_host(term: Path, max_files: int = 14) -> dict | None:
     return None
 
 
-FLAT_WAIT_MAX_S = 6 * 3600       # a host that never gets flat is restarted anyway this long after the build
+FLAT_WAIT_MAX_S = 6 * 3600       # a host that never gets flat is restarted anyway this long after the first build
+                                 # it has not loaded
 
 
 def forward_positions(g: dict, now_s: float | None = None) -> int | None:
@@ -354,9 +401,10 @@ def check_host_loaded(cfg: dict, g: dict, root: Path | None = None, now_s: float
     if (g.get("forward") or {}).get("restart") and "restarted" not in st and not research_session() \
             and (term / "terminal64.exe").exists():
         held = forward_positions(g, now)
-        if held and now - float(st.get("ts", 0)) < FLAT_WAIT_MAX_S:
+        since = float(st.get("waiting_since") or st.get("ts", 0))
+        if held and now - since < FLAT_WAIT_MAX_S:
             return (f"waiting until the forward host is flat ({held} position(s)) to restart it for {want} "
-                    f"(built {(now - float(st.get('ts', 0))) / 60:.0f} min ago)")
+                    f"(waiting for {(now - since) / 60:.0f} min)")
         try:
             msg = (restarter or _restart_forward)(term)
         except Exception as e:  # noqa: BLE001 - the build stands; the FAILED line below follows after the grace
@@ -442,6 +490,65 @@ def host_skips(g: dict, prefix: str = "fwd-") -> pd.DataFrame:
     t["time"] = pd.to_datetime(t["time"], format="%Y.%m.%d %H:%M:%S", errors="coerce")
     t["magic"] = pd.to_numeric(t["magic"], errors="coerce").fillna(0).astype("int64")
     return t[t["run_id"].astype(str).str.startswith(prefix)]
+
+
+SAME_TRADE = np.timedelta64(15, "m")   # two entries on the same side at most this far apart are the same trade
+SAME_TRADES_MIN_N = 5                  # fewer trades of a version say nothing about how much it shares
+
+
+def same_trades(trades: pd.DataFrame, a: int, b: int, since: pd.Timestamp | None = None) -> float | None:
+    """How much two versions (magic numbers) make the same trades in the host's log: the share of the one's entries that
+    the other makes too, the larger of the two directions (a rare module whose every trade a busy one makes as well adds
+    nothing beside it). None when neither has SAME_TRADES_MIN_N trades since `since` (server clock)."""
+    if not len(trades):
+        return None
+    t = trades[trades["open_time"].notna()]
+    if since is not None:
+        t = t[t["open_time"] >= since]
+    of = {m: {s: np.sort(v["open_time"].to_numpy(dtype="datetime64[ns]")) for s, v in
+              t[t["magic"].astype("int64") == m].groupby("side")} for m in (a, b)}
+    shares = []
+    for mine, other in ((of[a], of[b]), (of[b], of[a])):
+        n = sum(len(v) for v in mine.values())
+        if n < SAME_TRADES_MIN_N:
+            continue
+        hit = 0
+        for side, x in mine.items():
+            y = other.get(side)
+            if y is None or not len(y):
+                continue
+            i = np.searchsorted(y, x)
+            gap = np.minimum(np.abs(x - y[np.clip(i, 0, len(y) - 1)]), np.abs(x - y[np.clip(i - 1, 0, len(y) - 1)]))
+            hit += int((gap <= SAME_TRADE).sum())
+        shares.append(hit / n)
+    return max(shares) if shares else None
+
+
+def same_as(reg: GoldRegistry, g: dict, name: str, version: str, statuses: tuple[str, ...] = ("approved", "live"),
+            trades: pd.DataFrame | None = None) -> list[dict]:
+    """The versions in one of `statuses` that make at least gold.live.same_trades_max of their trades together with this
+    one on the forward demo since both entered it (live versions run on there too): [{name, version, status, share}],
+    the largest share first. (human decision 2026-12-24) Only one of them may be on the real account."""
+    trades = host_trades(g) if trades is None else trades
+    slots = {nv: magic for magic, nv in reg.slots().items()}
+    me = slots.get((name, version))
+    if me is None:
+        return []
+    rule = g.get("server_time", "ny_close")
+
+    def entered(nv: tuple[str, str]) -> float:
+        return next((float(e["ts"]) for e in reg.forward_events(*nv) if e["event"] == "entered"), 0.0)
+
+    out = []
+    for nv, magic in slots.items():
+        if nv == (name, version) or reg.status(*nv) not in statuses:
+            continue
+        ts = max(entered(nv), entered((name, version)))
+        since = pd.Timestamp(int(utc_to_server_ms(np.array([int(ts * 1000)], dtype="int64"), rule)[0]), unit="ms")
+        share = same_trades(trades, me, magic, since)
+        if share is not None and share >= float(g["live"]["same_trades_max"]):
+            out.append({"name": nv[0], "version": nv[1], "status": reg.status(*nv), "share": share})
+    return sorted(out, key=lambda r: -r["share"])
 
 
 def _e_short(r_days: list[tuple[int, float]], avg_r: float | None, sd_r: float | None) -> float:
@@ -644,7 +751,13 @@ def _save_state(p: Path, day: date, rows: list[dict]) -> None:
 def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) -> Path:
     """reports/fx_gold/forward.md: what research sessions see of the forward lane (status, days, closes, alarms;
     no P&L, like the FX lab)."""
+    lim = load_gold_limits(root)
+    in_slot = sum(r["status"] in IN_A_SLOT for r in rows)
     lines = ["# GOLD フォワード（KIWAMI デモ）", "",
+             f"枠（2026-12-24 から）: {in_slot} / {g['forward']['max_modules']} 本。本番に上がった戦略は数えません。満員でも"
+             "強い合格はすぐ入り、代わりに弱い合格、次に標準の合格から、フォワードの結果が悪い順に外れます。改良版は旧版と"
+             f"並べて動かします。1 回のリスクは残高の {lim['forward_risk_per_trade_pct']:g}%、モジュールごとの 1 日の損失上限は "
+             f"{lim['forward_module_daily_loss_pct']:g}% で、全モジュール共有の上限はありません", "",
              f"候補の条件（事前登録、2026-12-22 から）: {g['forward']['min_days']} 営業日以上・決済 "
              f"{g['forward']['min_trades']} 回以上（2026-12-23 から、ゲートの証拠で変わる: 強い合格 "
              f"{tier_needs('strong', g['forward'])[0]} 営業日・{tier_needs('strong', g['forward'])[1]} 回、弱い合格 "
@@ -655,7 +768,8 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
              f"{g['forward']['early_remove_days']} 営業日たってフォワードの損益（R）が 0 以下なら外す（枠を空けるため）。"
              "本番では最初の決済の一定回数が試用期間です", "",
              "見送り: エントリーのシグナルが出たのに入らなかった回数（2026-12-23 から記録）。「共有口座」は、ほかの"
-             "モジュールのせいで見送った分（同時リスクの上限、口座全体の 1 日の損失上限）で、テスターでは起きません", "",
+             "モジュールのせいで見送った分（同時リスクの上限、口座全体の 1 日の損失上限）で、共有の上限をなくした "
+             "2026-12-24 からは増えません", "",
              "| module | version | magic | 状態 | 証拠 | 開始 | 営業日 | 決済 | 見送り（うち共有口座） |",
              "|---|---|---:|---|---|---|---:|---:|---:|"]
     for r in rows:
@@ -739,7 +853,9 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
     except Exception:  # noqa: BLE001
         acct = {}
     day0 = datetime(today_srv.year, today_srv.month, today_srv.day, tzinfo=timezone.utc).timestamp()
-    active, gone, tot_net, tot_closes, tot_today = [], [], 0.0, 0, 0.0
+    groups: dict[str, list[tuple[float, str]]] = {"live": [], **{t: [] for t in TIERS}}
+    gone, tot_net, tot_closes, tot_today = [], 0.0, 0, 0.0
+    names = [r["name"] for r in rows if not r["removed"] and r["status"] in ACTIVE]
     for r in rows:
         key = (r["name"], r["version"])
         e_srv = int(utc_to_server_ms(np.array([int(ent_ts[key] * 1000)], dtype="int64"), rule)[0]) / 1000
@@ -760,40 +876,44 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         tot_today += t_net
         days = len(weekdays(date.fromisoformat(r["entered"]), today_srv))
         gdd = r.get("gate_dd_r")
-        need = []
         need_days, need_closes = tier_needs(r.get("tier"), fw)
-        if days < need_days:
-            need.append(f"営業日 {days}/{need_days}")
-        if r["closes"] < need_closes:
-            need.append(f"決済 {r['closes']}/{need_closes}")
-        if r["r"] <= 0:
-            need.append("R がプラスになること")
-        sk = r.get("skips") or {}
-        lines = [f"**`{r['name']}`** v{r['version']}（{STATUS_JA.get(r['status'], r['status'])}、"
-                 f"{TIER_JA.get(r.get('tier') or 'standard')}、"
-                 f"{r['entered']} から {days} 営業日）",
-                 summary_line(r["name"], root),
-                 f"- 決済 {n} 回（勝ち {wins}・負け {n - wins}"
-                 + (f"、勝率 {wins / n:.0%}" if n else "") + f"）　損益 {r['net']:+,.0f} 円（{r['r']:+.1f}R）",
-                 f"- 今日 {t_n} 回 {t_net:+,.0f} 円　最大下落 {r['dd_r']:.1f}R"
-                 + (f"（ゲートでは {gdd:.1f}R）" if gdd is not None else "")
-                 + (f"　見送り {sum(sk.values())} 回" if sk else "")
-                 + (f"　コスト テスターの {r['cost_ratio']:.1f} 倍" if r.get("cost_ratio") is not None else "")]
-        lines.append("- 本番候補まで：" + ("条件を満たしています（毎朝の判定を待っています）" if not need
-                                          else "あと " + "、".join(need)))
-        active.append("\n".join(lines))
+        # one line of figures per module since 2026-12-24 (up to 30 modules and more; what is out of its bounds is said
+        # with ⚠), and under it what the module does (human request 2026-12-24)
+        line = (f"- `{r['name']}`" + (f" v{r['version']}" if names.count(r["name"]) > 1 else "")
+                + f"：{r['r']:+.1f}R、{r['net']:+,.0f} 円、決済 {n} 回" + (f"（勝ち {wins}）" if n else "")
+                + (f"、今日 {t_net:+,.0f} 円" if t_n else ""))
+        if r["status"] != "forward":
+            line += f"。{STATUS_JA.get(r['status'], r['status'])}"
+        elif days >= need_days and r["closes"] >= need_closes and r["r"] > 0:
+            line += "。期間・回数・R の条件はそろっています（毎朝判定）"
+        else:
+            line += f"。候補まで {days}/{need_days} 日・{r['closes']}/{need_closes} 回"
+        if gdd is not None and gdd < 0 and r["dd_r"] < gdd:
+            line += f" ⚠ 下落 {r['dd_r']:.1f}R（ゲートでは {gdd:.1f}R）"
+        if r.get("cost_ratio") is not None and r["cost_ratio"] > float(fw["max_cost_ratio"]):
+            line += f" ⚠ コストがテスターの {r['cost_ratio']:.1f} 倍"
+        if r.get("skips_shared"):
+            line += f" ⚠ ほかの戦略のために見送り {r['skips_shared']} 回"
+        groups["live" if r["status"] != "forward" else r.get("tier") or "standard"].append(
+            (r["r"], f"{line}\n  {summary_line(r['name'], root)}"))
     out = [head, ""]
     if acct:
         out.append(f"口座残高 {float(acct.get('balance') or 0):,.0f} 円（有効証拠金 {float(acct.get('equity') or 0):,.0f} 円）")
-    out.append(f"動いている戦略 {len(active)} 本：決済 {tot_closes} 回、合計 {tot_net:+,.0f} 円（今日 {tot_today:+,.0f} 円）")
-    out += [""] + ("\n\n".join(active).splitlines() if active else ["動いている戦略はありません。"])
+    in_slot = sum(not r["removed"] and r["status"] in IN_A_SLOT for r in rows)
+    out.append(f"動いている戦略 {len(names)} 本（枠 {in_slot}/{fw['max_modules']}）：決済 {tot_closes} 回、合計 "
+               f"{tot_net:+,.0f} 円（今日 {tot_today:+,.0f} 円）")
+    for k, title in (("live", "本番候補・本番"), *TIER_JA.items()):
+        if groups[k]:
+            out += ["", f"**{title}（{len(groups[k])} 本）**"] + [x for _, x in sorted(groups[k], key=lambda x: -x[0])]
+    if not names:
+        out += ["", "動いている戦略はありません。"]
     if gone:
         out += ["", f"**直近 {recent_days} 日に外れた戦略**"] + gone
     out += ["", f"候補の条件: {fw['min_days']} 営業日以上・決済 {fw['min_trades']} 回以上（強い合格は "
                 f"{tier_needs('strong', fw)[0]} 営業日・{tier_needs('strong', fw)[1]} 回、弱い合格は "
                 f"{tier_needs('weak', fw)[0]} 営業日・{tier_needs('weak', fw)[1]} 回）・R がプラス・下落がゲートの想定内・"
-                f"コストがテストの {fw['max_cost_ratio']} 倍以内。{fw['early_remove_days']} 営業日たって R が 0 以下なら外れます。"
-                "営業日は今日を含めません。"]
+                f"コストがテストの {fw['max_cost_ratio']} 倍以内。{fw['early_remove_days']} 営業日たって R が 0 以下なら外れ、"
+                "枠がいっぱいのときに強い合格が出ると、弱い合格・標準の順に、R の低いものから外れます。日数は今日を含めません。"]
     return "\n".join(out) + "\n"
 
 

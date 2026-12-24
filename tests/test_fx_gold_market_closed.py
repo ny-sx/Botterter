@@ -28,11 +28,18 @@ def test_the_wait_is_defined_and_starts_only_on_market_closed():
 
 
 def test_send_sends_nothing_while_the_market_is_closed_and_notes_a_refusal():
+    may = _body(_fw(), "bool              MaySend(MqlTradeResult &res)")
+    wait = may.index("if(MarketClosed())")
+    assert "res.retcode = TRADE_RETCODE_MARKET_CLOSED;\n         return false;" in may[wait:]
+    assert may.index("if(!CanSend())") < wait
     send = _body(_fw(), "bool              Send(MqlTradeRequest &req, MqlTradeResult &res)")
-    wait = send.index("if(MarketClosed())")
-    assert wait < send.index("OrderSend(req, res)")
-    assert "res.retcode = TRADE_RETCODE_MARKET_CLOSED" in send[wait:send.index("OrderSend(req, res)")]
+    assert send.index("if(!MaySend(res))\n         return false;") < send.index("OrderSend(req, res)")
     assert "NoteClosed(res.retcode)" in send
+    # (2026-12-24) an entry on a chart goes through the same checks; its refusal comes to Transaction
+    entry = _body(_fw(), "bool              SendAsync(MqlTradeRequest &req, MqlTradeResult &res)")
+    assert entry.index("if(!MaySend(res))\n         return false;") < entry.index("OrderSendAsync(req, res)")
+    assert "NoteClosed(code);" in _body(_fw(), "void              Transaction(const MqlTradeTransaction &trans, "
+                                              "const MqlTradeRequest &request,")
 
 
 def test_the_trailing_stop_waits_after_a_failure_and_while_closed():

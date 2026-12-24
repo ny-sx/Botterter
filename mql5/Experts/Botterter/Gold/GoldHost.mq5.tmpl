@@ -5,14 +5,15 @@
 //| Every module that passed the GOLD gate (forward build) or that a |
 //| human approved (live build), each with the gate's parameters and |
 //| its own magic number, on ONE GOLD chart. The framework refuses a |
-//| real account unless this build defines BOTTERTER_GOLD_LIVE.      |
+//| real account unless this build defines BOTTERTER_GOLD_LIVE; a    |
+//| forward build defines BOTTERTER_GOLD_FORWARD (the demo's limits).|
 //| Build {{BUILD_ID}}: {{BUILD_NOTE}}                               |
 //+------------------------------------------------------------------+
 #property copyright "botterter"
 #property version   "1.00"
 #property description "botterter GOLD host {{BUILD_ID}} ({{KIND}})"
 
-{{LIVE_DEFINE}}
+{{HOST_DEFINE}}
 #include <Botterter/Gold/Framework.mqh>
 {{INCLUDES}}
 
@@ -37,6 +38,11 @@ void OnTick()
 void OnTimer()
   {
    g_fw.Timer();
+  }
+
+void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
+  {
+   g_fw.Transaction(trans, request, result);   // the answers to entries sent without waiting
   }
 
 void OnDeinit(const int reason)

@@ -190,13 +190,18 @@ class GoldWatch:
             d = json.loads(r["detail_json"] or "{}")
             key = f"{r['name']}@{r['version']}"
             if r["event"] == "entered":
+                from ..fx.gold.forward import TIER_JA
+
+                tier = f"{TIER_JA[d['tier']]}、" if d.get("tier") in TIER_JA else ""
                 await self.emit(f"▶ GOLD `{r['name']}` v{r['version']} をフォワード用ホストに組み込みました"
-                                f"（magic {d.get('magic')}、ビルド {d.get('build')}）\n{summary_line(r['name'], self.root)}")
+                                f"（{tier}magic {d.get('magic')}、ビルド {d.get('build')}）\n"
+                                f"{summary_line(r['name'], self.root)}")
             elif r["event"] == "alarm":
                 await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
                                 f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
                                 "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
-                                f"{self._trial_text()}）", kind="gold_candidate", strategy=key)
+                                f"{self._trial_text()}）{self._same_trades_text(r['name'], r['version'])}",
+                                kind="gold_candidate", strategy=key)
             elif r["event"] == "live_entered":
                 await self.emit(f"🟢 GOLD `{r['name']}` v{r['version']} を本番ホスト EA に組み込みました（magic "
                                 f"{d.get('magic')}、ビルド {d.get('build')}、パラメータ {json.dumps(d.get('params') or {})}）",
@@ -325,6 +330,29 @@ class GoldWatch:
                     f"{lim['live_trial_max_risk_pct']:g}% を超える取引は見送ります")
         except Exception:                   # noqa: BLE001 - the question goes out without the numbers
             return "最初の決済の一定回数は試用期間で、損失の枠を超えたら自動で外します"
+
+    def _same_trades_text(self, name: str, version: str) -> str:
+        """The versions on their way to live, or there, that make the same trades as this candidate (2026-12-24)."""
+        g = self._gold_settings()
+        if g is None:
+            return ""
+        try:
+            from ..fx.gold.forward import same_as
+            from ..fx.gold.registry import GoldRegistry
+
+            with GoldRegistry(root=self.root) as reg:
+                same = same_as(reg, g, name, version, ("candidate", "approved", "live"))
+        except Exception:                   # noqa: BLE001 - the question goes out; the button checks again
+            log.exception("gold same trades not measured")
+            return ""
+        out = ""
+        for s in same:
+            who = f"`{s['name']}` v{s['version']}"
+            out += (f"\n⚠ 本番候補の {who} と取引の {s['share']:.0%} が重なります。本番に上げられるのは、どちらか 1 本だけです"
+                    if s["status"] == "candidate" else
+                    f"\n⚠ 本番の {who} と取引の {s['share']:.0%} が重なります。本番では 1 本だけにするので、こちらに替えるなら"
+                    "先に本番のほうの「このモジュールを外す」を押してください")
+        return out
 
     def _gold_settings(self) -> dict | None:
         try:

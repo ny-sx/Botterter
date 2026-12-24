@@ -34,6 +34,14 @@
 //|    is sent for BG_CLOSED_WAIT_S (tester logs held 5,768 refused  |
 //|    trailing-stop changes in one run, one a tick over the break); |
 //|    a failed trailing-stop change waits BG_RETRY_S                |
+//|  - (2026-12-24) the forward demo host (BOTTERTER_GOLD_FORWARD):  |
+//|    a smaller risk per trade and its own daily limit per module   |
+//|    (forward_* in the yaml), no open-risk cap and no daily limit  |
+//|    of the account: no module misses an entry because of another  |
+//|  - (2026-12-24) charts: entries are sent without waiting for the |
+//|    answers (OrderSendAsync, answered in Transaction), the modules|
+//|    without a position go first; both hosts close positions of    |
+//|    modules that are no longer in the build                       |
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
 //|    BOTTERTER_GOLD_LIVE (only `botterter fx gold build-live`      |
 //|    does, for human-approved modules)                             |
@@ -45,6 +53,14 @@
 //+------------------------------------------------------------------+
 #ifndef BOTTERTER_GOLD_FRAMEWORK_MQH
 #define BOTTERTER_GOLD_FRAMEWORK_MQH
+
+#ifdef BOTTERTER_GOLD_LIVE
+#undef BOTTERTER_GOLD_FORWARD          // the real account never runs on the forward demo's limits
+#define BG_HOST
+#endif
+#ifdef BOTTERTER_GOLD_FORWARD
+#define BG_HOST
+#endif
 
 #include <Botterter/Gold/GoldRiskLimits.mqh>
 #include <Botterter/Gold/Context.mqh>
@@ -104,6 +120,8 @@ public:
    long              pos_id;
    bool              awaiting;        // an entry was sent, its position not seen yet
    datetime          awaiting_since;
+   long              request_id;      // charts: the terminal's id (from 0) of that entry (SendAsync), -1 = answered
+   bool              busy;            // this tick: it holds a position or awaits one (Tick: worked after the others)
    int               dir;
    GoldIntent        entry;
    datetime          signal_time;
@@ -137,6 +155,7 @@ public:
       magic = 0;
       overnight = false;
       last_bar = 0;
+      busy = false;
       day = 0;
       day_pnl = 0.0;
       day_halted = false;
@@ -151,6 +170,7 @@ public:
       pos_id = 0;
       awaiting = false;
       awaiting_since = 0;
+      request_id = -1;
       dir = 0;
       entry.Reset();
       signal_time = 0;
@@ -179,6 +199,7 @@ private:
    string            m_run_id;
    string            m_build_hash;
    bool              m_tester;
+   bool              m_async;         // entries do not wait for the server's answer (charts, 2026-12-24)
    bool              m_probe;
    bool              m_stopped;       // account stop: nothing more until a human restarts the EA
    bool              m_killed;
@@ -465,8 +486,10 @@ private:
       m_closed_until = TimeCurrent() + BG_CLOSED_WAIT_S;
      }
 
-   bool              Send(MqlTradeRequest &req, MqlTradeResult &res)
+   // what every order needs before it is sent; false = res says why
+   bool              MaySend(MqlTradeResult &res)
      {
+      ZeroMemory(res);
       if(!CanSend())
         {
          Print("botterter gold: order refused: not a DEMO account and not a live build");
@@ -474,10 +497,31 @@ private:
         }
       if(MarketClosed())
         {
-         ZeroMemory(res);
          res.retcode = TRADE_RETCODE_MARKET_CLOSED;
          return false;
         }
+      return true;
+     }
+
+   // an entry on a chart, sent without waiting for the server's answer (2026-12-24): several modules often enter on
+   // the same tick, and the second and third order of one bar filled ~0.3 worse behind the others' answers. true =
+   // it left the terminal; the answer comes to Transaction
+   bool              SendAsync(MqlTradeRequest &req, MqlTradeResult &res)
+     {
+      if(!MaySend(res))
+         return false;
+      req.type_filling = Filling(0);
+      if(OrderSendAsync(req, res))
+         return true;
+      PrintFormat("botterter gold: order not sent retcode %d (%s)", res.retcode, res.comment);
+      NoteClosed(res.retcode);
+      return false;
+     }
+
+   bool              Send(MqlTradeRequest &req, MqlTradeResult &res)
+     {
+      if(!MaySend(res))
+         return false;
       for(int a = 0; a < 3; a++)
         {
          req.type_filling = Filling(a);
@@ -550,9 +594,9 @@ private:
       return n;
      }
 
-#ifdef BOTTERTER_GOLD_LIVE
-   // positions with a GOLD-lane magic that no module of this build owns (a module the worker removed from the
-   // live build, or retired): closed at market (their server-side stops stay until then)
+#ifdef BG_HOST
+   // positions with a GOLD-lane magic that no module of this build owns (a module the worker removed from the host,
+   // or retired; the forward demo too since 2026-12-24): closed at market (their server-side stops stay until then)
    void              CloseOrphans(void)
      {
       for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -590,7 +634,9 @@ private:
          Send(req, res);
         }
      }
+#endif
 
+#ifdef BOTTERTER_GOLD_LIVE
    void              LoadPeak(void)
      {
       double bal = AccountInfoDouble(ACCOUNT_BALANCE);
@@ -798,13 +844,15 @@ private:
          FileMove(f + ".tmp", FILE_COMMON, f, FILE_COMMON | FILE_REWRITE);
      }
 
-   // the open risk of every module (money lost if every stop is hit now)
+   // the open risk of every module (money lost if every stop is hit now), with the entries sent and not seen yet
    double            OpenRisk(void)
      {
       double total = 0.0;
       for(int i = 0; i < ArraySize(m_slots); i++)
         {
          CGoldSlot *s = m_slots[i];
+         if(s.pos_ticket == 0 && s.awaiting)
+            total += s.risk_money;
          if(s.pos_ticket == 0 || !PositionSelectByTicket(s.pos_ticket))
             continue;
          double px = PositionGetDouble(POSITION_PRICE_CURRENT);
@@ -1131,6 +1179,30 @@ private:
         }
      }
 
+   // no answer from the server: the order may still have been filled
+   bool              MayFill(uint retcode)
+     {
+      return retcode == TRADE_RETCODE_TIMEOUT || retcode == TRADE_RETCODE_CONNECTION;
+     }
+
+   // an entry that did not wait was refused, and may be filled when it is sent again
+   bool              MayResend(uint retcode)
+     {
+      if(retcode == TRADE_RETCODE_INVALID_FILL)
+         m_async = false;                     // Send tries every filling mode: from now on it sends the entries
+      return !m_killed && !m_stopped && !m_day_halted &&
+             (retcode == TRADE_RETCODE_INVALID_FILL || retcode == TRADE_RETCODE_REQUOTE ||
+              retcode == TRADE_RETCODE_PRICE_CHANGED || retcode == TRADE_RETCODE_PRICE_OFF ||
+              retcode == TRADE_RETCODE_TOO_MANY_REQUESTS);
+     }
+
+   // the same entry at the price of now, waiting for the answer this time
+   bool              Resend(MqlTradeRequest &req, MqlTradeResult &res)
+     {
+      req.price = SymbolInfoDouble(m_symbol, req.type == ORDER_TYPE_BUY ? SYMBOL_ASK : SYMBOL_BID);
+      return Send(req, res);
+     }
+
    // a new position for module s; every check happened before
    void              Open(CGoldSlot *s, int dir, GoldIntent &it, datetime now, double bid, double ask)
      {
@@ -1155,12 +1227,14 @@ private:
          SkipLog(s, "lots", now);
          return;
         }
+#ifndef BOTTERTER_GOLD_FORWARD                 // the forward demo: no module stops another one (2026-12-24)
       if(m_fixed_lots <= 0.0 && OpenRisk() + risk > balance * BG_MAX_OPEN_RISK_PCT / 100.0)
         {
          m_skip_risk++;
          SkipLog(s, "open_risk", now);
          return;
         }
+#endif
 #ifdef BOTTERTER_GOLD_LIVE
       if(InTrial(s) && risk > balance * BG_LIVE_TRIAL_MAX_RISK_PCT / 100.0)
         {
@@ -1183,16 +1257,27 @@ private:
       req.deviation = BG_DEVIATION;
       req.magic = (ulong)s.magic;
       req.comment = StringSubstr("bg:" + s.name, 0, 31);
-      if(!Send(req, res))
+      bool waited = !m_async;
+      bool sent = waited ? Send(req, res) : SendAsync(req, res);
+      if(!sent && !waited && MayResend(res.retcode))          // the terminal itself refused it
+        {
+         waited = true;
+         sent = Resend(req, res);
+        }
+      if(!sent)
         {
          m_send_failed++;
          // no answer: the order may still fill, so its plan is kept until the position shows up (30 s)
-         if(res.retcode != TRADE_RETCODE_TIMEOUT && res.retcode != TRADE_RETCODE_CONNECTION)
+         if(!MayFill(res.retcode))
+           {
+            SkipLog(s, "order_failed", now);
             return;
+           }
         }
       s.ClearTrade();
       s.awaiting = true;
       s.awaiting_since = now;
+      s.request_id = waited ? -1 : (long)res.request_id;
       s.dir = dir;
       s.entry = it;
       s.entry.sl_dist = sl_dist;
@@ -1268,6 +1353,48 @@ private:
       if(!EntryAllowed(s, it, now, ask - bid))
          return;
       Open(s, dir, it, now, bid, ask);
+     }
+
+   // one module on one tick: its daily limit, its open trade, and its signal when a bar closed
+   void              Work(CGoldSlot *s, datetime now, double bid, double ask)
+     {
+      // the module's loss today (closed trades + the open one) against its daily limit
+      if(!s.day_halted)
+        {
+         double floating = 0.0;
+         if(s.pos_ticket != 0 && PositionSelectByTicket(s.pos_ticket))
+            floating = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+         if(s.day_pnl + floating < -m_day_balance * BG_USE_MODULE_DAY_PCT / 100.0)
+            s.day_halted = true;
+        }
+      FillContext(s, now, bid, ask);
+      if(s.pos_ticket != 0)
+        {
+         int hold = m_risk.HoldMinutes(s.entry.max_hold_min, s.overnight);
+         if(s.ctx.position_time > 0 && now - s.ctx.position_time >= hold * 60)
+            Close(s, "time");
+         else
+           {
+            Trail(s, bid, ask);
+            GoldIntent manage;
+            manage.Reset();
+            s.sig.OnTickManage(s.ctx, manage);
+            if(manage.action == BG_CLOSE)
+               Close(s, "manage");
+           }
+        }
+      datetime bar0 = iTime(m_symbol, s.tf, 0);
+      if(!m_tester && s.last_bar == 0)    // no bars yet at the start: the running bar is not a new one
+         s.last_bar = bar0;
+      if(bar0 != s.last_bar && bar0 > 0)
+        {
+         s.last_bar = bar0;
+         FillContext(s, now, bid, ask);
+         GoldIntent it;
+         it.Reset();
+         s.sig.OnBar(s.ctx, it);
+         Act(s, it, now, bid, ask);
+        }
      }
 
    void              NewDay(long day, datetime now)
@@ -1369,6 +1496,7 @@ public:
       m_run_id = "";
       m_build_hash = "";
       m_tester = false;
+      m_async = false;
       m_probe = false;
       m_stopped = false;
       m_killed = false;
@@ -1435,6 +1563,7 @@ public:
    int               Init(string run_id, double fixed_lots, bool probe_only, string build_hash)
      {
       m_tester = (MQLInfoInteger(MQL_TESTER) != 0);
+      m_async = !m_tester;
       m_symbol = _Symbol;
       m_run_id = run_id;
       m_build_hash = build_hash;
@@ -1546,7 +1675,7 @@ public:
         {
          m_kill_checked = now;
          CheckKill();
-#ifdef BOTTERTER_GOLD_LIVE
+#ifdef BG_HOST
          CloseOrphans();
 #endif
         }
@@ -1595,12 +1724,14 @@ public:
          return;
       TrialGuard(now);
 #endif
+#ifndef BOTTERTER_GOLD_FORWARD                 // the forward demo: no module stops another one (2026-12-24)
       if(!m_day_halted && equity < m_day_equity * (1.0 - BG_ACCOUNT_DAILY_LOSS_PCT / 100.0))
         {
          m_day_halted = true;
         }
       if(m_day_halted && AnyPosition())
          CloseAll("account_daily_loss");     // until everything is closed (2026-12-23: it was tried once)
+#endif
       if(m_risk.MustFlat(now))
         {
          // before the daily break: every intraday module; an overnight module only on Friday evening, at the
@@ -1614,46 +1745,52 @@ public:
       else
          if(m_news.InWindow(now) && AnyPosition())
             CloseAll("news");
+      // the modules without a position first: their entries leave at once, while a stop change or a close of the others
+      // waits for the server's answer (2026-12-24; the order of one module's own steps is the same)
+      for(int round = 0; round < 2; round++)
+         for(int i = 0; i < ArraySize(m_slots); i++)
+           {
+            CGoldSlot *s = m_slots[i];
+            if(round == 0)
+               s.busy = (s.pos_ticket != 0 || s.awaiting);
+            if(s.busy == (round == 1))
+               Work(s, now, bid, ask);
+           }
+     }
+
+   // OnTradeTransaction of the hosts: the server's answer to an entry that did not wait for it (SendAsync). Filled:
+   // the next Sync finds the position. Refused: sent once more, waiting this time, when that can help; else the
+   // module's plan is dropped and it is free again
+   void              Transaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request,
+                                 const MqlTradeResult &result)
+     {
+      if(trans.type != TRADE_TRANSACTION_REQUEST)
+         return;
       for(int i = 0; i < ArraySize(m_slots); i++)
         {
          CGoldSlot *s = m_slots[i];
-         // the module's loss today (closed trades + the open one) against its daily limit
-         if(!s.day_halted)
+         if(!s.awaiting || s.request_id != (long)result.request_id)
+            continue;
+         s.request_id = -1;
+         uint code = result.retcode;
+         if(code == TRADE_RETCODE_DONE || code == TRADE_RETCODE_PLACED || code == TRADE_RETCODE_DONE_PARTIAL)
+            return;
+         PrintFormat("botterter gold: the entry of %s: answer %d (%s)", s.name, code, result.comment);
+         if(MayResend(code))
            {
-            double floating = 0.0;
-            if(s.pos_ticket != 0 && PositionSelectByTicket(s.pos_ticket))
-               floating = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
-            if(s.day_pnl + floating < -m_day_balance * BG_MODULE_DAILY_LOSS_PCT / 100.0)
-               s.day_halted = true;
+            MqlTradeRequest again = request;
+            MqlTradeResult res;
+            if(Resend(again, res))
+               return;
+            code = res.retcode;
            }
-         FillContext(s, now, bid, ask);
-         if(s.pos_ticket != 0)
-           {
-            int hold = m_risk.HoldMinutes(s.entry.max_hold_min, s.overnight);
-            if(s.ctx.position_time > 0 && now - s.ctx.position_time >= hold * 60)
-               Close(s, "time");
-            else
-              {
-               Trail(s, bid, ask);
-               GoldIntent manage;
-               manage.Reset();
-               s.sig.OnTickManage(s.ctx, manage);
-               if(manage.action == BG_CLOSE)
-                  Close(s, "manage");
-              }
-           }
-         datetime bar0 = iTime(m_symbol, s.tf, 0);
-         if(!m_tester && s.last_bar == 0)    // no bars yet at the start: the running bar is not a new one
-            s.last_bar = bar0;
-         if(bar0 != s.last_bar && bar0 > 0)
-           {
-            s.last_bar = bar0;
-            FillContext(s, now, bid, ask);
-            GoldIntent it;
-            it.Reset();
-            s.sig.OnBar(s.ctx, it);
-            Act(s, it, now, bid, ask);
-           }
+         NoteClosed(code);
+         m_send_failed++;
+         if(MayFill(code))
+            return;                           // it may still fill: the plan waits for the position (30 s)
+         SkipLog(s, "order_failed", TimeCurrent());
+         s.ClearTrade();
+         return;
         }
      }
 

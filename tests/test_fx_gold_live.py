@@ -293,9 +293,8 @@ def test_the_watch_posts_live_entries_halts_kills_and_a_dead_live_host(tmp_path,
 def test_the_framework_has_the_live_halts_and_the_wider_release_windows():
     fw = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "Framework.mqh").read_text(encoding="utf-8")
     news = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "News.mqh").read_text(encoding="utf-8")
-    live_part = fw.split("#ifdef BOTTERTER_GOLD_LIVE\n   // positions with a GOLD-lane magic")[1].split("#endif")[0]
-    for name in ("void              CloseOrphans(void)", "void              Halt(string reason)",
-                 "void              LiveGuard(datetime now, double equity)"):
+    live_part = fw.split("#ifdef BOTTERTER_GOLD_LIVE\n   void              LoadPeak(void)")[1].split("#endif")[0]
+    for name in ("void              Halt(string reason)", "void              LiveGuard(datetime now, double equity)"):
         assert name in live_part
     for k in ("BG_LIVE_PEAK_DD_PCT", "BG_LIVE_WEEK_LOSS_PCT", "BG_LIVE_MONTH_LOSS_PCT"):
         assert k in live_part
@@ -450,7 +449,7 @@ def test_the_watch_posts_a_finished_trial_and_the_promotion_question_names_the_t
 
 def test_the_framework_has_the_live_trial():
     fw = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "Framework.mqh").read_text(encoding="utf-8")
-    live_part = fw.split("#ifdef BOTTERTER_GOLD_LIVE\n   // positions with a GOLD-lane magic")[1].split("#endif")[0]
+    live_part = fw.split("#ifdef BOTTERTER_GOLD_LIVE\n   void              LoadPeak(void)")[1].split("#endif")[0]
     for name in ("void              TrialLoad(datetime now)", "void              TrialGuard(datetime now)",
                  "string            TrialText(void)", "BG_LIVE_TRIAL_LOSS_PCT", "BG_LIVE_TRIAL_TRADES"):
         assert name in live_part, name
@@ -685,7 +684,7 @@ def test_the_framework_adopts_a_position_with_its_stop_and_logs_skips_per_module
     skip = fw.split("void              SkipLog(CGoldSlot *s, string reason, datetime now)")[1].split("// the module")[0]
     assert "if(m_tester || m_probe)" in skip and '"\\\\skips_" + Login() + ".csv"' in skip
     for reason in ("open_risk", "account_loss", "module_loss", "trial_risk", "news", "spread", "clock", "lots",
-                   "invalid", "trial_failed"):
+                   "invalid", "trial_failed", "order_failed"):
         assert f'"{reason}"' in fw, reason
 
 

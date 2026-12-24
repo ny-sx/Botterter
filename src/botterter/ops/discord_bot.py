@@ -674,6 +674,23 @@ class OpsBot(discord.Client):
             if st != "candidate":
                 return await interaction.response.send_message(f"`{name}` v{version} は現在 {st} です", ephemeral=True)
             m = load_pinned(name, version)
+            if action == "goldcand":
+                # (human decision 2026-12-24) versions that make the same trades run side by side on the demo, but only
+                # one of them is live: two would risk twice on every signal
+                from ..fx.gold.forward import same_as
+                from ..fx.gold.settings import load_gold_settings
+
+                try:
+                    same = same_as(reg, load_gold_settings(), name, version)
+                except Exception as e:      # noqa: BLE001 - real money: not checked = not promoted
+                    log.exception("gold same trades not measured")
+                    return await interaction.response.send_message(
+                        f"本番の戦略との重なりを確認できなかったので、昇格していません（{e}）", ephemeral=True)
+                if same:
+                    who = "、".join(f"`{s['name']}` v{s['version']}（{s['share']:.0%}）" for s in same)
+                    return await interaction.response.send_message(
+                        f"昇格していません。本番の {who} と取引が重なっていて、本番では 1 本だけにする決まりです。`{name}` に"
+                        "替えるなら、先に本番のほうの「このモジュールを外す」を押してから、もう一度押してください", ephemeral=True)
             reg.approve(name, version, "approve" if action == "goldcand" else "decline", uid, m.sha256)
         if action == "goldcand":
             msg = (f"✅ <@{uid}> が GOLD `{name}` v{version} を本番に昇格しました。GOLD ワーカー（15 分ごと）が本番ホスト "
