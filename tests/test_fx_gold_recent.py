@@ -49,11 +49,11 @@ def _late_only(seed_a=21, seed_b=22, early=-0.15, late=0.3):
 def test_a_module_that_works_only_recently_fails_the_old_rule_and_passes_the_recent_one(root, tmp_path):
     _cfg, g_old = gold_cfg(tmp_path, root)
     m, rs = _results(root, _late_only())
-    ok_old, checks_old, _s = G.evaluate(rs, m.grid(), g_old, 0, 0, F, TO)
+    ok_old, checks_old, _s = G.evaluate(rs, m.grid(), g_old, 0, F, TO)
     assert not ok_old and not checks_old["window_consistency"][0]
 
     _cfg, g = gold_cfg(tmp_path, root, gold=RECENT)
-    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     assert ok, {k: v for k, v in checks.items() if not v[0]}
     assert not checks["window_consistency"][0]                 # still computed and reported
     assert s["recent_folds"] == 2 and s["recent_net"] > 0 and s["recent_trades"] > 0
@@ -63,13 +63,13 @@ def test_a_module_that_works_only_recently_fails_the_old_rule_and_passes_the_rec
 def test_the_recent_rule_still_fails_a_recent_loser_and_a_holdout_loser(root, tmp_path):
     _cfg, g = gold_cfg(tmp_path, root, gold=RECENT)
     m, rs = _results(root, _late_only(31, 32, early=0.3, late=-0.3))       # the reverse: good long ago only
-    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     assert not ok and not checks["recent_windows"][0] and not checks["recent_costs_stressed"][0]
 
     hold = TO - timedelta(days=365)
     m, rs = _results(root, [synthetic_trades(F, TO, 0.3, seed=33, late_edge=-0.6, late_from=hold),
                             synthetic_trades(F, TO, 0.25, seed=34, late_edge=-0.6, late_from=hold)])
-    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     assert not ok and not checks["holdout"][0] and checks["recent_windows"][0]
 
 
@@ -77,7 +77,7 @@ def test_the_recent_costs_check_fails_an_edge_smaller_than_one_more_spread(root,
     _cfg, g = gold_cfg(tmp_path, root, gold=RECENT)
     m, rs = _results(root, [synthetic_trades(F, TO, 0.02, seed=41, sd=0.05, spread_cost=60),
                             synthetic_trades(F, TO, 0.015, seed=42, sd=0.05, spread_cost=60)])
-    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     assert not ok and checks["recent_windows"][0] and not checks["recent_costs_stressed"][0]
 
 
@@ -85,7 +85,7 @@ def test_the_data_checks_and_the_holdout_are_always_required(root, tmp_path):
     _cfg, g = gold_cfg(tmp_path, root, gold={"gate": {"required": ["recent_windows"]}})
     assert {"history", "log_matches_tester", "holdout", "recent_windows"} <= G.required_checks(g)
     m, rs = _results(root, _late_only(), quality=0.6)
-    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, _s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     assert not ok and not checks["history"][0]
 
 
@@ -101,7 +101,7 @@ def test_unknown_required_checks_and_bad_recent_folds_are_refused(root, tmp_path
 def test_the_report_marks_the_checks_that_are_shown_only(root, tmp_path):
     _cfg, g = gold_cfg(tmp_path, root, gold=RECENT)
     m, rs = _results(root, _late_only())
-    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, 0, F, TO)
+    ok, checks, s = G.evaluate(rs, m.grid(), g, 0, F, TO)
     text = G.report_text(m, 1, ok, checks, s, rs, g, root)
     assert "| deflated_sharpe | shown only |" in text and "| recent_windows | yes |" in text
     assert "| holdout | yes |" in text

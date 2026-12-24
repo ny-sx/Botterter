@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -39,7 +40,7 @@ def _passed(root, name="gold_ema_cross", params=None, summary=None, **kw) -> tup
     with GoldRegistry(root=root) as reg:
         jid = reg.request_gate(m.name, m.version, m.family, len(m.grid()), None)
         s = {"params": params or m.grid()[0], "tester_slippage": 0.15, "avg_r_per_trade": 0.3, "sd_r_per_trade": 1.0,
-             "oos_max_dd_r": -10.0, **(summary or {})}
+             "oos_max_dd_r": -10.0, "unseen": {"n": 60, "r": 9.0}, **(summary or {})}
         reg.record_gate_result(jid, m.name, m.version, m.family, True, {"x": (True, "")}, s,
                                f"reports/fx_gold/gate/{m.name}_{m.version}.md")
     return m
@@ -144,7 +145,8 @@ def _forward_data(start: date, days: int, magic: int, r_mean: float, seed: int =
                           "price": 2001.0})
             ct = datetime.fromtimestamp(t, tz=timezone.utc).replace(tzinfo=None)
             rows.append({"run_id": "fwd-abc", "magic": magic, "side": "buy", "signal_bid": 2000.0, "signal_ask": 2000.3,
-                         "open_price": 2000.15 + slip, "close_time": pd.Timestamp(ct), "r": r, "net": r * 1000.0})
+                         "open_price": 2000.15 + slip, "close_time": pd.Timestamp(ct), "r": r, "net": r * 1000.0,
+                         "risk_money": 1000.0, "lots": 0.1, "conviction": 1.0})
     return deals, pd.DataFrame(rows)
 
 
@@ -208,7 +210,7 @@ def test_the_forward_confirms_the_gate_in_weeks_without_an_e_value_proof(tmp_pat
     although its e-value is far from 20."""
     cfg, g = _fwd_cfg(tmp_path, root)
     assert (g["forward"]["min_days"], g["forward"]["min_trades"], g["forward"]["confirm_e_short_max"]) == (20, 30, 5)
-    m = _passed(root, summary={"avg_r_per_trade": 0.1, "oos_max_dd_r": -15.0})
+    m = _passed(root, summary={"avg_r_per_trade": 0.1, "oos_max_dd_r": -15.0, "unseen": {"n": 60, "r": 15.0}})
     start = date(2026, 9, 1)
     magic = _enter(root, m, _srv_s(start, 6) - 3 * 3600)
     deals, trades = _forward_data(start, 15, magic, 0.1, seed=1)
@@ -231,10 +233,11 @@ def test_the_confirmation_needs_cost_drawdown_and_no_shortfall():
 
     g = {"forward": dict(_DEFAULTS["forward"])}
     ok = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 20,
-          "closes": 30, "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28}
+          "closes": 30, "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28, "live_closes": 30, "live_r": 4.0, "unseen_t": 1.0}
     assert FW.decide(ok, g)[0] == "alarm"
     for change in ({"days": 19}, {"closes": 29}, {"cost_ratio": 1.6}, {"cost_ratio": None}, {"dd_r": -11.0},
-                   {"e_short": 5.0}, {"r": 0.0, "days": 19}, {"r": -2.0, "days": 19}):
+                   {"e_short": 5.0}, {"live_closes": 29}, {"live_r": 0.0}, {"unseen_t": 0.99}, {"unseen_t": None},
+                   {"r": 0.0, "days": 19}, {"r": -2.0, "days": 19}):
         assert FW.decide({**ok, **change}, g) == (None, ""), change
     assert FW.decide({**ok, "gate_dd_r": None}, g)[0] == "alarm"
     assert FW.decide({**ok, "dd_r": -21.0}, g)[0] == "removed"                  # 2 x the gate's: removed
@@ -812,7 +815,7 @@ def test_the_forward_evaluation_counts_the_entry_day_after_the_entry_and_skips_u
 
     def row(h, r, risk, bid):
         ct = pd.Timestamp(datetime.fromtimestamp(_srv_s(day, h), tz=timezone.utc).replace(tzinfo=None))
-        return {"run_id": "fwd-abc", "magic": magic, "side": "buy", "signal_bid": bid, "signal_ask": bid + 0.3 if bid
+        return {"run_id": "fwd-abc", "magic": magic, "side": "buy", "signal_bid": bid, "lots": 0.1, "conviction": 1.0, "signal_ask": bid + 0.3 if bid
                 else 0.0, "open_price": 2000.25, "close_time": ct, "r": r, "net": r * 1000.0, "risk_money": risk}
     trades = pd.DataFrame([row(9, -0.5, 1000.0, 2000.0), row(12, 0.7, 1000.0, 2000.0), row(15, 0.0, 0.0, 0.0)])
     monkeypatch.setattr(FW, "host_trades", lambda g: trades)
@@ -911,7 +914,7 @@ def test_the_forward_status_lists_each_version_with_trades_and_pnl(tmp_path, roo
     wins = sum(x["profit"] > 0 for x in pos)
     assert f"- `{m.name}`：" in text and f"決済 {len(pos)} 回（勝ち {wins}）" in text
     assert f"{net:+,.0f} 円" in text and "口座残高 3,001,234 円" in text and "動いている戦略 1 本（枠 1/30）" in text
-    assert " 回\n  📝 M5：順張り" in text                       # what it does, under its figures (here from the header)
+    assert re.search(r" 回・強さ t [-\d.]+/1\.0\n  📝 M5：順張り", text)                       # what it does, under its figures (here from the header)
     today = [x for x in pos if FW.server_date(x["time"], g.get("server_time", "ny_close"))
              == FW.server_date(now, g.get("server_time", "ny_close"))]
     assert today and f"、今日 {sum(x['profit'] for x in today):+,.0f} 円" in text   # today's closes count here
@@ -989,7 +992,7 @@ def test_the_gate_evidence_sets_the_forward_length():
 
     g = {"forward": fw}
     row = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 10,
-           "closes": 20, "cost_ratio": 1.0, "r": 2.0, "calendar_days": 14}
+           "closes": 20, "cost_ratio": 1.0, "r": 2.0, "calendar_days": 14, "live_closes": 80, "live_r": 2.0, "unseen_t": 1.2}
     ev, why = FW.decide({**row, "tier": "strong"}, g)
     assert ev == "alarm" and why.startswith("強い合格")
     assert FW.decide({**row, "tier": "strong", "closes": 19}, g) == (None, "")

@@ -198,7 +198,7 @@ def screen_step(cfg: dict, g: dict, root: Path | None = None, today: date | None
 
 def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .comments import render
-    from .forward import check_host_loaded, evaluate_forward, update_host
+    from .forward import check_host_loaded, evaluate_forward, grade_passes, update_host
     from .live import ensure_live_terminal, ensure_other_terminals, evaluate_live, update_live_host
 
     out: list[str] = []
@@ -214,6 +214,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("calendar", lambda: calendar_step(cfg)), ("early closes", lambda: early_close_step(root)), ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
+                     ("evidence", lambda: grade_passes(g, root)),       # before the host: its slots follow the tier
                      ("host", lambda: [update_host(cfg, g, root)]),
                      ("host load", lambda: [check_host_loaded(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)),

@@ -361,9 +361,9 @@ def test_the_evidence_preview_uses_the_gates_windows_and_trials(tmp_path, root, 
     p = G.tier_preview(good, "gold_trend", grid=2, g=g, root=root)
     assert p["tier"] == "strong" and p["positive_folds"] == p["folds"] == 6 and p["n_trials"] == 2 and p["oos_r"] > 0
     assert G.tier_preview(synthetic_trades(a, h, -0.2), "gold_trend", g=g, root=root)["tier"] == "weak"
-    # earlier trials of the family raise the bar, like in the gate
+    # every other gate trial of the lane, whatever its family, raises the bar, like in the gate
     with GoldRegistry(root=root) as reg:
-        reg.request_gate("gold_other_aa", "aaaaaaaaaaaa", "gold_trend", 40, None)
+        reg.request_gate("gold_other_aa", "aaaaaaaaaaaa", "gold_session", 40, None)
     q = G.tier_preview(good, "gold_trend", grid=2, g=g, root=root)
     assert q["n_trials"] == 42 and q["dsr"] < p["dsr"] and q["oos_r"] == p["oos_r"]
 

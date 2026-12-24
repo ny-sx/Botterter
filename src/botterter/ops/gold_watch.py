@@ -68,6 +68,15 @@ HEARTBEAT_TIMEOUT_S = 10
 CONN_LOST_S = 100              # seen in two checks: MT5 loses its connection for some seconds about once a day
 
 
+def _evidence_text(d: dict) -> str:
+    """The evidence behind a live candidate (forward.evaluate_versions), for the promotion question (2026-12-24)."""
+    if d.get("unseen_t") is None:
+        return ""
+    return (f"\n研究が見ていない取引（ゲートのホールドアウトとフォワード）の合計の強さは t = {float(d['unseen_t']):.1f} です。"
+            f"フォワードの {int(d.get('r_trades') or 0)} 回のうち {int(d.get('live_closes') or 0)} 回は本番の試用中でも取れる"
+            f"取引で、その合計は {float(d.get('live_r') or 0):+.1f}R です。")
+
+
 def ping(url: str) -> str:
     """One call of the heartbeat address (nothing but the call is sent); the answer's text."""
     try:
@@ -269,7 +278,7 @@ class GoldWatch:
             await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
                             f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
                             "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
-                            f"{self._trial_text()}）{self._live_fit_text(r['name'], r['version'])}"
+                            f"{self._trial_text()}）{_evidence_text(d)}{self._live_fit_text(r['name'], r['version'])}"
                             f"{self._same_trades_text(r['name'], r['version'])}",
                             kind="gold_candidate", strategy=key)
         elif r["event"] == "live_entered":

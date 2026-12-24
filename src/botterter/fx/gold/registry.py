@@ -136,14 +136,12 @@ class GoldRegistry:
     def gate_calls_since(self, ts: float) -> list[sqlite3.Row]:
         return self._all("select * from gate_calls where ts >= ? order by id", (ts,))
 
-    def prior_family_trials(self, name: str, family: str) -> int:
-        """Grid points of every earlier gate call of this FAMILY by OTHER modules (the DSR's N)."""
-        r = self._one("select coalesce(sum(grid), 0) from gate_calls where family = ? and name != ?", (family, name))
-        return int(r[0])
-
-    def prior_versions(self, name: str, version: str) -> int:
-        """Earlier gate calls of the same file name (other versions)."""
-        return int(self._one("select count(*) from gate_calls where name = ? and version != ?", (name, version))[0])
+    def lane_trials(self, name: str, version: str) -> int:
+        """Grid points of every other gate call of the lane, whatever its family (the DSR's N, with the version's own
+        grid; human decision 2026-12-24, before: the same family only). Families are labels the research run picks,
+        so counting one of them made the first module of a new family look as if nothing had been tried before."""
+        return int(self._one("select coalesce(sum(grid), 0) from gate_calls where not (name = ? and version = ?)",
+                             (name, version))[0])
 
     def jobs(self, status: str | tuple | None = None) -> list[sqlite3.Row]:
         if status is None:

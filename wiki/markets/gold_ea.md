@@ -99,7 +99,7 @@ Every grid point over the whole real-tick history (`gold.tester.history_from` ..
 real ticks begin), fixed lots, 250 ms. Walk-forward on daily P&L before the newest 365 days: 1 + 6 chunks, each test
 window traded with the point whose daily Sharpe was best before it. Pass = all of: out-of-sample net > 0; still > 0
 with one more spread per trade; ≥ 4 of 6 windows positive; ≥ 200 out-of-sample trades; DSR ≥ 0.5 with N = grid +
-earlier GOLD trials of the FAMILY + earlier versions of the file; the newest 365 days > 0 with ≥ 50 trades at the
+every other gate trial of the lane (since 2026-12-24; before: of the FAMILY + earlier versions of the file); the newest 365 days > 0 with ≥ 50 trades at the
 point chosen before them; ≥ 95 % real-tick days (else `history`); the trade logs match the tester's own figures. A
 version whose file was run in the tester outside botterter's records (the journal scan) is tainted and refused.
 **Since 2026-12-21 (human decision: weigh the recent past, send more modules to the forward demo)** a pass needs
@@ -252,6 +252,21 @@ Same day: research runs must show that an idea beats the random H4-direction bus
 overlaps the forward modules little before it gets a module (`research/gold_lib.py` `vs_placebo`, `overlap`), and the
 holdout figures that research runs had copied from the old gate reports were removed from the wiki, the research log,
 the 日報 and the reviews (commit 817bc14).
+
+### The evidence behind a live candidate (human decision 2026-12-24, after a review of the way to live)
+- **Why**: research chooses its ideas on all the days before the holdout, so a positive walk-forward says little about a
+  new module; only the holdout and the forward are unseen. Simulated on the gate trades before the holdout (days drawn at
+  random, so a guide only), a module without an edge passed "holdout > 0", then "forward R > 0", in 22 % of the paths, one
+  as good as its backtest in 46 %.
+- **unseen t** = (net R of the holdout + of the forward) / (the gate's SD of R x sqrt(trades)); a candidacy needs
+  ≥ `min_unseen_t` (1.0), on top of every earlier condition.
+- **Only trades the live account can take**: the closes, the R and unseen t of a candidacy leave out trades that the live
+  trial at 300,000 JPY (`gold.tester.deposit`) would skip (`live_risk`: the minimum lot above 1 % risk). Removal from the
+  forward still looks at every trade.
+- **DSR**: N counts every gate trial of the lane. It decides the tier only, not the pass.
+- `grade_passes` (worker step `evidence`, before the host) grades each pass once from its recorded gate logs and writes a
+  `regraded` record; `gate_results` is not changed. An ungraded pass cannot become a candidate.
+- The holdout's figures stay in `state/` and in the posts to the human; `forward.md` has neither them nor unseen t.
 
 ## Live (`fx/gold/live.py`, `gold.live`; human decision 2026-12-22: automatic management)
 - **Setup (human, once; channels, heartbeat and secrets: `gold_live_runbook.md`)**: a portable MT5 at
