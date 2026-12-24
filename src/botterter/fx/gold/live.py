@@ -25,7 +25,7 @@ Stops:
   - The live trial (human decision 2026-12-22, live_trial_* in the limits): a module's first live_trial_trades closes
     on the live account; a loss of live_trial_loss_pct of the balance in them makes the host stop it at once, and
     `check_trials` (every worker cycle, from the status file's trial=) retires it; a finished trial is recorded once
-    (`live_trial_passed`). During the trial the host skips trades risking more than live_trial_max_risk_pct.
+    (`live_trial_passed`).
   - Here (human decision 2026-12-24, 標準; before: 2 x the gate's drawdown, once a day): `decide_live` on each live
     version's closed live trades, from the first one: its R falls from its best by 1.5 x the gate's largest drawdown
     (at most 15 R), or is negative at the 60th close and every 20 closes after, or e(far below the backtest) reaches
@@ -707,9 +707,10 @@ def _evaluate(g: dict, root: Path | None, now_s: float | None, trades: pd.DataFr
 
 
 # ------------------------------------------------------------------ what a promotion means (2026-12-24)
-# Halts of the whole account a year with this many live modules that all do what their gate showed (the gates' trades of
-# 2025 in shuffled order, 300,000 JPY, the EA's lots and live_* limits)
-HALTS_A_YEAR = {1: 0.1, 2: 0.3, 3: 1.1, 4: 2.0, 5: 2.5, 10: 7.0}
+# Halts of the whole account a year with this many live modules that all trade as backtested (ten forward modules on M1
+# bars, the year to 2026-09-24 with its wild January to March, 300,000 JPY, the EA's lots and live_* limits;
+# research/gold_live_min_lot_20261224.py)
+HALTS_A_YEAR = {1: 0.3, 2: 1.0, 3: 2.1, 4: 3.9, 5: 5.3, 8: 9.0, 10: 11.0}
 
 
 def halts_a_year(modules: int) -> float:
@@ -718,13 +719,14 @@ def halts_a_year(modules: int) -> float:
 
 def live_fit(trades: pd.DataFrame, balance: float, lim: dict) -> dict | None:
     """What these trades (a host's log) would risk on a live account of this balance, with the EA's lots (Risk.mqh): n,
-    the median risk of one trade in % of the balance, and the share the live trial would skip. None without trades."""
+    the median and the largest risk of one trade in % of the balance, and the share that goes in with the minimum lot
+    although that risks more than the risk per trade. None without trades."""
     t = live_risk(trades, balance, lim)
-    if not len(t):
+    risk = t.loc[t["live_traded"].astype(bool), "live_risk"].astype(float)
+    if not len(risk):
         return None
-    risk = t.loc[t["live_traded"], "live_risk"]
-    return {"n": len(t), "risk_pct": float(risk.median()) if len(risk) else None,
-            "trial_skips": float(1 - t["live_trial"].mean())}
+    return {"n": len(risk), "risk_pct": float(risk.median()), "largest_pct": float(risk.max()),
+            "above": float((risk > lim["risk_per_trade_pct"] * (1 + 1e-9)).mean())}
 
 
 def retire_by_human(name: str, version: str, user_id, root: Path | None = None) -> str:

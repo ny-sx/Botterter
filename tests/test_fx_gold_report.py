@@ -145,3 +145,30 @@ def test_each_post_says_what_the_module_does_under_its_name(root):
     assert summary_line("gold_b", root) == "📝 M5：順張り（概要は未記入）"
     f.write_text("a: [", encoding="utf-8")                   # a broken file does not stop a post
     assert summary_line("gold_a", root) == "📝 （概要は未記入）"
+
+
+@pytest.mark.parametrize("summary, tier, needs", [
+    ({"oos_net": 900.0, "oos_r": 9.0, "dsr": 0.7, "positive_folds": 5}, "強い合格", "10 営業日・決済 20 回以上"),
+    ({"oos_net": 900.0, "oos_r": 9.0, "dsr": 0.3, "positive_folds": 5}, "標準", "20 営業日・決済 30 回以上"),
+    ({"oos_net": -900.0, "oos_r": -9.0, "dsr": 0.01, "positive_folds": 2}, "弱い合格", "40 営業日・決済 60 回以上"),
+])
+def test_a_gate_pass_says_its_evidence_tier(root, monkeypatch, summary, tier, needs):
+    from botterter.fx.gold import settings
+
+    fw = {**settings._DEFAULTS["forward"]}
+    monkeypatch.setattr(settings, "load_gold_settings", lambda cfg=None, root=None: {"forward": fw})
+    r = {"name": "gold_a", "version": "v1", "passed": 1, "summary_json": json.dumps(summary), "checks_json": None}
+    text = R.gate_text(r, root)
+    assert f"**合格（{tier}）**" in text and needs in text
+    failed = R.gate_text({**r, "passed": 0}, root)
+    assert "❌ **不合格**" in failed and tier not in failed and "本番候補まで" not in failed
+
+
+def test_a_gate_pass_is_told_without_a_tier_when_the_settings_cannot_be_read(root, monkeypatch):
+    from botterter.fx.gold import settings
+
+    def broken(cfg=None, root=None):
+        raise ValueError("fx.yaml")
+    monkeypatch.setattr(settings, "load_gold_settings", broken)
+    text = R.gate_text({"name": "gold_a", "version": "v1", "passed": 1, "summary_json": "{}", "checks_json": None}, root)
+    assert "✅ **合格** →" in text and "本番候補まで" not in text

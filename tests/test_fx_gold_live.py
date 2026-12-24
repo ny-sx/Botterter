@@ -237,12 +237,13 @@ def test_live_kill_and_resume_files(tmp_path, root):
 
 
 # ---------------------------------------------------------------- Discord
-def test_promotion_and_live_events_go_to_the_gold_approvals_channel():
+def test_only_promotion_questions_go_to_the_gold_approvals_channel():
     from botterter.ops.discord_bot import GOLD_ACTIONS, route
 
     full = {"alerts": 1, "approvals": 2, "gold": 4, "gold_approvals": 7}
     assert route({"kind": "gold_candidate", "domain": "gold"}, full) == "gold_approvals"
-    assert route({"kind": "gold_live", "domain": "gold"}, full) == "gold_approvals"
+    for kind in ("gold_live", "gold_result", "alert", "gate", "autofix", "decision"):
+        assert route({"kind": kind, "domain": "gold"}, full) == "gold"
     assert route({"kind": "daily", "domain": "gold"}, full) == "gold"
     no = {"alerts": 1, "approvals": 2, "gold": 4}
     assert route({"kind": "gold_live", "domain": "gold"}, no) == "gold"        # never the HL approvals channel
@@ -449,7 +450,8 @@ def test_the_watch_posts_a_finished_trial_and_the_promotion_question_names_the_t
     passed = [e for e in evs if "試用期間を終えました" in e["text"]]
     assert len(passed) == 1 and passed[0]["kind"] == "gold_live" and "+1,234" in passed[0]["text"]
     ask = next(e for e in evs if e["kind"] == "gold_candidate")
-    assert "試用期間" in ask["text"] and "30 回" in ask["text"] and "5%" in ask["text"]
+    assert "試用期間" in ask["text"] and "30 回" in ask["text"] and "残高の 10% に達したら" in ask["text"]
+    assert "見送り" not in ask["text"]                                        # no trade is refused for its size
 
 
 def test_the_framework_has_the_live_trial():
@@ -460,7 +462,7 @@ def test_the_framework_has_the_live_trial():
         assert name in live_part, name
     assert 'Close(s, "trial_loss")' in live_part and "s.trial_net + floating <= -limit" in live_part
     opening = fw.split("void              Open(CGoldSlot *s")[1].split("req.action = TRADE_ACTION_DEAL")[0]
-    assert "#ifdef BOTTERTER_GOLD_LIVE\n      if(InTrial(s) && risk > balance * BG_LIVE_TRIAL_MAX_RISK_PCT" in opening
+    assert "InTrial" not in opening                                          # the trial refuses no trade for its size
     assert "if(m_day_halted || s.day_halted || s.trial_failed)" in fw
     assert '"trial=" + TrialText()' in fw and "TrialLoad(TimeCurrent());" in fw
     tick = fw.split("LiveGuard(now, equity);\n      if(m_killed)\n         return;\n")[1]
@@ -471,9 +473,28 @@ def test_the_live_trial_limits_are_in_the_limits_file_and_the_build():
     from botterter.fx.gold.settings import load_gold_limits, render_limits_mqh
 
     lim = load_gold_limits(root=ROOT)
-    assert (lim["live_trial_trades"], lim["live_trial_loss_pct"], lim["live_trial_max_risk_pct"]) == (30, 5.0, 1.0)
+    assert (lim["live_trial_trades"], lim["live_trial_loss_pct"]) == (30, 10.0)
     text = render_limits_mqh(lim, "h")
-    assert "#define BG_LIVE_TRIAL_TRADES 30" in text and "#define BG_LIVE_TRIAL_LOSS_PCT 5.0" in text
+    assert "#define BG_LIVE_TRIAL_TRADES 30" in text and "#define BG_LIVE_TRIAL_LOSS_PCT 10.0" in text
+
+
+def test_a_small_balance_refuses_no_entry_on_the_live_account():
+    """(human decision 2026-12-24) an entry whose risk per trade is less than the minimum lot goes in with the minimum
+    lot, and the open-risk cap counts it as the risk per trade."""
+    inc = ROOT / "mql5" / "Include" / "Botterter" / "Gold"
+    fw = (inc / "Framework.mqh").read_text(encoding="utf-8")
+    lots = (inc / "Risk.mqh").read_text(encoding="utf-8").split("double            Lots(")[1].split("RiskMoney(")[0]
+    assert ("if(raw < vmin * 0.5)\n#ifdef BG_HOST\n         return (conviction >= 0.5) ? vmin : 0.0;\n#else\n"
+            "         return 0.0;") in lots
+    head = fw.split("#include <Botterter/Gold/Risk.mqh>")[0]
+    assert "#ifdef BOTTERTER_GOLD_LIVE\n#undef BOTTERTER_GOLD_FORWARD" in head and "\n#define BG_HOST\n" in head
+    cap = fw.split("double            CapRisk(")[1].split("double            OpenRisk(double balance)")[0]
+    assert ("#ifdef BOTTERTER_GOLD_LIVE\n"
+            "      double meant = balance * BG_RISK_PER_TRADE_PCT / 100.0 * conviction;") in cap
+    assert "if(risk_opened > meant)\n         return MathMin(risk_now, meant);\n#endif\n      return risk_now;" in cap
+    assert fw.count("total += CapRisk(") == 2 and "total += m_risk" not in fw      # open, and sent but not seen yet
+    opening = fw.split("void              Open(CGoldSlot *s")[1].split("req.action = TRADE_ACTION_DEAL")[0]
+    assert "OpenRisk(balance) + CapRisk(risk, risk, conviction, balance) > cap" in opening
 
 
 # ---------------------------------------------------------------- 2026-12-23: operations after going live
@@ -688,8 +709,8 @@ def test_the_framework_adopts_a_position_with_its_stop_and_logs_skips_per_module
     assert "Adopt(s);" in fw
     skip = fw.split("void              SkipLog(CGoldSlot *s, string reason, datetime now)")[1].split("// the module")[0]
     assert "if(m_tester || m_probe)" in skip and '"\\\\skips_" + Login() + ".csv"' in skip
-    for reason in ("open_risk", "account_loss", "module_loss", "trial_risk", "news", "spread", "clock", "lots",
-                   "invalid", "trial_failed", "order_failed"):
+    for reason in ("open_risk", "account_loss", "module_loss", "news", "spread", "clock", "lots", "invalid",
+                   "trial_failed", "order_failed"):
         assert f'"{reason}"' in fw, reason
 
 
