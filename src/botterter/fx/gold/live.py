@@ -562,6 +562,8 @@ def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) 
 # ------------------------------------------------------------------ does it still earn its place? (2026-12-24)
 Z80 = 1.2816                     # 80 % of a normal distribution lie within +- this many standard deviations
 PAIR = pd.Timedelta(minutes=2)   # the live and the demo entry of one signal
+# closes by a human or by a limit of one of the two accounts: such a pair says nothing about prices and fills
+NOT_THE_MODULE = ("kill", "halt", "manual_window", "removed", "trial_loss", "account_daily_loss", "account_stop")
 
 
 def removal_limit(gate_dd_r: float | None, g: dict) -> float:
@@ -597,9 +599,10 @@ def demo_gap(live: pd.DataFrame, demo: pd.DataFrame) -> tuple[int, float | None]
     forward demo with the same magic, so what differs is the real account's prices and fills."""
     if not len(live) or not len(demo):
         return 0, None
-    a, b = (x.loc[x["signal_time"].notna(), ["signal_time", "side", "r"]].sort_values("signal_time")
+    a, b = (x.loc[x["signal_time"].notna(), ["signal_time", "side", "r", "close_reason"]].sort_values("signal_time")
             for x in (live, demo))
     m = pd.merge_asof(a, b, on="signal_time", by="side", tolerance=PAIR, direction="nearest").dropna()
+    m = m[~m["close_reason_x"].isin(NOT_THE_MODULE) & ~m["close_reason_y"].isin(NOT_THE_MODULE)]
     return len(m), float((m["r_x"] - m["r_y"]).mean()) if len(m) else None
 
 

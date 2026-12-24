@@ -11,6 +11,8 @@
   profile              reports/fx_gold/profile.md
   forward              the forward host and evaluation now (--force: evaluate again today)
   replace <old>:<new>  (2026-12-24) a human's decision: the waiting module <new> replaces <old> in the forward host
+  exclude <position>[,<position>]  (2026-12-24) a human's decision: forward trades that the kill switch closed do not
+                       count in the forward record (fx/gold/excluded.py)
   build-live           a standalone copy of the live host with a procedure (e.g. for a VPS)
   live                 (2026-12-22) build GoldHostLive into the live terminal now (also with no module: the first
                        setup), evaluate the live versions and show the live status
@@ -41,9 +43,9 @@ from .settings import common_files, load_gold_settings, paths
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
-           "build-live", "live", "resume", "restart-live", "comments", "kill", "history", "screen")
-OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "build-live", "live", "resume", "restart-live",
-                  "kill")
+           "exclude", "build-live", "live", "resume", "restart-live", "comments", "kill", "history", "screen")
+OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "exclude", "build-live", "live", "resume",
+                  "restart-live", "kill")
 KILL_FILE = "botterter_gold_kill"
 
 
@@ -283,6 +285,9 @@ def run(args, cfg: dict, data_dir=None) -> None:
         elif action == "replace":
             from .forward import replace_version
             print(replace_version(_need(arg2, "replace <old module>:<new module>"), root))
+        elif action == "exclude":
+            from .excluded import exclude
+            print(exclude(_need(arg2, "exclude <position id>[,<position id>...]"), g, root))
         elif action == "build-live":
             from .forward import build_live
             print(f"live build in {build_live(cfg, g, root)} (README.md: the steps for the human)")

@@ -276,6 +276,10 @@ def test_a_live_row_compares_with_the_gate_and_the_demo(tmp_path, root):  # noqa
     assert row["cost_ratio"] == pytest.approx(0.15 / 0.15)                 # filled 0.15 above the mid, as in the tester
     assert (row["demo_pairs"], row["demo_gap_r"]) == (35, pytest.approx(-0.1))
     assert L.demo_gap(live, pd.DataFrame()) == (0, None)
+    # a human closed one of the live trades and another one of the demo's: these two pairs say nothing about fills
+    live.loc[live.index[5], ["close_reason", "r"]] = ["manual_window", -0.9]
+    demo.loc[demo.index[7], ["close_reason", "r"]] = ["kill", 2.0]
+    assert L.demo_gap(live, demo) == (33, pytest.approx(-0.1))
 
 
 def test_a_module_that_must_go_is_stopped_at_once_and_recorded_after_a_research_run(tmp_path, root):  # noqa: F811

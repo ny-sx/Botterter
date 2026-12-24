@@ -178,7 +178,7 @@ def _live_trades(magic: int, start: date, days: int, r_mean: float, seed: int = 
             t = pd.Timestamp(datetime(d.year, d.month, d.day, 9 + 3 * k))
             rows.append({"run_id": "live-abc", "magic": magic, "side": "buy", "signal_time": t, "open_time": t,
                          "signal_bid": 2000.0, "signal_ask": 2000.2, "open_price": 2000.25, "close_time": t,
-                         "lots": 0.01, "conviction": 1.0, "risk_money": 1000.0, "r": r, "net": r * 1000.0})
+                         "close_reason": "tp", "lots": 0.01, "conviction": 1.0, "risk_money": 1000.0, "r": r, "net": r * 1000.0})
     return pd.DataFrame(rows)
 
 
