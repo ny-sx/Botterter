@@ -58,6 +58,7 @@ import pandas as pd
 
 from ...discovery.estats import batch_evidence, e_bh, self_scaled_e
 from ..servertime import utc_to_server_ms
+from .excluded import excluded_positions, without
 from .gate import GoldRefused, research_lock_held, research_session
 from .mql import FRAMEWORK_FILES, Module, framework_hash, load_pinned
 from .registry import GoldRegistry
@@ -587,6 +588,9 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
     start_bal = float(fw["start_balance"])
     rule = g.get("server_time", "ny_close")
     daily_all = deals.groupby("day")["net"].sum() if len(deals) else pd.Series(dtype=float)
+    # 2026-12-24 (human request): what a human closed does not count for its version; the balance above keeps it
+    left_out = excluded_positions(reg)
+    deals, trades = without(deals, left_out), without(trades, left_out)
     rows = []
     for magic, (name, version) in sorted(reg.slots().items()):
         evs = reg.forward_events(name, version)
@@ -640,6 +644,7 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
             "gate_dd_r": summ.get("oos_max_dd_r"), "calendar_days": (d1 - d0).days,
             "tier": evidence_tier(summ, fw),
             "removed": bool(removed), "log_trades": int(len(tt)), "skips": skip_counts,
+            "excluded": sum((x["name"], x["version"]) == (name, version) for x in left_out.values()),
             "skips_shared": int(sum(skip_counts.get(k, 0) for k in SKIP_SHARED))})
     if rows:
         rej = e_bh([r["e_edge"] for r in rows], float(fw["fdr_alpha"]))
@@ -779,6 +784,9 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
                      f"{r['closes']} | {sum(sk.values())}（{r.get('skips_shared', 0)}） |")
     if not rows:
         lines.append("| (なし) | | | | | | | | |")
+    hand = [f"{r['name']} {r['excluded']} 回" for r in rows if r.get("excluded")]
+    if hand:
+        lines += ["", "人が強制決済した取引は決済の数に入れません（`fx gold exclude`）: " + "、".join(hand)]
     p = paths(root).reports / "forward.md"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -837,6 +845,8 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         except Exception as e:  # noqa: BLE001 - the bridge may be down
             return head + f"\n\nデモ口座の取引記録を読めませんでした（{e}）。次の回にもう一度読みます。\n"
         rows = evaluate_versions(reg, deals, host_trades(g), g, today_srv + timedelta(days=1), host_skips(g))
+        left_out = excluded_positions(reg)
+        deals = without(deals, left_out)
         ent_ts = {}
         for r in entered:
             ent_ts.setdefault((r["name"], r["version"]), float(r["ts"]))
@@ -882,6 +892,9 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         line = (f"- `{r['name']}`" + (f" v{r['version']}" if names.count(r["name"]) > 1 else "")
                 + f"：{r['r']:+.1f}R、{r['net']:+,.0f} 円、決済 {n} 回" + (f"（勝ち {wins}）" if n else "")
                 + (f"、今日 {t_net:+,.0f} 円" if t_n else ""))
+        hand = [x["net"] for x in left_out.values() if (x["name"], x["version"]) == key]
+        if hand:
+            line += f"、ほかに強制決済 {len(hand)} 回（集計外、{sum(hand):+,.0f} 円）"
         if r["status"] != "forward":
             line += f"。{STATUS_JA.get(r['status'], r['status'])}"
         elif days >= need_days and r["closes"] >= need_closes and r["r"] > 0:
