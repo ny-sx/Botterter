@@ -33,6 +33,7 @@ gold_round_asia_be: "M5：アジア時間の 50 ドル刻み抜けに乗る。go
 gold_round_asia_h: "M5：アジア時間の 50 ドル刻み抜けに乗る。gold_round_asia の保有時間の延長を試す版"
 gold_round_break: "M5：切りのよい価格（50・100 ドル刻み）を抜けたら、抜けた方向へ入る"
 gold_session_orb: "M5：ロンドンとニューヨークの開始 30 分の値幅を抜けた方向へ入る"
+gold_slow_pool: "M15：数日の勢いを示す 7 つの合図（20 日平均からの離れ、前日や前週の高安抜けなど）が出た方向へ乗る（夜またぎあり）"
 gold_trend_extension: "M15：移動平均から大きく離れたら、逆張りせず H1 の流れの方向へ乗る"
 gold_trend_overshoot: "M15：H1 の流れに逆らう急な動きが出たら、H1 の流れの方向へ逆張りする"
 gold_trend_pullback: "M5：H1 の上昇中の押し目、下降中の戻りで、H1 の流れの方向に入る"

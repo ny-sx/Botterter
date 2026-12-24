@@ -329,6 +329,22 @@ the 日報 and the reviews (commit 817bc14).
   no remote desktop (human decision): after a reboot a human logs on, then the worker starts the terminals.
 - **Rehearsal** (`fx/gold/rehearse.py`, `botterter fx gold live --rehearse`): the live code with every forward version on a
   demo account of its own, with a copy of the registry; required before the first deposit (checklist in the runbook).
+- **Checked before the merge** (2026-12-24, real ticks). (1) Two gated modules in the tester with the framework before and
+  after (`gold_bb_reentry` k=1.5, 2025-01/02, 121 trades; `gold_week_stretch` be=0, 2025-03/04, 38 trades): identical
+  trades, daily ticks and skips. With `fomc-minutes` only the two trades in its windows changed (one closed at 20:45
+  server time instead of 23:30, one not taken; both had won: 2,504 JPY less over the two months). (2) The live build
+  itself in the tester, six modules with positions open (a copy of the framework that takes the tester for a chart, with
+  file names of its own; the files written as `control.py` / `live.py` write them): 本番を全停止 and 再開, 新規だけ止める, a
+  rest, registered events, a module taken out, a withdrawal while stopped, the PC-wide kill file, a position no module
+  owns, one opened by hand (it stays), a half-written and a missing control file. Positions were closed 0.3-5.2 s after
+  the file changed (at a registered event in the second it began), nothing was opened until it was lifted, only the
+  module concerned was touched, and the withdrawal was not taken for a loss. All 41 positions open at the start of the 34 release windows of those weeks were closed
+  within 1 s, none was opened inside one. With small limits the host halted itself 10 times: what was open closed in the
+  same second, nothing opened until 再開, and a withdrawal and a deposit in between set nothing off; four modules used up
+  their trial and took no trade after it, one passed at its 30th close. (3) The daily and weekly posts and the panel, made
+  from the files that EA wrote on 19 days, add up to the yen, with the withdrawal and the deposit apart from the profit.
+  **Not covered there, so for the rehearsal**: a restart with open positions, algo trading off, a lost connection, Discord
+  itself.
 - `botterter fx gold build-live` still writes a standalone copy with a README into `state/fx/gold/live/<build>/` (a
   VPS would need it; automatic management needs the operating PC).
 
