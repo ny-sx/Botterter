@@ -1,5 +1,6 @@
 # gold_h1_bb_follow（H1 ボリンジャー抜けの順張り）
 
+- **2026-12-24 フォワードから外した**: v6be2d6c36227（magic 78005）を、保有 360 分と 75 % の建値決済にした gold_h1_bb_follow_h v8d6a5a35fd89 と入れ替えた（人間の判断、不合格ではない）。入りの合図は 98.7 % 同じなので並べて動かさない。詳細は [gold_h1_bb_follow_h.md](gold_h1_bb_follow_h.md)。
 - ファイル: `strategies/gold/gold_h1_bb_follow.mqh` v6be2d6c36227、FAMILY gold_breakout、M15。研究ラン gold-20261223-040107。
 - 状態: ゲート job 16 合格 → フォワード。
 
