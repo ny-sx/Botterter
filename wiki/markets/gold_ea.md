@@ -33,6 +33,7 @@ botterter fx gold test            one tester run (research: end cut at the holdo
 botterter fx gold gate            the one gate run of a file version -> queued -> the worker
 botterter fx gold worker          (operating PC, every 15 min) journal scan -> taints, gate jobs, forward host, evaluation
 botterter fx gold replace a:b     (operating PC, a human's decision) the waiting module b runs in the forward host instead of a
+botterter fx gold exclude <pos>   (operating PC, a human's decision) a forward trade that the kill switch closed does not count
 state/fx/gold/                    registry.sqlite (records), runs/ (raw tester logs, holdout included: hidden from agents),
                                   modules/ (pinned gated files), manual/ (manual test packages), live/ (live builds)
 reports/fx_gold/                  gate/ (reports + the exact gated files), tests/, daily/, profile.md, forward.md, comments.md
@@ -170,6 +171,11 @@ business days (`early_remove_days`), no candidacy after 120 days, a 見送り, a
 that takes its slot, or a human's replacement by a waiting version (`fx gold replace <old>:<new>`, since 2026-12-24: the
 new one gets the free slot first and starts its own forward record; answering the question on Discord does not run it, a
 human runs the command).
+**Left out of the record** (human request 2026-12-24, `fx/gold/excluded.py`): a forward trade that a human closed with the
+kill switch, after `fx gold exclude <position id>`. Only the close reason `kill` is accepted: what the module, its stop or
+a loss limit closed always counts. The status post shows the number and the money of these trades, and the account's
+balance keeps them. First used for two positions closed for the switch to the 30-slot host (one of gold_asia_follow, one of
+gold_bb_reentry).
 
 ### Strong passes enter at once (human decision 2026-12-24)
 The human: 「強い戦略をどんどんfwdテストしていくべき」. With 10 slots, all taken (half of them by standard and weak passes), a
