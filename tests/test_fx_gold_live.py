@@ -589,6 +589,56 @@ def test_two_worker_notices_are_posted_once_each(tmp_path, root):
     assert len([k for k in w.state["alerted"] if k.startswith("worker_notice:")]) == 3
 
 
+HOST_FAILED = "host: FAILED the forward host was not compiled (the old build keeps running, tried again every run): x"
+LIVE_FAILED = "live terminal: FAILED the live terminal was not running and was started 3 times, but it does not run"
+HOST_FINE = "host: host up to date (10 modules, build 1e321f5a7b6f)"
+
+
+def _worker_runs(root):
+    """(watch, say): say(minute, *lines) = the posts after a worker run that ended then, over several ticks."""
+    from botterter.ops.gold_watch import GoldWatch
+
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    ws = root / "state" / "fx" / "gold" / "worker_status.json"
+    ws.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+
+    def say(minute, *lines):
+        ws.write_text(json.dumps({"ts": t0 + minute * 60, "lines": lines}), encoding="utf-8")
+        out = []
+        for _ in range(3):
+            asyncio.run(w.check_worker())
+            out += _drain(events)
+        assert all(e["kind"] == "alert" and e["once"] for e in out)
+        return [e["text"] for e in out]
+    return w, say
+
+
+def test_a_worker_failure_that_comes_back_is_told_again(tmp_path, root):
+    """Found 2026-12-24: a failure stayed told for 12 hours after the worker had recovered from it."""
+    w, say = _worker_runs(root)
+    old = "worker_failed:gate: FAILED told before this rule"           # left in the saved state by the old code
+    w.state["alerted"][old] = time.time()
+    assert say(0, HOST_FINE) == [] and old not in w.state["alerted"]
+    assert len(say(15, HOST_FAILED)) == 1 and say(30, HOST_FAILED) == []                 # once while it lasts
+    assert say(45, HOST_FINE) == [] and say(60, HOST_FAILED) == []     # one good run in between: still the same one
+    assert say(75, HOST_FINE) == [] and say(90, HOST_FINE) == [] and w.state["worker_failed_at"] == {}       # over
+    assert len(say(105, HOST_FAILED)) == 1
+    w.state["alerted"] = {k: v - 13 * 3600 for k, v in w.state["alerted"].items()}
+    assert len(say(120, HOST_FAILED)) == 1                             # the reminder after 12 hours
+
+
+def test_a_second_worker_failure_is_told_while_the_first_one_lasts(tmp_path, root):
+    w, say = _worker_runs(root)
+    assert len(say(0, LIVE_FAILED, HOST_FINE)) == 1
+    both = say(15, LIVE_FAILED, HOST_FAILED)
+    assert len(both) == 1 and both[0].index(HOST_FAILED) < both[0].index(LIVE_FAILED)    # one post, the new one first
+    assert say(30, LIVE_FAILED, HOST_FAILED) == [] and say(45, LIVE_FAILED) == []
+    late = "host load: FAILED the forward EA still runs fwd-1 (10 modules), {} min after the build"
+    assert len(say(60, LIVE_FAILED, late.format(31))) == 1 and say(75, LIVE_FAILED, late.format(46)) == []   # a number
+
+
 def test_a_long_gate_run_is_not_a_dead_worker(tmp_path, root):
     """2026-12-23 15:05: 90 minutes of gate points in one worker run were reported as a worker that does not run."""
     import os
