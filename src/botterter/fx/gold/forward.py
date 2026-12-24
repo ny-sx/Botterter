@@ -71,8 +71,10 @@ FWD_EXPERT = "GoldHostFwd"
 ACTIVE = ("forward", "candidate", "approved", "live")   # live versions keep running on the demo too
 IN_A_SLOT = ("forward", "candidate")                    # they take one of the max_modules slots
 OUT_ENTRIES = (1, 2, 3)          # DEAL_ENTRY_OUT, _INOUT, _OUT_BY
-# what the framework builds: a live build may trade a real account, a forward build has the forward demo's limits
-HOST_DEFINES = {"live": "#define BOTTERTER_GOLD_LIVE", "forward": "#define BOTTERTER_GOLD_FORWARD"}
+# what the framework builds: a live build may trade a real account, a forward build has the forward demo's limits, a
+# rehearsal (rehearse.py) is a live build for a demo account
+HOST_DEFINES = {"live": "#define BOTTERTER_GOLD_LIVE", "forward": "#define BOTTERTER_GOLD_FORWARD",
+                "rehearse": "#define BOTTERTER_GOLD_LIVE\n#define BOTTERTER_GOLD_REHEARSE"}
 
 
 # ------------------------------------------------------------------ host generation
@@ -101,7 +103,7 @@ def build_hash(entries: list[dict], root: Path | None = None) -> str:
 
 
 def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None = None) -> str:
-    """entries: {name, version, magic, params, module: Module}. kind forward | live."""
+    """entries: {name, version, magic, params, module: Module}. kind: one of HOST_DEFINES."""
     tmpl = (paths(root).mql5 / "Experts" / "Botterter" / "Gold" / "GoldHost.mq5.tmpl").read_text(encoding="utf-8")
     incs, adds = [], []
     for e in sorted(entries, key=lambda e: e["magic"]):
@@ -123,12 +125,15 @@ def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None
             .replace("{{ADD_MODULES}}", "\n".join(adds)))
 
 
-def install_host_sources(entries: list[dict], mql5_dir: Path, root: Path | None = None) -> None:
+def install_host_sources(entries: list[dict], mql5_dir: Path, root: Path | None = None,
+                         limits: tuple[dict, str] | None = None) -> None:
+    """limits: (values, hash) in place of the yaml's (a rehearsal that tries out a halt)."""
     src = paths(root).mql5 / "Include" / "Botterter" / "Gold"
     dst = Path(mql5_dir) / "Include" / "Botterter" / "Gold"
     for f in FRAMEWORK_FILES:
         _copy_checked(src / f, dst / f)
-    _write_checked(render_limits_mqh(load_gold_limits(root), limits_hash(root)), dst / "GoldRiskLimits.mqh")
+    _write_checked(render_limits_mqh(*(limits or (load_gold_limits(root), limits_hash(root)))),
+                   dst / "GoldRiskLimits.mqh")
     for e in entries:
         _write_checked(host_module_text(e["module"]), dst / "Modules" / host_module_file(e["module"]))
 

@@ -202,6 +202,15 @@ def forget_stops(g: dict, magics: set[int]) -> dict:
     return _change(g, change)
 
 
+def clear(g: dict) -> dict:
+    """Take back everything asked of the live host (the end of a rehearsal). The kill switch is another file."""
+    def change(st):
+        if not (st["pause"] or st["windows"] or st["stops"]):
+            return False
+        st.update(pause=False, windows=[], stops=[])
+    return _change(g, change)
+
+
 # ------------------------------------------------------------------ did it work?
 def open_positions(s: dict | None) -> list[dict]:
     """The live host's open positions from its status file (pos=)."""

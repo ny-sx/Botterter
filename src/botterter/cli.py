@@ -1080,13 +1080,18 @@ def main(argv: list[str] | None = None) -> None:
     fx.add_argument("arg2", nargs="?", help="gold: strategies/gold/<name>.mqh, the job id for import, "
                                             "<old module>:<new module> for replace, or a "
                                             "spec for screen (default strategies/gold/screen_spec.yaml)")
-    fx.add_argument("--params", help="gold test: k=v,k=v (default: the module's defaults)")
+    fx.add_argument("--params", help="gold test: k=v,k=v (default: the module's defaults); gold live --rehearse: "
+                                     "live_* limits to try out")
     fx.add_argument("--from", dest="from_date", help="gold test: first day YYYY-MM-DD (default: 180 days before the end)")
     fx.add_argument("--to", dest="to_date", help="gold test: end day YYYY-MM-DD, exclusive (default: today; research "
                                                  "sessions: the cut)")
-    fx.add_argument("--off", action="store_true", help="gold kill: remove the kill switch file")
+    fx.add_argument("--off", action="store_true", help="gold kill: remove the kill switch file; gold live "
+                                                       "--rehearse: end the rehearsal")
     fx.add_argument("--live", action="store_true", help="gold kill: only the live host (botterter_gold_kill_live)")
-    fx.add_argument("--force", action="store_true", help="gold forward: evaluate again today")
+    fx.add_argument("--rehearse", action="store_true", help="gold live: every forward version in the live terminal, on "
+                                                            "a demo account (a rehearsal of the real one)")
+    fx.add_argument("--force", action="store_true", help="gold forward: evaluate again today; gold live --rehearse "
+                                                         "--off: also while the terminal is on the demo account")
     fx.add_argument("--dry-run", action="store_true",
                     help="backtest: the development window only (no out-of-sample result is shown or recorded)")
     fx.add_argument("--bridge", help="backfill / check / demo-test: one bridge (default: all; demo-test: the first)")

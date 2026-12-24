@@ -123,12 +123,15 @@ class GoldWatch:
         self.state.setdefault("halts_seen", {})
         self.state.setdefault("live_kill", None)
         self.state.setdefault("live_stopped", [])
+        self.state.setdefault("rehearsal", None)
 
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
 
     async def emit(self, text: str, file: str | None = None, kind: str = "daily", **extra) -> None:
+        if kind == "gold_live" and self.state["rehearsal"]:
+            text = "🧪 リハーサル: " + text
         ev = {"kind": kind, "text": text, "domain": DOMAIN, **extra}
         if file:
             ev["file"] = file
@@ -250,40 +253,66 @@ class GoldWatch:
         for r in _rows_after(self.db, "select * from forward_events where id > ? order by id",
                              self.state["forward_id"]):
             self.state["forward_id"] = r["id"]
-            d = json.loads(r["detail_json"] or "{}")
-            key = f"{r['name']}@{r['version']}"
-            if r["event"] == "entered":
-                from ..fx.gold.forward import TIER_JA
+            await self._forward_event(r)
 
-                tier = f"{TIER_JA[d['tier']]}、" if d.get("tier") in TIER_JA else ""
-                await self.emit(f"▶ GOLD `{r['name']}` v{r['version']} をフォワード用ホストに組み込みました"
-                                f"（{tier}magic {d.get('magic')}、ビルド {d.get('build')}）\n{summary_line(r['name'], self.root)}")
-            elif r["event"] == "alarm":
-                await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
-                                f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
-                                "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
-                                f"{self._trial_text()}）{self._live_fit_text(r['name'], r['version'])}"
-                                f"{self._same_trades_text(r['name'], r['version'])}",
-                                kind="gold_candidate", strategy=key)
-            elif r["event"] == "live_entered":
-                await self.emit(f"🟢 GOLD `{r['name']}` v{r['version']} を本番ホスト EA に組み込みました（magic "
-                                f"{d.get('magic')}、ビルド {d.get('build')}、パラメータ {json.dumps(d.get('params') or {})}）",
-                                kind="gold_live", view="module", strategy=key)
-            elif r["event"] == "live_trial_passed":
-                await self.emit(f"✅ GOLD `{r['name']}` v{r['version']} が本番の試用期間を終えました（決済 "
-                                f"{d.get('closes')} 回、{float(d.get('net') or 0):+,.0f} 円）。これからは通常のルールで動きます",
-                                kind="gold_live")
-            elif r["event"] == "live_retired":
-                # told already: by the answer of the button, or by the removal rule below
-                if not d.get("user_id") and key not in self.state["live_stopped"]:
-                    await self.emit(f"⏹ GOLD `{r['name']}` を本番から外します: {d.get('why', '')}"
-                                    "（本番ホストを作り直し、建玉が残っていれば閉じます）", kind="gold_live")
-                if key in self.state["live_stopped"]:
-                    self.state["live_stopped"].remove(key)
-            elif r["event"] == "removed":
-                await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: "
-                                f"{d.get('why') or d.get('reason', '')}")
+    async def _forward_event(self, r) -> None:
+        d = json.loads(r["detail_json"] or "{}")
+        key = f"{r['name']}@{r['version']}"
+        if r["event"] == "entered":
+            from ..fx.gold.forward import TIER_JA
 
+            tier = f"{TIER_JA[d['tier']]}、" if d.get("tier") in TIER_JA else ""
+            await self.emit(f"▶ GOLD `{r['name']}` v{r['version']} をフォワード用ホストに組み込みました"
+                            f"（{tier}magic {d.get('magic')}、ビルド {d.get('build')}）\n"
+                            f"{summary_line(r['name'], self.root)}")
+        elif r["event"] == "alarm":
+            await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
+                            f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
+                            "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
+                            f"{self._trial_text()}）{self._live_fit_text(r['name'], r['version'])}"
+                            f"{self._same_trades_text(r['name'], r['version'])}",
+                            kind="gold_candidate", strategy=key)
+        elif r["event"] == "live_entered":
+            await self.emit(f"🟢 GOLD `{r['name']}` v{r['version']} を本番ホスト EA に組み込みました（magic "
+                            f"{d.get('magic')}、ビルド {d.get('build')}、パラメータ {json.dumps(d.get('params') or {})}）",
+                            kind="gold_live", view="module", strategy=key)
+        elif r["event"] == "live_trial_passed":
+            await self.emit(f"✅ GOLD `{r['name']}` v{r['version']} が本番の試用期間を終えました（決済 "
+                            f"{d.get('closes')} 回、{float(d.get('net') or 0):+,.0f} 円）。これからは通常のルールで動きます",
+                            kind="gold_live")
+        elif r["event"] == "live_retired":
+            # told already: by the answer of the button, or by the removal rule below
+            if not d.get("user_id") and key not in self.state["live_stopped"]:
+                await self.emit(f"⏹ GOLD `{r['name']}` を本番から外します: {d.get('why', '')}"
+                                "（本番ホストを作り直し、建玉が残っていれば閉じます）", kind="gold_live")
+            if key in self.state["live_stopped"]:
+                self.state["live_stopped"].remove(key)
+        elif r["event"] == "removed":
+            await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: "
+                            f"{d.get('why') or d.get('reason', '')}")
+
+    async def check_rehearsal(self) -> None:
+        """A rehearsal of the real account began or ended (fx/gold/rehearse.py), and what happened to its modules."""
+        from ..fx.gold import rehearse as RH
+        from ..fx.gold.settings import paths
+
+        mark, seen = RH.running(self.root), self.state["rehearsal"]
+        if (mark or {}).get("started") != (seen or {}).get("started"):
+            self.state["rehearsal"] = mark and {"started": mark["started"], "event_id": mark["events_from"]}
+            # other books and another account: what was told of the old ones counts no more
+            self.state["live_stopped"], self.state["halts_seen"] = [], {}
+            self.state["alerted"] = {k: v for k, v in self.state["alerted"].items() if not k.startswith("live_")}
+            await self.emit(
+                f"デモ口座で、フォワード中の {mark['modules']} 本を本番と同じコードで動かします。本物の記録には残りません。"
+                "終わるときは PC で `botterter fx gold live --rehearse --off`。" if mark else
+                "🧪 GOLD 本番のリハーサルを終えました。本番ホストを作り直します。", kind="gold_live")
+        if mark:
+            for r in _rows_after(paths(RH.folder(self.root)).registry,
+                                 "select * from forward_events where id > ? order by id",
+                                 self.state["rehearsal"]["event_id"]):
+                self.state["rehearsal"]["event_id"] = r["id"]
+                if r["event"] != "live_entered":        # they came in with the rehearsal
+                    await self._forward_event(r)
     async def check_taints(self) -> None:
         for r in _rows_after(self.db, "select * from taints where id > ? order by id", self.state["taint_id"]):
             self.state["taint_id"] = r["id"]
@@ -529,7 +558,7 @@ class GoldWatch:
                   ("live_news", self._news_unread("live_news", s),
                    "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています",
                    "✅ GOLD 本番の EA がカレンダーを読めるようになりました（新規エントリーも再開）"),
-                  ("live_demo", s.get("trade_mode") == "demo",
+                  ("live_demo", s.get("trade_mode") == "demo" and not self.state["rehearsal"],
                    f"ℹ GOLD 本番ホスト EA がデモ口座（{s.get('login')}）で動いています",
                    "ℹ GOLD 本番ホスト EA がリアル口座で動いています")]
         for key, bad, text, over in checks:
@@ -615,13 +644,14 @@ class GoldWatch:
         release windows must agree (2026-12-23: a terminal that did not know its server's offset yet gave every
         release 2 h early; the EA would hold positions through the release)."""
         from ..fx.gold import control as C
+        from ..fx.gold import rehearse as RH
         from ..fx.gold import releases as R
-        from ..fx.gold.settings import limits_hash, load_gold_limits
+        from ..fx.gold.settings import load_gold_limits
         from ..fx.settings import load_fx_settings
 
         now = time.time()
         if C.server_now(g, now) - int(s.get("server_time") or 0) > C.QUIET_S or s.get("news_ok") != "1" \
-                or s.get("limits") != limits_hash(self.root):
+                or s.get("limits") != RH.limits(self.root)[1]:
             return                                          # no ticks, told by live_news, or built with other limits
         cal, at = await asyncio.to_thread(R.load, load_fx_settings(self.root))
         if cal is None or now - at > CALENDAR_FRESH_S:
@@ -651,7 +681,7 @@ class GoldWatch:
         posts, rows, prefix = await asyncio.to_thread(LR.make, load_fx_settings(self.root), g, self.root, self.state,
                                                       time.time())
         if rows:
-            LR.write_days(rows, self.root, prefix)      # first: a chart that fails must not bring the report again
+            LR.write_days(rows, self.root)      # first: a chart that fails must not bring the report again
         for post in posts:
             made = {}
             if "period" in post:
@@ -660,8 +690,8 @@ class GoldWatch:
 
     async def tick(self) -> None:
         for fn in (self.check_agent_runs, self.check_agent_skips, self.check_gate, self.check_manual,
-                   self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_live,
-                   self.check_live_report, self.check_heartbeat, self.check_forward_host):
+                   self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_rehearsal,
+                   self.check_live, self.check_live_report, self.check_heartbeat, self.check_forward_host):
             try:
                 await fn()
                 await self.failures.ok(fn.__name__)

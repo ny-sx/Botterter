@@ -29,11 +29,11 @@ import discord
 
 from ..fx.gold import control as C
 from ..fx.gold import live as L
+from ..fx.gold import rehearse as RH
 from ..fx.gold import releases as R
 from ..fx.gold.forward import host_trades, server_date
 from ..fx.gold.gate import GoldRefused
-from ..fx.gold.registry import GoldRegistry
-from ..fx.gold.settings import common_files, load_gold_limits, load_gold_settings
+from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
 
 log = logging.getLogger(__name__)
@@ -64,12 +64,11 @@ def num(s: dict | None, key: str) -> float:
 
 
 # ------------------------------------------------------------------ what the panel shows
-def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None = None, prefix: str = "live-",
-             ahead_h: float = 72.0) -> dict:
+def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None = None, ahead_h: float = 72.0) -> dict:
     now = time.time() if now_s is None else now_s
     s = L.live_status(g)
-    trades = host_trades(g, prefix)
-    with GoldRegistry(root=root) as reg:
+    trades = host_trades(g, RH.prefix(root))
+    with L.registry(root) as reg:
         slots = reg.slots()
         waiting = [nv for nv in slots.values() if reg.status(*nv) == "approved"]
     try:
@@ -77,9 +76,10 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
     except Exception:                       # noqa: BLE001 - the panel works without the names of the releases
         log.warning("gold panel: the calendar was not read", exc_info=True)
         cal, cal_at = None, None
-    lim = load_gold_limits(root)
+    lim = RH.limits(root)[0]
     today = server_date(now, g["server_time"])
-    return {"now": now, "g": g, "status": s, "age_min": L.status_age_min(s, now), "limits": lim, "trades": trades,
+    return {"now": now, "g": g, "rehearsal": RH.running(root), "status": s, "age_min": L.status_age_min(s, now),
+            "limits": lim, "trades": trades,
             "day_net": float(trades.loc[trades["close_time"].dt.date == today, "net"].sum()) if len(trades) else 0.0,
             "kill": L.live_kill_path(g).exists(), "kill_all": (common_files(g) / C.KILL_ALL_FILE).exists(),
             "halts": L.halts(g), "control": C.read_control(g), "rows": L.judge_live(g, root, now, trades, status=s),
@@ -144,8 +144,10 @@ def states(snap: dict) -> list[tuple[str, str]]:
             out.append(("⚠", "**MT5 の自動売買がオフです**（EA は注文も決済も出せません）"))
         if int(s.get("control") or 0) < ctl["id"]:
             out.append(("⚠", "いちばん新しい操作が、まだ EA に届いていません"))
-        if s.get("trade_mode") == "demo":
+        if s.get("trade_mode") == "demo" and not snap["rehearsal"]:
             out.append(("ℹ", "デモ口座で動いています"))
+        if s.get("build", "").startswith("rehearse-") and s.get("trade_mode") == "real":
+            out.append(("⚠", "リハーサル用のビルドなので、本番口座では何もしません"))
         if s.get("news_ok") == "0":
             out.append(("⚠", "指標カレンダーを読めないので、新規を止めています"))
         if s.get("day_halted") == "1":
@@ -224,6 +226,8 @@ def window_text(g: dict, w: dict) -> str:
 def panel_text(snap: dict) -> str:
     s, st = snap["status"], states(snap)
     head = [f"{st[0][0] if st else '🟢'} **GOLD 本番の操作パネル**（更新 <t:{int(snap['now'])}:R>）"]
+    if snap["rehearsal"]:
+        head.append("🧪 **リハーサル中**（デモ口座。本番と同じコードで動き、本物の記録には残りません）")
     head += [f"{i} {t}" for i, t in st] or ["**稼働中**（新規エントリーあり）"]
     if s is not None and num(s, "balance") > 0:
         floating = num(s, "equity") - num(s, "balance")
@@ -369,7 +373,7 @@ def remove(g: dict, key: str, user_id: int, root: Path | None = None) -> str:
     """このモジュールを外す: stopped on the live host first, then the journaled record; the next worker cycle rebuilds."""
     name, _, version = key.partition("@")
     who, asked = f"discord:{user_id}", time.time()
-    with GoldRegistry(root=root) as reg:
+    with L.registry(root) as reg:
         st = reg.status(name, version)
         magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
     if st not in L.LIVE_STATUSES or magic is None:

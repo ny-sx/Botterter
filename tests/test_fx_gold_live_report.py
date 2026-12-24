@@ -16,8 +16,10 @@ from gold_helpers import ROOT
 from test_fx_gold_live import _drain, _status, portable_terminal, root  # noqa: F401 - fixtures
 from test_fx_gold_live_control import _live_version
 
+from botterter.fsutil import write_json
 from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
+from botterter.fx.gold import rehearse as RH
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.tester import TRADE_COLS
 from botterter.ops import gold_live_report as LR
@@ -65,8 +67,8 @@ def _run(live, d, h=0, m=1, status_ago=20, tick=None, **status):
     now = _clock(live, d, h, m)
     clock = LR._server_s(d) + h * 3600 + m * 60 - status_ago if tick is None else tick
     _status(live.g, ts_utc=str(int(now - status_ago)), server_time=str(clock), **status)
-    posts, rows, prefix = LR.make(live.cfg, live.g, live.root, live.state, now)
-    LR.write_days(rows, live.root, prefix)
+    posts, rows, _ = LR.make(live.cfg, live.g, live.root, live.state, now)
+    LR.write_days(rows, live.root)
     return posts
 
 
@@ -182,7 +184,7 @@ def test_the_log_is_checked_against_the_eas_own_count(live):
     s = {"server_time": str(LR._server_s(TUE)), "week_net": "0", "login": "123"}
     trades = LR.host_trades(live.g, "live-")
     f = L.host_dir(live.g) / "resume_123.txt"
-    f.write_text(str(LR._server_s(MON) + 20 * 3600), encoding="utf-8")           # 再開 after the trade: counted from there
+    f.write_text(str(LR._server_s(MON) + 20 * 3600), encoding="utf-8")          # 再開 after the trade: counted from then
     assert LR.week_gap(live.g, s, trades) == 0.0
     f.write_text("0", encoding="utf-8")                                          # not stamped by the EA yet
     assert LR.week_gap(live.g, s, trades) is None
@@ -197,13 +199,22 @@ def test_a_module_that_left_and_a_stopped_account_are_named(live):
 
 
 def test_a_rehearsal_keeps_its_own_records(live):
+    before = LR.read_days(live.root)
     _trade(live, MON, "15:31", 1200.0)
     _trade(live, MON, "16:31", 700.0, build="rehearse-1")
     demo = {"build": "rehearse-1", "trade_mode": "demo"}
-    assert _run(live, MON, 9, **_money(300000, **demo)) == []
+    assert _run(live, MON, 9, **_money(300000, **demo)) == []          # the build of a rehearsal that is over
+    mark = RH.folder(live.root) / RH.MARK
+    write_json(mark, {"started": 1.0, "events_from": 0, "modules": 1, "limits": {}})
+    assert _run(live, MON, 9, **_money(300000)) == [] and not LR.read_days(live.root)      # the old build still runs
+    assert _run(live, MON, 9, **_money(300000, **demo)) == [] and len(LR.read_days(live.root)) == 1
     text = _run(live, TUE, **_money(300700, **demo))[0]["text"]
     assert "GOLD リハーサル（デモ口座）の日報" in text and "**+700 円**" in text
-    assert len(LR.read_days(live.root)) == 1 and LR.read_days(live.root, "rehearse-")[-1]["net"] == 700
+    assert LR.read_days(live.root)[-1]["net"] == 700
+    mark.unlink()
+    assert LR.read_days(live.root) == before
+    _run(live, TUE, **_money(300700, trade_mode="demo"))                # the live build on a demo account: no books
+    assert LR.read_days(live.root) == before
 
 
 # ---------------------------------------------------------------- the week and the month

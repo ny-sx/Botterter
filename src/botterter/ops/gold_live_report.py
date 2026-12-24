@@ -8,7 +8,7 @@ after the week and after the month, with a chart and the tables (DISCORD_CHANNEL
   file. What moved the balance besides logged trades is shown apart (deposits, withdrawals, trades by hand), and the
   log's week is checked against the closed deals the EA counted.
 - state/fx/gold/live_daily.jsonl: one line per reported server day, which also says where the next report starts.
-  Research sessions cannot read it. A rehearsal on a demo account (builds rehearse-*) keeps its own file.
+  Research sessions cannot read it. A rehearsal on a demo account (fx/gold/rehearse.py) keeps its own file.
 - The chart is drawn in a child process like the ones of ops/gold_report.py: matplotlib stays out of the ops service.
 """
 from __future__ import annotations
@@ -28,6 +28,7 @@ import pandas as pd
 from ..child import NO_WINDOW, last_json
 from ..fx.gold import control as C
 from ..fx.gold import live as L
+from ..fx.gold import rehearse as RH
 from ..fx.gold.forward import host_skips, host_trades, server_date
 from ..fx.gold.settings import paths
 from ..fx.gold.tester import weekdays
@@ -44,32 +45,27 @@ SKIP_JA = {"lots": "最小ロットに届かない", "open_risk": "全体のリ�
            "order_failed": "注文の失敗", "invalid": "損切り幅などが無効", "account_loss": "口座の 1 日の損失上限",
            "module_loss": "モジュールの 1 日の損失上限", "trial_failed": "試用の損失枠", "clock": "取引時間外",
            "news": "指標の時間帯", "spread": "スプレッドの広がり", "paused": "新規だけ停止中",
-           "manual_window": "休み・登録イベント", "removed": "外す指示のあと", "opposite": "反対向きの建玉あり"}
+           "manual_window": "休み・登録イベント", "removed": "外す指示のあと"}
 
 
 EARLY = ("news", "manual_window", "kill", "halt", "removed", "trial_loss")     # closed before the module wanted to
 
 
 # ------------------------------------------------------------------ the record
-def prefix_of(s: dict | None) -> str:
-    """The builds whose trades belong to the running host: live-*, or rehearse-* in a rehearsal."""
-    return "rehearse-" if (s or {}).get("build", "").startswith("rehearse-") else "live-"
+def days_path(root: Path | None = None) -> Path:
+    return paths(RH.books(root)).state / "live_daily.jsonl"
 
 
-def days_path(root: Path | None = None, prefix: str = "live-") -> Path:
-    return paths(root).state / f"{prefix}daily.jsonl".replace("-", "_")
-
-
-def read_days(root: Path | None = None, prefix: str = "live-") -> list[dict]:
+def read_days(root: Path | None = None) -> list[dict]:
     try:
-        lines = days_path(root, prefix).read_text(encoding="utf-8").splitlines()
+        lines = days_path(root).read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return []
     return [json.loads(ln) for ln in lines if ln.strip()]
 
 
-def write_days(rows: list[dict], root: Path | None = None, prefix: str = "live-") -> None:
-    p = days_path(root, prefix)
+def write_days(rows: list[dict], root: Path | None = None) -> None:
+    p = days_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "a", encoding="utf-8", newline="\n") as f:
         f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
@@ -414,7 +410,7 @@ def render(kind: str, a: date, b: date, root: Path, prefix: str = "live-", g: di
     folder = GR._state(root) / "charts"
     folder.mkdir(parents=True, exist_ok=True)
     GR.prune(folder)
-    trades, days = host_trades(g, prefix), read_days(root, prefix)
+    trades, days = host_trades(g, prefix), read_days(root)
     png, md = (folder / f"{prefix}{kind}_{b}.{x}" for x in ("png", "md"))
     skips = between(host_skips(g, prefix), a, b, "time")
     md.write_text(period_details(kind, a, b, g, trades, L.judge_live(g, root, trades=trades), days, skips, prefix),
@@ -456,11 +452,11 @@ def periods(days: list[date], today: date) -> list[tuple[str, date, date]]:
 def make(cfg: dict, g: dict, root: Path | None, state: dict, now_s: float) -> tuple[list[dict], list[dict], str]:
     """(posts {text, png, md}, the records to append once they are on their way, the builds' prefix). `state` keeps
     since when a report waits for the live host's status file."""
-    s = L.live_status(g)
-    if s is None:
-        return [], [], "live-"
-    prefix = prefix_of(s)
-    past = read_days(root, prefix)
+    s, prefix = L.live_status(g), RH.prefix(root)
+    # right before and after a rehearsal the other build may still run, on the other account
+    if s is None or not s["build"].startswith(prefix) or (s.get("trade_mode") == "demo") != (prefix != "live-"):
+        return [], [], prefix
+    past = read_days(root)
     today = server_date(now_s, g["server_time"])
     days = missing_days(past[-1]["day"] if past else None, today)
     if not days:
@@ -479,7 +475,7 @@ def make(cfg: dict, g: dict, root: Path | None, state: dict, now_s: float) -> tu
     if not (current and settled) and now_s - state.setdefault("live_report_wait", now_s) < WAIT_S:
         return [], [], prefix
     state.pop("live_report_wait", None)
-    snap = P.snapshot(cfg, g, root, now_s, prefix=prefix, ahead_h=6 * 24)
+    snap = P.snapshot(cfg, g, root, now_s, ahead_h=6 * 24)
     rows, a, b = new_rows(days, trades, s, past[-1]), days[0], days[-1]
     ops = C.read_ops(root, past[-1]["until"], midnight)         # a weekend's operations are in Monday's report
     rows[-1]["until"] = midnight
