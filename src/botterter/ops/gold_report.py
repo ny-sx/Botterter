@@ -156,10 +156,30 @@ def split_checks(r) -> tuple[list, list, dict]:
     return [x for x in rows if req is None or x[0] in req], [x for x in rows if req is not None and x[0] not in req], s
 
 
+def _tier(s: dict, root: Path | None) -> tuple[str, str]:
+    """(the evidence tier of a pass, what it needs in the forward before a live candidacy), as the forward lane will
+    use them (human request 2026-12-24); empty when they cannot be worked out: the post goes out without them."""
+    try:
+        from ..fx.gold.forward import TIER_JA, evidence_tier, tier_needs
+        from ..fx.gold.settings import load_gold_settings
+
+        fw = load_gold_settings(root=root)["forward"]
+        tier = evidence_tier(s, fw)
+        days, closes = tier_needs(tier, fw)
+    except Exception:  # noqa: BLE001 - the gate's result must be told whatever is wrong with the settings
+        log.exception("no evidence tier for the gate post")
+        return "", ""
+    return TIER_JA[tier], f"本番候補まで: フォワードで {days} 営業日・決済 {closes} 回以上（ほかに損益などの条件あり）"
+
+
 def gate_text(r, root: Path | None = None) -> str:
     need, shown, s = split_checks(r)
+    tier, needs = _tier(s, root) if r["passed"] else ("", "")
+    passed = "✅ **合格" + (f"（{tier}）" if tier else "") + "** → フォワード用ホスト EA（KIWAMI デモ）に組み込みます"
     lines = [f"🚦 **GOLD ゲート** `{r['name']}`", summary_line(r["name"], root),
-             "✅ **合格** → フォワード用ホスト EA（KIWAMI デモ）に組み込みます" if r["passed"] else "❌ **不合格**"]
+             passed if r["passed"] else "❌ **不合格**"]
+    if needs:
+        lines.append(needs)
     if need:
         lines += ["", "**合否を決める項目**"] + [f"{'✅' if ok else '❌'} {check_text(k, m, s)}" for k, ok, m in need]
     if shown:
