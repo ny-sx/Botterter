@@ -63,6 +63,7 @@ from .gate import GoldRefused, evaluate, job_results, research_lock_held, resear
 from .mql import FRAMEWORK_FILES, Module, framework_hash, load_pinned
 from .registry import GoldRegistry
 from .settings import MAGIC_BASE, MAGIC_MAX, common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
+from .summaries import summary_line
 from .tester import (LOG_DIR, CompileError, Launcher, Tester, TesterUnavailable, _copy_checked, _write_checked,
                      compile_expert, parse_compile_log, read_text_any, read_trades, weekdays)
 
@@ -981,14 +982,16 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         days = len(weekdays(date.fromisoformat(r["entered"]), today_srv))
         gdd = r.get("gate_dd_r")
         need_days, need_closes = tier_needs(r.get("tier"), fw)
-        # one line per module since 2026-12-24 (up to 30 modules and more); what is out of its bounds is said with ⚠
+        # one line of figures per module since 2026-12-24 (up to 30 modules and more; what is out of its bounds is said
+        # with ⚠), and under it what the module does (human request 2026-12-24)
         line = (f"- `{r['name']}`" + (f" v{r['version']}" if names.count(r["name"]) > 1 else "")
                 + f"：{r['r']:+.1f}R、{r['net']:+,.0f} 円、決済 {n} 回" + (f"（勝ち {wins}）" if n else "")
                 + (f"、今日 {t_net:+,.0f} 円" if t_n else ""))
         if r["status"] != "forward":
             line += f"。{STATUS_JA.get(r['status'], r['status'])}"
-        elif days >= need_days and r["live_closes"] >= need_closes and min(r["r"], r["live_r"]) > 0:
-            line += "。期間・回数・R の条件はそろっています（毎朝判定）"
+        elif days >= need_days and r["live_closes"] >= need_closes and min(r["r"], r["live_r"]) > 0 and \
+                r["unseen_t"] is not None and r["unseen_t"] >= float(fw["min_unseen_t"]):
+            line += "。期間・回数・R・t の条件はそろっています（毎朝判定）"
         else:
             line += f"。候補まで {days}/{need_days} 日・{r['live_closes']}/{need_closes} 回"
         if r["status"] == "forward":
@@ -1002,7 +1005,8 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
             line += f" ⚠ コストがテスターの {r['cost_ratio']:.1f} 倍"
         if r.get("skips_shared"):
             line += f" ⚠ ほかの戦略のために見送り {r['skips_shared']} 回"
-        groups["live" if r["status"] != "forward" else r.get("tier") or "standard"].append((r["r"], line))
+        groups["live" if r["status"] != "forward" else r.get("tier") or "standard"].append(
+            (r["r"], f"{line}\n  {summary_line(r['name'], root)}"))
     out = [head, ""]
     if acct:
         out.append(f"口座残高 {float(acct.get('balance') or 0):,.0f} 円（有効証拠金 {float(acct.get('equity') or 0):,.0f} 円）")
@@ -1022,7 +1026,7 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
                 f"{fw['min_unseen_t']:g} 以上（ホールドアウトとフォワードの合計）・下落がゲートの想定内・回数・R・t は、残高 "
                 f"{float(g['tester']['deposit']):,.0f} 円の本番の試用でも取れる取引で数えます。"
                 f"コストがテストの {fw['max_cost_ratio']} 倍以内。{fw['early_remove_days']} 営業日たって R が 0 以下なら外れ、"
-                "枠がいっぱいのときに強い合格が出ると、弱い合格・標準の順に、R の低いものから外れます。"]
+                "枠がいっぱいのときに強い合格が出ると、弱い合格・標準の順に、R の低いものから外れます。日数は今日を含めません。"]
     return "\n".join(out) + "\n"
 
 

@@ -41,6 +41,8 @@ from ...data.query import bulk_cutoff_ms, research_cutoff_ms
 from .mql import LintError, Module, load_module, load_pinned, pin_module
 from .registry import GoldRegistry
 from .settings import limits_hash, paths
+from .summaries import FILE as SUMMARIES
+from .summaries import written_summary
 from .tester import (NO_SUMMARY, RunResult, RunSpec, Tester, TesterBusy, TesterError, TesterUnavailable, _dd,
                      daily_pnl, manual_package, read_daily, read_real_from, read_trades, run_real_from, scan_journal,
                      slippage, terminal_dir, tick_quality, trade_stats, write_real_from)
@@ -193,6 +195,9 @@ def run_test(path: str | Path, params_spec: str | None, from_d, to_d, cfg: dict,
         preview = _preview_line(res, g, root)
         if preview:
             text += "\n" + preview + "\n"
+        if written_summary(m.name, root) is None:
+            text += (f"\n- NOTE: {m.name} has no line in strategies/gold/{SUMMARIES} yet: add one (Japanese, what it "
+                     "trades on), the Discord posts show it under the name\n")
         if res.status == "done" and m.path.parent == paths(root).strategies.resolve():
             out = paths(root).reports / "tests" / f"{m.name}_{spec.run_id}.md"
             out.parent.mkdir(parents=True, exist_ok=True)

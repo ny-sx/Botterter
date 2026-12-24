@@ -242,6 +242,11 @@ def _done(s: dict, op: str, control_id: int, magic: int | None) -> bool:
     return True
 
 
+def running(control: dict, server_s: float) -> list[dict]:
+    """The windows of read_control that are on at this server time."""
+    return [w for w in control["windows"] if w["from"] <= server_s < w["to"]]
+
+
 PHONE = "急ぐときは、スマホの MT5 アプリで本番口座の建玉を長押しして決済できます。"
 
 
@@ -271,6 +276,11 @@ def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float) -> str:
             return f"市場が閉まっているので、建玉 {n} 件をまだ決済できません。開いたら EA が決済します。"
         return f"建玉 {n} 件の決済がまだ通っていません。EA は 5 秒おきに出し直しています。{PHONE}"
     return f"本番の EA がまだ反映していません（建玉 {n} 件）。{PHONE if n else ''}"
+
+
+def why_open(g: dict, s: dict, now: float | None = None) -> str:
+    """What keeps the live host from closing the positions it should close (its status file is fresh)."""
+    return _why_not(g, s, KILL, 0.0, time.time() if now is None else now)
 
 
 def wait_effect(g: dict, op: str, control_id: int = 0, magic: int | None = None, wait_s: float = WAIT_S,

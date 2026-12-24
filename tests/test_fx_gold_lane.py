@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -913,6 +914,7 @@ def test_the_forward_status_lists_each_version_with_trades_and_pnl(tmp_path, roo
     wins = sum(x["profit"] > 0 for x in pos)
     assert f"- `{m.name}`：" in text and f"決済 {len(pos)} 回（勝ち {wins}）" in text
     assert f"{net:+,.0f} 円" in text and "口座残高 3,001,234 円" in text and "動いている戦略 1 本（枠 1/30）" in text
+    assert re.search(r" 回・強さ t [-\d.]+/1\.0\n  📝 M5：順張り", text)                       # what it does, under its figures (here from the header)
     today = [x for x in pos if FW.server_date(x["time"], g.get("server_time", "ny_close"))
              == FW.server_date(now, g.get("server_time", "ny_close"))]
     assert today and f"、今日 {sum(x['profit'] for x in today):+,.0f} 円" in text   # today's closes count here
