@@ -15,3 +15,4 @@
 | gold_level_break_vol_be75 | 173bfe86f3af | forward | -0.048 R | 821 | 1 / 3 | プラスではない |
 | gold_h1_bb_follow_h | 8d6a5a35fd89 | forward | +0.018 R | 705 | 2 / 3 | プラスではない |
 | gold_week_stretch | 72dbded6764f | forward | +0.065 R | 582 | 3 / 3 | プラス |
+| gold_slow_pool | 215e9a1e4698 | forward | +0.018 R | 1084 | 1 / 3 | プラス |
