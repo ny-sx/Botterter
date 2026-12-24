@@ -492,6 +492,26 @@ def test_after_a_gold_run_worker_records_are_removed_and_comments_checked(root, 
     assert [s["name"] for s in rec.strategies] == [m.name]
 
 
+def test_the_journal_scan_after_a_gold_run_waits_for_the_tester(root, monkeypatch):
+    """Found 2026-12-25: a gate job's run in progress is not recorded yet; the scan would have tainted its version."""
+    from botterter.agent import research
+
+    monkeypatch.setattr("botterter.agent.research.PROJECT_ROOT", root)
+    monkeypatch.setattr("botterter.fx.gold.gate.scan_taints", lambda g, root=None: ["gold_x v1: not recorded"])
+
+    def warnings():
+        rec = research.RunRecord(run_id="RUN1", started=0.0)
+        research._gold_after(SimpleNamespace(get=lambda *a, **k: {}), {"reviewer_enabled": False}, rec,
+                             research._gold_before("RUN1"), set())
+        return "\n".join(rec.warnings)
+    lock = paths(root).tester_lock
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("1", encoding="utf-8")
+    assert "TAINTED" not in warnings()
+    lock.unlink()
+    assert "TAINTED" in warnings()
+
+
 def test_a_module_taken_out_on_discord_during_a_gold_run_stays_out(root, monkeypatch):
     """Found 2026-12-24: the clean-up after the run deleted the human's live_retired event: the module was live."""
     from botterter.agent import research
