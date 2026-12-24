@@ -75,7 +75,7 @@ class GoldWatch:
         self.s = settings
         self.events = events
         self.root = root
-        self.failures = Incidents(lambda text: self.emit(text, kind="alert"), hard_grace_s=600, settle_s=0,
+        self.failures = Incidents(lambda text: self.emit(text, kind="alert", once=True), hard_grace_s=600, settle_s=0,
                                   remind_s=86400)
         self.db = root / "state" / "fx" / "gold" / "registry.sqlite"
         self.state_path = root / "state" / "gold_watch.json"
@@ -109,7 +109,7 @@ class GoldWatch:
     async def _once(self, key: str, text: str, kind: str = "alert") -> None:
         if time.time() - float(self.state["alerted"].get(key, 0)) > REALERT_S:
             self.state["alerted"][key] = time.time()
-            await self.emit(text, kind=kind)
+            await self.emit(text, kind=kind, once=True)
 
     def _news_unread(self, key: str, s: dict) -> bool:
         """news_ok=0 in two reads 1-15 min apart on the server's clock (2026-12-24). The EA writes its status before
@@ -257,23 +257,35 @@ class GoldWatch:
             st = json.loads(p.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             return                      # not installed yet
-        age = (time.time() - float(st.get("ts", 0))) / 60
-        if age > WORKER_STALE_MIN:
+        # the status is written at the end of a run, and one with gate points takes hours (a false alarm 2026-12-23)
+        age = (time.time() - max(float(st.get("ts", 0)), _max_id(self.db, "gate_jobs", "updated"))) / 60
+        if age <= WORKER_STALE_MIN:
+            self.state["alerted"].pop("worker", None)
+        elif not self._tester_busy():
             await self._once("worker", f"⚠ GOLD のワーカーが {age:.0f} 分動いていません（タスク botterter-fx-gold-worker）")
         failed = [x for x in st.get("lines", []) if "FAILED" in x]
         if failed:
             await self._once("worker_failed:" + failed[0][:80], "⚠ GOLD のワーカー: " + "; ".join(failed)[:1500])
+        run = f":{int(float(st.get('ts', 0)))}"          # each notice of this worker run once; older runs are forgotten
+        self.state["alerted"] = {k: v for k, v in self.state["alerted"].items()
+                                 if not k.startswith("worker_notice:") or k.endswith(run)}
         for x in st.get("lines", []):
             if "NOTICE" in x and "FAILED" not in x:      # e.g. the worker started the live terminal (2026-12-23)
-                key = "worker_notice:" + x[:80] + ":" + str(int(float(st.get("ts", 0))))
+                key = "worker_notice:" + x[:80] + run
                 if key not in self.state["alerted"]:
-                    self.state["alerted"] = {k: v for k, v in self.state["alerted"].items()
-                                             if not k.startswith("worker_notice:")}
                     self.state["alerted"][key] = time.time()
                     text = ("ℹ GOLD 本番の MT5 が動いていなかったので、ワーカーが起動しました（再起動・ログオン・クラッシュの後）。"
                             "ログインと自動売買の状態は、このあとの本番の監視が確認します" if "live terminal" in x
                             else "ℹ GOLD のワーカー: " + x[:1500])
                     await self.emit(text, kind="gold_live" if "live terminal" in x else "alert")
+
+    def _tester_busy(self) -> bool:
+        g = self._gold_settings()
+        if g is None:
+            return False
+        from ..fx.gold.tester import tester_busy
+
+        return tester_busy(g, self.root)
 
     async def check_forward_host(self) -> None:
         """The forward demo's host EA (2026-12-23): its status file (kind=forward) like the live one's: stale (the

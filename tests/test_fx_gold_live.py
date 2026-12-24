@@ -568,6 +568,63 @@ def test_the_watch_alerts_on_a_dead_or_blocked_forward_host_and_posts_worker_not
     assert not any("ワーカーが起動しました" in e["text"] for e in _drain(events))
 
 
+def test_two_worker_notices_are_posted_once_each(tmp_path, root):
+    """Found 2026-12-24: after a reboot the worker starts several terminals; the two notices drove each other out of
+    the memory and came again at every tick."""
+    from botterter.ops.gold_watch import GoldWatch
+
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    ws = root / "state" / "fx" / "gold" / "worker_status.json"
+    ws.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"{what}: NOTICE the {name} terminal was not running (reboot, logon or a crash): started it"
+             for what, name in (("live terminal", "live"), ("terminals", "forward"), ("terminals", "data"))]
+    for ts in (time.time() - 900, time.time()):                 # a second worker run with the same lines tells again
+        ws.write_text(json.dumps({"ts": ts, "lines": lines}), encoding="utf-8")
+        texts = []
+        for _ in range(5):
+            asyncio.run(w.check_worker())
+            texts += [e["text"] for e in _drain(events)]
+        assert len(texts) == 3 and len(set(texts)) == 3
+    assert len([k for k in w.state["alerted"] if k.startswith("worker_notice:")]) == 3
+
+
+def test_a_long_gate_run_is_not_a_dead_worker(tmp_path, root):
+    """2026-12-23 15:05: 90 minutes of gate points in one worker run were reported as a worker that does not run."""
+    import os
+
+    from botterter.fx.gold.settings import paths
+    from botterter.ops.gold_watch import GoldWatch
+
+    cfg, g = gold_cfg(tmp_path, root)
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    ws, lock = paths(root).worker_status, paths(root).tester_lock
+    ws.parent.mkdir(parents=True, exist_ok=True)
+
+    def look(age_min):
+        ws.write_text(json.dumps({"ts": time.time() - age_min * 60, "lines": []}), encoding="utf-8")
+        asyncio.run(w.check_worker())
+        return [e["text"] for e in _drain(events)]
+    lock.write_text("{}", encoding="utf-8")
+    assert look(90) == []                                       # a point is in the tester
+    lock.unlink()
+    with GoldRegistry(root=root) as reg:
+        m = load_module(write_module(root), root)
+        jid = reg.request_gate(m.name, m.version, m.family, 2, None)
+        assert look(90) == []                                   # between two points: the job was just updated
+        reg.db.execute("update gate_jobs set updated = ? where id = ?", (time.time() - 90 * 60, jid))
+        reg.db.commit()
+    out = look(90)
+    assert len(out) == 1 and "動いていません" in out[0] and look(92) == []
+    lock.write_text("{}", encoding="utf-8")
+    os.utime(lock, (time.time() - 86400,) * 2)                  # a dead process's lock does not hide it
+    w.state["alerted"].clear()
+    assert len(look(90)) == 1
+    assert look(5) == [] and len(look(90)) == 1                 # it ran again and died again: told again
+
+
 def test_the_framework_adopts_a_position_with_its_stop_and_logs_skips_per_module():
     fw = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "Framework.mqh").read_text(encoding="utf-8")
     adopt = fw.split("void              Adopt(CGoldSlot *s)")[1].split("void              SkipLog")[0]

@@ -246,7 +246,7 @@ class PaperRuntime:
         self.hl = HyperliquidAdapter(weight_per_minute=float(p.get("hl_weight_per_minute", 200)))
         risk = yaml.safe_load((PROJECT_ROOT / "config" / "risk_limits.yaml").read_text(encoding="utf-8"))
         self.max_gross = float(risk.get("max_leverage", 3))
-        say = lambda text: self.emit("alert", text)   # noqa: E731
+        say = lambda text: self.emit("alert", text, once=True)   # noqa: E731
         # hourly jobs without money: told when two runs in a row fail (a bug: at once)
         self.cycle_incident = Incident(say, "ペーパー運用の定時処理", "ペーパーの記録がその時間だけ欠けます（実際の注文はありません）",
                                        grace_s=3000, settle_s=0, remind_s=86400)

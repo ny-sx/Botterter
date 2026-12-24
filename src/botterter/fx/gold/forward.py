@@ -28,7 +28,8 @@ once on the GOLD approvals channel (本番に昇格 / 見送り, admins only; si
 automatically: fx/gold/live.py).
 Removal: drawdown in R beyond remove_dd_mult x the gate's, e(far below) >= remove_e_short, its own net in R <= 0
 after early_remove_days business days (human decision 2026-12-23: frees slots for newer passes), no candidacy after
-max_days, or a human's 見送り -> `removed`; the next host build drops it.
+max_days, a human's 見送り, or a human's replacement by a waiting version (replace_version) -> `removed`; the next
+host build drops it.
 
 Live: since 2026-12-22 (human decision) the worker builds the approved versions into the live terminal itself
 (fx/gold/live.py). `botterter fx gold build-live` still writes a standalone copy with a procedure into
@@ -166,8 +167,9 @@ def _priority(summ: dict, fw: dict) -> tuple:
 
 def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None) -> tuple[list[dict], list[tuple[str, str]]]:
     """(the versions the forward host should run, the versions that enter now). Waiting versions enter while there
-    is room, the strongest gate evidence first (evidence_tier, then DSR, then out-of-sample R; human decision
-    2026-12-23; before, in the order they passed)."""
+    is room: first the ones a human put in the place of a removed version (replace_version), then the strongest gate
+    evidence (evidence_tier, then DSR, then out-of-sample R; human decision 2026-12-23; before, in the order they
+    passed)."""
     passed = [r for r in reg.gate_results(passed=True)]
     seen, active, waiting = set(), [], []
     for r in passed:
@@ -181,7 +183,10 @@ def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None) -> tuple[lis
         elif st == "waiting":
             waiting.append(key)
     room = max(int(g["forward"]["max_modules"]) - len(active), 0)
-    waiting.sort(key=lambda k: _priority(_gate_summary(reg, *k), g["forward"]))    # stable: equal ones keep their order
+    chosen = {json.loads(e["detail_json"] or "{}").get("replaced_by")
+              for e in reg.forward_events() if e["event"] == "removed"}
+    waiting.sort(key=lambda k: ("@".join(k) not in chosen,             # stable: equal ones keep their order
+                                *_priority(_gate_summary(reg, *k), g["forward"])))
     entering = waiting[:room]
     entries = []
     for name, version in active + entering:
@@ -198,6 +203,33 @@ def _magic_of(reg: GoldRegistry, name: str, version: str) -> int:
         if nv == (name, version):
             return magic
     return reg.slot(name, version)
+
+
+def replace_version(spec: str, root: Path | None = None) -> str:
+    """A human's decision to run a waiting version instead of one in the forward host. spec: "<old>:<new>", module names
+    (<module>@<version> when a name has several). `old` gets its `removed` record, and the next host build gives `new`
+    the first free slot. Without it (gold_level_break_vol and its break-even version, 2026-12-24) `new` waits while the
+    slots are full, and runs beside `old`, the same idea at twice the risk, as soon as any slot is free."""
+    sides = [x.strip().partition("@") for x in spec.split(":")]
+    if len(sides) != 2 or not all(name for name, _, _ in sides):
+        raise GoldRefused(f"<old module>:<new module> is needed, got {spec!r}")
+    if research_lock_held(root):
+        raise GoldRefused("a gold research run is going on and its end would remove the record: try again after it")
+    with GoldRegistry(root=root) as reg:
+        found = []
+        for (name, _, ver), want in zip(sides, ("forward", "waiting")):
+            have = {r["version"]: reg.status(name, r["version"]) for r in reg.gate_results(passed=True)
+                    if r["name"] == name and ver in ("", r["version"])}
+            hit = [v for v, st in have.items() if st == want]
+            if len(hit) != 1:
+                raise GoldRefused(f"{name}: exactly one version with the status `{want}` is needed, found " + (
+                    ", ".join(f"v{v} {st}" for v, st in have.items()) or "none that passed the gate"))
+            found.append((name, hit[0]))
+        old, new = found
+        reg.forward_event(*old, "removed", {"why": f"人間の判断で `{new[0]}` v{new[1]} に入れ替えます",
+                                            "replaced_by": "@".join(new)})
+    return (f"{old[0]} v{old[1]} is out of the forward host and {new[0]} v{new[1]} takes the next free slot: the next "
+            "worker run builds the host, and the EA loads it once the demo account is flat (at most 6 h later)")
 
 
 def host_state_path(root: Path | None = None) -> Path:

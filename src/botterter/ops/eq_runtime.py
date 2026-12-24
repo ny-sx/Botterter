@@ -264,7 +264,7 @@ class EqRuntime:
     async def alert_once(self, key: str, text: str, every_s: float = 6 * 3600) -> None:
         if self.clock() - float(self.state["alerted"].get(key, 0)) >= every_s:
             self.state["alerted"][key] = self.clock()
-            await self.emit(text, kind="alert")
+            await self.emit(text, kind="alert", once=True)
 
     # ------------------------------------------------------------------------------------------------ who runs
     def running(self, limits) -> dict[str, list]:
@@ -874,8 +874,8 @@ class EqRuntime:
         self.save()
 
     async def run(self) -> None:
-        incident = Incident(lambda text: self.emit(text, kind="alert"), "株の売買処理", "株の発注と日次の評価が遅れます",
-                            grace_s=300)
+        incident = Incident(lambda text: self.emit(text, kind="alert", once=True), "株の売買処理",
+                            "株の発注と日次の評価が遅れます", grace_s=300)
         while True:
             try:
                 await self.tick()

@@ -16,7 +16,7 @@ from gold_helpers import (ROOT, FakeLauncher, gold_cfg, make_root, module_text, 
 from botterter.fx.gold import gate as G
 from botterter.fx.gold import tester as T
 from botterter.fx.gold.mql import (LintError, load_module, load_pinned, parse_params, pin_module, render_test_wrapper,
-                                   set_file_text, strip_code)
+                                   set_file_text, strip_code, pinned_dir)
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import (LIMIT_KEYS, load_gold_limits, load_gold_settings, paths, render_limits_mqh)
 
@@ -536,6 +536,23 @@ def test_a_verdict_reached_during_a_research_run_is_recorded_after_it(tmp_path, 
         assert not broken or "bad build" in r["checks_json"]
 
 
+@pytest.mark.parametrize("what", ["tainted", "lint"])
+def test_a_job_refused_during_a_research_run_gets_its_verdict_after_it(tmp_path, root, what):
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    lock = paths(root).research_lock
+    lock.write_text("run", encoding="utf-8")                  # it started after run_gate_jobs looked
+    with GoldRegistry(root=root) as reg:
+        if what == "tainted":
+            reg.taint(m.name, m.version, "x")
+        else:
+            (pinned_dir(root) / f"{m.name}_{m.version}.mqh").unlink()
+        assert G.process_job(reg, reg.job(jid), cfg, g, root, tst, 1e9) == "running"
+        assert reg.gate_result(m.name, m.version) is None and reg.job(jid)["status"] == "queued"
+        lock.unlink()
+        assert G.process_job(reg, reg.job(jid), cfg, g, root, tst, 1e9) == "done"
+        assert what in reg.gate_result(m.name, m.version)["checks_json"]
+
+
 def test_two_timeouts_make_a_manual_job_and_import_finishes_it(tmp_path, root):
     cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
     fl.mode = "timeout"
@@ -555,6 +572,11 @@ def test_two_timeouts_make_a_manual_job_and_import_finishes_it(tmp_path, root):
     for i, rid in enumerate(st["run_ids"]):
         write_outputs(tmp_path / "common", rid, m.version, root, synthetic_trades(f, t, 0.25 if i == 0 else 0.0, seed=i),
                       f, t)
+    lock = paths(root).research_lock                           # its end would remove the verdict (2026-12-24)
+    lock.write_text("run", encoding="utf-8")
+    with pytest.raises(G.GoldRefused, match="research run"):
+        G.import_manual(jid, cfg, g, root, tester=tst)
+    lock.unlink()
     out = G.import_manual(jid, cfg, g, root, tester=tst)
     assert "PASS" in out or "FAIL" in out
     with GoldRegistry(root=root) as reg:

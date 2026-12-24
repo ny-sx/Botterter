@@ -487,6 +487,65 @@ def test_after_a_gold_run_worker_records_are_removed_and_comments_checked(root, 
     assert [s["name"] for s in rec.strategies] == [m.name]
 
 
+def test_a_module_taken_out_on_discord_during_a_gold_run_stays_out(root, monkeypatch):
+    """Found 2026-12-24: the clean-up after the run deleted the human's live_retired event: the module was live."""
+    from botterter.agent import research
+    from botterter.fx.gold.live import retire_by_human
+
+    monkeypatch.setattr("botterter.agent.research.PROJECT_ROOT", root)
+    monkeypatch.setattr("botterter.fx.gold.gate.scan_taints", lambda g, root=None: [])
+    m, other = _passed(root), _passed(root, "gold_other_x")
+    with GoldRegistry(root=root) as reg:
+        for x in (m, other):
+            reg.forward_event(x.name, x.version, "entered", {"magic": reg.slot(x.name, x.version)})
+            reg.approve(x.name, x.version, "approve", 42, x.sha256)
+            reg.forward_event(x.name, x.version, "live_entered", {})
+    ctx = research._gold_before("RUN1")
+    ctx["started"] -= 60
+    assert retire_by_human(m.name, m.version, 42, root) == "retired"
+    with GoldRegistry(root=root) as reg:                       # the same event, not written by the ops service
+        reg.forward_event(other.name, other.version, "live_retired", {"why": "x", "user_id": "42"})
+    rec = research.RunRecord(run_id="RUN1", started=ctx["started"])
+    research._gold_after(SimpleNamespace(get=lambda *a, **k: {}), {"reviewer_enabled": False}, rec, ctx, set())
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "retired" and reg.status(other.name, other.version) == "live"
+    assert retire_by_human(m.name, m.version, 42, root) == "already retired"
+    assert any("1 rows of forward_events" in w for w in rec.warnings)
+
+
+def test_a_human_replaces_a_forward_version_by_a_waiting_one(tmp_path, root):
+    """2026-12-24: gold_level_break_vol -> its break-even version; without the command both would have run."""
+    cfg, g = _fwd_cfg(tmp_path, root)
+    g["forward"]["max_modules"] = 1
+    fl = FakeLauncher(root, tmp_path / "common")
+    old = _passed(root, "gold_old_aa")
+    FW.update_host(cfg, g, root, launcher=fl)
+    strong = _passed(root, "gold_strong_bb", summary={"oos_net": 9.0, "oos_r": 9.0, "dsr": 0.9, "positive_folds": 5})
+    new = _passed(root, "gold_new_cc", summary={"oos_net": 1.0, "oos_r": 1.0, "dsr": 0.3, "positive_folds": 3})
+    lock = paths(root).research_lock
+    lock.write_text("r", encoding="utf-8")
+    with pytest.raises(GoldRefused, match="research run"):
+        FW.replace_version("gold_old_aa:gold_new_cc", root)
+    lock.unlink()
+    for bad in ("gold_old_aa", "gold_old_aa:", "a:b:c", "gold_new_cc:gold_old_aa", "gold_old_aa:gold_none",
+                f"gold_old_aa:gold_new_cc@{old.version}"):
+        with pytest.raises(GoldRefused):
+            FW.replace_version(bad, root)
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(old.name, old.version) == "forward"          # a refusal changes nothing
+    assert new.version in FW.replace_version("gold_old_aa:gold_new_cc", root)
+    out = FW.update_host(cfg, g, root, launcher=fl)
+    assert "1 modules (1 entered)" in out, out
+    with GoldRegistry(root=root) as reg:
+        assert [reg.status(m.name, m.version) for m in (old, new, strong)] == ["removed", "forward", "waiting"]
+        ev = [e for e in reg.forward_events(old.name) if e["event"] == "removed"]
+        assert len(ev) == 1 and "gold_new_cc" in json.loads(ev[0]["detail_json"])["why"]
+    assert [m["name"] for m in json.loads(FW.host_state_path(root).read_text(encoding="utf-8"))["modules"]] == \
+        ["gold_new_cc"]
+    with pytest.raises(GoldRefused, match="removed"):
+        FW.replace_version("gold_old_aa:gold_strong_bb", root)
+
+
 # ---------------------------------------------------------------- protection, reports, CLI
 def test_protection_covers_the_gold_lane():
     from botterter.agent.fixer import FIX_DENY

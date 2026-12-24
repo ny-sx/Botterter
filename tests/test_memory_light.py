@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -176,6 +178,22 @@ def test_run_hidden_keeps_the_exit_code_and_the_output(tmp_path):
     log = tmp_path / "logs" / "x.console.log"
     assert run_hidden(["--help"], log) == 0 and "usage: botterter" in log.read_text(encoding="utf-8")
     assert run_hidden(["no-such-command"], log) == 2 and "no-such-command" in log.read_text(encoding="utf-8")
+
+
+def test_run_hidden_stops_a_child_that_hangs(tmp_path, monkeypatch):
+    from botterter import child
+
+    code = f"import os, time; open(r'{tmp_path / 'pid'}', 'w').write(str(os.getpid())); time.sleep(60)"
+    monkeypatch.setattr(child, "child_cmd", lambda argv: [sys.executable, "-c", code])
+    t0 = time.time()
+    assert child.run_hidden(["fx", "gold", "worker"], tmp_path / "a.log", timeout_s=3) == 1
+    assert time.time() - t0 < 30 and "stopped after" in (tmp_path / "a.log").read_text(encoding="utf-8")
+    pid = (tmp_path / "pid").read_text()                       # the interpreter itself, not only the venv's launcher
+    if sys.platform == "win32":
+        time.sleep(1)
+        assert pid not in subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True,
+                                         text=True).stdout
+    assert child.HIDDEN_LIMIT_S < 4 * 3600                     # below the scheduled tasks' own limit
 
 
 def test_run_hidden_never_uses_pythonw(tmp_path, monkeypatch):

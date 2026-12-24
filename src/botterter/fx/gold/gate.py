@@ -576,6 +576,8 @@ def _fail_job(reg: GoldRegistry, job, m: Module | None, name: str, version: str,
 def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, tester: Tester,
                 budget_s: float) -> str:
     """Advance one gate job as far as `budget_s` allows. Returns its status."""
+    if research_lock_held(root):           # its end removes every verdict written meanwhile (see fail below)
+        return "running"
     jid, name, version = int(job["id"]), job["name"], job["version"]
     call = reg._one("select * from gate_calls where name = ? and version = ?", (name, version))
     family = call["family"] if call else "gold_other"
@@ -606,8 +608,6 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
                  "done": [], "timeouts": 0}
         reg.update_job(jid, "running", state)
     if state.get("fail"):                  # a failure found while a research run was going on: recorded now
-        if research_lock_held(root):
-            return "running"
         _fail_job(reg, job, m, name, version, family, state["fail"][0], state["fail"][1], g, root)
         return "done"
 
@@ -700,6 +700,12 @@ def _to_manual(reg: GoldRegistry, job, m: Module, specs: list[RunSpec], reason: 
 
 def import_manual(job_id: int, cfg: dict, g: dict, root: Path | None = None, tester: Tester | None = None) -> str:
     """Take in the logs a human's manual tester runs wrote (Common\\Files\\botterter_gold\\<run>*.csv)."""
+    def no_research_run() -> None:
+        if research_lock_held(root):
+            raise GoldRefused("a gold research run is going on and its end would remove the verdict: import again "
+                              "after it")
+
+    no_research_run()
     t = tester or Tester(cfg, g, root)
     with GoldRegistry(root=root) as reg:
         job = reg.job(job_id)
@@ -726,6 +732,7 @@ def import_manual(job_id: int, cfg: dict, g: dict, root: Path | None = None, tes
             reg.update_job(job_id, None, {"done": state["done"]})
         if missing:
             return "still missing:\n" + "\n".join(missing)
+        no_research_run()                  # one may have started while the logs were read
         call = reg._one("select family from gate_calls where name = ? and version = ?", (m.name, m.version))
         finish_job(reg, reg.job(job_id), m, call["family"] if call else m.family, g, root, t)
         r = reg.gate_result(m.name, m.version)

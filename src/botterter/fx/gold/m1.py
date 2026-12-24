@@ -25,7 +25,7 @@ import pandas as pd
 from ...child import background_window, fast_cores
 from ..servertime import server_to_utc_ms, utc_to_server_ms, utc_to_server_s
 from .settings import paths
-from .tester import Launcher, TesterLock
+from .tester import Launcher, TesterLock, lock_stale_s
 
 log = logging.getLogger(__name__)
 DIR = "fx_gold_m1"
@@ -185,7 +185,7 @@ def update(cfg: dict, g: dict, data_dir: Path | None = None, root: Path | None =
     if not term.exists():
         return f"m1 bars: tester terminal not installed ({term})"
     launcher = launcher or Launcher()
-    lock = TesterLock(paths(root).tester_lock, float(t["timeout_min"]) * 60 * 2 + 1800)
+    lock = TesterLock(paths(root).tester_lock, lock_stale_s(g))
     if not lock.acquire(0):
         return "m1 bars: the tester is busy: next run"
     try:

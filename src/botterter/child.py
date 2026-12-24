@@ -86,18 +86,27 @@ def fast_cores():
             k.SetProcessAffinityMask(me, old.value)
 
 
-def run_hidden(argv: list[str], log: Path) -> int:
+HIDDEN_LIMIT_S = (3 * 60 + 50) * 60                         # just below the 4 h limit of the scheduled tasks
+
+
+def run_hidden(argv: list[str], log: Path, timeout_s: float = HIDDEN_LIMIT_S) -> int:
     """Run `python -m botterter <argv>` in a hidden console and return its exit code. For scheduled commands that
     start console programs (git, powershell, claude): from a console-less process each of those would open its own
-    window, but they share the hidden console of this child. Output goes to `log` (overwritten). No time limit here:
-    the scheduled task has one. (`conhost.exe --headless` was tried 2026-12-24: it returns 0 when the command fails.)"""
+    window, but they share the hidden console of this child. Output goes to `log` (overwritten). After timeout_s the
+    child is killed (not the programs it started): the scheduled task's own limit may stop only this process, and the
+    next run would then start beside the old one. (`conhost.exe --headless` was tried 2026-12-24: it returns 0 when
+    the command fails.)"""
     exe = Path(sys.executable)
     if exe.name.lower() == "pythonw.exe":                   # pythonw never gets a console, not even a hidden one
         exe = exe.with_name("python.exe")
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8", errors="replace") as f:
-        return subprocess.run([str(exe), "-m", "botterter", *argv], stdin=subprocess.DEVNULL, stdout=f,
-                              stderr=subprocess.STDOUT, creationflags=NO_WINDOW).returncode
+        try:
+            return subprocess.run([str(exe), *child_cmd(argv)[1:]], stdin=subprocess.DEVNULL, stdout=f,
+                                  stderr=subprocess.STDOUT, timeout=timeout_s, creationflags=NO_WINDOW).returncode
+        except subprocess.TimeoutExpired:          # subprocess.run has killed it
+            f.write(f"\nstopped after {timeout_s / 60:.0f} min\n")
+            return 1
 
 
 def child_cmd(argv: list[str]) -> list[str]:

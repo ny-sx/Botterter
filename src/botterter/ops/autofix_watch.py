@@ -214,8 +214,9 @@ class AutofixWatch:
             d["decisions_posted"] = []
             self.store.save(d)
 
-    async def _emit(self, domain: str, kind: str, text: str, key: str | None = None, file: str | None = None):
-        ev = {"kind": kind, "text": text}
+    async def _emit(self, domain: str, kind: str, text: str, key: str | None = None, file: str | None = None,
+                    **extra):
+        ev = {"kind": kind, "text": text, **extra}
         if DOMAIN_TAG.get(domain):
             ev["domain"] = DOMAIN_TAG[domain]
         if key:
@@ -299,7 +300,7 @@ class AutofixWatch:
     async def run(self) -> None:
         from .alerts import Incident
 
-        incident = Incident(lambda text: self._emit("hl", "alert", text), "日報の懸念の自動修正の監視",
+        incident = Incident(lambda text: self._emit("hl", "alert", text, once=True), "日報の懸念の自動修正の監視",
                             "Merge ボタンや判断待ちの投稿、マージ後の push が遅れます", hard_grace_s=600)
         while True:
             try:

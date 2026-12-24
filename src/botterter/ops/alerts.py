@@ -6,7 +6,9 @@ the collector and signal worker, stopped on purpose, were reported as broken eve
 - a short network fault (5xx, 429, timeout, DNS) is only logged; a bug or a refused request is posted at once
 - the text says in Japanese what failed, what it affects and what to do; no HTML, no traceback (they are in the log)
 - a service switched to manual start is paused on purpose, not broken (service_paused)
-- last line of defence: the same alert text is posted at most once per window (Throttle, in the Discord pump)
+- last line of defence: the same alert text is posted at most once per window (Throttle, in the Discord pump). A sender
+  that already tells each fault once marks its events `once=True`: the throttle would drop the second fault while the
+  sender counts it as told
 """
 from __future__ import annotations
 
@@ -163,7 +165,9 @@ def same_text_key(text: str) -> str:
 
 class Throttle:
     """Posts of kind "alert" with the same text up to numbers, in the same domain: once per window_s, the number left
-    out is added to the next one. Never for a stop or a loss limit (🛑) and never for a post with buttons."""
+    out is added to the next one. Never for a stop or a loss limit (🛑), never for a post with buttons, and never for an
+    event marked `once` (Incident, the watchers' _once / alert_once, service_state). Found 2026-12-24: a fault, its
+    recovery and the same fault again within the window left the second one untold for 6 to 24 hours."""
 
     def __init__(self, window_s: float = 55 * 60, clock: Callable[[], float] = time.time):
         self.window_s, self.clock = window_s, clock
@@ -172,7 +176,7 @@ class Throttle:
     def text(self, ev: dict) -> str | None:
         """The text to post, or None when it is a repeat."""
         text = ev["text"]
-        if ev.get("kind") != "alert" or ev.get("strategy") or ev.get("view") or "🛑" in text:
+        if ev.get("kind") != "alert" or ev.get("strategy") or ev.get("view") or ev.get("once") or "🛑" in text:
             return text
         now, key = self.clock(), (ev.get("domain"), same_text_key(text))
         last = self.seen.get(key)

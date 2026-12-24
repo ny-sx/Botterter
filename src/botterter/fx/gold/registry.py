@@ -13,7 +13,8 @@ table; a module version's status is derived from the records, never stored:
   taints          versions whose tester journal shows a run botterter did not record: the gate refuses them
   approvals       a human's Discord decision on a live candidate (approve | decline), written by the ops service;
                   each is also appended to secrets/gold_approvals.jsonl (off-limits to agents): the live builds and the
-                  research wrapper trust an approval only when the journal has it too
+                  research wrapper trust an approval only when the journal has it too. A human's live_retired event is
+                  journaled there as well (retire)
 """
 from __future__ import annotations
 
@@ -189,12 +190,12 @@ class GoldRegistry:
 
     def delete_after(self, table: str, max_id: int, after_ts: float | None = None) -> int:
         """Rows inserted after max_id (and, with after_ts, stamped after it): the research wrapper removes records
-        only the worker or the ops service may write. Approvals the journal confirms are kept."""
+        only the worker or the ops service may write. A human's decisions the journal confirms are kept."""
         if table not in ("gate_results", "forward_events", "forward_slots", "approvals"):
             raise ValueError(table)
         rows = self._all(f"select * from {table} where id > ?" + (" and ts > ?" if after_ts is not None else ""),
                          (max_id,) + ((after_ts,) if after_ts is not None else ()))
-        if table == "approvals":
+        if table in ("approvals", "forward_events"):
             rows = [r for r in rows if not self.journaled(r)]
         for r in rows:
             self.db.execute(f"delete from {table} where id = ?", (r["id"],))
@@ -252,24 +253,45 @@ class GoldRegistry:
     def journal_path(self) -> Path:
         return self.path.parents[3] / "secrets" / "gold_approvals.jsonl"     # <root>/state/fx/gold/registry.sqlite
 
-    def approve(self, name: str, version: str, decision: str, user_id, module_hash: str | None) -> None:
-        if decision not in ("approve", "decline"):
-            raise ValueError(decision)
+    def _journal(self, name: str, version: str, decision: str, user_id, module_hash: str | None = None) -> float:
+        """Append a human's decision to the journal; the time stamp its table row must carry."""
         ts = round(time.time(), 3)
         self.journal_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.journal_path, "a", encoding="utf-8") as f:
             f.write(json.dumps({"ts": ts, "name": name, "version": version, "decision": decision,
                                 "user_id": str(user_id), "module_hash": module_hash}) + "\n")
+        return ts
+
+    def approve(self, name: str, version: str, decision: str, user_id, module_hash: str | None) -> None:
+        if decision not in ("approve", "decline"):
+            raise ValueError(decision)
+        ts = self._journal(name, version, decision, user_id, module_hash)
         self.db.execute("insert into approvals (ts, name, version, decision, user_id, module_hash) values "
                         "(?, ?, ?, ?, ?, ?)", (ts, name, version, decision, str(user_id), module_hash))
         self.db.commit()
 
+    def retire(self, name: str, version: str, user_id) -> None:
+        """A human's このモジュールを外す on Discord: `live_retired`, journaled like an approval. Until 2026-12-24 it was
+        not, and the clean-up after a research run put a module taken out during the run back into the live host."""
+        ts = self._journal(name, version, "retire", user_id)
+        self.db.execute("insert into forward_events (ts, name, version, event, detail_json) values (?, ?, ?, ?, ?)",
+                        (ts, name, version, "live_retired",
+                         json.dumps({"why": f"retired on Discord by {user_id}", "user_id": str(user_id)})))
+        self.db.commit()
+
     def journaled(self, row) -> bool:
-        """True when secrets/gold_approvals.jsonl holds this approval row (the ops service wrote both)."""
+        """True when secrets/gold_approvals.jsonl holds this decision of a human (the ops service wrote both): an
+        approvals row, or a live_retired event of retire()."""
         p = self.journal_path
+        if "event" in row.keys():
+            if row["event"] != "live_retired":
+                return False
+            decision, user = "retire", json.loads(row["detail_json"] or "{}").get("user_id")
+        else:
+            decision, user = row["decision"], row["user_id"]
         if not p.exists():
             return False
-        key = (round(float(row["ts"]), 3), row["name"], row["version"], row["decision"], str(row["user_id"]))
+        key = (round(float(row["ts"]), 3), row["name"], row["version"], decision, str(user))
         for line in p.read_text(encoding="utf-8").splitlines():
             try:
                 j = json.loads(line)

@@ -66,7 +66,7 @@ def venue_changes(universe: list[dict], coins: set[str], seen: dict, oi_capped: 
 class VenueWatch:
     def __init__(self, live, state_path: Path | None = None):
         self.live = live
-        say = lambda text: self.live.emit("alert", text)   # noqa: E731
+        say = lambda text: self.live.emit("alert", text, once=True)   # noqa: E731
         self.incident = Incident(say, "取引所の変更の監視", "API ウォレットの期限・上場廃止・建玉上限の確認が止まっています",
                                  grace_s=3000, settle_s=0)
         self.beat = Incident(say, "注文の自動取消タイマーの更新", "この PC が止まったときの保険です。更新できないと、設定時間後に"
