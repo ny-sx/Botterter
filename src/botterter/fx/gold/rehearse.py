@@ -120,7 +120,7 @@ def _status(g: dict) -> dict | None:
     return s if age is not None and age <= float(g["live"]["stale_min"]) else None
 
 
-def start(cfg: dict, g: dict, root: Path | None = None, raw_limits: dict | None = None, **build) -> str:
+def start(g: dict, root: Path | None = None, raw_limits: dict | None = None, **build) -> str:
     """Begin a rehearsal, or build a running one again with other limits (its books and modules stay)."""
     from .control import position_count
     from .live import build_host, live_state_path, live_terminal
@@ -166,7 +166,7 @@ def _clear_demo(g: dict) -> None:
             f.unlink(missing_ok=True)
 
 
-def end(cfg: dict, g: dict, root: Path | None = None, force: bool = False, **build) -> str:
+def end(g: dict, root: Path | None = None, force: bool = False, **build) -> str:
     """End the rehearsal and build the real live host again. force: also while the terminal is on the demo account."""
     from . import control as C
     from .live import build_host, live_state_path

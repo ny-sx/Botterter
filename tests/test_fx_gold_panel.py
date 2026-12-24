@@ -378,6 +378,17 @@ def test_the_buttons(tmp_path, root, monkeypatch):  # noqa: F811
         assert _press(g, "goldevent")[0][0] == "modal"
 
 
+def test_the_panel_says_that_no_stop_can_be_priced(tmp_path, root):  # noqa: F811
+    """2026-12-25: without USDJPY the EA skips every signal; an EA from before that day has no such line."""
+    cfg, g = _live_cfg(tmp_path, root)
+    for ok, bad in (("0", True), ("1", False), (None, False)):
+        _status(g, **({"price_ok": ok} if ok else {}))
+        snap = _snap(cfg, g, root)
+        assert any("円に換算できない" in t for _, t in P.states(snap)) == bad
+        assert ("円換算 **NG**" in P.panel_text(snap)) == bad
+        assert ("NOT KNOWN (no entries)" in L.status_text(g, root)) == bad
+
+
 def test_every_gold_button_reaches_its_operation(tmp_path, root, monkeypatch):  # noqa: F811
     """The buttons of the panel, of the alerts and of a candidate's question, as the bot gets them."""
     from botterter.ops.discord_bot import GoldLiveView, GoldView, OpsBot

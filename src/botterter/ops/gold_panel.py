@@ -154,6 +154,8 @@ def states(snap: dict) -> list[tuple[str, str]]:
             out.append(("⚠", "リハーサル用のビルドなので、本番口座では何もしません"))
         if s.get("news_ok") == "0":
             out.append(("⚠", "指標カレンダーを読めないので、新規を止めています"))
+        if s.get("price_ok") == "0":
+            out.append(("⚠", "損失額を円に換算できない（ドル円のレートが無い）ので、新規を見送っています"))
         if s.get("day_halted") == "1":
             out.append(("⏸", "今日の損失が上限に達したので、翌営業日まで新規を止めています"))
     out += [("💤", f"**{C.jst_text(g, w['to'])} まで休み**（{w['name'] or '時刻指定'}。建玉なし・新規なし）")
@@ -242,7 +244,8 @@ def panel_text(snap: dict) -> str:
     tail = [""] + _agenda_lines(snap)
     if s is not None:
         ok = {"接続": s.get("connected") == "1", "自動売買": s.get("terminal_trade_allowed") == "1"
-              and s.get("ea_trade_allowed") == "1", "カレンダー": s.get("news_ok") == "1"}
+              and s.get("ea_trade_allowed") == "1", "カレンダー": s.get("news_ok") == "1",
+              "円換算": s.get("price_ok") != "0"}
         tail.append("MT5: " + "・".join(f"{k} {'OK' if v else '**NG**'}" for k, v in ok.items()))
     tail.append("-# 「本番を全停止」は確認なしですぐ効きます。損切りと利確は XM のサーバーにあり、PC が落ちても残ります")
     body = head + ([""] + _position_lines(snap) if s is not None else [])
@@ -417,7 +420,8 @@ def decide(g: dict, key: str, promote: bool, user_id: int, root: Path | None = N
                     raise GoldRefused(f"昇格していません。本番の {who} と取引が重なっていて、本番では 1 本だけにする決まりです。"
                                       f"`{name}` に替えるなら、先に本番のほうの「このモジュールを外す」を押してから、もう一度"
                                       "押してください")
-            reg.approve(name, version, "approve" if promote else "decline", user_id, load_pinned(name, version, root).sha256)
+            reg.approve(name, version, "approve" if promote else "decline", user_id,
+                        load_pinned(name, version, root).sha256)
     except GoldRefused:
         raise
     except Exception as e:      # noqa: BLE001
@@ -591,8 +595,8 @@ async def run(bot: Any, interaction: discord.Interaction, fn: Callable[..., str]
 
 
 async def handle(bot: Any, interaction: discord.Interaction, action: str, key: str) -> None:
-    """A press on the panel, on an alert's buttons, on a candidate's question or on an older post (the caller checked that
-    it is an admin)."""
+    """A press on the panel, on an alert's buttons, on a candidate's question or on an older post (the caller checked
+    that it is an admin)."""
     who = f"discord:{interaction.user.id}"
     if action == "goldevent":                       # a modal must be the first answer
         return await interaction.response.send_modal(GoldEventModal(bot))

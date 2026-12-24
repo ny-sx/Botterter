@@ -46,7 +46,7 @@ def pc(tmp_path, root):  # noqa: F811
     cfg, g = _live_cfg(tmp_path, root)
     fl = FakeLauncher(root, tmp_path / "common")
     a, b = _forward(root, "gold_one_aa"), _forward(root, "gold_two_bb")
-    L.update_live_host(cfg, g, root, launcher=fl, force=True)
+    L.update_live_host(g, root, launcher=fl, force=True)
     _status(g, login="123", build=L.live_state(root)["build_id"], balance="0", equity="0")
     folder = tmp_path / "LIVE" / "MQL5"
     return SimpleNamespace(cfg=cfg, g=g, root=root, fl=fl, a=a, b=b,
@@ -84,7 +84,7 @@ def _on(pc, login, ago=0, **kw):
 
 
 def _start(pc, limits=None):
-    return RH.start(pc.cfg, pc.g, pc.root, limits, launcher=pc.fl)
+    return RH.start(pc.g, pc.root, limits, launcher=pc.fl)
 
 
 def test_the_forward_modules_run_with_the_live_code_and_the_real_records_stay(pc):
@@ -102,7 +102,7 @@ def test_the_forward_modules_run_with_the_live_code_and_the_real_records_stay(pc
     assert not (pc.root / "secrets" / "gold_approvals.jsonl").exists()
     _on(pc, "777")
     assert L.load_state(pc.g, pc.root)[0] == "ok"
-    assert "up to date" in L.update_live_host(pc.cfg, pc.g, pc.root, launcher=pc.fl)        # the worker's next cycle
+    assert "up to date" in L.update_live_host(pc.g, pc.root, launcher=pc.fl)        # the worker's next cycle
     assert "REHEARSAL" in L.status_text(pc.g, pc.root)
 
 
@@ -111,7 +111,7 @@ def test_a_module_leaves_the_rehearsal_only(pc):
     _on(pc, "777", control="99999999999", ago=-2)                                     # it answers at once
     text = P.remove(pc.g, f"{pc.a.name}@{pc.a.version}", 7, pc.root)
     assert text.startswith("⏹")
-    out = L.update_live_host(pc.cfg, pc.g, pc.root, launcher=pc.fl)
+    out = L.update_live_host(pc.g, pc.root, launcher=pc.fl)
     assert "1 modules" in out and f"gold_two_bb_{pc.b.version}" in pc.mq5.read_text(encoding="utf-8")
     assert "モジュール" in _start(pc, {"live_week_loss_pct": 0.1})                    # built again with another limit
     assert "gold_one_aa" not in pc.mq5.read_text(encoding="utf-8")                    # and what left stays out
@@ -202,7 +202,7 @@ def test_what_stops_a_rehearsal_from_starting(pc, monkeypatch):
     assert RH.running(pc.root) is None and L.live_state(pc.root)["build_id"].startswith("live-")
     with RH.alone(pc.root) as ok:
         assert ok
-        assert "another process" in L.update_live_host(pc.cfg, pc.g, pc.root, launcher=pc.fl)
+        assert "another process" in L.update_live_host(pc.g, pc.root, launcher=pc.fl)
         assert "another process" in L.evaluate_live(pc.g, pc.root)[0]
     with GoldRegistry(root=pc.root) as reg:
         for m in (pc.a, pc.b):
@@ -237,10 +237,10 @@ def test_the_end_clears_the_demo_account_and_builds_the_real_host_again(pc):
     C.set_pause(pc.g, True)
     _on(pc, "777")
     with pytest.raises(GoldRefused, match="本番口座にログインし直して"):
-        RH.end(pc.cfg, pc.g, pc.root, launcher=pc.fl)
+        RH.end(pc.g, pc.root, launcher=pc.fl)
     _on(pc, "123")                                                           # logged in to the real account again
     assert "本番口座では何もしません" in P.panel_text(P.snapshot(pc.cfg, pc.g, pc.root))
-    text = RH.end(pc.cfg, pc.g, pc.root, launcher=pc.fl)
+    text = RH.end(pc.g, pc.root, launcher=pc.fl)
     assert "リハーサルを終えました" in text and real in text
     assert RH.running(pc.root) is None and L.live_state(pc.root)["build_id"] == real
     mq5 = pc.mq5.read_text(encoding="utf-8")
@@ -249,16 +249,16 @@ def test_the_end_clears_the_demo_account_and_builds_the_real_host_again(pc):
     assert left == ["host_777.csv"] and (d / "peak_123.txt").exists()
     assert C.read_control(pc.g)["pause"] is False
     with pytest.raises(GoldRefused, match="動いていません"):
-        RH.end(pc.cfg, pc.g, pc.root, launcher=pc.fl)
+        RH.end(pc.g, pc.root, launcher=pc.fl)
 
 
 def test_an_approved_version_comes_back_after_the_rehearsal(pc):
     m = _approved(pc.root, "gold_live_cc")
-    L.update_live_host(pc.cfg, pc.g, pc.root, launcher=pc.fl)
+    L.update_live_host(pc.g, pc.root, launcher=pc.fl)
     before = _rows(pc.root)
     assert "モジュール 3 本" in _start(pc)
     _on(pc, "123")
-    assert "1 modules" in RH.end(pc.cfg, pc.g, pc.root, launcher=pc.fl)
+    assert "1 modules" in RH.end(pc.g, pc.root, launcher=pc.fl)
     assert m.version in pc.mq5.read_text(encoding="utf-8") and _rows(pc.root) == before
 
 
@@ -285,7 +285,7 @@ def test_the_watch_tells_a_rehearsal_apart(pc):
     asyncio.run(w.check_forward())
     assert [e["text"][:30] for e in _drain(events)] == ["🧪 リハーサル: ⏹ GOLD `gold_one_aa` "[:30]]
     _on(pc, "123")
-    RH.end(pc.cfg, pc.g, pc.root, launcher=pc.fl)
+    RH.end(pc.g, pc.root, launcher=pc.fl)
     asyncio.run(w.check_rehearsal())
     sent = _drain(events)
     assert len(sent) == 1 and sent[0]["text"].startswith("🧪 GOLD 本番のリハーサルを終えました")

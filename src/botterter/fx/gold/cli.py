@@ -209,10 +209,12 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     # the real account first: a gate run takes 40 min to hours
     for what, fn in (("live terminal", lambda: [ensure_live_terminal(g, root)]),
                      ("live eval", lambda: evaluate_live(g, root)),
-                     ("live host", lambda: [update_live_host(cfg, g, root)]),
+                     ("live host", lambda: [update_live_host(g, root)]),
                      ("terminals", lambda: ensure_other_terminals(cfg, g)),
-                     ("calendar", lambda: calendar_step(cfg)), ("early closes", lambda: early_close_step(root)), ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
-                     ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
+                     ("calendar", lambda: calendar_step(cfg)), ("early closes", lambda: early_close_step(root)),
+                     ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
+                     ("m1 bars", lambda: [m1_update(cfg, g, root=root)]),
+                     ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
                      ("old bars", lambda: old_years.fetch(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("evidence", lambda: grade_passes(g, root)),       # before the host: its slots follow the tier
@@ -294,12 +296,12 @@ def run(args, cfg: dict) -> None:
         elif action == "live" and getattr(args, "rehearse", False):
             from .rehearse import end, start
             if getattr(args, "off", False):
-                print(end(cfg, g, root, force=bool(getattr(args, "force", False))))
+                print(end(g, root, force=bool(getattr(args, "force", False))))
             else:
-                print(start(cfg, g, root, _rehearsal_limits(getattr(args, "params", None))))
+                print(start(g, root, _rehearsal_limits(getattr(args, "params", None))))
         elif action == "live":
             from .live import evaluate_live, status_text as live_status_text, update_live_host
-            print(update_live_host(cfg, g, root, force=True))
+            print(update_live_host(g, root, force=True))
             print("\n".join(evaluate_live(g, root)) or "live evaluated: every version stays")
             print(live_status_text(g, root), end="")
         elif action == "resume":

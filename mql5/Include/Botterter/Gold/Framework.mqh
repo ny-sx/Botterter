@@ -55,8 +55,8 @@
 //|    rate before a signal needs it (Risk.mqh, CanPrice); an entry  |
 //|    without that price is skipped as no_price, not as lots        |
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
-//|    BOTTERTER_GOLD_LIVE (only `botterter fx gold build-live`      |
-//|    does, for human-approved modules)                             |
+//|    BOTTERTER_GOLD_LIVE (only the live host's build does,         |
+//|    fx/gold/live.py, for human-approved modules)                  |
 //|  - (2026-12-24) a rehearsal (BOTTERTER_GOLD_REHEARSE too) is the |
 //|    live build for a demo account: on a real one, or on the one   |
 //|    the forward host trades, it stays on its chart and does       |

@@ -255,7 +255,7 @@ def _live_version(tmp_path, root, days_ago=30):  # noqa: F811
     cfg, g = _live_cfg(tmp_path, root)
     m = _approved(root, summary={"oos_max_dd_r": -6.0})
     fake = FakeLauncher(root, tmp_path / "common")
-    L.update_live_host(cfg, g, root, launcher=fake)
+    L.update_live_host(g, root, launcher=fake)
     with GoldRegistry(root=root) as reg:
         entered = time.time() - days_ago * 86400
         reg.db.execute("update forward_events set ts = ? where event = 'live_entered'", (entered,))
@@ -297,10 +297,10 @@ def test_a_module_that_must_go_is_stopped_at_once_and_recorded_after_a_research_
         assert reg.status(m.name, m.version) == "live"
     lock.unlink()
     assert "live_retired" in L.evaluate_live(g, root, trades=bad)[0]
-    assert "0 modules" in L.update_live_host(cfg, g, root, launcher=fake)
+    assert "0 modules" in L.update_live_host(g, root, launcher=fake)
     assert C.read_control(g)["stops"]                                        # until the EA runs the build without it
     _status(g, build=json.loads(L.live_state_path(root).read_text(encoding="utf-8"))["build_id"])
-    L.update_live_host(cfg, g, root, launcher=fake)
+    L.update_live_host(g, root, launcher=fake)
     assert C.read_control(g)["stops"] == []
 
 

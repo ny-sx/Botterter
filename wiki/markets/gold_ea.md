@@ -408,8 +408,12 @@ the 日報 and the reviews (commit 817bc14).
 - Skipped entry signals are logged per module in `Common\Files\botterter_gold\skips_<login>.csv` (charts only). The
   forward evaluation counts them per module (`skips`, `skips_shared` = `open_risk` + `account_loss`, the skips that
   the other modules on the shared demo account caused and the tester never has; no new ones since 2026-12-24, when the
-  demo lost its shared limits); `reports/fx_gold/forward.md` shows them.
-- Ops watches the forward host's status file too (stale > 10 min, algo trading off, disconnected, no calendar).
+  demo lost its shared limits); `reports/fx_gold/forward.md` shows them. `lots` = smaller than the minimum lot;
+  `no_price` (since 2026-12-25; `lots` before) = the terminal had no exchange rate to price the stop in JPY. Both hosts
+  ask for that rate when they start and every 5 s, because a terminal without USDJPY in its Market Watch answers the
+  first question wrongly: the first signal after a start was lost on the rehearsal's account.
+- Ops watches the forward host's status file too (stale > 10 min, algo trading off, disconnected, no calendar, no
+  exchange rate).
 - A host that does not compile is a FAILED worker line (posted on the GOLD channel); the old build keeps running.
 - Backups (human decision 2026-12-23): the ops service copies state/ once a day (every *.sqlite through SQLite's
   backup API, *.json / *.jsonl, the pinned modules; not secrets/, state/agent_runs/, state/fx/gold/runs/) into

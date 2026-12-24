@@ -41,7 +41,7 @@ SETTLE_S = 120                  # a trade closed this shortly before the status 
 MAX_LINES = 10
 RENDER_TIMEOUT_S = 120
 WEEKDAY_JA = "月火水木金土日"
-SKIP_JA = {"lots": "最小ロットに届かない", "open_risk": "全体のリスク上限",
+SKIP_JA = {"lots": "最小ロットに届かない", "no_price": "円に換算できない", "open_risk": "全体のリスク上限",
            "trial_risk": "試用中のリスク上限",                      # only in older logs: no rule since 2026-12-24
            "order_failed": "注文の失敗", "invalid": "損切り幅などが無効", "account_loss": "口座の 1 日の損失上限",
            "module_loss": "モジュールの 1 日の損失上限", "trial_failed": "試用の損失枠", "clock": "取引時間外",

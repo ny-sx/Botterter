@@ -412,7 +412,7 @@ def _live_g(g: dict, term: Path) -> dict:
     return {**g, "tester": {**g["tester"], "terminal": str(term / "terminal64.exe"), "metaeditor": meta}}
 
 
-def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
+def update_live_host(g: dict, root: Path | None = None, launcher: Launcher | None = None,
                      now_s: float | None = None, force: bool = False,
                      restarter: Callable[[Path], str] | None = None,
                      portable: Callable[[Path], list[int]] | None = None) -> str:
@@ -761,7 +761,8 @@ def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -
                      f"algo trading {'on' if s.get('terminal_trade_allowed') == '1' and s.get('ea_trade_allowed') == '1' else 'OFF'}")
         lines.append(f"  week {float(s.get('week_net') or 0):+,.0f}, month {float(s.get('month_net') or 0):+,.0f}, "
                      f"peak {float(s.get('peak') or 0):,.0f}, killed {s.get('killed')}, halt {s.get('halt') or '-'}, "
-                     f"calendar {'ok' if s.get('news_ok') == '1' else 'NOT READ (no entries)'}")
+                     f"calendar {'ok' if s.get('news_ok') == '1' else 'NOT READ (no entries)'}, "
+                     f"risk in {s.get('currency')} {'NOT KNOWN (no entries)' if s.get('price_ok') == '0' else 'ok'}")
     if live_kill_path(g).exists():
         lines.append(f"LIVE KILL SWITCH ON ({live_kill_path(g)})")
     for h in halts(g):
