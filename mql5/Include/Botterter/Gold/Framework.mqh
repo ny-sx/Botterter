@@ -54,6 +54,10 @@
 //|    start and on every timer, so the terminal has the exchange    |
 //|    rate before a signal needs it (Risk.mqh, CanPrice); an entry  |
 //|    without that price is skipped as no_price, not as lots        |
+//|  - (2026-12-25) live builds: the week's and the month's result   |
+//|    and the calendar in the status file are right while the host  |
+//|    is stopped too, the results also before the first tick after a|
+//|    start (a closed market)                                       |
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
 //|    BOTTERTER_GOLD_LIVE (only the live host's build does,         |
 //|    fx/gold/live.py, for human-approved modules)                  |
@@ -426,8 +430,9 @@ private:
      }
 
    // the time of the last resume: botterter writes resume_<login>.txt = 0 (fx/gold/live.py resume_live), the host
-   // stamps its server time into it the first time it reads it
-   datetime          Resumed(void)
+   // stamps its server time into it the first time it trades by it. stamp = false only looks: a resume that was asked
+   // for and not carried out yet (CheckKill, ResumeRequested) is left as it is
+   datetime          Resumed(bool stamp)
      {
       string f = AcctFile("resume");
       if(!FileIsExist(f, FILE_COMMON))
@@ -437,6 +442,8 @@ private:
          return m_resumed;
       if(v == 0.0)
         {
+         if(!stamp)
+            return m_resumed;
          v = (double)(long)TimeCurrent();
          WriteText(f, IntegerToString((long)v));
         }
@@ -452,17 +459,16 @@ private:
      }
 
    // the server week (from Monday 00:00) and month of `now`, never before the last resume
-
-   datetime          WeekStart(datetime now)
+   datetime          WeekStart(datetime now, bool stamp)
      {
       MqlDateTime d;
       TimeToStruct(now, d);
       int back = (d.day_of_week + 6) % 7;            // days since Monday
       datetime w = (datetime)(((long)now / 86400 - back) * 86400);
-      return MathMax(w, Resumed());
+      return MathMax(w, Resumed(stamp));
      }
 
-   datetime          MonthStart(datetime now)
+   datetime          MonthStart(datetime now, bool stamp)
      {
       MqlDateTime d;
       TimeToStruct(now, d);
@@ -470,7 +476,7 @@ private:
       d.hour = 0;
       d.min = 0;
       d.sec = 0;
-      return MathMax(StructToTime(d), Resumed());
+      return MathMax(StructToTime(d), Resumed(stamp));
      }
 
    ENUM_ORDER_TYPE_FILLING Filling(int attempt)
@@ -723,6 +729,18 @@ private:
       CloseAll("halt");
      }
 
+   // the closed trades of the week and of the month; false = no history now: what was known stays
+   bool              ReadNets(datetime now, bool stamp)
+     {
+      bool ok_w = false, ok_m = false;
+      double wn = TradeNet(WeekStart(now, stamp), -1, ok_w), mn = TradeNet(MonthStart(now, stamp), -1, ok_m);
+      if(!ok_w || !ok_m)
+         return false;
+      m_week_net = wn;
+      m_month_net = mn;
+      return true;
+     }
+
    // the account's loss limits beyond the day (human decision 2026-12-22), every BG_GUARD_S of server time
    void              LiveGuard(datetime now, double equity)
      {
@@ -738,15 +756,8 @@ private:
          WriteText(AcctFile("peak"), D(m_peak, 2));
         }
       double floating = equity - balance;
-      bool ok_w = false, ok_m = false;
-      double wn = TradeNet(WeekStart(now), -1, ok_w), mn = TradeNet(MonthStart(now), -1, ok_m);
-      if(!ok_w || !ok_m)                  // no history now: the limits keep what they knew, read again on the next tick
+      if(!ReadNets(now, true))            // no history now: the limits keep what they knew, read again on the next tick
          m_guard_checked = 0;
-      else
-        {
-         m_week_net = wn;
-         m_month_net = mn;
-        }
       double wk_base = balance - m_week_net;
       double mo_base = balance - m_month_net;
       if(m_peak > 0.0 && equity < m_peak * (1.0 - BG_LIVE_PEAK_DD_PCT / 100.0))
@@ -928,6 +939,9 @@ private:
 #ifdef BOTTERTER_GOLD_LIVE
       int others = 0;
       string open_positions = PositionsText(others);
+      // LiveGuard does not run while the host is stopped, nor before the first tick after a start (a closed market)
+      if(now > 0 && (m_killed || m_guard_checked == 0))
+         ReadNets(now, false);
 #endif
       long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
       datetime nf = 0, nt = 0;
@@ -1823,7 +1837,7 @@ public:
          m_stopped = false;
          m_start_balance = StartBalance();
          LoadPeak();
-         Resumed();                       // stamps the resume: the week and the month count from now
+         Resumed(true);                   // stamps the resume: the week and the month count from now
          m_guard_checked = 0;
          // money taken out while it was stopped is not a loss of today: the day's start is measured again on the next
          // tick (LoadDay keeps today's closed losses)
@@ -1895,6 +1909,7 @@ public:
       if(m_killed)
         {
          CloseAll("kill");
+         m_news.Refresh(now);                // else the status file calls the calendar unreadable after a long stop
          return;
         }
       if(m_stopped)

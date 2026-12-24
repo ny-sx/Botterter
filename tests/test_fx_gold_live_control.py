@@ -396,6 +396,25 @@ def test_a_withdrawal_while_stopped_is_no_loss_of_the_day():
     assert "m_day_balance = AccountInfoDouble(ACCOUNT_BALANCE) - net;\n      m_day_equity = m_day_balance;" in load
 
 
+def test_the_status_file_is_right_while_the_host_is_stopped_and_before_the_first_tick():
+    """(2026-12-25, seen in the rehearsal) After a start in a closed market the week's and the month's result stood at
+    0 until the opening, and a stopped host never counted the trades the stop itself had closed: the panel's room to
+    the limits was wrong, and the daily report told of a gap that was none. After six hours of a stop the calendar
+    passed for unreadable too. Checked in the strategy tester by hand (stops, starts, a resume); here only the text."""
+    fw = (GOLD_INC / "Framework.mqh").read_text(encoding="utf-8")
+    status = fw.split("void              WriteStatus(bool force)")[1].split("double            CapRisk(")[0]
+    look = "if(now > 0 && (m_killed || m_guard_checked == 0))\n         ReadNets(now, false);"
+    assert status.index(look) < status.index('"week_net="')
+    guard = fw.split("void              LiveGuard(datetime now, double equity)")[1].split("TrialLoad(")[0]
+    assert guard.index("if(!ReadNets(now, true))") < guard.index("Halt(")      # the limits: the same figures as before
+    # the status file only looks at a resume that was asked for: stamped there, CheckKill would not carry it out
+    resumed = fw.split("datetime          Resumed(bool stamp)")[1].split("bool              ResumeRequested(void)")[0]
+    assert resumed.index("if(!stamp)\n            return m_resumed;") < resumed.index("WriteText(f, ")
+    assert "Resumed(true);" in fw.split("kill switch released")[1].split("m_killed = k;")[0]
+    stopped = fw.split("void              Tick(void)")[1].split("if(m_killed)\n        {")[1].split("}")[0]
+    assert stopped.index('CloseAll("kill");') < stopped.index("m_news.Refresh(now);") < stopped.index("return;")
+
+
 def test_the_status_lines_the_ea_writes_are_the_ones_python_reads():
     ctl = (GOLD_INC / "Control.mqh").read_text(encoding="utf-8")
     text = ctl.split("string            Text(datetime now)")[1]

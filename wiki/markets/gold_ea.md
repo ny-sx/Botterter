@@ -85,7 +85,9 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
 - **Status file** (charts, 2026-12-22): `botterter_gold\status_<login>.txt` every 30 s (on the timer, so also without
   ticks): build, login, demo / real, algo trading switches, balance, equity, day / week / month, peak, halts, calendar
   state, the next release window. The ops service alerts on it. Live builds (2026-12-24) also list the open positions and
-  what was set on Discord, and write it at once when a position, a stop or the connection changes.
+  what was set on Discord, and write it at once when a position, a stop or the connection changes. (2026-12-25) Their
+  week and month come from the deal history also while the host is stopped and before the first tick after a start (a
+  closed market), and the calendar is read on while it is stopped; before, they stood still or at 0 then.
 - **Logs**: `Common\Files\botterter_gold\<run>.csv` (one row per closed trade: signal bid / ask, fill, stop, target,
   reason, profit, R), `<run>_daily.csv` (ticks per server day: the real-tick quality) and `<run>_summary.csv`
   (hashes, skip counts, the tester's own net and trade count for reconciliation).
