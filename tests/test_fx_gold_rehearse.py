@@ -237,9 +237,11 @@ def test_the_watch_tells_a_rehearsal_apart(pc):
     w._gold_settings = lambda: pc.g
     asyncio.run(w.check_rehearsal())
     assert events.empty()
-    w.state["live_stopped"], w.state["alerted"] = ["x@1"], {"live_stale": 1.0, "worker": 2.0}
+    # the human logs in to the demo account first: told once, and no "real account again" when the rehearsal begins
+    w.state["live_stopped"], w.state["alerted"] = ["x@1"], {"live_stale": 1.0, "live_demo": 1.0, "worker": 2.0}
     _start(pc)
     asyncio.run(w.check_rehearsal())
+    asyncio.run(w.check_live())
     asyncio.run(w.check_rehearsal())
     sent = _drain(events)
     assert len(sent) == 1 and sent[0]["text"].startswith("🧪 リハーサル: ") and "2 本" in sent[0]["text"]
