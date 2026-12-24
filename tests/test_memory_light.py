@@ -170,6 +170,64 @@ def test_run_child_runs_python_m_botterter(tmp_path):
     assert last_json('log line\n{"a": 1}\n2026 x') == {"a": 1} and last_json("no json") is None
 
 
+def test_run_hidden_keeps_the_exit_code_and_the_output(tmp_path):
+    from botterter.child import run_hidden
+
+    log = tmp_path / "logs" / "x.console.log"
+    assert run_hidden(["--help"], log) == 0 and "usage: botterter" in log.read_text(encoding="utf-8")
+    assert run_hidden(["no-such-command"], log) == 2 and "no-such-command" in log.read_text(encoding="utf-8")
+
+
+def test_run_hidden_never_uses_pythonw(tmp_path, monkeypatch):
+    from botterter import child
+
+    seen = {}
+    monkeypatch.setattr(child.sys, "executable", str(tmp_path / "pythonw.exe"))
+    monkeypatch.setattr(child.subprocess, "run", lambda cmd, **kw: seen.update(cmd=cmd, kw=kw) or
+                        type("R", (), {"returncode": 7})())
+    assert child.run_hidden(["fx", "gold", "worker"], tmp_path / "a.log") == 7
+    assert seen["cmd"] == [str(tmp_path / "python.exe"), "-m", "botterter", "fx", "gold", "worker"]
+    assert seen["kw"]["creationflags"] == child.NO_WINDOW
+
+
+@pytest.mark.parametrize("argv,hidden", [(["fx", "gold", "worker"], True),
+                                         (["agent", "run", "--domain", "gold"], True),
+                                         (["agent", "history"], False), (["fx", "collect"], False)])
+@pytest.mark.parametrize("console", [True, False])
+def test_only_windowless_scheduled_commands_run_hidden(tmp_path, monkeypatch, argv, hidden, console):
+    from botterter import child, cli, logging_setup
+
+    ran, direct = [], []
+    monkeypatch.setattr(logging_setup, "CONSOLE", True)
+    monkeypatch.setattr(cli, "_resident_env", lambda args: None)
+    monkeypatch.setattr(cli, "load_settings", lambda: type("S", (), {"log_dir": tmp_path})())
+    monkeypatch.setattr(child, "run_hidden", lambda a, log: ran.append(a) or 3)
+    for name in ("cmd_fx", "cmd_agent"):
+        monkeypatch.setattr(cli, name, lambda args: direct.append(args.cmd))
+    if not console:
+        monkeypatch.setattr(sys, "stdout", None)
+        monkeypatch.setattr(sys, "stderr", None)
+    if hidden and not console:
+        with pytest.raises(SystemExit) as e:
+            cli.main(argv)
+        assert e.value.code == 3 and ran == [argv] and direct == []
+    else:
+        cli.main(argv)
+        assert ran == [] and direct == [argv[0]]
+    if not console:
+        sys.stderr.close()
+
+
+def test_background_window_is_minimised_without_focus():
+    from botterter.child import background_window
+
+    si = background_window()
+    if sys.platform == "win32":
+        assert si.wShowWindow == 7 and si.dwFlags & 1
+    else:
+        assert si is None
+
+
 def test_run_child_timeout_kills(tmp_path, monkeypatch):
     from botterter import child
 

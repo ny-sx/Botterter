@@ -43,6 +43,7 @@ from typing import Callable
 
 import pandas as pd
 
+from ...child import background_window
 from .forward import (_dd_r, _e_short, _gate_summary, _magic_of, build_hash, host_trades, install_host_sources,
                       render_host, server_date)
 from .gate import GoldRefused, research_lock_held, research_session
@@ -224,10 +225,11 @@ def _start_checked(term: Path, starter: Callable[[Path], None], pids: Callable[[
 
 
 def start_terminal(term: Path) -> None:
-    """Start a portable terminal detached from the worker (its charts come back with their EAs)."""
+    """Start a portable terminal detached from the worker (its charts come back with their EAs), minimised."""
     exe = Path(term) / "terminal64.exe"
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen([str(exe), "/portable"], cwd=str(term), creationflags=flags, close_fds=True)
+    subprocess.Popen([str(exe), "/portable"], cwd=str(term), creationflags=flags, close_fds=True,
+                     startupinfo=background_window())
 
 
 def ensure_live_terminal(g: dict, root: Path | None = None, starter: Callable[[Path], None] | None = None,

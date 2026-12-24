@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -325,7 +326,7 @@ def test_a_new_live_build_restarts_the_live_terminal_and_the_load_is_checked(tmp
 
 
 def test_restart_closes_only_the_live_terminal_gracefully_then_starts_it(tmp_path, monkeypatch):
-    cmds, started = [], []
+    cmds, started, kws = [], [], []
     pids = [[4242], [], [4243]]            # running, closed, started again
 
     def fake_ps(cmd, timeout_s=60):
@@ -336,11 +337,13 @@ def test_restart_closes_only_the_live_terminal_gracefully_then_starts_it(tmp_pat
 
     monkeypatch.setattr(L, "_ps", fake_ps)
     monkeypatch.setattr(L.time, "sleep", lambda s: None)
-    monkeypatch.setattr(L.subprocess, "Popen", lambda args, **kw: started.append(args))
+    monkeypatch.setattr(L.subprocess, "Popen", lambda args, **kw: (started.append(args), kws.append(kw)))
     assert L.restart_terminal(tmp_path / "LIVE") == "live terminal restarted"
     assert str((tmp_path / "LIVE" / "terminal64.exe").resolve()) in cmds[0]
     assert any("CloseMainWindow" in c and "4242" in c for c in cmds) and not any("Stop-Process" in c for c in cmds)
     assert started == [[str(tmp_path / "LIVE" / "terminal64.exe"), "/portable"]]
+    if sys.platform == "win32":
+        assert kws[0]["startupinfo"].wShowWindow == 7        # minimised, not hidden: it must stay closable (2026-12-24)
     monkeypatch.setattr(L, "terminal_pids", lambda exe: [4242])         # never closes: no force, no start
     started.clear()
     assert L.restart_terminal(tmp_path / "LIVE", close_wait_s=0.01).startswith("FAILED") and started == []

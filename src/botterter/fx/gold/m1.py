@@ -22,6 +22,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
+from ...child import background_window
 from ..servertime import server_to_utc_ms, utc_to_server_ms, utc_to_server_s
 from .settings import paths
 from .tester import Launcher, TesterLock
@@ -86,7 +87,8 @@ class TerminalSession:
         self.mt5 = mt5
         self._ini = Path(tempfile.mkdtemp(prefix="gold_m1_")) / "m1.ini"
         self._ini.write_text(f"[Charts]\nMaxBars={MAX_BARS}\n", encoding="utf-16")
-        self.proc = subprocess.Popen([str(self.terminal), "/portable", f"/config:{self._ini}"])
+        self.proc = subprocess.Popen([str(self.terminal), "/portable", f"/config:{self._ini}"],
+                                     startupinfo=background_window())
         time.sleep(15)
         if not mt5.initialize(path=str(self.terminal), portable=True, timeout=90_000):
             raise RuntimeError(f"the tester terminal did not answer: {mt5.last_error()}")

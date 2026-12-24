@@ -70,6 +70,24 @@ def _windowless_stdio(args) -> None:
     logging_setup.CONSOLE = False      # the log file already has every log line
 
 
+def runs_hidden(args) -> bool:
+    """Scheduled commands that start console programs (git, powershell, claude): child.run_hidden."""
+    action = getattr(args, "action", None)
+    return (args.cmd == "agent" and action == "run") or (args.cmd == "fx" and action == "gold")
+
+
+def _run_hidden(args, argv: list[str]) -> int:
+    """Started without a console (botterterw.exe): the command runs in a hidden console (2026-12-24, no windows on
+    the desktop). Output: logs/<command>.console.log; after a failure its end also goes to logs/<command>.err.log."""
+    from .child import _tail, run_hidden
+
+    out = load_settings().log_dir / f"{_log_name(args)}.console.log"
+    rc = run_hidden(argv, out)
+    if rc:
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} exit code {rc}:\n{_tail(out)}", file=sys.stderr)
+    return rc
+
+
 def _event_loop_policy() -> None:
     # aiohttp/ccxt are most reliable on the selector loop on Windows (deprecated & unnecessary on 3.14+)
     if sys.platform == "win32" and sys.version_info < (3, 14):
@@ -1085,7 +1103,10 @@ def main(argv: list[str] | None = None) -> None:
     fx.set_defaults(fn=cmd_fx)
     args = p.parse_args(argv)
     _resident_env(args)
+    windowless = sys.stdout is None and sys.stderr is None
     _windowless_stdio(args)
+    if windowless and runs_hidden(args):
+        sys.exit(_run_hidden(args, list(sys.argv[1:] if argv is None else argv)))
     args.fn(args)
 
 

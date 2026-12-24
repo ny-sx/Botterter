@@ -113,7 +113,9 @@ if ($Gold) {
     if ($installed -notcontains $fwd) { throw "the GOLD forward terminal ($fwd) is not installed yet: open the KIWAMI demo account, install and log in its terminal first" }
     if (-not (Test-Path (Join-Path $root "config\fx_gold_risk_limits.yaml"))) { throw "config/fx_gold_risk_limits.yaml is missing" }
     # every 15 minutes, interactive (it starts the tester terminal, a desktop application); one at a time
-    $ga = New-ScheduledTaskAction -Execute $exe -Argument "fx gold worker" -WorkingDirectory $root
+    # botterterw.exe: no console window every 15 minutes (2026-12-24; output: logs\fx_gold_worker.console.log)
+    $gexe = if (Test-Path $exew) { $exew } else { $exe }
+    $ga = New-ScheduledTaskAction -Execute $gexe -Argument "fx gold worker" -WorkingDirectory $root
     $gt = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 15)
     $gs = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) `
         -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries

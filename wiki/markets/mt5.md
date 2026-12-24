@@ -414,6 +414,13 @@ every process (terminals labelled by folder); `fx engine-status` shows the engin
 human decision with the measurements: "Max bars in chart" (Unlimited), M1 bars of the stock CFDs, stock CFDs in Market
 Watch.
 
+Windows on the desktop (2026-12-24, human request): MT5 has no headless mode, so our code starts terminals minimised and
+without focus (`child.background_window`; not hidden: a hidden terminal has no main window and the worker's graceful
+restart closes it through that window; checked on a copy of terminal64.exe, a minimised one closes, one with an open
+dialog does not). The GOLD worker and the research tasks start `botterterw.exe`, which runs the command in a hidden
+console (`child.run_hidden`; output in `logs\<command>.console.log`, the exit code is kept). `conhost.exe --headless`
+returns 0 when the command fails, so it is not used. The tasks still need a signed-in user.
+
 ## Caveats and things to verify in stage 1
 - **Server clock rule**: `ny_close` (New York + 7 h) is the usual broker convention; XM's is not verified. `fx check`
   confirms today's offset; the weeks where US and EU DST differ (March, Oct/Nov) decide between ny_close and eet:
