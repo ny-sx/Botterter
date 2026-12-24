@@ -478,8 +478,13 @@ class GoldWatch:
                 out += (f"デモの {fit['n']} 回の取引のうち {fit['above']:.0%} は、0.01 ロットでも残高の "
                         f"{lim['risk_per_trade_pct']:g}% を超えます。本番ではそれも 0.01 ロットで入ります（最大で残高の "
                         f"{fit['largest_pct']:.1f}%）。")
-        return out + (f"\n本番は今 {n} 本です。{n + 1} 本にすると、どれも想定どおりに稼いでいても、口座全体の自動停止が年に "
-                      f"{L.halts_a_year(n + 1):.1f} 回ほど起きる試算です（残高 30 万円、2026 年 9 月までの 1 年の値動きで計算）。")
+        cap = int(g["live"]["max_modules"])
+        if n >= cap:
+            return out + (f"\n⚠ 本番は今 {n} 本で、上限の {cap} 本に達しています。昇格するなら、先に操作パネルの「モジュールを"
+                          "外す」で 1 本外してください。")
+        return out + (f"\n本番は今 {n} 本です（上限 {cap} 本）。{n + 1} 本にすると、どれも想定どおりに稼いでいても、口座全体の"
+                      f"自動停止が年に {L.halts_a_year(n + 1):.1f} 回ほど起きる試算です（残高 30 万円、2026 年 9 月までの "
+                      "1 年の値動きで計算）。")
 
     def _old_years_text(self, name: str, version: str) -> str:
         """How this candidate did in 2018-07 .. 2023, before the years it was chosen on (human decision 2026-12-24)."""

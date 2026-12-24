@@ -210,7 +210,7 @@ def test_the_forward_confirms_the_gate_in_weeks_without_an_e_value_proof(tmp_pat
     although its e-value is far from 20."""
     cfg, g = _fwd_cfg(tmp_path, root)
     assert (g["forward"]["min_days"], g["forward"]["min_trades"], g["forward"]["confirm_e_short_max"]) == (20, 30, 5)
-    m = _passed(root, summary={"avg_r_per_trade": 0.1, "oos_max_dd_r": -15.0, "unseen": {"n": 60, "r": 15.0}})
+    m = _passed(root, summary={"avg_r_per_trade": 0.1, "oos_max_dd_r": -15.0, "unseen": {"n": 60, "r": 20.0}})
     start = date(2026, 9, 1)
     magic = _enter(root, m, _srv_s(start, 6) - 3 * 3600)
     deals, trades = _forward_data(start, 15, magic, 0.1, seed=1)
@@ -233,10 +233,11 @@ def test_the_confirmation_needs_cost_drawdown_and_no_shortfall():
 
     g = {"forward": dict(_DEFAULTS["forward"])}
     ok = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 20,
-          "closes": 30, "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28, "live_closes": 30, "live_r": 4.0, "unseen_t": 1.0}
+          "closes": 30, "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28, "live_closes": 30, "live_r": 4.0,
+          "unseen_t": 1.5}
     assert FW.decide(ok, g)[0] == "alarm"
     for change in ({"days": 19}, {"closes": 29}, {"cost_ratio": 1.6}, {"cost_ratio": None}, {"dd_r": -11.0},
-                   {"e_short": 5.0}, {"live_closes": 29}, {"live_r": 0.0}, {"unseen_t": 0.99}, {"unseen_t": None},
+                   {"e_short": 5.0}, {"live_closes": 29}, {"live_r": 0.0}, {"unseen_t": 1.49}, {"unseen_t": None},
                    {"r": 0.0, "days": 19}, {"r": -2.0, "days": 19}):
         assert FW.decide({**ok, **change}, g) == (None, ""), change
     assert FW.decide({**ok, "gate_dd_r": None}, g)[0] == "alarm"
@@ -244,22 +245,24 @@ def test_the_confirmation_needs_cost_drawdown_and_no_shortfall():
     assert FW.decide({**ok, "status": "candidate"}, g) == (None, "")             # one alarm per version
 
 
-def test_a_forward_version_not_positive_after_20_business_days_leaves_its_slot():
-    """(human decision 2026-12-23) early removal: own net in R <= 0 after early_remove_days business days."""
+def test_a_forward_version_not_positive_after_20_business_days_leaves_a_full_host():
+    """(human decision 2026-12-23) early removal: own net in R <= 0 after early_remove_days business days. Since
+    2026-12-25 only while every slot is taken."""
     from botterter.fx.gold.settings import _DEFAULTS
 
     g = {"forward": dict(_DEFAULTS["forward"])}
     assert g["forward"]["early_remove_days"] == 20
     row = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 20,
            "closes": 12, "cost_ratio": 1.0, "r": -0.5, "calendar_days": 28}
-    ev, why = FW.decide(row, g)
-    assert ev == "removed" and "-0.5 R <= 0 after 20 business days" in why
-    assert FW.decide({**row, "r": 0.0}, g)[0] == "removed"
-    assert FW.decide({**row, "days": 19}, g) == (None, "")                      # too early
-    assert FW.decide({**row, "r": 0.3}, g) == (None, "")                        # positive, too few closes: waits
-    assert FW.decide({**row, "status": "candidate"}, g) == (None, "")           # candidates are not removed by it
+    ev, why = FW.decide(row, g, full=True)
+    assert ev == "removed" and "every slot is taken" in why and "-0.5 R <= 0 after 20 business days" in why
+    assert FW.decide(row, g) == (None, "")                                      # a slot is free: nobody waits for it
+    assert FW.decide({**row, "r": 0.0}, g, full=True)[0] == "removed"
+    assert FW.decide({**row, "days": 19}, g, full=True) == (None, "")           # too early
+    assert FW.decide({**row, "r": 0.3}, g, full=True) == (None, "")             # positive, too few closes: waits
+    assert FW.decide({**row, "status": "candidate"}, g, full=True) == (None, "")      # candidates are not removed by it
     g0 = {"forward": {**g["forward"], "early_remove_days": 0}}
-    assert FW.decide(row, g0) == (None, "")                                     # 0 = off
+    assert FW.decide(row, g0, full=True) == (None, "")                          # 0 = off
 
 
 def test_early_remove_days_must_not_be_negative(tmp_path, root):
@@ -921,11 +924,11 @@ def test_the_forward_status_lists_each_version_with_trades_and_pnl(tmp_path, roo
     wins = sum(x["profit"] > 0 for x in pos)
     assert f"- `{m.name}`：" in text and f"決済 {len(pos)} 回（勝ち {wins}）" in text
     assert f"{net:+,.0f} 円" in text and "口座残高 3,001,234 円" in text and "動いている戦略 1 本（枠 1/30）" in text
-    assert re.search(r" 回・強さ t [-\d.]+/1\.0\n  📝 M5：順張り", text)                       # what it does, under its figures (here from the header)
+    assert re.search(r" 回・強さ t [-\d.]+/1\.5\n  📝 M5：順張り", text)                       # what it does, under its figures (here from the header)
     today = [x for x in pos if FW.server_date(x["time"], g.get("server_time", "ny_close"))
              == FW.server_date(now, g.get("server_time", "ny_close"))]
     assert today and f"、今日 {sum(x['profit'] for x in today):+,.0f} 円" in text   # today's closes count here
-    assert f"候補まで 5/{g['forward']['min_days']} 日・" in text   # entry day + 4 days before today; today not counted
+    assert f"最初の判定まで 5/{g['forward']['min_days']} 営業日・決済" in text      # entry day + 4 days; today not counted
     p = FW.write_forward_status(now, cfg, g, root, bridge=_AcctBridge(deals), now_s=now)
     assert p.parent == root / "state" / "fx" / "gold" / "forward_status" and p.read_text(encoding="utf-8") == text
     with GoldRegistry(root=root) as reg:                     # read-only: no events, no state
@@ -999,7 +1002,7 @@ def test_the_gate_evidence_sets_the_forward_length():
 
     g = {"forward": fw}
     row = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 10,
-           "closes": 20, "cost_ratio": 1.0, "r": 2.0, "calendar_days": 14, "live_closes": 80, "live_r": 2.0, "unseen_t": 1.2}
+           "closes": 20, "cost_ratio": 1.0, "r": 2.0, "calendar_days": 14, "live_closes": 80, "live_r": 2.0, "unseen_t": 1.6}
     ev, why = FW.decide({**row, "tier": "strong"}, g)
     assert ev == "alarm" and why.startswith("強い合格")
     assert FW.decide({**row, "tier": "strong", "closes": 19}, g) == (None, "")
@@ -1009,7 +1012,7 @@ def test_the_gate_evidence_sets_the_forward_length():
     assert FW.decide(weak, g) == (None, "")
     assert FW.decide({**weak, "days": 40, "closes": 59}, g) == (None, "")
     assert FW.decide({**weak, "days": 40, "closes": 60}, g)[0] == "alarm"
-    assert FW.decide({**weak, "days": 20, "r": -1.0}, g)[0] == "removed"                 # early removal still applies
+    assert FW.decide({**weak, "days": 20, "r": -1.0}, g, full=True)[0] == "removed"      # early removal applies to all
 
 
 def test_waiting_versions_enter_the_forward_host_strongest_first(tmp_path):

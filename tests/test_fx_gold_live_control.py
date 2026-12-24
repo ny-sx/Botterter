@@ -346,7 +346,7 @@ def test_the_promotion_question_names_the_risk_and_the_halts(tmp_path, root, mon
     monkeypatch.setattr(F, "host_trades", lambda g, prefix="fwd-": t)
     text = w._live_fit_text(m.name, m.version)
     assert "残高 100,000 円なら" in text and "残高の 1.0% ほど" in text                 # not funded: the planned deposit
-    assert "超えます" not in text and "本番は今 1 本です。2 本にすると" in text and "1.0 回ほど" in text
+    assert "超えます" not in text and "本番は今 1 本です（上限 3 本）。2 本にすると" in text and "1.0 回ほど" in text
     _status(g, balance="60000")                                                 # a minimum lot risks 1.7 %
     text = w._live_fit_text(m.name, m.version)
     assert "残高 60,000 円なら" in text and "うち 100% は、0.01 ロットでも残高の 1% を超えます" in text

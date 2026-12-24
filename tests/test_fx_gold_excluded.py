@@ -92,7 +92,7 @@ def test_the_posts_say_what_was_left_out(tmp_path, root, monkeypatch):
 
     assert "決済 15 回" in text() and "強制決済" not in text()
     exclude(str(LAST), g, root)
-    hand = f"、ほかに強制決済 1 回（集計外、{log.iloc[-1]['net']:+,.0f} 円）。候補まで"
+    hand = f"、ほかに強制決済 1 回（集計外、{log.iloc[-1]['net']:+,.0f} 円）。最初の判定まで"
     assert "決済 14 回" in text() and "決済 15 回" not in text() and hand in text()
     report = FW.write_forward_report([_row(root, g, deals, log)], g, root).read_text(encoding="utf-8")
     assert f"（`fx gold exclude`）: {m.name} 1 回" in report

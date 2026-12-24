@@ -151,6 +151,7 @@ def test_each_post_says_what_the_module_does_under_its_name(root):
     ({"oos_net": 900.0, "oos_r": 9.0, "dsr": 0.7, "positive_folds": 5}, "強い合格", "10 営業日・決済 20 回以上"),
     ({"oos_net": 900.0, "oos_r": 9.0, "dsr": 0.3, "positive_folds": 5}, "標準", "20 営業日・決済 30 回以上"),
     ({"oos_net": -900.0, "oos_r": -9.0, "dsr": 0.01, "positive_folds": 2}, "弱い合格", "40 営業日・決済 60 回以上"),
+    ({"oos_net": 900.0, "oos_r": 9.0, "dsr": 0.1, "positive_folds": 5, "slow": True}, "弱い合格", "60 営業日・決済 18 回以上"),
 ])
 def test_a_gate_pass_says_its_evidence_tier(root, monkeypatch, summary, tier, needs):
     from botterter.fx.gold import settings
