@@ -113,11 +113,13 @@ LIMIT_KEYS: dict[str, tuple[float, float, bool]] = {
     "live_month_loss_pct": (0.1, 80.0, False),
     "live_peak_dd_pct": (0.1, 90.0, False),
     # (human decision 2026-12-22) the live trial of each module: its first live_trial_trades live closes; a loss of
-    # live_trial_loss_pct of the balance in them retires it, and no trade risks more than live_trial_max_risk_pct
+    # live_trial_loss_pct of the balance in them retires it
     "live_trial_trades": (1, 1000, True),
     "live_trial_loss_pct": (0.1, 50.0, False),
-    "live_trial_max_risk_pct": (0.01, 10.0, False),
 }
+# (human decision 2026-12-24) no longer a rule: the live trial does not refuse a trade for its size any more. The yaml
+# may keep the line, because a process started before that day refuses a file without it
+RETIRED_KEYS = {"live_trial_max_risk_pct"}
 # the one list-valued key: prefixes of MQL5 calendar event codes (fx_calendar.event_code) that are major releases
 CODES_KEY = "news_major_codes"
 # (human decision 2026-12-24) the only optional key, the same kind of list: releases that count whatever their
@@ -257,7 +259,7 @@ def load_gold_limits(root: Path | None = None) -> dict:
         raise FileNotFoundError(f"{p} is missing: the GOLD lane's money rules must be set by a human")
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     keys = set(LIMIT_KEYS) | {CODES_KEY, EARLY_KEY}
-    unknown, missing = set(raw) - keys - {EXTRA_KEY}, keys - set(raw)
+    unknown, missing = set(raw) - keys - RETIRED_KEYS - {EXTRA_KEY}, keys - set(raw)
     if unknown or missing:
         raise ValueError(f"{LIMITS_FILE}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}")
     out: dict = {}

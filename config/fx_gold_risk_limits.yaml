@@ -9,11 +9,12 @@
 # option A, same day).
 
 # Size of one trade: risk_per_trade_pct % of the balance is lost if the stop loss is hit, at conviction 1 (a module
-# may ask for less, conviction 0 .. 1). Lots below half the minimum lot are skipped; half .. 1 minimum lot trade the
-# minimum lot.
+# may ask for less, conviction 0 .. 1). Lots below the minimum lot trade the minimum lot: (human decision 2026-12-24)
+# on the live account an entry that only the small balance would refuse goes in with 0.01 lot, whatever that risks
 risk_per_trade_pct: 1.0
 # Sum of the open risk (distance to the stop x lots) of every module at once, % of the balance (the live account; not
-# the forward demo since 2026-12-24, see forward_* below)
+# the forward demo since 2026-12-24, see forward_* below). A trade that went in with 0.01 lot above risk_per_trade_pct
+# counts as risk_per_trade_pct here (human decision 2026-12-24)
 max_open_risk_pct: 3.0
 # A module that lost this much of the balance today (server day) takes no new trade until the next day
 module_daily_loss_pct: 2.0
@@ -140,8 +141,11 @@ live_peak_dd_pct: 20.0
 # the edge, and the minimum lot at ~100,000 JPY already risks ~0.5-2.5 % per trade, so no smaller size exists): a
 # module's first live_trial_trades closes on the live account. If its net in them plus its open trade loses
 # live_trial_loss_pct of the balance (the balance without that module's trial trades), the live host stops that module
-# (closes it, no new trade) and the worker retires it. During the trial a trade whose risk at the stop (after the
-# minimum-lot rounding) exceeds live_trial_max_risk_pct of the balance is skipped.
+# (closes it, no new trade) and the worker retires it.
+# (human decision 2026-12-24) the loss: 10 %, was 5 %. At 300,000 JPY a module with wide stops that trades as backtested
+# would have lost 5 % in up to half of the stretches of 30 closes in the last year, 10 % in at most one of eight
 live_trial_trades: 30
-live_trial_loss_pct: 5.0
+live_trial_loss_pct: 10.0
+# no rule any more (human decision 2026-12-24): the trial refuses no trade for its size. The line stays until ops was
+# restarted, because a process started before that day refuses a file without it
 live_trial_max_risk_pct: 1.0

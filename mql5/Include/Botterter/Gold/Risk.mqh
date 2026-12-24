@@ -127,8 +127,9 @@ public:
 
    // ---- lots: risk_per_trade_pct of the balance lost at the stop, x conviction. fixed_lots > 0 (tester gate
    // runs): fixed_lots x conviction instead (no compounding). Below half the minimum lot: 0 (skip); half .. 1
-   // minimum lot: the minimum lot. Capped at BG_MAX_LOTS and the symbol's maximum. The forward demo host takes the
-   // minimum lot instead of a skip, for the convictions the gate trades (0.01 lots x conviction: from 0.5).
+   // minimum lot: the minimum lot. Capped at BG_MAX_LOTS and the symbol's maximum. The hosts (forward and live, human
+   // decisions 2026-12-24) take the minimum lot instead of a skip, for the convictions the gate trades (0.01 lots x
+   // conviction: from 0.5): a small balance must not hold an entry back.
    double            Lots(double sl_dist, double conviction, double balance, double fixed_lots)
      {
       double vmin = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN);
@@ -151,7 +152,7 @@ public:
       if(vmax > 0.0)
          raw = MathMin(raw, vmax);
       if(raw < vmin * 0.5)
-#ifdef BOTTERTER_GOLD_FORWARD
+#ifdef BG_HOST
          return (conviction >= 0.5) ? vmin : 0.0;
 #else
          return 0.0;

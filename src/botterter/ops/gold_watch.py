@@ -73,7 +73,7 @@ def _evidence_text(d: dict) -> str:
     if d.get("unseen_t") is None:
         return ""
     return (f"\n研究が見ていない取引（ゲートのホールドアウトとフォワード）の合計の強さは t = {float(d['unseen_t']):.1f} です。"
-            f"フォワードの {int(d.get('r_trades') or 0)} 回のうち {int(d.get('live_closes') or 0)} 回は本番の試用中でも取れる"
+            f"フォワードの {int(d.get('r_trades') or 0)} 回のうち {int(d.get('live_closes') or 0)} 回は本番でも取れる"
             f"取引で、その合計は {float(d.get('live_r') or 0):+.1f}R です。")
 
 
@@ -432,8 +432,7 @@ class GoldWatch:
 
             lim = load_gold_limits(root=self.root)
             return (f"最初の決済 {int(lim['live_trial_trades'])} 回は試用期間で、その損失が残高の "
-                    f"{lim['live_trial_loss_pct']:g}% に達したら自動で外し、1 回のリスクが "
-                    f"{lim['live_trial_max_risk_pct']:g}% を超える取引は見送ります")
+                    f"{lim['live_trial_loss_pct']:g}% に達したら自動で外します")
         except Exception:                   # noqa: BLE001 - the question goes out without the numbers
             return "最初の決済の一定回数は試用期間で、損失の枠を超えたら自動で外します"
 
@@ -461,13 +460,13 @@ class GoldWatch:
             return ""
         out = ""
         if fit is not None:
-            if fit["risk_pct"] is not None:
-                out += f"\n残高 {balance:,.0f} 円なら、1 回のリスクは残高の {fit['risk_pct']:.1f}% ほどです（中央値）。"
-            out += (f"デモの {fit['n']} 回の取引のうち {fit['trial_skips']:.0%} は、最小ロットでも試用の上限を超えるため、"
-                    "本番の試用中は見送りになります。" + ("⚠ 半分以上なので、デモとはかなり違う成績になります。"
-                                                          if fit["trial_skips"] >= 0.5 else ""))
+            out += f"\n残高 {balance:,.0f} 円なら、1 回のリスクは残高の {fit['risk_pct']:.1f}% ほどです（中央値）。"
+            if fit["above"] > 0:
+                out += (f"デモの {fit['n']} 回の取引のうち {fit['above']:.0%} は、0.01 ロットでも残高の "
+                        f"{lim['risk_per_trade_pct']:g}% を超えます。本番ではそれも 0.01 ロットで入ります（最大で残高の "
+                        f"{fit['largest_pct']:.1f}%）。")
         return out + (f"\n本番は今 {n} 本です。{n + 1} 本にすると、どれも想定どおりに稼いでいても、口座全体の自動停止が年に "
-                      f"{L.halts_a_year(n + 1):.1f} 回ほど起きる試算です（残高 30 万円、2025 年の取引で計算）。")
+                      f"{L.halts_a_year(n + 1):.1f} 回ほど起きる試算です（残高 30 万円、2026 年 9 月までの 1 年の値動きで計算）。")
 
     def _same_trades_text(self, name: str, version: str) -> str:
         """The versions on their way to live, or there, that make the same trades as this candidate (2026-12-24)."""

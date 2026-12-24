@@ -42,6 +42,10 @@
 //|    answers (OrderSendAsync, answered in Transaction), the modules|
 //|    without a position go first; both hosts close positions of    |
 //|    modules that are no longer in the build                       |
+//|  - (2026-12-24) live builds: an entry whose risk per trade is    |
+//|    less than the minimum lot goes in with the minimum lot, also  |
+//|    in the trial, and counts in the open-risk cap as the risk per |
+//|    trade it was meant to have (CapRisk)                          |
 //|  - (2026-12-24) live builds: what a human operates from Discord  |
 //|    besides the kill switch (Control.mqh: no new trades, windows  |
 //|    without positions, a module taken out at once); the status    |
@@ -239,7 +243,6 @@ private:
    int               m_skip_clock;
    int               m_skip_loss;
    int               m_skip_risk;
-   int               m_skip_trial;     // live trial: risk above BG_LIVE_TRIAL_MAX_RISK_PCT
    int               m_skip_manual;    // live: held by a human (Control.mqh)
    int               m_skip_lots;
    int               m_skip_invalid;
@@ -958,7 +961,6 @@ private:
 #ifdef BOTTERTER_GOLD_LIVE
                  "day_start_equity=" + D(m_day_equity, 2) + "\n" +
                  "trial=" + TrialText() + "\n" +
-                 "skip_trial=" + IntegerToString(m_skip_trial) + "\n" +
                  m_control.Text(now) +
                  "skip_manual=" + IntegerToString(m_skip_manual) + "\n" +
                  "pos=" + open_positions + "\n" +
@@ -970,22 +972,36 @@ private:
          FileMove(f + ".tmp", FILE_COMMON, f, FILE_COMMON | FILE_REWRITE);
      }
 
-   // the open risk of every module (money lost if every stop is hit now), with the entries sent and not seen yet
-   double            OpenRisk(void)
+   // what a trade counts in the open-risk cap: the money lost if its stop is hit now. (human decision 2026-12-24) On
+   // the live account one that was opened above its risk per trade, because there is no smaller lot, counts as that
+   // risk per trade: with its full risk the cap would refuse it, or the next entries, for the small balance after all
+   double            CapRisk(double risk_now, double risk_opened, double conviction, double balance)
+     {
+#ifdef BOTTERTER_GOLD_LIVE
+      double meant = balance * BG_RISK_PER_TRADE_PCT / 100.0 * conviction;
+      if(risk_opened > meant)
+         return MathMin(risk_now, meant);
+#endif
+      return risk_now;
+     }
+
+   // the open risk of every module (CapRisk), with the entries sent and not seen yet
+   double            OpenRisk(double balance)
      {
       double total = 0.0;
       for(int i = 0; i < ArraySize(m_slots); i++)
         {
          CGoldSlot *s = m_slots[i];
          if(s.pos_ticket == 0 && s.awaiting)
-            total += s.risk_money;
+            total += CapRisk(s.risk_money, s.risk_money, s.entry.conviction, balance);
          if(s.pos_ticket == 0 || !PositionSelectByTicket(s.pos_ticket))
             continue;
          double px = PositionGetDouble(POSITION_PRICE_CURRENT);
          double sl = PositionGetDouble(POSITION_SL);
          if(sl <= 0.0)
             continue;
-         total += m_risk.RiskMoney(MathAbs(px - sl), PositionGetDouble(POSITION_VOLUME));
+         total += CapRisk(m_risk.RiskMoney(MathAbs(px - sl), PositionGetDouble(POSITION_VOLUME)), s.risk_money,
+                          s.entry.conviction, balance);
         }
       return total;
      }
@@ -1358,18 +1374,11 @@ private:
          return;
         }
 #ifndef BOTTERTER_GOLD_FORWARD                 // the forward demo: no module stops another one (2026-12-24)
-      if(m_fixed_lots <= 0.0 && OpenRisk() + risk > balance * BG_MAX_OPEN_RISK_PCT / 100.0)
+      double cap = balance * BG_MAX_OPEN_RISK_PCT / 100.0 * (1.0 + 1e-9);     // three trades of exactly 1 % fit in 3 %
+      if(m_fixed_lots <= 0.0 && OpenRisk(balance) + CapRisk(risk, risk, conviction, balance) > cap)
         {
          m_skip_risk++;
          SkipLog(s, "open_risk", now);
-         return;
-        }
-#endif
-#ifdef BOTTERTER_GOLD_LIVE
-      if(InTrial(s) && risk > balance * BG_LIVE_TRIAL_MAX_RISK_PCT / 100.0)
-        {
-         m_skip_trial++;                      // the minimum lot risks more than the trial allows
-         SkipLog(s, "trial_risk", now);
          return;
         }
 #endif
@@ -1657,7 +1666,6 @@ public:
       m_skip_clock = 0;
       m_skip_loss = 0;
       m_skip_risk = 0;
-      m_skip_trial = 0;
       m_skip_manual = 0;
       m_skip_lots = 0;
       m_skip_invalid = 0;
