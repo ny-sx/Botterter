@@ -377,6 +377,18 @@ def test_only_live_builds_read_the_control_file():
     assert "m_control.Text(now)" in status and '"pos=" + open_positions' in status and "StatusKey(now)" in status
 
 
+def test_a_withdrawal_while_stopped_is_no_loss_of_the_day():
+    """The day's start is measured again after a resume, before the daily limit is checked."""
+    fw = (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / "Framework.mqh").read_text(encoding="utf-8")
+    kill = fw[fw.index("bool              CheckKill(void)"):fw.index("// OnTimer of the host")]
+    released = kill[kill.index("kill switch released"):kill.index("m_killed = k;")]
+    assert "m_day_reloads = MathMax(m_day_reloads, 1);\n         m_day_reload_at = 0;" in released
+    tick = fw[fw.index("void              Tick(void)"):]
+    assert tick.index("if(m_day_reloads > 0 && now >= m_day_reload_at)") < tick.index("m_day_equity * (1.0 -")
+    load = fw[fw.index("bool              LoadDay(datetime now)"):fw.index("// the time of the last resume")]
+    assert "m_day_balance = AccountInfoDouble(ACCOUNT_BALANCE) - net;\n      m_day_equity = m_day_balance;" in load
+
+
 def test_the_status_lines_the_ea_writes_are_the_ones_python_reads():
     ctl = (GOLD_INC / "Control.mqh").read_text(encoding="utf-8")
     text = ctl.split("string            Text(datetime now)")[1]

@@ -258,7 +258,7 @@ def running(control: dict, server_s: float) -> list[dict]:
     return [w for w in control["windows"] if w["from"] <= server_s < w["to"]]
 
 
-PHONE = "急ぐときは、スマホの MT5 アプリで本番口座の建玉を長押しして決済できます。"
+PHONE = "急ぐときは、スマホの MT5 アプリの「トレード」で、本番口座の建玉を左にスワイプすると決済できます。"
 
 
 def _others(s: dict) -> str:

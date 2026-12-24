@@ -1793,6 +1793,10 @@ public:
          LoadPeak();
          Resumed();                       // stamps the resume: the week and the month count from now
          m_guard_checked = 0;
+         // money taken out while it was stopped is not a loss of today: the day's start is measured again on the next
+         // tick (LoadDay keeps today's closed losses)
+         m_day_reloads = MathMax(m_day_reloads, 1);
+         m_day_reload_at = 0;
 #endif
         }
       m_killed = k;
