@@ -276,7 +276,7 @@ class GoldRegistry:
         ts = self._journal(name, version, "retire", user_id)
         self.db.execute("insert into forward_events (ts, name, version, event, detail_json) values (?, ?, ?, ?, ?)",
                         (ts, name, version, "live_retired",
-                         json.dumps({"why": f"retired on Discord by {user_id}", "user_id": str(user_id)})))
+                         json.dumps({"why": "人間が Discord で外しました", "user_id": str(user_id)}, ensure_ascii=False)))
         self.db.commit()
 
     def journaled(self, row) -> bool:

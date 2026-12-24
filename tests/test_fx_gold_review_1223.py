@@ -177,7 +177,6 @@ def test_live_trades_without_a_known_risk_stay_out_of_r(tmp_path, root, monkeypa
     from botterter.fx.gold.registry import GoldRegistry
 
     _cfg, g = gold_cfg(tmp_path, root)
-    monkeypatch.setattr(L, "check_trials", lambda *a, **k: [])
     monkeypatch.setattr(GoldRegistry, "slots", lambda self: {78001: ("gold_a", "v1")})
     now = datetime(2026, 12, 22, 12, tzinfo=timezone.utc).timestamp()
     monkeypatch.setattr(GoldRegistry, "forward_events",
@@ -187,6 +186,5 @@ def test_live_trades_without_a_known_risk_stay_out_of_r(tmp_path, root, monkeypa
     t["magic"] = 78001
     known = t["r"].iloc[1:].sum()
     t.loc[t.index[0], ["risk_money", "r"]] = [0.0, 0.0]
-    L.evaluate_live(g, root, now_s=now, force=True, trades=t)
-    row = json.loads(L.live_eval_path(root).read_text(encoding="utf-8"))["rows"][0]
+    row = L.judge_live(g, root, now_s=now, trades=t)[0]
     assert row["trades"] == len(t) and row["r"] == pytest.approx(known)

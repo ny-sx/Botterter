@@ -13,7 +13,7 @@
   replace <old>:<new>  (2026-12-24) a human's decision: the waiting module <new> replaces <old> in the forward host
   build-live           a standalone copy of the live host with a procedure (e.g. for a VPS)
   live                 (2026-12-22) build GoldHostLive into the live terminal now (also with no module: the first
-                       setup), evaluate the live versions (--force: again today) and show the live status
+                       setup), evaluate the live versions and show the live status
   resume               lift the live kill switch and the live host's halts (Discord 再開 does the same)
   comments             rewrite reports/fx_gold/comments.md
   kill [--off] [--live]  the kill switch file every GOLD EA on this PC reads (Common\\Files\\botterter_gold_kill);
@@ -200,7 +200,9 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .m1 import update as m1_update
     from .xm_ticks import worker_step as keep_xm_ticks
 
-    for what, fn in (("live terminal", lambda: [ensure_live_terminal(g, root)]),     # first: a gate run takes 40 min
+    # the real account first: a gate run takes 40 min to hours
+    for what, fn in (("live terminal", lambda: [ensure_live_terminal(g, root)]),
+                     ("live eval", lambda: evaluate_live(g, root)), ("live host", lambda: [update_live_host(cfg, g, root)]),
                      ("terminals", lambda: ensure_other_terminals(cfg, g)),
                      ("calendar", lambda: calendar_step(cfg)), ("early closes", lambda: early_close_step(root)), ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
@@ -208,7 +210,6 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("host", lambda: [update_host(cfg, g, root)]),
                      ("host load", lambda: [check_host_loaded(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)),
-                     ("live eval", lambda: evaluate_live(g, root)), ("live host", lambda: [update_live_host(cfg, g, root)]),
                      ("comments", lambda: [str(render(root))]),
                      ("screen", lambda: screen_step(cfg, g, root))):
         try:
@@ -274,7 +275,7 @@ def run(args, cfg: dict, data_dir=None) -> None:
         elif action == "live":
             from .live import evaluate_live, status_text as live_status_text, update_live_host
             print(update_live_host(cfg, g, root, force=True))
-            print("\n".join(evaluate_live(g, root, force=bool(getattr(args, "force", False)))) or "live evaluated")
+            print("\n".join(evaluate_live(g, root)) or "live evaluated: every version stays")
             print(live_status_text(g, root), end="")
         elif action == "resume":
             from .live import resume_live

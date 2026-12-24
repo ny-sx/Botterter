@@ -198,7 +198,8 @@ class GoldWatch:
                 await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
                                 f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
                                 "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
-                                f"{self._trial_text()}）{self._same_trades_text(r['name'], r['version'])}",
+                                f"{self._trial_text()}）{self._live_fit_text(r['name'], r['version'])}"
+                                f"{self._same_trades_text(r['name'], r['version'])}",
                                 kind="gold_candidate", strategy=key)
             elif r["event"] == "live_entered":
                 await self.emit(f"🟢 GOLD `{r['name']}` v{r['version']} を本番ホスト EA に組み込みました（magic "
@@ -328,6 +329,38 @@ class GoldWatch:
                     f"{lim['live_trial_max_risk_pct']:g}% を超える取引は見送ります")
         except Exception:                   # noqa: BLE001 - the question goes out without the numbers
             return "最初の決済の一定回数は試用期間で、損失の枠を超えたら自動で外します"
+
+    def _live_fit_text(self, name: str, version: str) -> str:
+        """What this candidate would risk on the live balance of now, and what one more live module means for the
+        account's own halts (2026-12-24)."""
+        g = self._gold_settings()
+        if g is None:
+            return ""
+        try:
+            from ..fx.gold import live as L
+            from ..fx.gold.forward import host_trades
+            from ..fx.gold.registry import GoldRegistry
+            from ..fx.gold.settings import load_gold_limits
+
+            lim = load_gold_limits(root=self.root)
+            balance = float((L.live_status(g) or {}).get("balance") or 0) or float(g["tester"]["deposit"])
+            with GoldRegistry(root=self.root) as reg:
+                magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
+                n = sum(reg.status(*nv) in L.LIVE_STATUSES for nv in reg.slots().values())
+            t = host_trades(g)
+            fit = L.live_fit(t[t["magic"] == magic] if len(t) else t, balance, lim)
+        except Exception:                   # noqa: BLE001 - the question goes out without the numbers
+            log.exception("gold live fit not measured")
+            return ""
+        out = ""
+        if fit is not None:
+            if fit["risk_pct"] is not None:
+                out += f"\n残高 {balance:,.0f} 円なら、1 回のリスクは残高の {fit['risk_pct']:.1f}% ほどです（中央値）。"
+            out += (f"デモの {fit['n']} 回の取引のうち {fit['trial_skips']:.0%} は、最小ロットでも試用の上限を超えるため、"
+                    "本番の試用中は見送りになります。" + ("⚠ 半分以上なので、デモとはかなり違う成績になります。"
+                                                          if fit["trial_skips"] >= 0.5 else ""))
+        return out + (f"\n本番は今 {n} 本です。{n + 1} 本にすると、どれも想定どおりに稼いでいても、口座全体の自動停止が年に "
+                      f"{L.halts_a_year(n + 1):.1f} 回ほど起きる試算です（残高 30 万円、2025 年の取引で計算）。")
 
     def _same_trades_text(self, name: str, version: str) -> str:
         """The versions on their way to live, or there, that make the same trades as this candidate (2026-12-24)."""

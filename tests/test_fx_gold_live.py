@@ -157,7 +157,7 @@ def test_the_live_terminal_must_be_its_own(tmp_path, root):
                  bridges=bridges)
 
 
-# ---------------------------------------------------------------- the daily live evaluation
+# ---------------------------------------------------------------- the live evaluation
 def _live_trades(magic: int, start: date, days: int, r_mean: float, seed: int = 0) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     rows, d, n = [], start, 0
@@ -168,9 +168,10 @@ def _live_trades(magic: int, start: date, days: int, r_mean: float, seed: int = 
         n += 1
         for k in range(3):
             r = float(rng.normal(r_mean, 1.0))
-            rows.append({"run_id": "live-abc", "magic": magic, "close_time": pd.Timestamp(datetime(d.year, d.month,
-                                                                                                    d.day, 9 + 3 * k)),
-                         "r": r, "net": r * 1000.0})
+            t = pd.Timestamp(datetime(d.year, d.month, d.day, 9 + 3 * k))
+            rows.append({"run_id": "live-abc", "magic": magic, "side": "buy", "signal_time": t, "open_time": t,
+                         "signal_bid": 2000.0, "signal_ask": 2000.2, "open_price": 2000.25, "close_time": t,
+                         "lots": 0.01, "conviction": 1.0, "risk_money": 1000.0, "r": r, "net": r * 1000.0})
     return pd.DataFrame(rows)
 
 
@@ -183,15 +184,15 @@ def test_a_live_version_far_below_its_backtest_is_retired(tmp_path, root):
         reg.db.commit()
     start = server_date(time.time() - 89 * 86400, "ny_close")
     good = _live_trades(78001, start, 40, 0.3)
-    assert L.evaluate_live(g, root, force=True, trades=good) == []
+    assert L.evaluate_live(g, root, trades=good) == []
+    row = L.judge_live(g, root, trades=good)[0]
+    assert (row["trades"], len(row["rs"]), row["why"]) == (120, 120, None)
     bad = _live_trades(78001, start, 40, -0.8, seed=1)
-    out = L.evaluate_live(g, root, force=True, trades=bad)
-    assert out and "live_retired" in out[0]
+    out = L.evaluate_live(g, root, trades=bad)
+    assert len(out) == 1 and "live_retired" in out[0] and "外す基準の 15.0R" in out[0]
     with GoldRegistry(root=root) as reg:
         assert reg.status(m.name, m.version) == "retired"
-    assert L.evaluate_live(g, root, trades=bad) == []                 # once per server day
-    rows = json.loads(L.live_eval_path(root).read_text(encoding="utf-8"))["rows"]
-    assert rows and rows[0]["trades"] == 120
+    assert L.evaluate_live(g, root, trades=bad) == []                 # recorded once
 
 
 def test_a_version_removed_from_the_forward_demo_leaves_live(tmp_path, root):
@@ -200,8 +201,8 @@ def test_a_version_removed_from_the_forward_demo_leaves_live(tmp_path, root):
     L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     with GoldRegistry(root=root) as reg:
         reg.forward_event(m.name, m.version, "removed", {"why": "forward drawdown"})
-    out = L.evaluate_live(g, root, force=True, trades=pd.DataFrame())
-    assert out and "removed" in out[0]
+    out = L.evaluate_live(g, root, trades=pd.DataFrame())
+    assert len(out) == 1 and "フォワードデモから外れました" in out[0]
     assert "0 modules" in L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
 
 
@@ -412,7 +413,7 @@ def test_the_live_trial_retires_a_module_that_lost_its_budget_and_records_a_pass
         mb: {"closes": 3, "net": 200.0, "limit": 5000.0, "state": "trial"}}
     _status(g, trial=f"{ma}:12:-5100.00:5000.00:failed;{mb}:3:200.00:5000.00:trial")
     out = L.check_trials(g, root)
-    assert len(out) == 1 and "live trial failed" in out[0] and a.name in out[0]
+    assert len(out) == 1 and "試用期間の損失" in out[0] and "-5,100" in out[0] and a.name in out[0]
     with GoldRegistry(root=root) as reg:
         assert reg.status(a.name, a.version) == "retired" and reg.status(b.name, b.version) == "live"
     assert L.check_trials(g, root) == []                                     # once

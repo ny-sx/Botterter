@@ -2,22 +2,28 @@
 live host reads, what an operation answers, the rule that takes a module out of live, and the parts of the EA behind it."""
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 import yaml
 
-from gold_helpers import ROOT
-from test_fx_gold_live import _live_cfg, _status, portable_terminal, root  # noqa: F401 - fixtures
+from gold_helpers import ROOT, FakeLauncher
+from test_fx_gold_live import _approved, _live_cfg, _live_trades, _status, portable_terminal, root  # noqa: F401
 
 from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
+from botterter.fx.gold.forward import server_date
 from botterter.fx.gold.gate import GoldRefused
 from botterter.fx.gold.mql import FRAMEWORK_FILES
-from botterter.fx.gold.settings import load_gold_limits, render_limits_mqh
+from botterter.fx.gold.registry import GoldRegistry
+from botterter.fx.gold.settings import load_gold_limits, paths, render_limits_mqh
 
 GOLD_INC = ROOT / "mql5" / "Include" / "Botterter" / "Gold"
 
@@ -201,6 +207,140 @@ def test_the_operations_of_a_day_are_kept(tmp_path, root):
     assert [r["op"] for r in C.read_ops(root, t0 - 1)] == ["kill", "event"]
     assert C.read_ops(root, t0 - 10, t0 - 5) == [] and C.read_ops(root / "none") == []
     assert json.loads(C.ops_log_path(root).read_text(encoding="utf-8").splitlines()[0])["text"] == "本番を全停止"
+
+
+# ---------------------------------------------------------------- when a module leaves the live account (標準)
+def _row(rs, gate_dd=-8.0, **kw):
+    c, best, dd = 0.0, 0.0, 0.0
+    for r in rs:
+        c += r
+        best = max(best, c)
+        dd = min(dd, c - best)
+    return {"status": "live", "rs": rs, "dd_r": dd, "limit_r": kw.pop("limit", 12.0), "e_short": 1.0, **kw}
+
+
+def test_the_fall_from_the_best_has_a_limit_from_the_gate(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    assert L.removal_limit(-8.0, g) == 12.0                               # 1.5 x the gate's largest drawdown
+    assert L.removal_limit(-10.0, g) == L.removal_limit(-40.0, g) == 15.0       # at most 15 R
+    assert L.removal_limit(None, g) == L.removal_limit(0.0, g) == 15.0
+    assert L.decide_live(_row([5.0] + [-1.0] * 11), g) is None            # 11 R below the best
+    why = L.decide_live(_row([5.0] + [-1.0] * 12), g)
+    assert "12.0R 下がり" in why and "外す基準の 12.0R" in why
+    assert L.decide_live(_row([-1.0] * 12), g)                            # from the first trade: below the start too
+    assert L.decide_live(_row([5.0] + [-1.0] * 12 + [30.0]), g) == why    # asked later: the same answer
+
+
+def test_a_loss_after_60_closes_takes_a_module_out(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    down, up = [1.0, -1.02] * 30, [1.0, -0.98] * 30
+    assert L.decide_live(_row(down[:59]), g) is None and L.decide_live(_row(up), g) is None
+    assert "60 回決済した時点の通算が -0.6R" in L.decide_live(_row(down), g)
+    assert L.decide_live(_row(down + [5.0]), g)                           # asked later: the same answer
+    late = up + [-1.0] + [0.0] * 18                                       # 79 closes, negative since the 61st
+    assert L.decide_live(_row(late), g) is None and sum(late) < 0
+    assert "80 回決済した時点" in L.decide_live(_row(late + [0.0]), g)
+
+
+def test_the_older_reasons_still_count(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    assert "大きく下回って" in L.decide_live(_row([0.1], e_short=20.0), g)
+    assert "フォワードデモから外れました（終了）" == L.decide_live(_row([0.1], status="removed"), g)
+    assert L.decide_live(_row([]), g) is None
+
+
+def _live_version(tmp_path, root, days_ago=30):  # noqa: F811
+    cfg, g = _live_cfg(tmp_path, root)
+    m = _approved(root, summary={"oos_max_dd_r": -6.0})
+    fake = FakeLauncher(root, tmp_path / "common")
+    L.update_live_host(cfg, g, root, launcher=fake)
+    with GoldRegistry(root=root) as reg:
+        reg.db.execute("update forward_events set ts = ? where event = 'live_entered'", (time.time() - days_ago * 86400,))
+        reg.db.commit()
+        magic = reg.slot(m.name, m.version)
+    start = server_date(time.time() - (days_ago - 1) * 86400, "ny_close")
+    return cfg, g, m, magic, start, fake
+
+
+def test_a_live_row_compares_with_the_gate_and_the_demo(tmp_path, root):  # noqa: F811
+    _, g, _m, magic, start, _ = _live_version(tmp_path, root)
+    live = _live_trades(magic, start, 12, 0.2)
+    demo = live.assign(run_id="fwd-x", r=live["r"] + 0.1, signal_time=live["signal_time"] + pd.Timedelta(seconds=40))
+    demo.loc[demo.index[0], "signal_time"] += pd.Timedelta(minutes=30)       # that signal the demo took later
+    row = L.judge_live(g, root, trades=live, demo=demo)[0]
+    assert row["limit_r"] == 9.0 and row["trades"] == 36 and row["net"] == pytest.approx(live["net"].sum())
+    assert row["expected_r"] == pytest.approx(0.3 * 36) and row["band_r"] == pytest.approx(1.2816 * 6.0)
+    assert row["cost_ratio"] == pytest.approx(0.15 / 0.15)                   # filled 0.15 above the mid, as in the tester
+    assert (row["demo_pairs"], row["demo_gap_r"]) == (35, pytest.approx(-0.1))
+    assert L.demo_gap(live, pd.DataFrame()) == (0, None)
+
+
+def test_a_module_that_must_go_is_stopped_at_once_and_recorded_after_a_research_run(tmp_path, root):  # noqa: F811
+    cfg, g, m, magic, start, fake = _live_version(tmp_path, root)
+    bad = _live_trades(magic, start, 12, -1.0)
+    rows = L.judge_live(g, root, trades=bad)
+    assert [r["name"] for r in L.stop_due(g, rows)] == [m.name] and L.stop_due(g, rows) == []      # the ops service
+    stop = C.read_control(g)["stops"][0]
+    assert stop["magic"] == magic and "外す基準の 9.0R" in stop["why"]
+    lock = paths(root).research_lock
+    lock.write_text("", encoding="utf-8")
+    out = L.evaluate_live(g, root, trades=bad)
+    assert any("its record waits" in x for x in out)
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "live"
+    lock.unlink()
+    assert "live_retired" in L.evaluate_live(g, root, trades=bad)[0]
+    assert "0 modules" in L.update_live_host(cfg, g, root, launcher=fake)
+    assert C.read_control(g)["stops"]                                        # until the EA runs the build without it
+    _status(g, build=json.loads(L.live_state_path(root).read_text(encoding="utf-8"))["build_id"])
+    L.update_live_host(cfg, g, root, launcher=fake)
+    assert C.read_control(g)["stops"] == []
+
+
+def test_a_stop_that_cannot_be_written_is_reported_and_the_module_still_leaves(tmp_path, root, monkeypatch):  # noqa: F811
+    _, g, m, magic, start, _ = _live_version(tmp_path, root)
+
+    def busy(*a, **k):
+        raise C.ControlBusy("held")
+    monkeypatch.setattr(C, "stop_module", busy)
+    out = L.evaluate_live(g, root, trades=_live_trades(magic, start, 12, -1.0))
+    assert out[0].startswith("FAILED") and m.name in out[0] and "live_retired" in out[1]
+
+
+def test_the_worker_looks_after_the_real_account_before_the_gate():
+    from botterter.fx.gold import cli
+
+    src = inspect.getsource(cli.worker)
+    at = [src.index(f'("{k}"') for k in ("live terminal", "live eval", "live host", "terminals", "gate", "forward")]
+    assert at == sorted(at)
+
+
+def test_the_promotion_numbers_use_the_lots_of_the_ea():
+    lim = load_gold_limits(ROOT)
+    t = pd.DataFrame({"risk_money": [700.0, 2000.0, 4000.0, 9000.0], "lots": [0.01, 0.01, 0.01, 0.01],
+                      "conviction": [1.0, 1.0, 1.0, 1.0]})
+    # 300,000 JPY risks 3,000: 0.04 lots of the first, one minimum lot of the others; the last is below half of one
+    f = L.live_fit(t, 300000, lim)
+    assert f["n"] == 4 and f["risk_pct"] == pytest.approx(2800 / 3000) and f["trial_skips"] == 0.5
+    assert L.live_fit(t, 0, lim) is None and L.live_fit(t.iloc[:0], 300000, lim) is None
+    assert L.halts_a_year(1) == 0.1 and 2.5 < L.halts_a_year(7) < 7.0
+
+
+def test_the_promotion_question_names_the_risk_and_the_halts(tmp_path, root, monkeypatch):  # noqa: F811
+    from botterter.fx.gold import forward as F
+    from botterter.ops.gold_watch import GoldWatch
+
+    _, g, m, magic, start, _ = _live_version(tmp_path, root)                  # one version is live already
+    w = GoldWatch(SimpleNamespace(), asyncio.Queue(), root=root)
+    monkeypatch.setattr(w, "_gold_settings", lambda: g)
+    t = _live_trades(magic, start, 5, 0.2).assign(run_id="fwd-x")
+    monkeypatch.setattr(F, "host_trades", lambda g, prefix="fwd-": t)
+    text = w._live_fit_text(m.name, m.version)
+    assert "残高 100,000 円なら" in text and "残高の 1.0% ほど" in text                 # not funded: the planned deposit
+    assert "15 回の取引のうち 0%" in text and "本番は今 1 本です。2 本にすると" in text and "0.3 回ほど" in text
+    _status(g, balance="60000")                                                 # a minimum lot risks 1.7 %
+    text = w._live_fit_text(m.name, m.version)
+    assert "残高 60,000 円なら" in text and "うち 100%" in text and "⚠" in text
 
 
 # ---------------------------------------------------------------- the EA
