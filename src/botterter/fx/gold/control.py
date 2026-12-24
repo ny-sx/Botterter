@@ -59,6 +59,11 @@ def server_now(g: dict, now_s: float | None = None) -> int:
     return utc_to_server_s(int((time.time() if now_s is None else now_s) * 1000), g["server_time"])
 
 
+def quiet(g: dict, s: dict, now_s: float | None = None) -> bool:
+    """The server's clock in a status file stands still: no ticks, the market is closed."""
+    return server_now(g, now_s) - int(s.get("server_time") or 0) > QUIET_S
+
+
 def utc_of(g: dict, server_s: float) -> float:
     return server_to_utc_ms(int(server_s) * 1000, g["server_time"]) / 1000
 
@@ -283,7 +288,7 @@ def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float) -> str:
     if op == RESUME and (common_files(g) / KILL_ALL_FILE).exists():
         return "PC 側の全体停止（`botterter fx gold kill`）が入ったままです。PC で `botterter fx gold kill --off` が要ります。"
     if n and op in (KILL, REST, STOP):
-        if server_now(g, now) - int(s.get("server_time") or 0) > QUIET_S:
+        if quiet(g, s, now):
             return f"市場が閉まっているので、建玉 {n} 件をまだ決済できません。開いたら EA が決済します。"
         return f"建玉 {n} 件の決済がまだ通っていません。EA は 5 秒おきに出し直しています。{PHONE}"
     return f"本番の EA がまだ反映していません（建玉 {n} 件）。{PHONE if n else ''}"

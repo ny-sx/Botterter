@@ -126,6 +126,13 @@ def room(s: dict, lim: dict) -> dict[str, float]:
     return out
 
 
+def _unread_at_rest(snap: dict) -> bool:
+    """The EA reads the calendar at a tick: one started in a closed market says news_ok=0 until the market opens, and
+    that is no fault (2026-12-25, a new build at the weekend)."""
+    s = snap["status"]
+    return s.get("news_ok") == "0" and s.get("connected") == "1" and C.quiet(snap["g"], s, num(s, "ts_utc"))
+
+
 def states(snap: dict) -> list[tuple[str, str]]:
     """What holds trading now, the most serious first: (icon, text). Empty = it trades."""
     g, s, now, ctl = snap["g"], snap["status"], snap["now"], snap["control"]
@@ -153,7 +160,8 @@ def states(snap: dict) -> list[tuple[str, str]]:
         if s.get("build", "").startswith("rehearse-") and s.get("trade_mode") == "real":
             out.append(("⚠", "リハーサル用のビルドなので、本番口座では何もしません"))
         if s.get("news_ok") == "0":
-            out.append(("⚠", "指標カレンダーを読めないので、新規を止めています"))
+            out.append(("💤", "市場が閉まっています。指標カレンダーは、開いたときに EA が読みます") if _unread_at_rest(snap)
+                       else ("⚠", "指標カレンダーを読めないので、新規を止めています"))
         if s.get("price_ok") == "0":
             out.append(("⚠", "損失額を円に換算できない（ドル円のレートが無い）ので、新規を見送っています"))
         if s.get("day_halted") == "1":
@@ -246,7 +254,10 @@ def panel_text(snap: dict) -> str:
         ok = {"接続": s.get("connected") == "1", "自動売買": s.get("terminal_trade_allowed") == "1"
               and s.get("ea_trade_allowed") == "1", "カレンダー": s.get("news_ok") == "1",
               "円換算": s.get("price_ok") != "0"}
-        tail.append("MT5: " + "・".join(f"{k} {'OK' if v else '**NG**'}" for k, v in ok.items()))
+        words = {k: "OK" if v else "**NG**" for k, v in ok.items()}
+        if _unread_at_rest(snap):
+            words["カレンダー"] = "開場待ち"
+        tail.append("MT5: " + "・".join(f"{k} {v}" for k, v in words.items()))
     tail.append("-# 「本番を全停止」は確認なしですぐ効きます。損切りと利確は XM のサーバーにあり、PC が落ちても残ります")
     body = head + ([""] + _position_lines(snap) if s is not None else [])
     for keep in range(len(mods), -1, -1):

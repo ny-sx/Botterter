@@ -694,7 +694,7 @@ class GoldWatch:
         from ..fx.settings import load_fx_settings
 
         now = time.time()
-        if C.server_now(g, now) - int(s.get("server_time") or 0) > C.QUIET_S or s.get("news_ok") != "1" \
+        if C.quiet(g, s, now) or s.get("news_ok") != "1" \
                 or s.get("limits") != RH.limits(self.root)[1]:
             return                                          # no ticks, told by live_news, or built with other limits
         cal, at = await asyncio.to_thread(R.load, load_fx_settings(self.root))
