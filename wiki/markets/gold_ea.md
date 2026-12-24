@@ -339,7 +339,8 @@ the 日報 and the reviews (commit 817bc14).
   イベントを登録, モジュールを外す, MT5 を再起動) and every alert of the real account; the results channel
   (`DISCORD_CHANNEL_GOLD_RESULTS`) the results. Unset = the GOLD channel. Every operation answers after at most 60 s
   whether the EA did it (`control.wait_effect`), else what is in the way and how to close by phone. The human's guide:
-  `gold_live_runbook.md`.
+  `gold_live_runbook.md`. The manual channel (`DISCORD_CHANNEL_GOLD_MANUAL`) says what each GOLD channel is for and what
+  can be done there (text: `ops/gold_manual.py`; ops posts it at its start and edits it there when it changed).
 - **Alerts** (`ops/gold_watch.py`): the host's halts; a stale status file (> `stale_min`) with the reason (nobody is
   logged on after a reboot, or MT5 is down), algo trading off, disconnected for longer than ~2 minutes (MT5 drops for
   5-35 s about once a day), no calendar, a demo login; a position still open 2 minutes into a release window or a rest;
