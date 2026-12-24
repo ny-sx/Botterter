@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
-from .alerts import Incidents
+from .alerts import Incidents, same_text_key
 from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
 
 log = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 DOMAIN = "gold"
 WORKER_STALE_MIN = 60          # the worker runs every 15 min
 REALERT_S = 12 * 3600
+WORKER_OVER_S = 25 * 60        # a failed worker step that then worked in two runs (15 min apart) is over
 NEWS_CONFIRM_S = (60, 900)     # server seconds between two news_ok=0 reads that confirm each other
 ALL_KILL_FILE = "botterter_gold_kill"
 
@@ -263,9 +264,7 @@ class GoldWatch:
             self.state["alerted"].pop("worker", None)
         elif not self._tester_busy():
             await self._once("worker", f"⚠ GOLD のワーカーが {age:.0f} 分動いていません（タスク botterter-fx-gold-worker）")
-        failed = [x for x in st.get("lines", []) if "FAILED" in x]
-        if failed:
-            await self._once("worker_failed:" + failed[0][:80], "⚠ GOLD のワーカー: " + "; ".join(failed)[:1500])
+        await self._worker_failures(float(st.get("ts", 0)), [x for x in st.get("lines", []) if "FAILED" in x])
         run = f":{int(float(st.get('ts', 0)))}"          # each notice of this worker run once; older runs are forgotten
         self.state["alerted"] = {k: v for k, v in self.state["alerted"].items()
                                  if not k.startswith("worker_notice:") or k.endswith(run)}
@@ -278,6 +277,26 @@ class GoldWatch:
                             "ログインと自動売買の状態は、このあとの本番の監視が確認します" if "live terminal" in x
                             else "ℹ GOLD のワーカー: " + x[:1500])
                     await self.emit(text, kind="gold_live" if "live terminal" in x else "alert")
+
+    async def _worker_failures(self, ts: float, lines: list[str]) -> None:
+        """Every failed step of the worker is told once, and again after REALERT_S while it lasts: one message with all
+        that fail now, the new ones first. A step that worked again in two runs is over, so its next failure is told at
+        once. Found 2026-12-24: it stayed told for 12 hours, and only the first failed step of a run was looked at."""
+        def key(x: str) -> str:
+            return "worker_failed:" + same_text_key(x)[:80]
+
+        told, seen = self.state["alerted"], self.state.setdefault("worker_failed_at", {})     # key -> its last run
+        now_failed = {key(x) for x in lines}
+        seen.update(dict.fromkeys(now_failed, ts))
+        for k in [k for k in told if k.startswith("worker_failed:") and k not in now_failed]:
+            if ts - float(seen.get(k, 0)) > WORKER_OVER_S:
+                told.pop(k)
+                seen.pop(k, None)
+        new = {k for k in now_failed if time.time() - float(told.get(k, 0)) > REALERT_S}
+        if new:
+            told.update(dict.fromkeys(now_failed, time.time()))
+            text = "; ".join(sorted(lines, key=lambda x: key(x) not in new))
+            await self.emit("⚠ GOLD のワーカー: " + text[:1500], kind="alert", once=True)
 
     def _tester_busy(self) -> bool:
         g = self._gold_settings()
