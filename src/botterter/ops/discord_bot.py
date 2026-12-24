@@ -291,13 +291,12 @@ def route(ev: dict, ch_ids: dict) -> str | None:
             return "fx_strategy"
         return "fx" if "fx" in ch_ids else None
     if ev.get("domain") == "gold":       # GOLD EA lane (2026-12-20): its own channels, nowhere else
-        # (2026-12-22) promotion questions and the live account's events: the GOLD approvals channel when it is set;
-        # (2026-12-24, human decision) the live account's alerts and results have their own channels when set
-        own = {"gold_live": "gold_ops", "gold_result": "gold_results"}.get(ev.get("kind"))
+        # (2026-12-22) promotion questions: the GOLD approvals channel when it is set. (2026-12-24, human request)
+        # nothing else goes there: the live account's alerts and results have their own channels, else the GOLD channel
+        own = {"gold_candidate": "gold_approvals", "gold_live": "gold_ops",
+               "gold_result": "gold_results"}.get(ev.get("kind"))
         if own in ch_ids:
             return own
-        if ev.get("kind") in ("gold_candidate", "gold_live", "gold_result") and "gold_approvals" in ch_ids:
-            return "gold_approvals"
         if ev.get("kind") == "strategy" and "gold_strategy" in ch_ids:
             return "gold_strategy"
         if ev.get("kind") == "backtest":   # research tester runs (human request 2026-12-20): their channel or nowhere
@@ -372,7 +371,7 @@ class OpsBot(discord.Client):
         if secrets.get("DISCORD_CHANNEL_GOLD_APPROVALS"):
             self.ch_ids["gold_approvals"] = int(secrets["DISCORD_CHANNEL_GOLD_APPROVALS"])
         # (human decision 2026-12-24) the real account: the operations panel with its alerts, and its results. Without
-        # them both go to the approvals channel
+        # them both go to the GOLD channel, never to the approvals channel
         for k in ("gold_ops", "gold_results"):
             if secrets.get(f"DISCORD_CHANNEL_{k.upper()}"):
                 self.ch_ids[k] = int(secrets[f"DISCORD_CHANNEL_{k.upper()}"])

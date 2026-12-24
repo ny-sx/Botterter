@@ -39,7 +39,7 @@ DISCORD_CHANNEL_GOLD_GATE=
 # GOLD real account (2026-12-22): 本番に昇格 / 見送り (empty = DISCORD_CHANNEL_GOLD)
 DISCORD_CHANNEL_GOLD_APPROVALS=
 # GOLD real account (2026-12-24): the operations panel (pinned: the bot needs View, Send, Attach Files and Pin Messages
-# there) with the live alerts, and the daily / weekly / monthly results (empty = both go to the GOLD approvals channel)
+# there) with the live alerts, and the daily / weekly / monthly results (empty = both go to DISCORD_CHANNEL_GOLD)
 DISCORD_CHANNEL_GOLD_OPS=
 DISCORD_CHANNEL_GOLD_RESULTS=
 # a ping URL of healthchecks.io: ops calls it every 2 minutes while the real account's EA answers; when the calls stop

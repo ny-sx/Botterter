@@ -625,7 +625,7 @@ class PanelPost:
     async def show(self, new: bool = False) -> int | None:
         """Bring the message up to date (new: post it again at the bottom). Its channel id, or None: there is no live
         account or no channel."""
-        name = next((k for k in ("gold_ops", "gold_approvals", "gold") if k in self.bot.ch_ids), None)
+        name = next((k for k in ("gold_ops", "gold") if k in self.bot.ch_ids), None)
         rec = self._load()
         if name is None or (name != "gold_ops" and not new and not rec):      # by itself only in its own channel
             return None
