@@ -42,6 +42,10 @@
 //|    answers (OrderSendAsync, answered in Transaction), the modules|
 //|    without a position go first; both hosts close positions of    |
 //|    modules that are no longer in the build                       |
+//|  - (2026-12-24) live builds: what a human operates from Discord  |
+//|    besides the kill switch (Control.mqh: no new trades, windows  |
+//|    without positions, a module taken out at once); the status    |
+//|    file names the open positions and is written at every change  |
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
 //|    BOTTERTER_GOLD_LIVE (only `botterter fx gold build-live`      |
 //|    does, for human-approved modules)                             |
@@ -66,6 +70,9 @@
 #include <Botterter/Gold/Context.mqh>
 #include <Botterter/Gold/News.mqh>
 #include <Botterter/Gold/Risk.mqh>
+#ifdef BOTTERTER_GOLD_LIVE
+#include <Botterter/Gold/Control.mqh>
+#endif
 
 #define BG_FRAMEWORK_VERSION "1"
 #define BG_MAGIC_BASE 78000
@@ -226,6 +233,7 @@ private:
    int               m_skip_loss;
    int               m_skip_risk;
    int               m_skip_trial;     // live trial: risk above BG_LIVE_TRIAL_MAX_RISK_PCT
+   int               m_skip_manual;    // live: held by a human (Control.mqh)
    int               m_skip_lots;
    int               m_skip_invalid;
    int               m_send_failed;
@@ -241,6 +249,10 @@ private:
    datetime          m_day_reload_at;
    datetime          m_resumed;
    string            m_halt;          // why the live host halted itself ("" = not halted by itself)
+   string            m_status_key;    // live: what the last status file said of stops and positions (StatusKey)
+#ifdef BOTTERTER_GOLD_LIVE
+   CGoldControl      m_control;       // what a human operates from Discord (2026-12-24)
+#endif
 
    string            T(datetime t) { return TimeToString(t, TIME_DATE | TIME_SECONDS); }
    string            D(double v, int digits) { return DoubleToString(v, digits); }
@@ -775,6 +787,63 @@ private:
         }
      }
 
+   // true when a human's new settings were read (Control.mqh)
+   bool              ReadControl(void)
+     {
+      if(!m_control.Load())
+         return false;
+      PrintFormat("botterter gold: control %I64d read", m_control.Id());
+      return true;
+     }
+
+   // every tick: inside a human's window everything is closed, a module a human or the daily evaluation took out is
+   // closed; Close waits BG_RETRY_S after a failure, so this repeats until it is done (Control.mqh)
+   void              ControlGuard(datetime now)
+     {
+      if(m_control.InWindow(now))
+         CloseAll("manual_window");
+      for(int k = 0; k < ArraySize(m_slots); k++)
+         if(m_slots[k].pos_ticket != 0 && m_control.Stopped(m_slots[k].magic))
+            Close(m_slots[k], "removed");
+     }
+
+   // the open positions of the GOLD lane (also one no module of this build owns), for the status file:
+   // magic:side:lots:open price:sl:tp:profit with swap:open time;...
+   string            PositionsText(int &others)
+     {
+      string out = "";
+      others = 0;
+      for(int i = 0; i < PositionsTotal(); i++)
+        {
+         if(PositionGetTicket(i) == 0)
+            continue;
+         long mg = PositionGetInteger(POSITION_MAGIC);
+         if(mg <= BG_MAGIC_BASE || mg > BG_MAGIC_BASE + 999 || PositionGetString(POSITION_SYMBOL) != m_symbol)
+           {
+            others++;                      // not botterter's: never touched, but it moves the account's equity
+            continue;
+           }
+         out += (out != "" ? ";" : "") + IntegerToString(mg) + ":" +
+                (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "buy" : "sell") + ":" +
+                D(PositionGetDouble(POSITION_VOLUME), 2) + ":" + D(PositionGetDouble(POSITION_PRICE_OPEN), 3) + ":" +
+                D(PositionGetDouble(POSITION_SL), 3) + ":" + D(PositionGetDouble(POSITION_TP), 3) + ":" +
+                D(PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP), 2) + ":" +
+                IntegerToString(PositionGetInteger(POSITION_TIME));
+        }
+      return out;
+     }
+
+   // what an operation from Discord waits for: when this changes, the status file is written at once
+   string            StatusKey(datetime now)
+     {
+      string k = (m_killed ? "k" : "") + (m_day_halted ? "d" : "") + (m_control.InWindow(now) ? "w" : "") +
+                 IntegerToString(m_control.Id()) + ":" + IntegerToString(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) +
+                 IntegerToString(TerminalInfoInteger(TERMINAL_CONNECTED));
+      for(int i = 0; i < PositionsTotal(); i++)
+         k += "," + IntegerToString((long)PositionGetTicket(i));
+      return k;
+     }
+
    // magic:closes:net:limit:state;... for the status file (state trial | passed | failed)
    string            TrialText(void)
      {
@@ -796,10 +865,20 @@ private:
       if(m_tester || m_probe)
          return;
       datetime gmt = TimeGMT();
+      datetime now = TimeCurrent();
+#ifdef BOTTERTER_GOLD_LIVE
+      string key = StatusKey(now);
+      if(key != m_status_key)
+         force = true;
+      m_status_key = key;
+#endif
       if(!force && m_status_written != 0 && gmt - m_status_written < BG_STATUS_S)
          return;
       m_status_written = gmt;
-      datetime now = TimeCurrent();
+#ifdef BOTTERTER_GOLD_LIVE
+      int others = 0;
+      string open_positions = PositionsText(others);
+#endif
       long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
       datetime nf = 0, nt = 0;
       bool nm = false;
@@ -837,6 +916,10 @@ private:
 #ifdef BOTTERTER_GOLD_LIVE
                  "trial=" + TrialText() + "\n" +
                  "skip_trial=" + IntegerToString(m_skip_trial) + "\n" +
+                 m_control.Text(now) +
+                 "skip_manual=" + IntegerToString(m_skip_manual) + "\n" +
+                 "pos=" + open_positions + "\n" +
+                 "other_positions=" + IntegerToString(others) + "\n" +
 #endif
                  "end=1\n";
       string f = AcctFile("status");
@@ -1190,6 +1273,10 @@ private:
      {
       if(retcode == TRADE_RETCODE_INVALID_FILL)
          m_async = false;                     // Send tries every filling mode: from now on it sends the entries
+#ifdef BOTTERTER_GOLD_LIVE
+      if(m_control.Paused() || m_control.InWindow(TimeCurrent()))
+         return false;                        // held by a human since it was sent
+#endif
       return !m_killed && !m_stopped && !m_day_halted &&
              (retcode == TRADE_RETCODE_INVALID_FILL || retcode == TRADE_RETCODE_REQUOTE ||
               retcode == TRADE_RETCODE_PRICE_CHANGED || retcode == TRADE_RETCODE_PRICE_OFF ||
@@ -1302,6 +1389,15 @@ private:
          SkipLog(s, "invalid", now);
          return false;
         }
+#ifdef BOTTERTER_GOLD_LIVE
+      string held = m_control.Holds(s.magic, now);
+      if(held != "")
+        {
+         m_skip_manual++;
+         SkipLog(s, held, now);
+         return false;
+        }
+#endif
       if(m_day_halted || s.day_halted || s.trial_failed)
         {
          m_skip_loss++;
@@ -1519,6 +1615,7 @@ public:
       m_skip_loss = 0;
       m_skip_risk = 0;
       m_skip_trial = 0;
+      m_skip_manual = 0;
       m_skip_lots = 0;
       m_skip_invalid = 0;
       m_send_failed = 0;
@@ -1533,6 +1630,7 @@ public:
       m_day_reload_at = 0;
       m_resumed = 0;
       m_halt = "";
+      m_status_key = "";
      }
 
    // takes ownership of sig (deleted in Deinit, or here when false is returned)
@@ -1605,6 +1703,7 @@ public:
          TrialLoad(TimeCurrent());
          if(FileIsExist(AcctFile("halt"), FILE_COMMON))
             m_halt = "halted before this start (halt file)";
+         ReadControl();                   // a restart keeps what a human set
 #endif
          CheckKill();
          WriteStatus(true);
@@ -1658,6 +1757,16 @@ public:
             Sync(m_slots[i]);
          CloseAll("kill");
         }
+#ifdef BOTTERTER_GOLD_LIVE
+      if(ReadControl())
+        {
+         for(int i = 0; i < ArraySize(m_slots); i++)
+            Sync(m_slots[i]);
+         ControlGuard(TimeCurrent());        // tried once here (a quiet market); Tick repeats it until it is done
+         for(int i = 0; i < ArraySize(m_slots); i++)
+            Sync(m_slots[i]);
+        }
+#endif
       WriteStatus(false);
      }
 
@@ -1675,6 +1784,9 @@ public:
         {
          m_kill_checked = now;
          CheckKill();
+#ifdef BOTTERTER_GOLD_LIVE
+         ReadControl();                      // ControlGuard below acts on it
+#endif
 #ifdef BG_HOST
          CloseOrphans();
 #endif
@@ -1723,6 +1835,7 @@ public:
       if(m_killed)
          return;
       TrialGuard(now);
+      ControlGuard(now);
 #endif
 #ifndef BOTTERTER_GOLD_FORWARD                 // the forward demo: no module stops another one (2026-12-24)
       if(!m_day_halted && equity < m_day_equity * (1.0 - BG_ACCOUNT_DAILY_LOSS_PCT / 100.0))
@@ -1742,9 +1855,8 @@ public:
             if(m_slots[i].pos_ticket != 0 && (all || !m_slots[i].overnight))
                Close(m_slots[i], why);
         }
-      else
-         if(m_news.InWindow(now) && AnyPosition())
-            CloseAll("news");
+      if(m_news.InWindow(now) && AnyPosition())   // (2026-12-24) also then: an overnight module is still open there
+         CloseAll("news");
       // the modules without a position first: their entries leave at once, while a stop change or a close of the others
       // waits for the server's answer (2026-12-24; the order of one module's own steps is the same)
       for(int round = 0; round < 2; round++)

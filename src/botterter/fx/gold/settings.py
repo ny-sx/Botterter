@@ -1,5 +1,6 @@
 """Settings of the GOLD EA lane: `gold:` in config/fx.yaml (human-owned) and the money rules in
-config/fx_gold_risk_limits.yaml (human-only, strict: every key required, unknown keys are an error)."""
+config/fx_gold_risk_limits.yaml (human-only, strict: every key required except news_extra_codes, unknown keys are an
+error)."""
 from __future__ import annotations
 
 import hashlib
@@ -58,8 +59,14 @@ _DEFAULTS: dict[str, Any] = {
     # live terminal after a new build (a running terminal does not reload a recompiled EA)
     # same_trades_max (human decision 2026-12-24): versions that make at least this share of their trades at the same
     # time on the same side may all run on the forward demo, but only one of them on the real account
+    # (human decision 2026-12-24, 標準) when a module leaves the real account, from its first live close (live.py
+    # decide_live): its R falls from its best by remove_dd_mult x the gate's largest drawdown or by remove_dd_max_r,
+    # whichever is less, or its R is negative at the remove_check_from-th close and every remove_check_every closes
+    # after. Simulated over a year at 300,000 JPY: 4 % of the modules without an edge are still live after it (55 % with
+    # 2 x the gate's drawdown alone); 47 % of the good ones leave by bad luck, and come back only through the gate
     "live": {"terminal": None, "metaeditor": None, "stale_min": 5, "restart": True, "autostart": True,
-             "same_trades_max": 0.5},
+             "same_trades_max": 0.5, "remove_dd_mult": 1.5, "remove_dd_max_r": 15.0, "remove_check_from": 60,
+             "remove_check_every": 20},
 }
 
 # key: (lowest, highest, integer)
@@ -108,6 +115,10 @@ LIMIT_KEYS: dict[str, tuple[float, float, bool]] = {
 }
 # the one list-valued key: prefixes of MQL5 calendar event codes (fx_calendar.event_code) that are major releases
 CODES_KEY = "news_major_codes"
+# (human decision 2026-12-24) the only optional key, the same kind of list: releases that count whatever their
+# importance, with the normal window (the FOMC minutes are only 2 in the calendar). Optional because a process started
+# before that day refuses a key it does not know, and with it the live stop button: add it after ops was restarted
+EXTRA_KEY = "news_extra_codes"
 # exchange early closes on the server clock, "YYYY-MM-DD": "HH:MM" (2026-12-23): the EA is flat before them too
 EARLY_KEY = "early_closes"
 CODE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,60}$")
@@ -194,6 +205,10 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.live.stale_min must be 1 .. 120")
     if not 0 < float(lv["same_trades_max"]) <= 1:
         raise ValueError("gold.live.same_trades_max must be in (0, 1]")
+    if not 0 < float(lv["remove_dd_mult"]) <= 10 or not 0 < float(lv["remove_dd_max_r"]) <= 100:
+        raise ValueError("gold.live.remove_dd_mult must be in (0, 10] and remove_dd_max_r in (0, 100]")
+    if int(lv["remove_check_from"]) < 1 or int(lv["remove_check_every"]) < 1:
+        raise ValueError("gold.live.remove_check_from and remove_check_every must be >= 1")
     if not 0 < float(g["forward"]["fdr_alpha"]) < 1:
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
     if int(g["forward"]["early_remove_days"]) < 0:
@@ -235,14 +250,15 @@ def load_gold_limits(root: Path | None = None) -> dict:
         raise FileNotFoundError(f"{p} is missing: the GOLD lane's money rules must be set by a human")
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     keys = set(LIMIT_KEYS) | {CODES_KEY, EARLY_KEY}
-    unknown, missing = set(raw) - keys, keys - set(raw)
+    unknown, missing = set(raw) - keys - {EXTRA_KEY}, keys - set(raw)
     if unknown or missing:
         raise ValueError(f"{LIMITS_FILE}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}")
     out: dict = {}
-    codes = raw[CODES_KEY]
-    if not isinstance(codes, list) or not all(isinstance(c, str) and CODE_RE.match(c) for c in codes):
-        raise ValueError(f"{LIMITS_FILE}: {CODES_KEY} must be a list of calendar event codes (a-z, 0-9, -)")
-    out[CODES_KEY] = list(codes)
+    for key in (CODES_KEY, EXTRA_KEY):
+        codes = raw.get(key, [])
+        if not isinstance(codes, list) or not all(isinstance(c, str) and CODE_RE.match(c) for c in codes):
+            raise ValueError(f"{LIMITS_FILE}: {key} must be a list of calendar event codes (a-z, 0-9, -)")
+        out[key] = list(codes)
     out[EARLY_KEY] = _early_closes(raw[EARLY_KEY])
     for k, (lo, hi, integer) in LIMIT_KEYS.items():
         v = raw[k]
@@ -268,7 +284,8 @@ def render_limits_mqh(limits: dict, h: str) -> str:
     for k, (_lo, _hi, integer) in LIMIT_KEYS.items():
         v = limits[k]
         lines.append(f"#define BG_{k.upper()} {int(v) if integer else repr(float(v))}")
-    lines.append(f'#define BG_{CODES_KEY.upper()} "{",".join(limits.get(CODES_KEY) or [])}"')
+    for key in (CODES_KEY, EXTRA_KEY):
+        lines.append(f'#define BG_{key.upper()} "{",".join(limits.get(key) or [])}"')
     early = ",".join(f"{d.replace('-', '')}={t.replace(':', '')}" for d, t in limits[EARLY_KEY].items())
     lines.append(f'#define BG_{EARLY_KEY.upper()} "{early}"')
     lines += ["#endif", ""]

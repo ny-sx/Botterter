@@ -1,0 +1,278 @@
+"""GOLD EA lane, operating the live account from outside the terminal (human decision 2026-12-24): the control file the
+live host reads, what an operation answers, the rule that takes a module out of live, and the parts of the EA behind it."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import datetime, timezone
+
+import pytest
+import yaml
+
+from gold_helpers import ROOT
+from test_fx_gold_live import _live_cfg, _status, portable_terminal, root  # noqa: F401 - fixtures
+
+from botterter.fx.gold import control as C
+from botterter.fx.gold import live as L
+from botterter.fx.gold.gate import GoldRefused
+from botterter.fx.gold.mql import FRAMEWORK_FILES
+from botterter.fx.gold.settings import load_gold_limits, render_limits_mqh
+
+GOLD_INC = ROOT / "mql5" / "Include" / "Botterter" / "Gold"
+
+
+def _lines(g) -> list[str]:
+    raw = C.control_path(g).read_bytes()
+    assert b"\n" not in raw.replace(b"\r\n", b"")                     # the EA reads CRLF lines
+    return raw.decode("ascii").splitlines()                           # ASCII: names are escaped in meta=
+
+
+# ---------------------------------------------------------------- the control file
+def test_the_control_file_holds_every_order_until_it_is_taken_back(tmp_path, root):
+    _, g = _live_cfg(tmp_path, root)
+    now = time.time()
+    a = C.set_pause(g, True)
+    b = C.stop_module(g, 78003, "gold_x", "abc", "手動")
+    c = C.add_window(g, now + 3600, now + 7200, "FRB 議長の講演")
+    assert a["id"] < b["id"] < c["id"]
+    lines = _lines(g)
+    w = c["windows"][0]
+    assert lines[0] == f"id={c['id']}" and lines[-1] == "end=1"
+    assert "pause=1" in lines and "stop=78003" in lines and f"window={w['from']}-{w['to']}" in lines
+    assert w["to"] - w["from"] == 3600 and w["from"] == C.server_now(g, now + 3600)      # the server's clock
+    assert C.read_control(g) == c and c["windows"][0]["name"] == "FRB 議長の講演"
+    assert C.stop_module(g, 78003, "gold_x", "abc", "again")["id"] == c["id"]            # already stopped: no new file
+    d = C.set_pause(g, False)
+    assert "pause=1" not in _lines(g) and "stop=78003" in _lines(g) and len(d["windows"]) == 1
+    C.cancel_window(g, w["from"], w["to"])
+    with pytest.raises(GoldRefused):
+        C.cancel_window(g, w["from"], w["to"])
+    assert C.forget_stops(g, {78003})["stops"] and not C.forget_stops(g, {78004})["stops"]
+    assert [x for x in _lines(g) if not x.startswith("meta=")] == [f"id={C.read_control(g)['id']}", "end=1"]
+
+
+def test_a_new_id_after_the_file_was_lost_and_ended_windows_go(tmp_path, root):
+    _, g = _live_cfg(tmp_path, root)
+    first = C.set_pause(g, True)["id"]
+    second = C.set_pause(g, True)["id"]
+    C.control_path(g).unlink()
+    assert C.read_control(g)["id"] == 0
+    assert first < second and C.set_pause(g, True)["id"] >= first        # never one of a lost file from before
+    st = C.rest(g, time.time() + 1.5)
+    assert st["windows"][0]["from"] <= C.server_now(g) - C.START_MARGIN_S + 1
+    time.sleep(2.0)
+    assert C.set_pause(g, False)["windows"] == []
+
+
+def test_windows_that_make_no_sense_are_refused(tmp_path, root):
+    _, g = _live_cfg(tmp_path, root)
+    now = time.time()
+    for a, b in ((now - 7200, now - 3600), (now + 100, now + 50), (now, now + 8 * 86400), (now + 61 * 86400, now + 61 * 86400 + 60)):
+        with pytest.raises(GoldRefused):
+            C.add_window(g, a, b, "x")
+    assert not C.control_path(g).exists()
+    for i in range(C.MAX_WINDOWS):
+        C.add_window(g, now + 100 + i, now + 200 + i, "x")
+    with pytest.raises(GoldRefused, match="件まで"):
+        C.add_window(g, now + 5000, now + 6000, "x")
+
+
+def test_two_processes_do_not_overwrite_each_other(tmp_path, root, monkeypatch):
+    _, g = _live_cfg(tmp_path, root)
+    lock = C.control_path(g).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("{}", encoding="utf-8")
+    real = C.TesterLock.acquire
+    monkeypatch.setattr(C.TesterLock, "acquire", lambda self, wait_s, poll_s: real(self, 0.2, 0.05))
+    with pytest.raises(C.ControlBusy):
+        C.set_pause(g, True)
+    assert not C.control_path(g).exists()
+    old = time.time() - 60
+    os.utime(lock, (old, old))                                          # left by a process that died
+    assert C.set_pause(g, True)["pause"] and not lock.exists()
+
+
+def test_a_file_written_by_hand_is_read_like_the_ea_reads_it(tmp_path, root):
+    _, g = _live_cfg(tmp_path, root)
+    p = C.control_path(g)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("id=7\npause=1\nwindow=100-200\nstop=78005\nend=1\n", encoding="utf-8")
+    st = C.read_control(g)
+    assert (st["id"], st["pause"]) == (7, True)
+    assert st["windows"] == [{"from": 100, "to": 200, "name": ""}] and st["stops"][0]["magic"] == 78005
+
+
+def test_research_sessions_operate_nothing(tmp_path, root, monkeypatch):
+    _, g = _live_cfg(tmp_path, root)
+    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
+    for fn in (lambda: C.set_pause(g, True), lambda: C.rest(g, time.time() + 60),
+               lambda: C.stop_module(g, 78001, "x", "v", "")):
+        with pytest.raises(GoldRefused):
+            fn()
+    assert not C.control_path(g).exists()
+
+
+def test_the_next_trading_day_skips_the_weekend(tmp_path, root):
+    _, g = _live_cfg(tmp_path, root)
+    g["server_time"] = "eet"
+    utc = lambda *a: datetime(*a, tzinfo=timezone.utc).timestamp()      # noqa: E731
+    assert C.next_day_utc_s(g, utc(2026, 12, 23, 10)) == utc(2026, 12, 23, 22)      # Wed -> Thu 00:00 server = 07:00 JST
+    assert C.next_day_utc_s(g, utc(2026, 12, 25, 10)) == utc(2026, 12, 27, 22)      # Fri -> Mon 00:00 server
+    assert C.next_day_utc_s(g, utc(2027, 7, 1, 10)) == utc(2027, 7, 1, 21)          # summer: 06:00 JST
+    assert C.jst_text(g, C.server_now(g, utc(2026, 12, 23, 22))) == "12/24 07:00"
+
+
+# ---------------------------------------------------------------- did it work?
+class Ea:
+    """A live host that acts `after` seconds later: the fake clock's sleep writes its status file. Until then the one
+    from 20 s before the request is there."""
+
+    def __init__(self, g, after=4, **status):
+        self.g, self.t0, self.t, self.after, self.status = g, time.time(), time.time(), after, status
+        _status(g, ts_utc=str(int(self.t0) - 20))
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+        if self.after is not None and self.t - self.t0 >= self.after:
+            _status(self.g, ts_utc=str(int(self.t)), server_time=str(C.server_now(self.g, self.t)), **self.status)
+
+    def wait(self, op, **kw):
+        return C.wait_effect(self.g, op, clock=self.clock, sleep=self.sleep, **kw)
+
+
+def test_an_operation_is_confirmed_by_the_ea(tmp_path, root):
+    _, g = _live_cfg(tmp_path, root)
+    pos = "78003:buy:0.01:2650.10:2640.00:2670.00:-120.50:1798000000"
+    ok = Ea(g, killed="1", positions="0", other_positions="2").wait(C.KILL)
+    assert ok.ok and "4 秒" in ok.text and "手動などの建玉が 2 件" in ok.text
+    assert not Ea(g, killed="1", positions="1", pos=pos).wait(C.KILL).ok
+    assert Ea(g, control="10", paused="1").wait(C.PAUSE, control_id=10).ok
+    assert Ea(g, control="11", paused="1").wait(C.PAUSE, control_id=10).ok               # a later change holds it too
+    assert not Ea(g, control="9", paused="1").wait(C.PAUSE, control_id=10).ok
+    assert Ea(g, control="10", paused="0").wait(C.UNPAUSE, control_id=10).ok
+    assert Ea(g, control="10", manual_window="1", positions="0").wait(C.REST, control_id=10).ok
+    assert not Ea(g, control="10", manual_window="1", positions="1", pos=pos).wait(C.REST, control_id=10).ok
+    assert not Ea(g, control="10", positions="1", pos=pos).wait(C.STOP, control_id=10, magic=78003).ok
+    assert Ea(g, control="10", positions="1", pos=pos).wait(C.STOP, control_id=10, magic=78004).ok
+    assert Ea(g, control="10").wait(C.EVENT, control_id=10).ok
+
+
+def test_a_status_from_before_the_request_is_no_answer(tmp_path, root):
+    _, g = _live_cfg(tmp_path, root)
+    r = Ea(g, after=None).wait(C.RESUME)                                  # that one says killed=0
+    assert not r.ok and "応答がありません" in r.text and "スマホの MT5" in r.text
+
+
+@pytest.mark.parametrize("op, status, why", [
+    (C.PAUSE, {}, "古いビルド"),
+    (C.KILL, {"killed": "1", "positions": "1", "connected": "0"}, "サーバーにつながっていません"),
+    (C.KILL, {"killed": "1", "positions": "2", "terminal_trade_allowed": "0"}, "自動売買がオフ"),
+    (C.KILL, {"killed": "1", "positions": "1"}, "出し直しています"),
+    (C.PAUSE, {"control": "3"}, "まだ反映していません"),
+])
+def test_what_is_in_the_way_is_said(tmp_path, root, op, status, why):
+    _, g = _live_cfg(tmp_path, root)
+    r = Ea(g, **status).wait(op, control_id=10)
+    assert not r.ok and why in r.text, r.text
+
+
+def test_a_closed_market_and_the_switch_for_every_ea_are_named(tmp_path, root):
+    _, g = _live_cfg(tmp_path, root)
+    ea = Ea(g, killed="1", positions="1")
+    ea.sleep = lambda s: (setattr(ea, "t", ea.t + s),
+                          _status(g, ts_utc=str(int(ea.t)), killed="1", positions="1",
+                                  server_time=str(C.server_now(g, ea.t0) - 3600)))[0]
+    assert "市場が閉まっている" in ea.wait(C.KILL).text
+    (tmp_path / "common" / "botterter_gold_kill").write_text("x", encoding="utf-8")
+    assert "fx gold kill --off" in Ea(g, killed="1").wait(C.RESUME).text
+    assert "状態ファイルがありません" in C._why_not(g, None, C.KILL, 0.0, 1.0)
+
+
+def test_the_operations_of_a_day_are_kept(tmp_path, root):
+    t0 = time.time()
+    C.log_op("kill", "本番を全停止", "42", root, True)
+    C.log_op("event", "イベントを登録", "42", root)
+    with open(C.ops_log_path(root), "a", encoding="utf-8") as f:
+        f.write("half a line\n")
+    assert [r["op"] for r in C.read_ops(root, t0 - 1)] == ["kill", "event"]
+    assert C.read_ops(root, t0 - 10, t0 - 5) == [] and C.read_ops(root / "none") == []
+    assert json.loads(C.ops_log_path(root).read_text(encoding="utf-8").splitlines()[0])["text"] == "本番を全停止"
+
+
+# ---------------------------------------------------------------- the EA
+def test_only_live_builds_read_the_control_file():
+    fw = (GOLD_INC / "Framework.mqh").read_text(encoding="utf-8")
+    ctl = (GOLD_INC / "Control.mqh").read_text(encoding="utf-8")
+    assert "Control.mqh" in FRAMEWORK_FILES                              # copied to every terminal, part of the build hash
+    assert 'BG_CONTROL_FILE "botterter_gold\\\\' + C.CONTROL_FILE + '"' in ctl
+    depth, live = 0, []                                                   # every use sits in an #ifdef BOTTERTER_GOLD_LIVE
+    for line in fw.splitlines():
+        s = line.strip()
+        if s.startswith("#if"):
+            depth += 1
+            live.append(s == "#ifdef BOTTERTER_GOLD_LIVE")
+        elif s.startswith("#else"):
+            live[-1] = False
+        elif s.startswith("#endif"):
+            depth -= 1
+            live.pop()
+        elif not s.startswith("//") and ("m_control" in s or "ReadControl(" in s or "ControlGuard(" in s):
+            assert any(live), line
+    assert depth == 0
+    guard = fw.split("void              ControlGuard(datetime now)")[1].split("string            PositionsText")[0]
+    assert 'CloseAll("manual_window")' in guard and 'Close(m_slots[k], "removed")' in guard
+    assert "TrialGuard(now);\n      ControlGuard(now);" in fw            # every tick, after the account's own halts
+    entry = fw.split("bool              EntryAllowed(CGoldSlot *s")[1].split("void              Act(")[0]
+    assert "m_control.Holds(s.magic, now)" in entry and "SkipLog(s, held, now);" in entry
+    for reason in ("removed", "manual_window", "paused"):
+        assert f'"{reason}"' in ctl.split("string            Holds(")[1].split("string            Text(")[0]
+    status = fw.split("void              WriteStatus(bool force)")[1].split("double            OpenRisk(void)")[0]
+    assert "m_control.Text(now)" in status and '"pos=" + open_positions' in status and "StatusKey(now)" in status
+
+
+def test_the_status_lines_the_ea_writes_are_the_ones_python_reads():
+    ctl = (GOLD_INC / "Control.mqh").read_text(encoding="utf-8")
+    text = ctl.split("string            Text(datetime now)")[1]
+    for key in ("control=", "paused=", "manual_window="):
+        assert f'"{key}"' in text
+    s = L.parse_status("control=5\npaused=0\nmanual_window=1\npos=78003:buy:0.02:2650.1:2640:2670:-12.5:1798000000;"
+                       "78004:sell:0.01:2650.1:2660:2630:3:1798000100\npositions=1\nend=1\n")
+    p = C.open_positions(s)
+    assert [x["magic"] for x in p] == [78003, 78004] and p[0]["profit"] == -12.5 and p[1]["side"] == "sell"
+    assert C.position_count(s) == 2                                      # also one no module of the build owns
+    assert C.open_positions({}) == [] and C.position_count(None) == 0
+
+
+# ---------------------------------------------------------------- the releases that count at any importance
+def test_extra_release_codes_are_optional_and_reach_the_ea(root):  # noqa: F811
+    p = root / "config" / "fx_gold_risk_limits.yaml"
+    raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+    raw.pop("news_extra_codes", None)
+    p.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    lim = load_gold_limits(root)
+    assert lim["news_extra_codes"] == [] and '#define BG_NEWS_EXTRA_CODES ""' in render_limits_mqh(lim, "h")
+    raw["news_extra_codes"] = ["fomc-minutes", "fed-chair"]
+    p.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    assert '#define BG_NEWS_EXTRA_CODES "fomc-minutes,fed-chair"' in render_limits_mqh(load_gold_limits(root), "h")
+    raw["news_extra_codes"] = ["FOMC, minutes"]
+    p.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="news_extra_codes"):
+        load_gold_limits(root)
+
+
+def test_the_release_rule_reads_them_in_the_tester_and_on_a_chart():
+    news = (GOLD_INC / "News.mqh").read_text(encoding="utf-8")
+    assert "return importance >= BG_NEWS_MIN_IMPORTANCE || Starts(code, m_extra);" in news
+    assert "if(!Relevant((int)StringToInteger(parts[2]), code))" in news          # the tester's file
+    assert "if(!Relevant((int)ev.importance, ev.event_code) || (int)ev.time_mode != 0)" in news
+    assert "StringSplit(BG_NEWS_EXTRA_CODES, ',', m_extra);" in news
+
+
+def test_an_overnight_module_is_closed_for_a_release_near_the_daily_break_too():
+    fw = (GOLD_INC / "Framework.mqh").read_text(encoding="utf-8")
+    flat = fw.split("if(m_risk.MustFlat(now))")[1].split("for(int round = 0")[0]
+    assert "\n      if(m_news.InWindow(now) && AnyPosition())" in flat and "else" not in flat
