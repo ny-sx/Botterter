@@ -910,6 +910,7 @@ def test_the_forward_status_lists_each_version_with_trades_and_pnl(tmp_path, roo
     net = sum(x["profit"] for x in pos)
     wins = sum(x["profit"] > 0 for x in pos)
     assert f"`{m.name}`" in text and f"決済 {len(pos)} 回（勝ち {wins}・負け {len(pos) - wins}" in text
+    assert "営業日）\n📝 M5：順張り" in text                    # the summary under the name (here from the header)
     assert f"{net:+,.0f} 円" in text and "口座残高 3,001,234 円" in text
     today = [x for x in pos if FW.server_date(x["time"], g.get("server_time", "ny_close"))
              == FW.server_date(now, g.get("server_time", "ny_close"))]

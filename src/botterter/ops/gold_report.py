@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 from ..child import NO_WINDOW, last_json
+from ..fx.gold.summaries import summary_line
 
 log = logging.getLogger(__name__)
 KEEP_DAYS = 14
@@ -67,12 +68,12 @@ def message_ja(msg: str) -> str:
     return msg
 
 
-def test_text(r) -> str:
+def test_text(r, root: Path | None = None) -> str:
     """One research tester run (a tester_runs row of kind test) for the backtest channel."""
     res = json.loads(r["result_json"] or "{}")
     st = res.get("stats") or {}
     who = f"研究 `{r['research_run']}`" if r["research_run"] else "手動"
-    head = f"🧪 **GOLD バックテスト** `{r['name']}`"
+    head = f"🧪 **GOLD バックテスト** `{r['name']}`\n{summary_line(r['name'], root)}"
     cond = [f"-# 期間 {r['from_date']} 〜 {r['to_date']}｜{res.get('symbol') or '?'}｜{who}｜v{r['version']}",
             f"-# パラメータ: {params_text(r['params_json'])}"]
     if r["status"] != "done":
@@ -155,9 +156,9 @@ def split_checks(r) -> tuple[list, list, dict]:
     return [x for x in rows if req is None or x[0] in req], [x for x in rows if req is not None and x[0] not in req], s
 
 
-def gate_text(r) -> str:
+def gate_text(r, root: Path | None = None) -> str:
     need, shown, s = split_checks(r)
-    lines = [f"🚦 **GOLD ゲート** `{r['name']}`",
+    lines = [f"🚦 **GOLD ゲート** `{r['name']}`", summary_line(r["name"], root),
              "✅ **合格** → フォワード用ホスト EA（KIWAMI デモ）に組み込みます" if r["passed"] else "❌ **不合格**"]
     if need:
         lines += ["", "**合否を決める項目**"] + [f"{'✅' if ok else '❌'} {check_text(k, m, s)}" for k, ok, m in need]
