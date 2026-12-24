@@ -511,14 +511,14 @@ class OpsBot(discord.Client):
         return interaction.user.id in self.admins
 
     async def post(self, channel: str, text: str, file: Path | None = None,
-                   view: discord.ui.View | None = None) -> list:
+                   view: discord.ui.View | None = None, image: Path | None = None) -> list:
         ch = self.get_channel(self.ch_ids[channel]) or await self.fetch_channel(self.ch_ids[channel])
         parts = chunks(text)
         sent = []
         for i, part in enumerate(parts):
             last = i == len(parts) - 1
-            sent.append(await ch.send(part, file=discord.File(file) if (file and last) else None,
-                                      view=view if last else None))
+            files = [discord.File(f) for f in (image, file) if f and last]        # the picture is shown first
+            sent.append(await ch.send(part, files=files or None, view=view if last else None))
         return sent
 
     async def _event_pump(self) -> None:
@@ -576,8 +576,9 @@ class OpsBot(discord.Client):
                             view=AutofixView(self, ev["strategy"], ev["kind"]))
             return
 
+        image = Path(ev["image"]) if ev.get("image") else None       # the chart of a GOLD backtest / gate post
         if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate"):    # never carry buttons
-            await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None)
+            await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None, image=image)
             return
         if channel in ("gold", "gold_strategy", "gold_approvals"):   # GOLD: promotion and live buttons only
             view = (GoldView(self, ev["strategy"]) if ev["kind"] == "gold_candidate" and ev.get("strategy")
@@ -585,7 +586,7 @@ class OpsBot(discord.Client):
                     if ev["kind"] == "gold_live" and ev.get("view") in ("halt", "module", "panel")
                     else None)
             sent = await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None,
-                                   view=view)
+                                   view=view, image=image)
             self._gold_record_posts(sent, ev)
             return
         if channel == "equity":

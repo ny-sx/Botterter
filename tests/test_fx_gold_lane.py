@@ -375,11 +375,11 @@ def test_the_watch_posts_gate_results_manual_requests_alarms_and_taints(tmp_path
     assert evs and all(e["domain"] == "gold" for e in evs)
     kinds = {e["kind"] for e in evs}
     assert "gold_candidate" in kinds and "alert" in kinds
-    assert all(e["kind"] == "gate" for e in evs if "PASS" in e["text"] or "手動" in e["text"])
+    assert all(e["kind"] == "gate" for e in evs if "GOLD ゲート" in e["text"] or "手動" in e["text"])
     cand = next(e for e in evs if e["kind"] == "gold_candidate")
     assert cand["strategy"] == f"{m.name}@{m.version}"
     texts = "\n".join(e["text"] for e in evs)
-    assert "PASS" in texts and "手動" in texts and "無効" in texts
+    assert "✅ **合格**" in texts and "手動" in texts and "無効" in texts
     asyncio.run(w.tick())
     assert events.empty()                                   # nothing twice
 
@@ -399,8 +399,10 @@ def test_the_gate_post_separates_required_checks_from_the_shown_ones(tmp_path, m
     w = gold_watch.GoldWatch(SimpleNamespace(), events, root=tmp_path)
     asyncio.run(w.check_gate())
     ok, bad = events.get_nowait()["text"], events.get_nowait()["text"]
-    assert "PASS" in ok and "不合格" not in ok and "基準未達）: deflated_sharpe" in ok and "→ フォワード用" in ok
-    assert "FAIL" in bad and "\n不合格: holdout\n" in bad and "→ フォワード用" not in bad
+    assert "✅ **合格**" in ok and "不合格" not in ok and "→ フォワード用" in ok
+    need, shown = ok.split("**参考")
+    assert "✅ 最終確認期間" in need and "DSR" not in need and "△ 偶然でない確からしさ（DSR）" in shown
+    assert "❌ **不合格**" in bad and "❌ 最終確認期間" in bad and "→ フォワード用" not in bad
 
 
 def test_the_watch_posts_each_research_test_to_the_backtest_channel(tmp_path, root):

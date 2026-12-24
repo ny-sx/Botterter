@@ -14,6 +14,7 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
                                                          DISCORD_CHANNEL_GOLD_BACKTEST (human request 2026-12-20)
 - gate_results, gate_jobs with status manual            kind gate -> DISCORD_CHANNEL_GOLD_GATE when set, else the GOLD
                                                          channel (human request 2026-12-23)
+  (2026-12-24, human request) both in Japanese with a chart and the details as files: ops/gold_report.py
 - state/fx/gold/forward_status/<run>.md                  after each research run's 日報: the forward demo's trades and
                                                          P&L, to DISCORD_CHANNEL_GOLD_FORWARD (human request 2026-12-23)
 - (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_APPROVALS when set)
@@ -34,6 +35,7 @@ from pathlib import Path
 from ..config import PROJECT_ROOT, Settings
 from .alerts import Incidents, same_text_key
 from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
+from .gold_report import gate_text, render_child, test_text
 
 log = logging.getLogger(__name__)
 
@@ -43,32 +45,6 @@ REALERT_S = 12 * 3600
 WORKER_OVER_S = 25 * 60        # a failed worker step that then worked in two runs (15 min apart) is over
 NEWS_CONFIRM_S = (60, 900)     # server seconds between two news_ok=0 reads that confirm each other
 ALL_KILL_FILE = "botterter_gold_kill"
-
-
-def test_text(r) -> str:
-    """One research tester run (a tester_runs row of kind test) for the backtest channel."""
-    res = json.loads(r["result_json"] or "{}")
-    st = res.get("stats") or {}
-    who = f"研究 `{r['research_run']}`" if r["research_run"] else "手動"
-    lines = [f"🧪 GOLD バックテスト `{r['name']}` v{r['version']}（{who}）",
-             f"期間 {r['from_date']} 〜 {r['to_date']}、銘柄 {res.get('symbol') or '?'}、"
-             f"パラメータ {r['params_json'] or '{}'}"]
-    if r["status"] != "done":
-        lines.append(f"結果: **{r['status']}** {res.get('message') or ''}".rstrip())
-        return "\n".join(lines)
-    parts = [f"取引 {r['trades'] or 0} 回", f"損益 {float(r['net'] or 0):+,.0f} 円（{float(r['net_r'] or 0):+.1f} R）"]
-    if st.get("pf") is not None:
-        parts.append(f"PF {st['pf']:.2f}")
-    if st.get("win_rate") is not None:
-        parts.append(f"勝率 {st['win_rate']:.0%}")
-    if st.get("max_dd") is not None:
-        parts.append(f"最大 DD {float(st['max_dd']):,.0f} 円")
-    if r["quality"] is not None:
-        parts.append(f"実ティック {float(r['quality']):.0%}")
-    lines.append("、".join(parts))
-    if res.get("mismatch"):
-        lines.append(f"⚠ 照合: {res['mismatch']}")
-    return "\n".join(lines)
 
 
 class GoldWatch:
@@ -183,19 +159,16 @@ class GoldWatch:
     async def check_gate(self) -> None:
         for r in _rows_after(self.db, "select * from gate_results where id > ? order by id", self.state["gate_id"]):
             self.state["gate_id"] = r["id"]
-            s = json.loads(r["summary_json"] or "{}")
-            missed = [k for k, v in json.loads(r["checks_json"] or "{}").items() if not v[0]]
-            req = s.get("required")                 # the checks a pass needs; the others are only shown (None = all)
-            failed = [k for k in missed if req is None or k in req]
-            shown = [k for k in missed if k not in failed]
-            nums = (f"（検証期間 {s.get('oos_net', 0):+,.0f} 円・{s.get('oos_trades', 0)} 回、DSR {s.get('dsr', 0):.3f}、"
-                    f"最終確認期間 {s.get('holdout_net', 0):+,.0f} 円・{s.get('holdout_trades', 0)} 回）") if s else ""
-            await self.emit(f"🧪 GOLD のゲート `{r['name']}` v{r['version']}: **{'PASS' if r['passed'] else 'FAIL'}**"
-                            + nums + (f"\n不合格: {', '.join(failed)}" if failed else "")
-                            + (f"\n参考（合否に使わない項目で基準未達）: {', '.join(shown)}" if shown else "")
-                            + ("\n→ フォワード用ホスト EA（KIWAMI デモ）に組み込みます。独立レビューは次の GOLD 研究で行います"
-                               if r["passed"] else ""),
-                            file=self._gate_file(r), kind="gate")
+            extra = await self._pictures("gate", r["id"], r["checks_json"])
+            await self.emit(gate_text(r), **{"file": self._gate_file(r), "kind": "gate", **extra})
+
+    async def _pictures(self, kind: str, row_id: int, wanted) -> dict:
+        """The chart and the Japanese details of a post (ops/gold_report.py, a child process). What could not be made
+        is left out: the post goes out with the older English report instead."""
+        if not wanted:
+            return {}
+        d = await asyncio.to_thread(render_child, kind, row_id, self.root)
+        return {k: d[v] for k, v in (("image", "png"), ("file", "md")) if d.get(v)}
 
     async def check_manual(self) -> None:
         for j in _rows_after(self.db, "select * from gate_jobs where status = 'manual' and id > ? order by id", 0):
@@ -253,8 +226,9 @@ class GoldWatch:
             self.state["test_id"] = r["id"]
             if r["kind"] != "test":
                 continue
-            await self.emit(test_text(r), kind="backtest",
-                            file=self._file(f"reports/fx_gold/tests/{r['name']}_{r['run_id']}.md"))
+            extra = await self._pictures("test", r["id"], r["status"] == "done" and r["trades"])
+            await self.emit(test_text(r), **{"file": self._file(f"reports/fx_gold/tests/{r['name']}_{r['run_id']}.md"),
+                                             "kind": "backtest", **extra})
 
     async def check_worker(self) -> None:
         p = self.root / "state" / "fx" / "gold" / "worker_status.json"
