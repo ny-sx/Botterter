@@ -1,22 +1,21 @@
 """Exploration tests and the gate of the GOLD EA lane (human decision 2026-12-20).
 
 `botterter fx gold test <module>` runs MT5's tester once, synchronously, for exploration. In a research session its
-end date is cut at BOTTERTER_BULK_CUTOFF_MS (the newest 365 days stay hidden, like fx_bars / fx_duka) and it counts
-against two budgets (gold.budget: per research run, per file version). Every run is recorded.
+end date is cut where the gate's holdout starts (BOTTERTER_GOLD_CUTOFF_MS, the newest gold.holdout_days, like Python's
+GOLD data) and it counts against two budgets (gold.budget: per research run, per file version). Every run is recorded.
 
 `botterter fx gold gate <module>` records the one gate call of that file version (state/fx/gold/registry.sqlite,
 unique name + version), pins the file (state/fx/gold/modules/) and queues a job. The worker (`fx gold worker`, every
 15 min on the operating PC) runs it:
   1. lint again, not tainted, compiles;
-  2. every grid point (<= 8) over the whole period with real ticks (gold.tester.history_from .. today), fixed lots,
-     the fixed delay;
+  2. every grid point (<= 8) on XM's real ticks from gold.history.from to the gate day, fixed lots, the fixed delay;
   3. walk-forward on the trade lists: the history before the newest `holdout_days` in 1 + wfo_folds chunks, each
      test window traded with the point whose daily Sharpe was best on everything before it;
   4. the checks below (values in gold.gate), a report in reports/fx_gold/gate/<name>_<ver>.md and one gate_results
      row. A pass enters the forward lane (fx/gold/forward.py) and the independent reviewer reads it. Since
      2026-12-21 (human decision: weigh the recent past, send more to the forward demo) a pass needs only
      gold.gate.required (the newest `recent_folds` windows, also with one more spread, and the holdout, besides the
-     data checks); the older windows and the DSR are reported. The forward lane's e-value rule judges live candidacy.
+     data checks); the older windows and the DSR are reported. The forward lane's rules decide what is asked for live.
      Since 2026-12-24 (human decision) a slow module, 15 .. 49 holdout trades instead of 50, passes when it also made
      money in 2021-2023, which no research run sees: one more tester run at the chosen point (old_years.py).
 The raw trade logs (holdout included) stay in state/fx/gold/runs/, which research agents cannot read.
@@ -46,8 +45,8 @@ from .registry import GoldRegistry
 from .settings import limits_hash, paths
 from .summaries import FILE as SUMMARIES
 from .summaries import written_summary
-from .tester import (NO_SUMMARY, RunResult, RunSpec, Tester, TesterBusy, TesterError, TesterUnavailable, _dd,
-                     daily_pnl, manual_package, read_daily, read_real_from, read_trades, run_real_from, scan_journal,
+from .tester import (NO_SUMMARY, RunResult, RunSpec, Tester, TesterBusy, TesterUnavailable, _dd, daily_pnl,
+                     manual_package, read_daily, read_real_from, read_trades, run_real_from, scan_journal,
                      slippage, terminal_dir, tick_quality, trade_stats, write_real_from)
 
 log = logging.getLogger(__name__)
@@ -209,15 +208,14 @@ def run_test(path: str | Path, params_spec: str | None, from_d, to_d, cfg: dict,
         return res, text
 
 
-def tier_preview(trades: pd.DataFrame, family: str = "", name: str = "", version: str = "", grid: int = 1,
-                 g: dict | None = None, root: Path | None = None) -> dict:
+def tier_preview(trades: pd.DataFrame, *, name: str = "", version: str = "", grid: int = 1, g: dict | None = None,
+                 root: Path | None = None) -> dict:
     """What evidence tier (forward.evidence_tier) the gate's walk-forward would give these trades: the same windows and
     the same deflated Sharpe on the same days before the holdout. (human decision 2026-12-24) A strong pass enters the
     forward demo at once, so research sends the modules that look strong here to the gate first.
 
     trades: close_time (server clock), net (money at fixed lots, any unit) and r, from `fx gold test` or a Python
-    simulation of the whole visible history (from gold.history.from). family: not used since 2026-12-24 (every gate
-    call of the lane counts as a trial, not only the family's). One parameter point: the gate picks a point of
+    simulation of the whole visible history (from gold.history.from). One parameter point: the gate picks a point of
     the grid before each window, so its own figures differ a little. grid: the combinations the module will have."""
     from .forward import evidence_tier
     from .history import plan
@@ -245,7 +243,7 @@ def _preview_line(res: RunResult, g: dict, root: Path | None) -> str | None:
     s, pl = res.spec, plan(g, today())
     if res.status != "done" or s.from_date > pl["segments"][0][1] or s.to_date < pl["holdout_start"]:
         return None
-    p = tier_preview(res.trades, s.module.family, s.module.name, s.module.version, len(s.module.grid()), g, root)
+    p = tier_preview(res.trades, name=s.module.name, version=s.module.version, grid=len(s.module.grid()), g=g, root=root)
     return (f"- gate preview (the gate's {p['folds']} windows before the holdout, this one point): "
             f"{p['positive_folds']} of {p['folds']} windows positive, {p['oos_r']:+.1f} R, DSR {p['dsr']:.2f} "
             f"(N={p['n_trials']}): a pass would be {p['tier']}")
@@ -306,7 +304,7 @@ def test_text(res: RunResult, g: dict, note: str | None = None) -> str:
 
 
 # ------------------------------------------------------------------ gate request
-def request_gate(path: str | Path, cfg: dict, g: dict, root: Path | None = None) -> int:
+def request_gate(path: str | Path, g: dict, root: Path | None = None) -> int:
     m = load_module(path, root)
     grid = m.grid()
     if len(grid) > int(g["gate"]["max_grid"]):
@@ -330,10 +328,6 @@ def request_gate(path: str | Path, cfg: dict, g: dict, root: Path | None = None)
 
 
 # ------------------------------------------------------------------ the evaluation
-def gate_window(g: dict, end: date | None = None) -> tuple[date, date]:
-    return _d(g["tester"]["history_from"]), end or today()
-
-
 def _net_r(t: pd.DataFrame) -> tuple[float, float]:
     """(net R, net R with one more spread round trip per trade) of the trades whose risk is known."""
     if not len(t):
@@ -654,8 +648,7 @@ def _fail_job(reg: GoldRegistry, job, m: Module | None, name: str, version: str,
         reg.update_job(int(job["id"]), "done", {"passed": False, "reason": reason})
 
 
-def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, tester: Tester,
-                budget_s: float) -> str:
+def process_job(reg: GoldRegistry, job, g: dict, root: Path | None, tester: Tester, budget_s: float) -> str:
     """Advance one gate job as far as `budget_s` allows. Returns its status."""
     if research_lock_held(root):           # its end removes every verdict written meanwhile (see fail below)
         return "running"
@@ -756,7 +749,7 @@ def process_job(reg: GoldRegistry, job, cfg: dict, g: dict, root: Path | None, t
         reg.update_job(jid, "running", {"done": state["done"]})
     if research_lock_held(root):           # a run started during the last point: evaluated after it (see fail above)
         return "running"
-    return finish_job(reg, reg.job(jid), m, family, g, root, tester)
+    return finish_job(reg, reg.job(jid), m, g, root, tester)
 
 
 def job_results(job, m: Module, g: dict, tester: Tester) -> list[RunResult]:
@@ -797,7 +790,7 @@ def _run_old_years(reg: GoldRegistry, job, m: Module, state: dict, summary: dict
     return old
 
 
-def finish_job(reg: GoldRegistry, job, m: Module, family: str, g: dict, root: Path | None, tester: Tester) -> str:
+def finish_job(reg: GoldRegistry, job, m: Module, g: dict, root: Path | None, tester: Tester) -> str:
     state = json.loads(job["state_json"] or "{}")
     results = job_results(job, m, g, tester)
     from_d, to_d = (date.fromisoformat(x) for x in state["window"])
@@ -859,8 +852,7 @@ def import_manual(job_id: int, cfg: dict, g: dict, root: Path | None = None, tes
         if missing:
             return "still missing:\n" + "\n".join(missing)
         no_research_run()                  # one may have started while the logs were read
-        call = reg._one("select family from gate_calls where name = ? and version = ?", (m.name, m.version))
-        st = finish_job(reg, reg.job(job_id), m, call["family"] if call else m.family, g, root, t)
+        st = finish_job(reg, reg.job(job_id), m, g, root, t)
         if st != "done":
             return f"{m.name} v{m.version}: imported; the worker still has to run it on the old years"
         r = reg.gate_result(m.name, m.version)
@@ -876,7 +868,7 @@ def run_gate_jobs(cfg: dict, g: dict, root: Path | None = None, tester: Tester |
     t = tester or Tester(cfg, g, root)
     with GoldRegistry(root=root) as reg:
         for job in reg.jobs(("queued", "running")):
-            st = process_job(reg, job, cfg, g, root, t, budget_s)
+            st = process_job(reg, job, g, root, t, budget_s)
             if st == "waiting":
                 from .history import readiness
 

@@ -7,7 +7,7 @@ while the PC is out of reach. One pinned message in the operations channel (DISC
 - "the operations": what a button asks for. Each one writes the file the EA reads, waits until the EA's status file
   shows the effect (fx/gold/control.py wait_effect, at most 60 s) and returns the answer; without an effect it says
   what is in the way and how to close by phone. They block: `handle` runs them in a thread. No order is ever sent from
-  here.
+  here. `decide` (本番に昇格 / 見送り under a candidate's question) only checks and records.
 - MT5 を再起動: the terminal lives in the user's session, the ops service does not. It starts the on-demand task
   botterter-gold-live-restart (scripts/install_gold_restart_task.ps1, `botterter fx gold restart-live`).
 - `PanelPost`: keeps the message. An edit that changes nothing is left out (Discord limits edits of old messages), and
@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 import unicodedata
 from datetime import datetime, timedelta
@@ -31,8 +32,10 @@ from ..fx.gold import control as C
 from ..fx.gold import live as L
 from ..fx.gold import rehearse as RH
 from ..fx.gold import releases as R
-from ..fx.gold.forward import host_trades, server_date
+from ..fx.gold.forward import host_trades, same_as, server_date
 from ..fx.gold.gate import GoldRefused
+from ..fx.gold.mql import load_pinned
+from ..fx.gold.registry import GoldRegistry
 from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
 
@@ -47,6 +50,7 @@ REST = {"1h": ("1 時間", 3600), "4h": ("4 時間", 4 * 3600), "day": ("翌営�
 STOP_JA = {"peak_dd": "残高の最高値からの下落が上限を超えました", "week_loss": "今週の損失が上限を超えました",
            "month_loss": "今月の損失が上限を超えました", "account_stop": "残高が開始時からの下限を割りました"}
 PERSON = "人間が Discord で外しました"
+_DECIDING = threading.Lock()       # one decision at a time: two presses must not both pass the same check
 
 
 def settings() -> tuple[dict, dict]:
@@ -150,6 +154,8 @@ def states(snap: dict) -> list[tuple[str, str]]:
             out.append(("⚠", "リハーサル用のビルドなので、本番口座では何もしません"))
         if s.get("news_ok") == "0":
             out.append(("⚠", "指標カレンダーを読めないので、新規を止めています"))
+        if s.get("price_ok") == "0":
+            out.append(("⚠", "損失額を円に換算できない（ドル円のレートが無い）ので、新規を見送っています"))
         if s.get("day_halted") == "1":
             out.append(("⏸", "今日の損失が上限に達したので、翌営業日まで新規を止めています"))
     out += [("💤", f"**{C.jst_text(g, w['to'])} まで休み**（{w['name'] or '時刻指定'}。建玉なし・新規なし）")
@@ -238,7 +244,8 @@ def panel_text(snap: dict) -> str:
     tail = [""] + _agenda_lines(snap)
     if s is not None:
         ok = {"接続": s.get("connected") == "1", "自動売買": s.get("terminal_trade_allowed") == "1"
-              and s.get("ea_trade_allowed") == "1", "カレンダー": s.get("news_ok") == "1"}
+              and s.get("ea_trade_allowed") == "1", "カレンダー": s.get("news_ok") == "1",
+              "円換算": s.get("price_ok") != "0"}
         tail.append("MT5: " + "・".join(f"{k} {'OK' if v else '**NG**'}" for k, v in ok.items()))
     tail.append("-# 「本番を全停止」は確認なしですぐ効きます。損切りと利確は XM のサーバーにあり、PC が落ちても残ります")
     body = head + ([""] + _position_lines(snap) if s is not None else [])
@@ -395,6 +402,37 @@ def remove(g: dict, key: str, user_id: int, root: Path | None = None) -> str:
                    f"`{name}` を外す指示は出しましたが、まだ効いていません。", e)
 
 
+def decide(g: dict, key: str, promote: bool, user_id: int, root: Path | None = None) -> str:
+    """本番に昇格 / 見送り under a candidate's question: the journaled record; the next worker cycle builds it in. Always in
+    the real books, also while the live build rehearses. Real money: what cannot be checked is not promoted."""
+    name, _, version = key.partition("@")
+    try:
+        with _DECIDING, GoldRegistry(root=root) as reg:
+            st = reg.status(name, version)
+            if st != "candidate":
+                raise GoldRefused(f"`{name}` v{version} は本番候補ではありません（いまの状態: {L.STATUS_JA.get(st, st)}）")
+            if promote:
+                # (human decision 2026-12-24) versions that make the same trades run side by side on the demo, but only
+                # one of them is live: two would risk twice on every signal
+                same = same_as(reg, g, name, version)
+                if same:
+                    who = "、".join(f"`{s['name']}` v{s['version']}（{s['share']:.0%}）" for s in same)
+                    raise GoldRefused(f"昇格していません。本番の {who} と取引が重なっていて、本番では 1 本だけにする決まりです。"
+                                      f"`{name}` に替えるなら、先に本番のほうの「このモジュールを外す」を押してから、もう一度"
+                                      "押してください")
+            reg.approve(name, version, "approve" if promote else "decline", user_id,
+                        load_pinned(name, version, root).sha256)
+    except GoldRefused:
+        raise
+    except Exception as e:      # noqa: BLE001
+        log.exception("gold decision on %s not recorded", key)
+        raise GoldRefused(f"確認か記録に失敗したので、昇格も見送りもしていません（{type(e).__name__}: {e}）") from e
+    if not promote:
+        return f"⏭ GOLD `{name}` v{version} を見送りました（次の再生成でフォワードから外れます）。"
+    return (f"✅ GOLD `{name}` v{version} を本番に昇格しました。GOLD ワーカー（15 分ごと）が本番ホスト EA（GoldHostLive）に"
+            "組み込みます。本番ホストがポジションを持っている間は、決済されるまで待ちます。デモでのフォワードも続けます。")
+
+
 def start_restart_task() -> tuple[bool, str]:
     from .post_merge import _ps
 
@@ -538,10 +576,6 @@ class GoldEventModal(discord.ui.Modal):
                   f"discord:{interaction.user.id}")
 
 
-ACTIONS = ("goldkill", "goldresume", "goldresumeyes", "goldpause", "goldunpause", "goldevent", "goldrestart",
-           "goldrest", "goldpick", "goldretire", "goldretireyes", "goldcancel")
-
-
 async def run(bot: Any, interaction: discord.Interaction, fn: Callable[..., str], *args) -> None:
     """Do it in a thread (it waits for the EA), answer in the channel, and bring the panel up to date."""
     if not interaction.response.is_done():
@@ -561,11 +595,14 @@ async def run(bot: Any, interaction: discord.Interaction, fn: Callable[..., str]
 
 
 async def handle(bot: Any, interaction: discord.Interaction, action: str, key: str) -> None:
-    """A press on the panel, on an alert's buttons or on an older post (the caller checked that it is an admin)."""
+    """A press on the panel, on an alert's buttons, on a candidate's question or on an older post (the caller checked
+    that it is an admin)."""
     who = f"discord:{interaction.user.id}"
     if action == "goldevent":                       # a modal must be the first answer
         return await interaction.response.send_modal(GoldEventModal(bot))
     g = settings()[1]
+    if action in ("goldcand", "goldskip"):
+        return await run(bot, interaction, decide, g, key, action == "goldcand", interaction.user.id)
     value = ((interaction.data or {}).get("values") or [""])[0]
     if action == "goldkill":
         asked = time.time()

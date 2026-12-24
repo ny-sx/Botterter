@@ -1075,7 +1075,7 @@ def main(argv: list[str] | None = None) -> None:
     fx.add_argument("arg", nargs="?", help="bridge: the bridge name; demo-test: the symbol (default EURUSD); "
                                            "backtest: strategies/fx/<name>.py; gold: the GOLD EA lane's action "
                                            "(lint | compile | test | gate | status | worker | import | probe | profile "
-                                           "| forward | replace | exclude | build-live | live | resume | comments "
+                                           "| forward | replace | exclude | live | resume | comments "
                                            "| kill | history | screen)")
     fx.add_argument("arg2", nargs="?", help="gold: strategies/gold/<name>.mqh, the job id for import, "
                                             "<old module>:<new module> for replace, or a "

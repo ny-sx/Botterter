@@ -155,3 +155,26 @@ def test_the_research_env_cuts_python_at_the_rolling_holdout_start(monkeypatch):
     want = int(datetime(x.year, x.month, x.day, tzinfo=timezone.utc).timestamp() * 1000) - 3 * 3_600_000
     assert int(env[GOLD_CUTOFF_ENV]) == want
     assert int(env["BOTTERTER_BULK_CUTOFF_MS"]) <= int(datetime.now(timezone.utc).timestamp() * 1000) - 364 * 86_400_000
+
+
+def test_the_independent_reviewer_sees_gold_as_far_as_research_does(tmp_path, monkeypatch):
+    """Found 2026-12-25: it saw GOLD only up to a year ago, not the months the gate weighs most."""
+    from types import SimpleNamespace
+
+    from botterter.agent import research, review
+    from botterter.data.query import GOLD_CUTOFF_ENV
+
+    seen = {}
+    monkeypatch.delenv(GOLD_CUTOFF_ENV, raising=False)
+    monkeypatch.setattr(review, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(review, "REVIEWS_LOG", tmp_path / "reviews.jsonl")
+    monkeypatch.setattr(review, "REVIEWS_DIR", tmp_path / "reviews")
+    monkeypatch.setattr(review, "Snapshot", lambda d: SimpleNamespace(
+        take=lambda: None, verify_and_restore=lambda: SimpleNamespace(violated=False)))
+    monkeypatch.setattr(research, "_run_claude", lambda cmd, prompt, t, d, env=None: seen.update(env) or (0, False, {}))
+    row = {"path": "x.mqh", "last_report": "x.md", "status": "paper"}
+    monkeypatch.setattr(review, "_domain_paths", lambda d: (SimpleNamespace(get=lambda n: row), tmp_path))
+    for domain, cut in (("gold", research._gold_env("RID", {})[GOLD_CUTOFF_ENV]), ("fx", None)):
+        seen.clear()
+        review.run_review(SimpleNamespace(get=lambda *a: {}), "x", claude_cmd=["x"], domain=domain)
+        assert seen.get(GOLD_CUTOFF_ENV) == cut and "BOTTERTER_GOLD_RUN" not in seen

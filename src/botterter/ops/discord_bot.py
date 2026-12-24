@@ -267,10 +267,6 @@ class GoldLiveView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
-GOLD_ACTIONS = ("goldcand", "goldskip", "goldkill", "goldresume", "goldresumeyes", "goldpause", "goldunpause",
-                "goldevent", "goldrestart", "goldrest", "goldpick", "goldretire", "goldretireyes", "goldcancel")
-
-
 HL_ROUTES = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
              "review": "approvals", "pilot": "approvals", "fast": "approvals", "strategy": "strategy",
              "autofix": "approvals", "decision": "approvals"}
@@ -648,8 +644,10 @@ class OpsBot(discord.Client):
             return await self._fast_button(interaction, action, strategy)
         if action in ("afmerge", "afdrop", "decdone", "decdrop", "decpick", "decother"):
             return await self._autofix_button(interaction, action, strategy)
-        if action in GOLD_ACTIONS:
-            return await self._gold_button(interaction, action, strategy)
+        if action.startswith("gold"):
+            from .gold_panel import handle
+
+            return await handle(self, interaction, action, strategy)
         from .eq_discord import EQ_ACTIONS
 
         if action in EQ_ACTIONS:
@@ -699,47 +697,6 @@ class OpsBot(discord.Client):
                 record_post(m.id, ev.get("run_id"), ev.get("kind", "daily"))
         except Exception:
             log.exception("gold post ids not recorded")
-
-    async def _gold_button(self, interaction: discord.Interaction, action: str, key: str) -> None:
-        from ..fx.gold.mql import load_pinned
-        from ..fx.gold.registry import GoldRegistry
-
-        if action not in ("goldcand", "goldskip"):          # the real account: gold_panel.py
-            from .gold_panel import handle
-
-            return await handle(self, interaction, action, key)
-        name, _, version = key.partition("@")
-        uid = interaction.user.id
-        with GoldRegistry() as reg:
-            st = reg.status(name, version)
-            if st != "candidate":
-                return await interaction.response.send_message(f"`{name}` v{version} は現在 {st} です", ephemeral=True)
-            m = load_pinned(name, version)
-            if action == "goldcand":
-                # (human decision 2026-12-24) versions that make the same trades run side by side on the demo, but only
-                # one of them is live: two would risk twice on every signal
-                from ..fx.gold.forward import same_as
-                from ..fx.gold.settings import load_gold_settings
-
-                try:
-                    same = same_as(reg, load_gold_settings(), name, version)
-                except Exception as e:      # noqa: BLE001 - real money: not checked = not promoted
-                    log.exception("gold same trades not measured")
-                    return await interaction.response.send_message(
-                        f"本番の戦略との重なりを確認できなかったので、昇格していません（{e}）", ephemeral=True)
-                if same:
-                    who = "、".join(f"`{s['name']}` v{s['version']}（{s['share']:.0%}）" for s in same)
-                    return await interaction.response.send_message(
-                        f"昇格していません。本番の {who} と取引が重なっていて、本番では 1 本だけにする決まりです。`{name}` に"
-                        "替えるなら、先に本番のほうの「このモジュールを外す」を押してから、もう一度押してください", ephemeral=True)
-            reg.approve(name, version, "approve" if action == "goldcand" else "decline", uid, m.sha256)
-        if action == "goldcand":
-            msg = (f"✅ <@{uid}> が GOLD `{name}` v{version} を本番に昇格しました。GOLD ワーカー（15 分ごと）が本番ホスト "
-                   "EA（GoldHostLive）に組み込みます。本番ホストがポジションを持っている間は、決済されるまで待ちます。"
-                   "デモでのフォワードも続けます。")
-        else:
-            msg = f"⏭ <@{uid}> が GOLD `{name}` v{version} を見送りました（次の再生成でフォワードから外れます）。"
-        await interaction.response.send_message(msg)
 
     async def on_message(self, message: discord.Message) -> None:
         """The human's comments in the GOLD channel: stored for the next GOLD research run (fx/gold/comments.py)."""

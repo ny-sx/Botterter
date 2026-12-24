@@ -275,9 +275,8 @@ def test_e_bh_spans_every_forward_version():
     assert e_bh([25.0], 0.10) == [True]
 
 
-# ---------------------------------------------------------------- approvals and the live build
-def test_only_journaled_approvals_count_and_build_live_needs_one(tmp_path, root, monkeypatch):
-    cfg, g = _fwd_cfg(tmp_path, root)
+# ---------------------------------------------------------------- approvals
+def test_only_journaled_approvals_count(root):
     m = _passed(root)
     _enter(root, m, time.time() - 86400)
     with GoldRegistry(root=root) as reg:
@@ -289,23 +288,11 @@ def test_only_journaled_approvals_count_and_build_live_needs_one(tmp_path, root,
         reg.db.commit()
         assert reg.status(m.name, m.version) == "candidate" and reg.approved() == []
         assert reg.delete_after("approvals", mx) == 1
-    with pytest.raises(GoldRefused, match="no approved"):
-        FW.build_live(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     with GoldRegistry(root=root) as reg:
         reg.approve(m.name, m.version, "approve", 42, m.sha256)
         assert reg.status(m.name, m.version) == "approved" and len(reg.approved()) == 1
         assert reg.delete_after("approvals", mx) == 0          # journaled: kept
     assert (root / "secrets" / "gold_approvals.jsonl").exists()
-    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
-    with pytest.raises(GoldRefused, match="research"):
-        FW.build_live(cfg, g, root)
-    monkeypatch.delenv("BOTTERTER_RESEARCH_CUTOFF_MS")
-    d = FW.build_live(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
-    mq5 = next((d / "MQL5" / "Experts" / "Botterter" / "Gold").glob("GoldHostLive_*.mq5"))
-    text = mq5.read_text(encoding="utf-8")
-    assert "#define BOTTERTER_GOLD_LIVE" in text and m.version in text and mq5.with_suffix(".ex5").exists()
-    readme = (d / "README.md").read_text(encoding="utf-8")
-    assert "人間" in readme and "0 errors" in readme and m.name in readme
 
 
 def test_a_decline_frees_the_slot(tmp_path, root):
@@ -490,6 +477,26 @@ def test_after_a_gold_run_worker_records_are_removed_and_comments_checked(root, 
     w = "\n".join(rec.warnings)
     assert "REMOVED" in w and "[2]" in w
     assert [s["name"] for s in rec.strategies] == [m.name]
+
+
+def test_the_journal_scan_after_a_gold_run_waits_for_the_tester(root, monkeypatch):
+    """Found 2026-12-25: a gate job's run in progress is not recorded yet; the scan would have tainted its version."""
+    from botterter.agent import research
+
+    monkeypatch.setattr("botterter.agent.research.PROJECT_ROOT", root)
+    monkeypatch.setattr("botterter.fx.gold.gate.scan_taints", lambda g, root=None: ["gold_x v1: not recorded"])
+
+    def warnings():
+        rec = research.RunRecord(run_id="RUN1", started=0.0)
+        research._gold_after(SimpleNamespace(get=lambda *a, **k: {}), {"reviewer_enabled": False}, rec,
+                             research._gold_before("RUN1"), set())
+        return "\n".join(rec.warnings)
+    lock = paths(root).tester_lock
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("1", encoding="utf-8")
+    assert "TAINTED" not in warnings()
+    lock.unlink()
+    assert "TAINTED" in warnings()
 
 
 def test_a_module_taken_out_on_discord_during_a_gold_run_stays_out(root, monkeypatch):

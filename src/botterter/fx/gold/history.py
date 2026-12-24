@@ -253,7 +253,7 @@ def readiness(g: dict, root: Path | None = None) -> str | None:
             f"{g['history']['custom_symbol']}")
 
 
-def first_imported(g: dict, root: Path | None = None) -> date | None:
+def first_imported(root: Path | None = None) -> date | None:
     days = [date.fromisoformat(k) for k, n in imported(root).items() if n > 0]
     return min(days) if days else None
 

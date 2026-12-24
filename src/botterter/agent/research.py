@@ -383,14 +383,20 @@ GOLD_WORKER_TABLES = ("gate_results", "forward_events", "forward_slots", "approv
 
 
 def _gold_env(run_id: str, env: dict[str, str]) -> dict[str, str]:
-    """The per-run test budget and the GOLD holdout: tests and GOLD's Python data end at the holdout start (a fixed
-    xm_real_from or, since 2026-12-21, gold.holdout_days before today, rolling); the bulk cut stays a year."""
-    from ..data.query import BULK_CUTOFF_ENV
+    """The environment of a GOLD research run: the per-run test budget and the lane's data view."""
     from ..fx.gold.gate import RUN_ENV
+
+    return {**gold_data_env(env), RUN_ENV: run_id}
+
+
+def gold_data_env(env: dict[str, str]) -> dict[str, str]:
+    """`env` with the GOLD lane's data view: tests and GOLD's Python data end at the holdout start (a fixed xm_real_from
+    or, since 2026-12-21, gold.holdout_days before today, rolling); the bulk cut stays a year. For the research run and
+    the independent reviewer (until 2026-12-25 the reviewer saw GOLD only up to a year ago)."""
+    from ..data.query import BULK_CUTOFF_ENV
     from ..fx.gold.settings import load_gold_settings
 
     env = dict(env)
-    env[RUN_ENV] = run_id
     g = load_gold_settings()
     # the bulk year stays hidden for the other instruments; GOLD's own holdout (rolling since 2026-12-21) is the
     # GOLD cut below
@@ -431,6 +437,7 @@ def _gold_after(settings: Settings, a: dict, rec: "RunRecord", ctx: dict, files_
     from ..fx.gold.gate import scan_taints
     from ..fx.gold.registry import GoldRegistry
     from ..fx.gold.settings import load_gold_settings, paths as gold_paths
+    from ..fx.gold.tester import tester_busy
     from .review import latest_review
 
     gp = gold_paths()
@@ -456,7 +463,9 @@ def _gold_after(settings: Settings, a: dict, rec: "RunRecord", ctx: dict, files_
     if left:
         rec.warnings.append(f"コメント {left} に回答していません（次の GOLD 研究で必ず回答する）")
     try:
-        for t in scan_taints(load_gold_settings()):
+        g = load_gold_settings()
+        # a run in progress (the worker's gate job) is recorded only when it ends: the worker scans after it
+        for t in [] if tester_busy(g) else scan_taints(g):
             rec.warnings.append(f"TAINTED (a tester run botterter did not record; the gate refuses it): {t}")
     except Exception as e:  # noqa: BLE001
         rec.warnings.append(f"tester journal scan failed: {e}")
@@ -495,7 +504,9 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
     research_eq.md): no scanner inbox, the equity registry (state/eq_registry.sqlite), strategies/eq/, its own run log
     and 日報 (reports/eq_daily/), posted to the equity Discord channel only. domain 'fx' (2026-12-18): the MT5 / XM
     cycle (research_fx.md), the same shape with strategies/fx/, the FX gate (state/fx_registry.sqlite), reports/fx_daily/
-    and the FX Discord channel."""
+    and the FX Discord channel. domain 'gold' (2026-12-20): the GOLD EA lane (research_gold.md), strategies/gold/,
+    records of its own (fx/gold/registry.py; the worker runs its gate later), reports/fx_gold/daily/ and the GOLD
+    channels."""
     from ..scanners.runner import scan_and_store
     from ..scanners.store import CandidateStore
 

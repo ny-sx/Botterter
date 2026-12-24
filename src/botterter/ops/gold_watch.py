@@ -59,7 +59,6 @@ WORKER_STALE_MIN = 60          # the worker runs every 15 min
 REALERT_S = 12 * 3600
 WORKER_OVER_S = 25 * 60        # a failed worker step that then worked in two runs (15 min apart) is over
 NEWS_CONFIRM_S = (60, 900)     # server seconds between two reads of news_ok=0 (price_ok=0) that confirm each other
-ALL_KILL_FILE = "botterter_gold_kill"
 OPEN_IN_WINDOW_S = 120         # closing before a release takes the EA seconds
 CALENDAR_AHEAD_S = 5 * 86400   # the EA reads 7 days ahead
 CALENDAR_GAP_S = 3600          # the two calendars' next windows start this far apart ...
@@ -273,7 +272,7 @@ class GoldWatch:
             self.state["forward_id"] = r["id"]
             await self._forward_event(r)
 
-    async def _forward_event(self, r: sqlite3.Row) -> None:
+    async def _forward_event(self, r) -> None:
         d = json.loads(r["detail_json"] or "{}")
         key = f"{r['name']}@{r['version']}"
         if r["event"] == "entered":

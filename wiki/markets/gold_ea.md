@@ -17,10 +17,10 @@ account (since 2026-12-22; before, a human loaded each build). It overrides "No 
 | | |
 |---|---|
 | account type | KIWAMI極 for the tester, the forward demo and live |
-| style | M1 .. M15 scalping to day trading; a stop and a target on every order; never held over the daily break or the weekend (no swaps); H1 .. D1 as filters |
+| style | M1 .. M15 scalping to day trading; a stop and a target on every order; closed before the daily break and the weekend, except a module whose header says `OVERNIGHT: yes`, which keeps its position over weekday nights ("Overnight modules" below); H1 .. D1 as filters |
 | research | its own run `botterter agent run --domain gold` (01:00 / 13:00 / 19:00 since 2026-12-21), prompt `agents/prompts/research_gold.md`, 日報 `reports/fx_gold/daily/`, Discord `DISCORD_CHANNEL_GOLD` / `DISCORD_CHANNEL_GOLD_STRATEGY`; every research tester run → `DISCORD_CHANNEL_GOLD_BACKTEST` (human request 2026-12-20); after each 日報 the forward demo's trades and P&L per strategy → `DISCORD_CHANNEL_GOLD_FORWARD`, gate results and manual gate jobs → `DISCORD_CHANNEL_GOLD_GATE` (else the GOLD channel) (human requests 2026-12-23; written by the research wrapper to `state/fx/gold/forward_status/`, not to `reports/`: research runs do not see forward P&L) |
 | comments | the human writes or replies in the GOLD channel; the bot stores admins' messages (`state/fx/gold/comments.sqlite`, insert-only), screenshots under `reports/fx_gold/comments/att/`; the next GOLD run must answer every open comment |
-| forward | one **host EA** on a KIWAMI demo account (¥100,000), attached once by the human; gate passes are added and it is recompiled automatically, but the running terminal does not reload it (found 2026-12-22): since 2026-12-22 (human request, `gold.forward.restart`) the worker's "host load" step restarts the forward demo terminal once per build the EA has not loaded (closed like its close button, started again; the chart comes back with the new build), since 2026-12-23 only once the host is flat (a position adopted after a restart is logged without its stop distance, R = 0; at most 6 h of waiting). The daily evaluation counts the entry day too, with what closed after the entry (human decision 2026-12-23), and keeps logged trades without a stop distance out of R and those without a signal price out of the entry cost; 30 min after that restart it alerts on the GOLD channel and the human attaches GoldHostFwd again |
+| forward | one **host EA** on a KIWAMI demo account (¥3,000,000 since 2026-12-23, ¥100,000 before), attached once by the human; gate passes are added and it is recompiled automatically, but the running terminal does not reload it (found 2026-12-22): since 2026-12-22 (human request, `gold.forward.restart`) the worker's "host load" step restarts the forward demo terminal once per build the EA has not loaded (closed like its close button, started again; the chart comes back with the new build), since 2026-12-23 only once the host is flat (a position adopted after a restart is logged without its stop distance, R = 0; at most 6 h of waiting). The daily evaluation counts the entry day too, with what closed after the entry (human decision 2026-12-23), and keeps logged trades without a stop distance out of R and those without a signal price out of the entry cost; 30 min after that restart it alerts on the GOLD channel and the human attaches GoldHostFwd again |
 | live | capital ¥300,000 (human decision 2026-12-23, was ¥100,000: at 0.01 lots a trade risked ¥632-1,769 in the forward, so the live trial's 1 % cap of that day would have skipped ~5 of 7 trades at ¥100,000); (human decision 2026-12-24) 1 % of the balance at the stop, and 0.01 lot where the balance is too small for that, never a skip (**Lots** under "Live" below); (human decision 2026-12-22) one host EA `GoldHostLive` on a portable terminal of the real KIWAMI account (`gold.live.terminal`), attached once by the human; approvals on `DISCORD_CHANNEL_GOLD_APPROVALS` go in automatically (`fx/gold/live.py`). Python never sends an order and never connects to the real account. Since 2026-12-23 the worker's first step starts the live terminal (/portable) when it is not running after a reboot / logon or a crash (`gold.live.autostart`; the worker itself runs only after a logon) and ops posts it |
 
 ## Pieces
@@ -41,10 +41,10 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
 ```
 
 ## The framework (what a module never does itself)
-- **Sizing**: lots = risk % × balance × conviction ÷ (stop distance × value of 1 lot per price unit); below half the
-  minimum lot → skip (the forward demo: the minimum lot), half to one → the minimum lot; capped by `max_lots` and the
-  open-risk cap (not on the forward demo). In the tester: fixed
-  lots (`gold.tester.fixed_lots`) so every grid point and window is comparable; results are also given in R.
+- **Sizing**: lots = risk % × balance × conviction ÷ (stop distance × value of 1 lot per price unit); half to one minimum
+  lot → the minimum lot; below half of it → the minimum lot on both hosts (the forward demo and, since 2026-12-24, live:
+  **Lots** below), a skip in the tester; capped by `max_lots` and the open-risk cap (not on the forward demo). In the
+  tester: fixed lots (`gold.tester.fixed_lots`) so every grid point and window is comparable; results are also given in R.
 - **Orders**: market orders with server-side stop and target, magic 78000 + id (the tester: 78000; forward: 78000 + its
   forward slot), comment `bg:<name>`, filling mode fallback. On charts (since 2026-12-24) entries are sent without
   waiting for the server's answer (`OrderSendAsync`; the answer comes to `Transaction`, a refused order is sent once
@@ -95,15 +95,16 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
 - (2026-12-24) **Terminals the lane needs:** the worker (every 15 min) starts the live, the forward and the collector's terminal (the calendar source) again when one does not run, 3 tries 30 s apart, NOTICE / FAILED to Discord (`ensure_live_terminal`, `ensure_other_terminals`).
 
 ## The gate (`fx/gold/gate.py`, values in `config/fx.yaml` `gold.gate`)
-Every grid point over the whole real-tick history (`gold.tester.history_from` .. today; `fx gold probe` shows where
-real ticks begin), fixed lots, 250 ms. Walk-forward on daily P&L before the newest 365 days: 1 + 6 chunks, each test
-window traded with the point whose daily Sharpe was best before it. Pass = all of: out-of-sample net > 0; still > 0
+Every grid point on XM's real ticks from `gold.history.from` (2025-01-01) to the gate day, fixed lots, 250 ms. The newest
+90 days are the holdout (`gold.holdout_days`; 365 until 2026-12-21). Walk-forward on daily P&L before it: 1 + 6 chunks,
+each test window traded with the point whose daily Sharpe was best before it. Checks: out-of-sample net > 0; still > 0
 with one more spread per trade; ≥ 4 of 6 windows positive; ≥ 200 out-of-sample trades; DSR ≥ 0.5 with N = grid +
-every other gate trial of the lane (since 2026-12-24; before: of the FAMILY + earlier versions of the file); the newest 365 days > 0 with ≥ 50 trades at the
-point chosen before them; ≥ 95 % real-tick days (else `history`); the trade logs match the tester's own figures. A
-version whose file was run in the tester outside botterter's records (the journal scan) is tainted and refused.
-**Since 2026-12-21 (human decision: weigh the recent past, send more modules to the forward demo)** a pass needs
-only `gold.gate.required`: the newest 2 walk-forward windows positive in sum (`recent_windows`), still positive with
+every other gate trial of the lane (since 2026-12-24; before: of the FAMILY + earlier versions of the file); the holdout
+> 0 with ≥ 50 trades at the point chosen before it; ≥ 95 % real-tick days (else `history`); the trade logs match the
+tester's own figures. A version whose file was run in the tester outside botterter's records (the journal scan) is
+tainted and refused.
+**Until 2026-12-21 a pass needed all of them. Since then (human decision: weigh the recent past, send more modules to the
+forward demo)** it needs only `gold.gate.required`: the newest 2 walk-forward windows positive in sum (`recent_windows`), still positive with
 one more spread (`recent_costs_stressed`), the holdout positive with ≥ 50 trades (since 2026-12-24 also with fewer:
 "Old years" below), real-tick quality and matching logs. The whole walk-forward, ≥ 4 of 6 windows, ≥ 200 trades and the DSR are still computed and shown in the report
 ("shown only"), not required. Reason: gold's volatility in 2026 is several times 2024's, so rules that work now
@@ -393,8 +394,6 @@ the 日報 and the reviews (commit 817bc14).
   from the files that EA wrote on 19 days, add up to the yen, with the withdrawal and the deposit apart from the profit.
   **Not covered there, so for the rehearsal**: a restart with open positions, algo trading off, a lost connection, Discord
   itself.
-- `botterter fx gold build-live` still writes a standalone copy with a README into `state/fx/gold/live/<build>/` (a
-  VPS would need it; automatic management needs the operating PC).
 
 ## Open items for the human
 - ~~The KIWAMI symbol name~~: `GOLD#` (2026-12-20).
@@ -408,15 +407,25 @@ the 日報 and the reviews (commit 817bc14).
 - Skipped entry signals are logged per module in `Common\Files\botterter_gold\skips_<login>.csv` (charts only). The
   forward evaluation counts them per module (`skips`, `skips_shared` = `open_risk` + `account_loss`, the skips that
   the other modules on the shared demo account caused and the tester never has; no new ones since 2026-12-24, when the
-  demo lost its shared limits); `reports/fx_gold/forward.md` shows them.
-- Ops watches the forward host's status file too (stale > 10 min, algo trading off, disconnected, no calendar).
+  demo lost its shared limits); `reports/fx_gold/forward.md` shows them. `lots` = smaller than the minimum lot;
+  `no_price` (since 2026-12-25; `lots` before) = the terminal had no exchange rate to price the stop in JPY. Both hosts
+  ask for that rate when they start and every 5 s, because a terminal without USDJPY in its Market Watch answers the
+  first question wrongly: the first signal after a start was lost on the rehearsal's account.
+- Ops watches the forward host's status file too (stale > 10 min, algo trading off, disconnected, no calendar, no
+  exchange rate).
 - A host that does not compile is a FAILED worker line (posted on the GOLD channel); the old build keeps running.
+- Known limit (review 2026-12-25): what a module itself remembers of its open trade is lost when the terminal stops or
+  restarts while the position is open. The stop and the target stay at XM and the framework's plan is kept
+  (`pos_<login>_<magic>.txt`), but `gold_level_break_vol_be75` and `gold_h1_bb_follow_h` forget that the price had already
+  gone 75 % of the way to the target, so their break-even exit is off until it gets there again. Left as is: a change
+  would be a new version with a new gate run. A new build waits for a flat host, so only a crash or a reboot can cause it.
 - Backups (human decision 2026-12-23): the ops service copies state/ once a day (every *.sqlite through SQLite's
   backup API, *.json / *.jsonl, the pinned modules; not secrets/, state/agent_runs/, state/fx/gold/runs/) into
   `C:/botterter_backup/<YYYYMMDD>/` and keeps 14 days (`ops/backup.py`). Restore = stop the processes, copy the files
   back into state/.
 - Windows Update does not restart the PC while a user is logged on (`NoAutoRebootWithLoggedOnUsers`, set by the human
-  2026-12-23): restart by hand on a weekend (GOLD is closed from Saturday ~07:00 to Monday ~07:00 JST).
+  2026-12-23): restart by hand on a weekend (GOLD is closed from Saturday ~07:00 to Monday ~08:00 JST, in summer an
+  hour earlier).
 
 ## Review 2026-12-23 (Opus 5.6) and its fixes
 - **Release file 2 h early**: the calendar terminal started at 15:22:25 and exported the history 3 s later, before it knew

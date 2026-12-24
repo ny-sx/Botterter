@@ -406,7 +406,7 @@ def run(args) -> None:
         from .gold.cli import run as gold_run
         if args.arg == "worker":
             setup_logging(s.log_dir, "fx_gold_worker")
-        gold_run(args, cfg, data_dir)
+        gold_run(args, cfg)
     elif a == "sweep":
         setup_logging(s.log_dir, "fx_sweep")
         from .lab import sync_sweep

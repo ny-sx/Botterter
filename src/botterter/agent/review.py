@@ -158,7 +158,7 @@ def _rel(p: str | None) -> str:
 def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = None,
                apply: bool = True, domain: str = "hl") -> dict:
     """Review one strategy. apply=True: a `reject` moves a `paper` strategy to `rejected` (actor reviewer)."""
-    from .research import _run_claude, find_claude, research_env, with_domain_rules
+    from .research import _run_claude, find_claude, gold_data_env, research_env, with_domain_rules
 
     reg, strat_dir = _domain_paths(domain)
     row = reg.get(name)
@@ -189,8 +189,9 @@ def run_review(settings: Settings, name: str, claude_cmd: list[str] | None = Non
     # the reviewer is an agent session like the research agent: the same data view (HL ends holdout_days before now,
     # Binance bulk and equity data bulk.confirm_days before now). Before 2026-12-17 it inherited the caller's
     # environment and could read the holdout the gate keeps hidden; its findings reach later research runs.
+    env = gold_data_env(research_env()) if domain == "gold" else research_env()
     code, timed_out, data = _run_claude(cmd, prompt, float(a.get("reviewer_timeout_minutes", 30)) * 60, run_dir,
-                                        env=research_env())
+                                        env=env)
     rec = {"review_id": review_id, "name": name, "domain": domain, "started": t0, "minutes": (time.time() - t0) / 60,
            "report": row["last_report"], "exit_code": code, "timed_out": timed_out,
            "cost_usd_equiv": data.get("total_cost_usd"), "num_turns": data.get("num_turns"), "warnings": []}

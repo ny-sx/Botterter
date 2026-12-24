@@ -86,24 +86,24 @@ def _status(g, login="123", whole=False, **kw):
 # ---------------------------------------------------------------- the live build
 def test_the_live_host_is_built_after_an_approval_and_entered_once(tmp_path, root):
     cfg, g = gold_cfg(tmp_path, root)
-    assert "not set up" in L.update_live_host(cfg, g, root)
+    assert "not set up" in L.update_live_host(g, root)
     cfg, g = _live_cfg(tmp_path, root)
     fl = FakeLauncher(root, tmp_path / "common")
-    assert "no approved" in L.update_live_host(cfg, g, root, launcher=fl)
-    assert "0 modules" in L.update_live_host(cfg, g, root, launcher=fl, force=True)    # the first setup: empty host
+    assert "no approved" in L.update_live_host(g, root, launcher=fl)
+    assert "0 modules" in L.update_live_host(g, root, launcher=fl, force=True)    # the first setup: empty host
     mq5 = tmp_path / "LIVE" / "MQL5" / "Experts" / "Botterter" / "Gold" / "GoldHostLive.mq5"
     assert mq5.exists() and "#define BOTTERTER_GOLD_LIVE" in mq5.read_text(encoding="utf-8")
     m = _approved(root)
     with GoldRegistry(root=root) as reg:
         assert reg.status(m.name, m.version) == "approved"
-    out = L.update_live_host(cfg, g, root, launcher=fl)
+    out = L.update_live_host(g, root, launcher=fl)
     assert "1 modules" in out, out
     text = mq5.read_text(encoding="utf-8")
     assert m.version in text and mq5.with_suffix(".ex5").exists()
     with GoldRegistry(root=root) as reg:
         assert reg.status(m.name, m.version) == "live"
         assert [e["event"] for e in reg.forward_events(m.name, m.version)].count("live_entered") == 1
-    assert "up to date" in L.update_live_host(cfg, g, root, launcher=fl)
+    assert "up to date" in L.update_live_host(g, root, launcher=fl)
     st = json.loads(L.live_state_path(root).read_text(encoding="utf-8"))
     assert st["modules"][0]["magic"] == 78001 and st["build_id"].startswith("live-")
     # the forward demo keeps running a live version
@@ -116,21 +116,21 @@ def test_a_new_module_waits_until_the_live_host_is_flat_but_a_removal_does_not(t
     cfg, g = _live_cfg(tmp_path, root)
     fl = FakeLauncher(root, tmp_path / "common")
     a = _approved(root, "gold_one_aa")
-    L.update_live_host(cfg, g, root, launcher=fl)
+    L.update_live_host(g, root, launcher=fl)
     b = _approved(root, "gold_two_bb")
     _status(g, positions="1")
-    out = L.update_live_host(cfg, g, root, launcher=fl)
+    out = L.update_live_host(g, root, launcher=fl)
     assert "wait until the live host is flat" in out and b.name in out
     with GoldRegistry(root=root) as reg:
         assert reg.status(b.name, b.version) == "approved"
     _status(g, positions="1", ts_utc=str(int(time.time()) - 3600))      # stale: the host is not running
-    assert "2 modules" in L.update_live_host(cfg, g, root, launcher=fl)
+    assert "2 modules" in L.update_live_host(g, root, launcher=fl)
     with GoldRegistry(root=root) as reg:
         assert reg.status(b.name, b.version) == "live"
     _status(g, positions="1")
     assert L.retire_by_human(a.name, a.version, 7, root) == "retired"
     assert L.retire_by_human(a.name, a.version, 7, root) == "already retired"
-    out = L.update_live_host(cfg, g, root, launcher=fl)
+    out = L.update_live_host(g, root, launcher=fl)
     assert "1 modules" in out, out
     with GoldRegistry(root=root) as reg:
         assert reg.status(a.name, a.version) == "retired"
@@ -148,10 +148,10 @@ def test_the_live_host_needs_a_journaled_approval_and_no_research_session(tmp_pa
         reg.db.commit()
     (root / "secrets" / "gold_approvals.jsonl").unlink()
     fl = FakeLauncher(root, tmp_path / "common")
-    assert "no approved" in L.update_live_host(cfg, g, root, launcher=fl)
+    assert "no approved" in L.update_live_host(g, root, launcher=fl)
     monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
     with pytest.raises(GoldRefused, match="research"):
-        L.update_live_host(cfg, g, root, launcher=fl)
+        L.update_live_host(g, root, launcher=fl)
 
 
 def test_the_live_terminal_must_be_its_own(tmp_path, root):
@@ -186,7 +186,7 @@ def _live_trades(magic: int, start: date, days: int, r_mean: float, seed: int = 
 def test_a_live_version_far_below_its_backtest_is_retired(tmp_path, root):
     cfg, g = _live_cfg(tmp_path, root)
     m = _approved(root)
-    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     with GoldRegistry(root=root) as reg:
         reg.db.execute("update forward_events set ts = ? where event = 'live_entered'", (time.time() - 90 * 86400,))
         reg.db.commit()
@@ -206,12 +206,12 @@ def test_a_live_version_far_below_its_backtest_is_retired(tmp_path, root):
 def test_a_version_removed_from_the_forward_demo_leaves_live(tmp_path, root):
     cfg, g = _live_cfg(tmp_path, root)
     m = _approved(root)
-    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     with GoldRegistry(root=root) as reg:
         reg.forward_event(m.name, m.version, "removed", {"why": "forward drawdown"})
     out = L.evaluate_live(g, root, trades=pd.DataFrame())
     assert len(out) == 1 and "フォワードデモから外れました" in out[0]
-    assert "0 modules" in L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    assert "0 modules" in L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
 
 
 # ---------------------------------------------------------------- kill / resume
@@ -238,7 +238,7 @@ def test_live_kill_and_resume_files(tmp_path, root):
 
 # ---------------------------------------------------------------- Discord
 def test_only_promotion_questions_go_to_the_gold_approvals_channel():
-    from botterter.ops.discord_bot import GOLD_ACTIONS, route
+    from botterter.ops.discord_bot import route
 
     full = {"alerts": 1, "approvals": 2, "gold": 4, "gold_approvals": 7}
     assert route({"kind": "gold_candidate", "domain": "gold"}, full) == "gold_approvals"
@@ -248,7 +248,6 @@ def test_only_promotion_questions_go_to_the_gold_approvals_channel():
     no = {"alerts": 1, "approvals": 2, "gold": 4}
     assert route({"kind": "gold_live", "domain": "gold"}, no) == "gold"        # never the HL approvals channel
     assert route({"kind": "gold_live", "domain": "gold"}, {"approvals": 2}) is None
-    assert {"goldcand", "goldskip", "goldresume", "goldkill", "goldretire"} <= set(GOLD_ACTIONS)
     src = (ROOT / "src" / "botterter" / "ops" / "discord_bot.py").read_text(encoding="utf-8")
     assert '"本番に昇格"' in src and "DISCORD_CHANNEL_GOLD_APPROVALS" in src
     assert "DISCORD_CHANNEL_GOLD_APPROVALS=" in (ROOT / "scripts" / "setup_secrets.ps1").read_text(encoding="utf-8")
@@ -269,7 +268,7 @@ def test_the_watch_posts_live_entries_halts_kills_and_a_dead_live_host(tmp_path,
     w = GoldWatch(SimpleNamespace(), events, root=root)
     w._gold_settings = lambda: g
     m = _approved(root)
-    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     asyncio.run(w.tick())
     evs = _drain(events)
     live = [e for e in evs if e["kind"] == "gold_live"]
@@ -316,10 +315,10 @@ def test_a_new_live_build_restarts_the_live_terminal_and_the_load_is_checked(tmp
     cfg, g = _live_cfg(tmp_path, root, restart=True)
     calls = []
     _approved(root)
-    out = L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+    out = L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"),
                              restarter=lambda term: calls.append(term) or "live terminal restarted")
     assert calls == [tmp_path / "LIVE"] and out.endswith("live terminal restarted")
-    assert L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+    assert L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"),
                               restarter=lambda term: calls.append(term) or "x").startswith("live host up to date")
     assert len(calls) == 1                                           # no build, no restart
     want = json.loads(L.live_state_path(root).read_text(encoding="utf-8"))["build_id"]
@@ -368,11 +367,11 @@ def test_a_live_terminal_without_portable_is_found_and_nothing_is_built(tmp_path
     cfg, g = _live_cfg(tmp_path, root, restart=True)
     _approved(root)
     calls = []
-    out = L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+    out = L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"),
                              restarter=lambda term: calls.append(term) or "x", portable=lambda term: [22772])
     assert "without /portable" in out and "FAILED" not in out and calls == []
     assert not L.live_state_path(root).exists()                    # nothing built, nothing restarted
-    out = L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"),
+    out = L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"),
                              restarter=lambda term: calls.append(term) or "x", portable=lambda term: [])
     assert "1 modules" in out and calls == [tmp_path / "LIVE"]
 
@@ -409,7 +408,7 @@ def test_the_live_trial_retires_a_module_that_lost_its_budget_and_records_a_pass
     cfg, g = _live_cfg(tmp_path, root)
     a = _approved(root)
     b = _approved(root, name="gold_two_bb")
-    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     with GoldRegistry(root=root) as reg:
         ma, mb = reg.slot(a.name, a.version), reg.slot(b.name, b.version)
         assert reg.status(a.name, a.version) == reg.status(b.name, b.version) == "live"
@@ -422,7 +421,7 @@ def test_the_live_trial_retires_a_module_that_lost_its_budget_and_records_a_pass
     with GoldRegistry(root=root) as reg:
         assert reg.status(a.name, a.version) == "retired" and reg.status(b.name, b.version) == "live"
     assert L.check_trials(g, root) == []                                     # once
-    built = L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    built = L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     assert "1 modules" in built                                              # the next build drops it
     _status(g, trial=f"{mb}:30:900.00:5000.00:passed")
     assert "live trial passed" in L.check_trials(g, root)[0]
@@ -442,7 +441,7 @@ def test_the_watch_posts_a_finished_trial_and_the_promotion_question_names_the_t
     w = GoldWatch(SimpleNamespace(), events, root=root)
     w._gold_settings = lambda: g
     m = _approved(root)
-    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     with GoldRegistry(root=root) as reg:
         reg.forward_event(m.name, m.version, "live_trial_passed", {"closes": 30, "net": 1234.0})
     asyncio.run(w.tick())
@@ -504,7 +503,7 @@ def test_the_worker_starts_the_live_terminal_when_it_is_not_running(tmp_path, ro
     starter = started.append
     assert L.ensure_live_terminal(g, root, starter=starter, pids=lambda exe: []).startswith(
         "the live host was never built")                                 # before the human's first setup: nothing
-    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"), force=True)
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"), force=True)
     assert L.ensure_live_terminal(g, root, starter=starter, pids=lambda exe: [4242]) == \
         "the live terminal runs (pid 4242)" and started == []
     monkeypatch.setattr(L, "START_CHECK_S", 0)
@@ -523,7 +522,7 @@ def test_the_worker_starts_the_live_terminal_when_it_is_not_running(tmp_path, ro
 def test_a_live_terminal_that_crashes_at_start_is_tried_three_times(tmp_path, root, monkeypatch):
     """2026-12-24: terminal64.exe crashes at start at times (0x80000004): the start is checked and tried again."""
     cfg, g = _live_cfg(tmp_path, root)
-    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"), force=True)
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"), force=True)
     monkeypatch.setattr(L, "START_CHECK_S", 0)
     monkeypatch.setattr(L, "START_RETRY_S", 0)
     started = []
@@ -760,7 +759,7 @@ def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root):
     w = GoldWatch(SimpleNamespace(), events, root=root)
     w._gold_settings = lambda: g
     _approved(root)
-    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     hp = root / "state" / "fx" / "gold" / "host_fwd.json"
     hp.write_text(json.dumps({"build_id": "fwd-x", "ts": time.time(), "modules": []}), encoding="utf-8")
     t0 = 1798086000
@@ -791,7 +790,7 @@ def test_the_live_calendar_alert_also_needs_a_second_read(tmp_path, root):
     w = GoldWatch(SimpleNamespace(), events, root=root)
     w._gold_settings = lambda: g
     _approved(root)
-    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     seen = []
     for i in range(2):
         _status(g, news_ok="0", server_time=str(1798086000 + 120 * i))
@@ -809,7 +808,7 @@ def test_the_worker_starts_the_forward_and_the_collector_terminal_too(tmp_path, 
     cfg = {"bridges": {"xm_std_demo": {"terminal": str(tmp_path / "STD" / "terminal64.exe"), "collect": True},
                        "xm_kiwami_demo": {"terminal": str(tmp_path / "KIWAMI" / "terminal64.exe"), "collect": False},
                        "xm_gold_fwd": {"terminal": str(tmp_path / "FWD" / "terminal64.exe"), "collect": False}}}
-    g = {"forward_bridge": "xm_gold_fwd"}
+    g = {"forward_bridge": "xm_gold_fwd", "terminals_autostart": True}
     assert [lab for lab, _ in L.other_terminals(cfg, g)] == ["forward", "xm_std_demo (collector, calendar)"]
     monkeypatch.setattr(L, "START_CHECK_S", 0)
     monkeypatch.setattr(L, "START_RETRY_S", 0)

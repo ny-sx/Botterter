@@ -171,7 +171,7 @@ def test_import_runs_the_script_and_lists_the_days(tmp_path, root):
     assert "[StartUp]" in ini and "Script=Botterter\\Gold\\GoldImportTicks" in ini and "Symbol=GOLD" in ini
     have = H.imported(root)
     assert have["2026-07-03"] == 120 and have["2026-07-05"] == 10
-    assert H.readiness(g, root) is None and H.first_imported(g, root) == date(2026, 6, 29)
+    assert H.readiness(g, root) is None and H.first_imported(root) == date(2026, 6, 29)
     assert H.imported_range(root) == (date(2026, 6, 29), date(2026, 7, 5))
     assert not list((tmp_path / "common" / "botterter_gold" / "import").glob("*.bin"))   # day files cleaned up
     assert H.import_days(cfg, g, root, launcher=fl).endswith("nothing to import")
@@ -244,7 +244,7 @@ def test_the_gate_waits_for_the_history_then_runs_both_segments(tmp_path, root):
     p = write_module(root)
     G.run_test(p, None, "2026-06-22", "2026-07-06", cfg, g, root, tester=tst)
     m = load_module(p, root)
-    jid = G.request_gate(p, cfg, g, root)
+    jid = G.request_gate(p, g, root)
     n = len(fl.runs)
     out = G.run_gate_jobs(cfg, g, root, tester=tst)
     assert "waits" in out[0] and "not complete" in out[0] and len(fl.runs) == n
@@ -309,7 +309,7 @@ def test_plan_a_runs_the_gate_on_gold_alone_with_the_holdout_from_the_fixed_day(
     p = write_module(root)
     G.run_test(p, None, "2026-06-22", "2026-07-06", cfg, g, root, tester=tst)
     m = load_module(p, root)
-    jid = G.request_gate(p, cfg, g, root)
+    jid = G.request_gate(p, g, root)
     out = G.run_gate_jobs(cfg, g, root, tester=tst)
     assert "done" in out[0], out
     assert fl.symbols[-2:] == ["GOLD", "GOLD"]

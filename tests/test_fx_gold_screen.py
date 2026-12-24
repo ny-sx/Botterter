@@ -169,13 +169,13 @@ def test_the_worker_runs_the_screen_once_a_day_in_a_child(root, tmp_path):
         return 0, "screen ...\n" + json.dumps({"combos": 10, "beat90": 2, "chance90": 1.0, "shortlist": 1,
                                                   "report": "reports/fx_gold/screen/x.md"})
     day = date(2026, 12, 24)
-    out = screen_step({}, g, root, today=day, runner=ok_runner)
+    out = screen_step(root, today=day, runner=ok_runner)
     assert calls == [["fx", "gold", "screen"]] and "1 leads" in out[0]
-    assert screen_step({}, g, root, today=day, runner=ok_runner) == [] and len(calls) == 1
+    assert screen_step(root, today=day, runner=ok_runner) == [] and len(calls) == 1
     paths(root).research_lock.parent.mkdir(parents=True, exist_ok=True)
     paths(root).research_lock.write_text("x", encoding="utf-8")
-    assert "waits" in screen_step({}, g, root, today=date(2026, 12, 25), runner=ok_runner)[0]
+    assert "waits" in screen_step(root, today=date(2026, 12, 25), runner=ok_runner)[0]
     paths(root).research_lock.unlink()
-    bad = screen_step({}, g, root, today=date(2026, 12, 25), runner=lambda *a: (1, "Traceback\nValueError: boom"))
+    bad = screen_step(root, today=date(2026, 12, 25), runner=lambda *a: (1, "Traceback\nValueError: boom"))
     assert bad[0].startswith("FAILED") and "boom" in bad[0]
-    assert screen_step({}, g, root, today=date(2026, 12, 25), runner=ok_runner) == []     # one try a day
+    assert screen_step(root, today=date(2026, 12, 25), runner=ok_runner) == []     # one try a day

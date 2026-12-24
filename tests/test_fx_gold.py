@@ -130,10 +130,21 @@ def test_limits_are_strict_and_rendered_with_their_hash(root):
     p.write_text(yaml.safe_dump({**raw, "risk_per_trade_pct": 50}), encoding="utf-8")
     with pytest.raises(ValueError, match="risk_per_trade_pct"):
         load_gold_limits(root)
-    for old in ({"live_trial_max_risk_pct": 1.0}, {}):          # retired 2026-12-24: the file may keep it, no rule left
-        p.write_text(yaml.safe_dump({k: v for k, v in raw.items() if k != "live_trial_max_risk_pct"} | old),
-                     encoding="utf-8")
-        assert load_gold_limits(root) == lim and "live_trial_max_risk_pct" not in lim
+
+
+def test_the_defaults_are_the_values_of_the_config():
+    """2026-12-25: a line lost in config/fx.yaml must not bring an old rule back unnoticed: change both together."""
+    from botterter.fx.gold.settings import _DEFAULTS
+
+    def flat(d: dict) -> dict:
+        return {(k, kk): x for k, v in d.items() for kk, x in (v.items() if isinstance(v, dict) else [("", v)])}
+    own = {("tester", "terminal"), ("tester", "metaeditor"), ("tester", "common_files"), ("forward_bridge", ""),
+           ("live", "terminal"), ("live", "metaeditor")}                                     # this PC's: no default
+    # the running ops service refuses a key it does not know: into fx.yaml only after its restart
+    later = {("terminals_autostart", "")}
+    raw = flat(yaml.safe_load((ROOT / "config" / "fx.yaml").read_text(encoding="utf-8"))["gold"])
+    ours = {k: v for k, v in flat(_DEFAULTS).items() if k not in own | later}
+    assert {k: v for k, v in raw.items() if k not in own} == ours
 
 
 def test_gold_settings_are_checked(tmp_path, root):
@@ -388,25 +399,25 @@ def test_the_gate_request_rules(tmp_path, root, monkeypatch):
     cfg, g = gold_cfg(tmp_path, root, gold={"budget": {"gates_per_run": 1}})
     p = write_module(root)
     with pytest.raises(G.GoldRefused, match="test"):
-        G.request_gate(p, cfg, g, root)
+        G.request_gate(p, g, root)
     tst = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=tst)
     monkeypatch.setenv(G.RUN_ENV, "R1")
-    jid = G.request_gate(p, cfg, g, root)
+    jid = G.request_gate(p, g, root)
     m = load_module(p, root)
     assert jid >= 1 and (paths(root).state / "modules" / f"{m.name}_{m.version}.mqh").exists()
     with pytest.raises(G.GoldRefused, match="already"):
-        G.request_gate(p, cfg, g, root)
+        G.request_gate(p, g, root)
     p2 = write_module(root, "gold_ema_two")
     G.run_test(p2, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=tst)
     with pytest.raises(G.GoldRefused, match="gates_per_run"):
-        G.request_gate(p2, cfg, g, root)
+        G.request_gate(p2, g, root)
     with GoldRegistry(root=root) as reg:
         reg.taint("gold_ema_two", load_module(p2, root).version, "journal")
         assert reg.status(m.name, m.version) == "gate queued"
     monkeypatch.delenv(G.RUN_ENV)
     with pytest.raises(G.GoldRefused, match="tainted"):
-        G.request_gate(p2, cfg, g, root)
+        G.request_gate(p2, g, root)
 
 
 # ---------------------------------------------------------------- the gate's rule on synthetic trade lists
@@ -478,7 +489,7 @@ def _gate_setup(tmp_path, root, launcher_kw=None, gold=None, edge=0.25):
                       **(launcher_kw or {}))
     tst = T.Tester(cfg, g, root, launcher=fl)
     G.run_test(p, None, "2024-01-01", "2024-02-01", cfg, g, root, tester=tst)
-    jid = G.request_gate(p, cfg, g, root)
+    jid = G.request_gate(p, g, root)
     return cfg, g, tst, fl, load_module(p, root), jid
 
 
@@ -550,10 +561,10 @@ def test_a_job_refused_during_a_research_run_gets_its_verdict_after_it(tmp_path,
             reg.taint(m.name, m.version, "x")
         else:
             (pinned_dir(root) / f"{m.name}_{m.version}.mqh").unlink()
-        assert G.process_job(reg, reg.job(jid), cfg, g, root, tst, 1e9) == "running"
+        assert G.process_job(reg, reg.job(jid), g, root, tst, 1e9) == "running"
         assert reg.gate_result(m.name, m.version) is None and reg.job(jid)["status"] == "queued"
         lock.unlink()
-        assert G.process_job(reg, reg.job(jid), cfg, g, root, tst, 1e9) == "done"
+        assert G.process_job(reg, reg.job(jid), g, root, tst, 1e9) == "done"
         assert what in reg.gate_result(m.name, m.version)["checks_json"]
 
 

@@ -1,7 +1,5 @@
 """Live lane of the GOLD EA lane (human decision 2026-12-22): the real account is managed automatically.
 
-Before (2026-12-20) a human copied each `build-live` into the real terminal. Now:
-
   - A human sets up a portable MT5 for the real KIWAMI account once (`gold.live.terminal`, e.g. C:/MT5/xm_gold_live),
     started with /portable (else its data is in AppData and it never sees the build: nothing is built then and the
     ops service alerts), logs in, runs `botterter fx gold live` (it builds GoldHostLive, also with no module yet),
@@ -335,7 +333,7 @@ def ensure_other_terminals(cfg: dict, g: dict, starter: Callable[[Path], None] |
     """(2026-12-24, human OK) the forward and the collector's terminal crash at times (0x80000004) and their bridges
     cannot start them again: the worker starts a terminal that does not run (checked, START_TRIES tries).
     gold.terminals_autostart: false turns this off. Never from research sessions."""
-    if not g.get("terminals_autostart", True):
+    if not g["terminals_autostart"]:
         return ["terminal autostart off (gold.terminals_autostart)"]
     if research_session():
         return ["terminals are never started from research sessions"]
@@ -414,7 +412,7 @@ def _live_g(g: dict, term: Path) -> dict:
     return {**g, "tester": {**g["tester"], "terminal": str(term / "terminal64.exe"), "metaeditor": meta}}
 
 
-def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
+def update_live_host(g: dict, root: Path | None = None, launcher: Launcher | None = None,
                      now_s: float | None = None, force: bool = False,
                      restarter: Callable[[Path], str] | None = None,
                      portable: Callable[[Path], list[int]] | None = None) -> str:
@@ -424,11 +422,11 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
     with RH.alone(root) as ok:
         if not ok:
             return "another process builds the live host: this one waits for the next cycle"
-        return build_host(cfg, g, root, launcher, now_s, force, restarter, portable)
+        return build_host(g, root, launcher, now_s, force, restarter, portable)
 
 
-def build_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
-               now_s: float | None = None, force: bool = False, restarter: Callable[[Path], str] | None = None,
+def build_host(g: dict, root: Path | None = None, launcher: Launcher | None = None, now_s: float | None = None,
+               force: bool = False, restarter: Callable[[Path], str] | None = None,
                portable: Callable[[Path], list[int]] | None = None) -> str:
     """update_live_host for a caller that holds rehearse.alone."""
     if research_session():
@@ -763,7 +761,8 @@ def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -
                      f"algo trading {'on' if s.get('terminal_trade_allowed') == '1' and s.get('ea_trade_allowed') == '1' else 'OFF'}")
         lines.append(f"  week {float(s.get('week_net') or 0):+,.0f}, month {float(s.get('month_net') or 0):+,.0f}, "
                      f"peak {float(s.get('peak') or 0):,.0f}, killed {s.get('killed')}, halt {s.get('halt') or '-'}, "
-                     f"calendar {'ok' if s.get('news_ok') == '1' else 'NOT READ (no entries)'}")
+                     f"calendar {'ok' if s.get('news_ok') == '1' else 'NOT READ (no entries)'}, "
+                     f"risk in {s.get('currency')} {'NOT KNOWN (no entries)' if s.get('price_ok') == '0' else 'ok'}")
     if live_kill_path(g).exists():
         lines.append(f"LIVE KILL SWITCH ON ({live_kill_path(g)})")
     for h in halts(g):

@@ -2,12 +2,15 @@
 and the human-clicked merge of a pinned commit."""
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
+import sys
 
 import pytest
 
-from botterter.agent import fixer
+from botterter.agent import fixer, integrity, research
+from botterter.config import Settings
 from botterter.ops import autofix_watch as af
 from botterter.ops.discord_bot import route
 
@@ -174,6 +177,43 @@ def test_concurrent_edits_in_main_are_kept_before_restore(tmp_path):
     (root / "src" / "m.py").write_text("human edit\n")
     assert fixer._keep_overwritten(snap, tmp_path / "kept") == ["src/m.py"]
     assert (tmp_path / "kept" / "src" / "m.py").read_text() == "human edit\n"
+
+
+FAKE_CLAUDE = """import json, pathlib, subprocess, sys
+sys.stdin.read()
+pathlib.Path("autofix_result.json").write_text(json.dumps({"items": [{"kind": "none", "title": "t"}]}))
+if len(sys.argv) > 1:
+    pathlib.Path(sys.argv[1]).write_text("x = 2\\n")
+    subprocess.run(["git", "commit", "-q", "-m", "fix", sys.argv[1]], check=True)
+"""
+
+
+@pytest.mark.parametrize("change, tests_pass, status", [
+    ([], True, "no_change"), (["config/risk_limits.yaml"], True, "rejected_policy"),
+    (["src/a.py"], False, "tests_failed"), (None, True, "error"), (["src/a.py"], True, "proposed")])
+def test_only_a_passing_fix_leaves_a_branch(repo, tmp_path, monkeypatch, change, tests_pass, status):
+    """Found 2026-12-25: the branch was deleted while the worktree still had it checked out, which git refuses, so an
+    empty `autofix/...` branch stayed after every run without a fix."""
+    (repo / "config").mkdir()
+    (repo / "config" / "risk_limits.yaml").write_text("x: 1\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "config")
+    out = tmp_path / "autofix"
+    for name, value in {"PROJECT_ROOT": repo, "WORKTREES": tmp_path / "wt", "PROPOSALS": out / "proposals.jsonl",
+                        "DECISIONS": out / "decisions.json", "DECISIONS_MD": out / "decisions.md",
+                        "REPORTS_DIR": out / "reports",
+                        "run_tests": lambda wt, timeout_s: (tests_pass, "")}.items():
+        monkeypatch.setattr(fixer, name, value)
+    monkeypatch.setattr(research, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(integrity, "Snapshot", functools.partial(integrity.Snapshot, root=repo))
+    fake = tmp_path / "claude.py"
+    fake.write_text(FAKE_CLAUDE, encoding="utf-8")
+    cmd = [str(tmp_path / "missing.exe")] if change is None else [sys.executable, str(fake), *change]
+    rec = fixer.run_fixer(Settings({"agent": {"autofix": {"enabled": True}}}, repo), "gold", "1", REPORT,
+                          claude_cmd=cmd)
+    assert rec["status"] == status, rec["warnings"]
+    assert _git(repo, "branch", "--list", "autofix/*") == ("autofix/gold-1" if status == "proposed" else "")
+    assert not list((tmp_path / "wt").iterdir())
 
 
 # ---- decision options (2026-12-20, human request: a question with (a)/(b)/(c) had only 解決済み / 不要) ----------

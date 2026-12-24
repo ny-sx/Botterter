@@ -40,8 +40,7 @@ max_days, a human's 見送り, a human's replacement by a waiting version (repla
 its slot (plan_host) -> `removed`; the next host build drops it.
 
 Live: since 2026-12-22 (human decision) the worker builds the approved versions into the live terminal itself
-(fx/gold/live.py). `botterter fx gold build-live` still writes a standalone copy with a procedure into
-state/fx/gold/live/<build>/ (e.g. for a VPS). Python never sends an order to the real account.
+(fx/gold/live.py). Python never sends an order to the real account.
 """
 from __future__ import annotations
 
@@ -66,7 +65,7 @@ from .registry import GoldRegistry
 from .settings import MAGIC_BASE, MAGIC_MAX, common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
 from .summaries import summary_line
 from .tester import (LOG_DIR, CompileError, Launcher, Tester, TesterUnavailable, _copy_checked, _write_checked,
-                     compile_expert, parse_compile_log, read_text_any, read_trades, weekdays)
+                     compile_expert, read_text_any, read_trades, weekdays)
 
 log = logging.getLogger(__name__)
 FWD_EXPERT = "GoldHostFwd"
@@ -113,7 +112,8 @@ def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None
         if not MAGIC_BASE < int(e["magic"]) <= MAGIC_MAX:
             raise ValueError(f"magic {e['magic']} outside {MAGIC_BASE + 1} .. {MAGIC_MAX}")
         incs.append(f"#include <Botterter/Gold/Modules/{host_module_file(m)}>")
-        sets = "".join(f'      if(!s.SetParam("{k}", {_fmt(v)}))\n         {{ delete s; return INIT_PARAMETERS_INCORRECT; }}\n'
+        sets = "".join(f'      if(!s.SetParam("{k}", {_fmt(v)}))\n'
+                       "         { delete s; return INIT_PARAMETERS_INCORRECT; }\n"
                        for k, v in sorted(e["params"].items()))
         adds.append(f"     {{\n      {host_class(m)} *s = new {host_class(m)}();\n{sets}"
                     f'      if(!g_fw.Add(s, "{m.name}", "{m.version}", {m.tf_enum}, {int(e["magic"])}, '
@@ -325,8 +325,8 @@ def plan_host(reg: GoldRegistry, g: dict, root: Path | None = None
         m = load_pinned(name, version, root)
         summ = _gate_summary(reg, name, version)
         params = summ.get("params") or m.defaults()
-        entries.append({"name": name, "version": version, "module": m, "params": params,
-                        "magic": reg.slot(name, version) if (name, version) in entering else _magic_of(reg, name, version)})
+        magic = reg.slot(name, version) if (name, version) in entering else _magic_of(reg, name, version)
+        entries.append({"name": name, "version": version, "module": m, "params": params, "magic": magic})
     return entries, entering, leaving
 
 
@@ -516,8 +516,8 @@ def check_host_loaded(cfg: dict, g: dict, root: Path | None = None, now_s: float
     what = "restarted" if st.get("restarted") else "built"
     if age < HOST_LOAD_GRACE_S:
         return f"waiting for the forward EA to load {want} ({what} {age / 60:.0f} min ago)"
-    return (f"FAILED the forward EA still runs {got['build_id'] + ' (' + str(got['modules']) + ' modules)' if got else 'no botterter build'}"
-            f", not {want} ({n} modules, {what} {age / 3600:.1f} h ago"
+    runs = f"{got['build_id']} ({got['modules']} modules)" if got else "no botterter build"
+    return (f"FAILED the forward EA still runs {runs}, not {want} ({n} modules, {what} {age / 3600:.1f} h ago"
             + (f"; restart: {st.get('restart_result')}" if st.get("restarted") else "")
             + f"): in the terminal {term.name} remove "
             "GoldHostFwd from its GOLD# chart and attach it again (Navigator > Expert Advisors > Botterter > Gold)")
@@ -854,8 +854,8 @@ def evaluate_forward(cfg: dict, g: dict, root: Path | None = None, bridge=None, 
             ev, why = decide(r, g)
             if ev:
                 reg.forward_event(r["name"], r["version"], ev, {"why": why, **{k: r[k] for k in (
-                    "days", "closes", "net", "ret", "e_edge", "e_short", "cost_ratio", "dd_r", "r_trades", "live_closes",
-                    "live_r", "unseen_t")}})
+                    "days", "closes", "net", "ret", "e_edge", "e_short", "cost_ratio", "dd_r", "r_trades",
+                    "live_closes", "live_r", "unseen_t")}})
                 r["status"] = reg.status(r["name"], r["version"])
                 out.append(f"{r['name']} v{r['version']}: {ev} ({why})")
         _save_state(sp, today_srv, rows)
@@ -1071,70 +1071,3 @@ def write_forward_status(started: float, cfg: dict | None = None, g: dict | None
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(forward_status_text(cfg, g, root, bridge, now_s), encoding="utf-8")
     return p
-
-
-# ------------------------------------------------------------------ live build
-def build_live(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None) -> Path:
-    """A live host of the approved versions only (BOTTERTER_GOLD_LIVE), with a procedure. Never in a research session."""
-    if research_session():
-        raise GoldRefused("build-live is refused in research sessions")
-    with GoldRegistry(root=root) as reg:
-        entries = []
-        for a in reg.approved():
-            name, version = a["name"], a["version"]
-            if reg.status(name, version) not in ("approved", "live"):
-                continue
-            m = load_pinned(name, version, root)
-            if a["module_hash"] and a["module_hash"] != m.sha256:
-                raise GoldRefused(f"{name} v{version}: the approved hash does not match the pinned file")
-            summ = _gate_summary(reg, name, version)
-            entries.append({"name": name, "version": version, "module": m, "params": summ.get("params") or m.defaults(),
-                            "magic": _magic_of(reg, name, version)})
-    if not entries:
-        raise GoldRefused("no approved GOLD module (a human approves a live candidate on Discord)")
-    bh = build_hash(entries, root)
-    build_id = f"live-{bh}"
-    d = paths(root).live / build_id
-    mql5 = d / "MQL5"
-    install_host_sources(entries, mql5, root)
-    expert = f"GoldHostLive_{bh}"
-    text = render_host(entries, build_id, "live", root)
-    mq5 = mql5 / "Experts" / "Botterter" / "Gold" / f"{expert}.mq5"
-    _write_checked(text, mq5)
-    compiled = "not compiled"
-    meta = None
-    term = forward_terminal(cfg, g)
-    for cand in ([term / "MetaEditor64.exe"] if term else []) + ([Path(g["tester"]["metaeditor"])]
-                                                                 if g["tester"].get("metaeditor") else []):
-        if cand.exists():
-            meta = cand
-            break
-    if meta is not None:
-        launcher = launcher or Launcher()
-        out = launcher.compile(meta, mq5, mql5, mq5.with_suffix(".compile.log"), 300)
-        ok, errs = parse_compile_log(out)
-        compiled = "0 errors" if ok else ("errors: " + "; ".join(errs[:5]) if ok is False else "no result")
-    lim = load_gold_limits(root)
-    rows = "\n".join(f"| {e['name']} | {e['version']} | {e['magic']} | {json.dumps(e['params'], sort_keys=True)} |"
-                     for e in sorted(entries, key=lambda e: e["magic"]))
-    (d / "README.md").write_text(f"""# GOLD 本番ホスト {build_id}
-
-承認済みモジュールだけを組み込んだ本番用のホスト EA です（`BOTTERTER_GOLD_LIVE` 付きで、実口座でも発注します）。
-**実口座の端末に載せるのは人間です。** botterter は実口座で発注しません（CLAUDE.md ルール 2）。
-
-- ビルド: `{build_id}`（フレームワーク {framework_hash(root)}、リスク上限 {limits_hash(root)}）、コンパイル: {compiled}
-- 1 回のリスク {lim['risk_per_trade_pct']}%（資金が足りず 0.01 ロットに届かないときは、0.01 ロットで入る）、同時リスク合計 {lim['max_open_risk_pct']}%、口座の日次損失 {lim['account_daily_loss_pct']}%、停止ライン {lim['live_account_stop_pct']}%、最大 {lim['max_lots']} ロット
-
-| module | version | magic | params |
-|---|---|---:|---|
-{rows}
-
-## 手順
-1. 実口座（KIWAMI極、想定資金 10 万円）の MT5 端末を開き、データフォルダ（ファイル → データフォルダを開く）の `MQL5` に、このフォルダの `MQL5` の中身をコピーします。
-2. `.ex5` がなければ MetaEditor で `Experts/Botterter/Gold/{expert}.mq5` をコンパイルします（エラー 0）。
-3. GOLD の M1 チャートを 1 枚開き、`{expert}` を載せます。「アルゴリズム取引を許可」をオンにし、DLL は許可しません。
-4. エキスパートタブに `botterter gold: ... live chart` と各モジュールの行が出ることを確かめます。
-5. 止めるとき: チャートから外すか、Common\\Files に `botterter_gold_kill` を置く（全決済して停止）、または `botterter fx gold kill`。
-6. 別のビルドに替えるときは、古いホストを外してから新しいホストを載せます（同じ magic のポジションは引き継がれます）。
-""", encoding="utf-8")
-    return d
