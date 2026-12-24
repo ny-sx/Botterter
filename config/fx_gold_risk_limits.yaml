@@ -46,6 +46,10 @@ news_after_min: 15
 news_major_codes: [nonfarm-payrolls, consumer-price-index, fed-interest-rate-decision, fomc-press-conference]
 news_major_before_min: 30
 news_major_after_min: 60
+# (human decision 2026-12-24) releases that count whatever their importance, by the start of their calendar event code,
+# with the normal window: the FOMC minutes are only 2 in the calendar, but gold moves after them about as much as after
+# the PPI (1.9 x its usual range in the 30 minutes after them, 2024 - 2025)
+news_extra_codes: [fomc-minutes]
 # on a chart (forward and live), a calendar that could not be read for this long blocks new entries (fails closed)
 news_calendar_stale_min: 360
 # The daily break on the server clock (XM GOLD: check the contract specification on the operating PC): positions are
