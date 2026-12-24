@@ -18,7 +18,7 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
 - state/fx/gold/forward_status/<run>.md                  after each research run's 日報: the forward demo's trades and
                                                          P&L, to DISCORD_CHANNEL_GOLD_FORWARD (human request 2026-12-23)
 - (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_OPS when set, else the GOLD
-  approvals channel; what a human did there on Discord was answered there and is not told again)
+  channel; what a human did there on Discord was answered there and is not told again)
   forward_events live_entered / live_retired           a version entered / left the live host (buttons)
   the removal rule (live.judge_live, 2026-12-24)       checked here every 2 minutes: the version is stopped on the live
                                                          host at once, the worker records it and rebuilds

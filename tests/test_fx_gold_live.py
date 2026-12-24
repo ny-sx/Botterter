@@ -237,12 +237,13 @@ def test_live_kill_and_resume_files(tmp_path, root):
 
 
 # ---------------------------------------------------------------- Discord
-def test_promotion_and_live_events_go_to_the_gold_approvals_channel():
+def test_only_promotion_questions_go_to_the_gold_approvals_channel():
     from botterter.ops.discord_bot import GOLD_ACTIONS, route
 
     full = {"alerts": 1, "approvals": 2, "gold": 4, "gold_approvals": 7}
     assert route({"kind": "gold_candidate", "domain": "gold"}, full) == "gold_approvals"
-    assert route({"kind": "gold_live", "domain": "gold"}, full) == "gold_approvals"
+    for kind in ("gold_live", "gold_result", "alert", "gate", "autofix", "decision"):
+        assert route({"kind": kind, "domain": "gold"}, full) == "gold"
     assert route({"kind": "daily", "domain": "gold"}, full) == "gold"
     no = {"alerts": 1, "approvals": 2, "gold": 4}
     assert route({"kind": "gold_live", "domain": "gold"}, no) == "gold"        # never the HL approvals channel

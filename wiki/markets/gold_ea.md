@@ -311,10 +311,10 @@ the 日報 and the reviews (commit 817bc14).
 - **Account halts by the number of live modules** (the 2025 gate trades, reshuffled, all as good as in the gate): about 1
   a year with 3, 2-3 with 5, 7 with 10. The question 本番に昇格 says so, with the risk of one trade at today's balance
   and the share of trades the trial would skip.
-- **Discord** (2026-12-24): 本番に昇格 / 見送り stay in the approvals channel. The operations channel
+- **Discord** (2026-12-24): only 本番に昇格 / 見送り go to the approvals channel. The operations channel
   (`DISCORD_CHANNEL_GOLD_OPS`) has the panel (`ops/gold_panel.py`: 本番を全停止, 再開, 新規だけ止める, 今すぐ決済して休む,
   イベントを登録, モジュールを外す, MT5 を再起動) and every alert of the real account; the results channel
-  (`DISCORD_CHANNEL_GOLD_RESULTS`) the results. Unset = the approvals channel. Every operation answers after at most 60 s
+  (`DISCORD_CHANNEL_GOLD_RESULTS`) the results. Unset = the GOLD channel. Every operation answers after at most 60 s
   whether the EA did it (`control.wait_effect`), else what is in the way and how to close by phone. The human's guide:
   `gold_live_runbook.md`.
 - **Alerts** (`ops/gold_watch.py`): the host's halts; a stale status file (> `stale_min`) with the reason (nobody is

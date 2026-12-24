@@ -477,7 +477,7 @@ def test_the_live_account_has_its_own_channels():
     assert route({"kind": "gold_result", "domain": "gold"}, full) == "gold_results"
     assert route({"kind": "gold_candidate", "domain": "gold"}, full) == "gold_approvals"
     for kind in ("gold_live", "gold_result"):
-        assert route({"kind": kind, "domain": "gold"}, {"gold": 4, "gold_approvals": 7}) == "gold_approvals"
+        assert route({"kind": kind, "domain": "gold"}, {"gold": 4, "gold_approvals": 7}) == "gold"
         assert route({"kind": kind, "domain": "gold"}, {"gold": 4}) == "gold"
         assert route({"kind": kind, "domain": "gold"}, {"approvals": 2}) is None
     src = (ROOT / "src" / "botterter" / "ops" / "discord_bot.py").read_text(encoding="utf-8")
