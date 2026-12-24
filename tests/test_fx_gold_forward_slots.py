@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -217,7 +218,8 @@ def test_the_framework_sends_chart_entries_without_waiting_and_works_flat_module
     # an entry on its way counts in the live account's open risk: two orders of one tick see each other
     risk = fw.split("double            OpenRisk(double balance)")[1].split("return total;")[0]
     assert "if(s.pos_ticket == 0 && s.awaiting)\n            total += CapRisk(s.risk_money," in risk
-    assert fw.count("#ifdef BG_HOST") == 2                             # orphans: closed on the demo as on live
+    hosts = re.findall(r"#ifdef BG_HOST\n(.*?)#endif", fw, flags=re.S)
+    assert sum("CloseOrphans(" in h for h in hosts) == 2               # orphans: closed on the demo as on live
 
 
 # ---------------------------------------------------------------- the same trades
