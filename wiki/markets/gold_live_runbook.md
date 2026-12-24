@@ -88,14 +88,34 @@ Discord から効かないときの最後の手段。**入金の前に、本番�
 
 1. Discord に「操作用」と「戦績用」のチャンネルを作る。bot に、チャンネルを見る・メッセージを送信・ファイルを添付・**メッセージのピン留め**
    （操作用だけ）の権限を付ける。
-2. [Healthchecks.io](https://healthchecks.io/) でチェックを 1 つ作る。周期（Period）5 分、猶予（Grace）10 分。通知先のメールなどを設定する。
-   チェックの名前に、口座やシステムの名前を入れない。
-3. 管理者の PowerShell で `secrets/botterter.env` に書き、ops を再起動する。
+2. [Healthchecks.io](https://healthchecks.io/) を設定する（下の「Healthchecks.io の設定」）。
+3. 管理者の PowerShell で `notepad C:\claude\botterter\secrets\botterter.env` を開いて次の 3 行を書き、保存して
+   `nssm restart botterter-ops` で ops を再起動する。
    - `DISCORD_CHANNEL_GOLD_OPS` … 操作用チャンネルの ID
    - `DISCORD_CHANNEL_GOLD_RESULTS` … 戦績用チャンネルの ID
    - `HEALTHCHECK_URL_GOLD` … チェックの ping URL
 4. ふだんのユーザーの PowerShell で `scripts\install_gold_restart_task.ps1` を 1 回実行する（「MT5 を再起動」用のタスク）。
 5. スマホに MT5 アプリを入れ、本番口座でログインする。
+
+**Healthchecks.io の設定**（無料プランで足りる。画面は英語）
+
+1. 「Create Free Account」でメールアドレスを入れ、「Email Me a Link」。届いたメールのリンクを開くとログインする。
+2. 最初からあるチェック「My First Check」を開く。名前の横の「(edit…)」で名前を変える。通知に出るので、口座やシステムの名前は入れない（例 `pc`）。
+3. 「Change Schedule…」で Simple を選び、Period を 5 minutes、Grace Time を 10 minutes にする。最初の値は 1 日と 1 時間なので、必ず変える。
+4. 「How To Ping」の `https://hc-ping.com/…` をクリックしてコピーする（`HEALTHCHECK_URL_GOLD` に書く値）。知っている人は偽の合図を送れるので、
+   チャットや Discord に貼らない。
+5. 「Integrations」で、登録したメールの「Test!」を押して届くか確かめる。スマホで気づきやすいのは Discord: 「Add More」の Discord から
+   「Connect Discord」で、サーバーと操作用チャンネルを選ぶ。Healthchecks.io が直接送るので、PC が落ちていても届く。
+6. ops を再起動して数分後、チェックが New から Up に変われば、合図が届いている。
+7. 通知を一度受け取っておく: 本番のモジュールが動いていないときに、管理者の PowerShell で `nssm stop botterter-ops`。約 15 分で down の知らせが
+   来る。`nssm start botterter-ops` で戻すと up の知らせが来る。止めている間は、操作パネルも警報も動かない。
+
+- 合図は 2 分おき。最後の合図から 15 分で知らせが来る。PC・回線・ops が止まると約 15 分後、MT5 だけが止まると約 20 分後（ただし MT5 は 15 分以内に
+  ワーカーが起動し直すので、ふつうは Discord の警報だけで済む）。
+- PC を長く止める予定があるときは、チェックの「Pause」を押しておく。次の合図が届くと自動で監視に戻る。
+
+出典: [状態と一時停止](https://healthchecks.io/docs/)、[Period と Grace Time](https://healthchecks.io/docs/configuring_checks/)、
+[通知](https://healthchecks.io/docs/configuring_notifications/)
 
 ## 8. リハーサル（入金の前に必須）
 
@@ -127,10 +147,11 @@ Discord から効かないときの最後の手段。**入金の前に、本番�
 | 6 | 実際の米国の重要指標 | 15 分前（重要なものは 30 分前）に決済。残ったときだけ 🛑 が届く | |
 | 7 | 「アルゴリズム取引」をオフにして全停止 | 60 秒以内に「まだ効いていません」と理由が届く | |
 | 8 | 建玉を持ったまま「MT5 を再起動」 | 建玉を引き継ぎ、損切り・利確・R の記録が続く | |
-| 9 | MT5 を強制終了して 20 分待つ | パネルと Healthchecks.io から通知。ワーカーが起動し直し、建玉を引き継ぐ | |
+| 9 | MT5 を強制終了して 20 分待つ | 約 5 分で Discord に警報。ワーカーが 15 分以内に起動し直し、建玉を引き継ぐ | |
 | 10 | `--rehearse --params live_week_loss_pct=0.1` で作り直す | 週の損失で自動停止 → 通知 → 「再開」で戻る | |
 | 11 | `--rehearse --params live_trial_loss_pct=0.1` で作り直す | 試用の損失枠で、そのモジュールだけ止まって外れる | |
 | 12 | 日付の変わり目 | 日報の損益・回数が MT5 の口座履歴と一致する | |
+| 13 | `nssm stop botterter-ops` で 20 分止める | 約 15 分で Healthchecks.io から down の知らせ。`nssm start botterter-ops` で up の知らせ | |
 
 10 と 11 のあとは、`--rehearse` だけでもう一度実行して上限を元に戻す。
 
