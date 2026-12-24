@@ -30,6 +30,7 @@ def test_claude_md_keeps_the_hard_rules_and_points_to_every_domain():
     assert "## Hard rules (never break)" in core and "Never place real orders" in core
     for dom in MARKERS:
         assert f"agents/rules/{dom}.md" in core and (ROOT / "agents" / "rules" / f"{dom}.md").exists()
+    assert "agents/rules/dev.md" in core and (ROOT / "agents" / "rules" / "dev.md").exists()
     assert len(core.split()) < 1500
 
 
