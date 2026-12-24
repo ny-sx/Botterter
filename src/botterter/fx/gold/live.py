@@ -35,9 +35,13 @@ Stops:
   - `kill_live` (botterter_gold_kill_live: the live host closes everything and trades nothing while it exists) and
     `resume_live` (removes it and the halt files; the halts measure again from the resume): Discord or the CLI.
   - What else a human operates from Discord (no new trades, a time without positions): control.py.
+
+Before money is deposited all of this is rehearsed on a demo account (rehearse.py): the same code, with books of its
+own (`registry`, `live_state_path`).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import subprocess
@@ -49,8 +53,9 @@ import numpy as np
 import pandas as pd
 
 from ...child import background_window, fast_cores
-from .forward import (STATUS_JA, _dd_r, _e_short, _gate_summary, _magic_of, build_hash, entry_cost, host_trades, live_risk,
-                      install_host_sources, render_host, server_date)
+from . import rehearse as RH
+from .forward import (STATUS_JA, _dd_r, _e_short, _gate_summary, _magic_of, build_hash, entry_cost, host_trades,
+                      install_host_sources, live_risk, render_host, server_date)
 from .gate import GoldRefused, research_lock_held, research_session
 from .mql import load_pinned
 from .registry import GoldRegistry
@@ -117,6 +122,14 @@ def status_age_min(s: dict | None, now_s: float | None = None) -> float | None:
     return ((time.time() if now_s is None else now_s) - float(s["ts_utc"])) / 60
 
 
+def _left_alone(g: dict) -> set[str]:
+    """The real account's login in a rehearsal: its halts and baselines wait there untouched."""
+    rows = read_statuses(g, "live")
+    if not rows or not rows[0].get("build", "").startswith("rehearse-"):
+        return set()
+    return {s["login"] for s in rows if s.get("trade_mode") == "real" and s.get("login")}
+
+
 def live_kill_path(g: dict) -> Path:
     return common_files(g) / KILL_LIVE_FILE
 
@@ -133,9 +146,11 @@ def kill_live(g: dict, on: bool, who: str = "cli") -> Path:
 
 def halts(g: dict) -> list[dict]:
     """The live hosts' halt files: login, reason, file."""
-    d = host_dir(g)
+    d, alone = host_dir(g), _left_alone(g)
     out = []
     for p in sorted(d.glob("halt_*.txt")) if d.exists() else []:
+        if p.stem.split("_", 1)[1] in alone:
+            continue
         try:
             reason = p.read_text(encoding="utf-8", errors="replace").strip().replace("\t", " at ")
         except OSError:
@@ -154,7 +169,7 @@ def resume_live(g: dict, who: str = "cli") -> list[str]:
         p.unlink()
         out.append("live kill switch off")
     logins = {h["login"] for h in halts(g)} | {s["login"] for s in read_statuses(g, "live") if s.get("login")}
-    for login in sorted(logins):
+    for login in sorted(logins - _left_alone(g)):
         h = d / f"halt_{login}.txt"
         if h.exists():
             out.append(f"halt of {login} lifted ({h.read_text(encoding='utf-8', errors='replace').strip()})")
@@ -345,10 +360,9 @@ def ensure_other_terminals(cfg: dict, g: dict, starter: Callable[[Path], None] |
 
 def load_state(g: dict, root: Path | None = None, now_s: float | None = None) -> tuple[str, str]:
     """('ok' | 'waiting' | 'failed' | 'none', text): does the live host run the newest build?"""
-    sp = live_state_path(root)
-    if not sp.exists():
+    st = live_state(root)
+    if st is None:
         return "none", "no live build yet"
-    st = json.loads(sp.read_text(encoding="utf-8"))
     want = str(st.get("build_id"))
     s = live_status(g)
     age = status_age_min(s, now_s)
@@ -362,8 +376,21 @@ def load_state(g: dict, root: Path | None = None, now_s: float | None = None) ->
 
 
 # ------------------------------------------------------------------ the live build
+def registry(root: Path | None = None) -> GoldRegistry:
+    """The registry the live host follows: in a rehearsal a copy of it."""
+    return GoldRegistry(root=RH.books(root))
+
+
 def live_state_path(root: Path | None = None) -> Path:
-    return paths(root).state / "host_live.json"
+    return paths(RH.books(root)).state / "host_live.json"
+
+
+def live_state(root: Path | None = None) -> dict | None:
+    """The newest live build: {build_id, build_hash, ts, modules}; None before the first."""
+    try:
+        return json.loads(live_state_path(root).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
 
 
 def plan_live(reg: GoldRegistry, root: Path | None = None) -> list[dict]:
@@ -392,7 +419,18 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
                      restarter: Callable[[Path], str] | None = None,
                      portable: Callable[[Path], list[int]] | None = None) -> str:
     """Rebuild GoldHostLive in the live terminal when the set of approved versions changed (force: also when the
-    host does not exist yet, with no module). Nothing is built while the live terminal runs without /portable."""
+    host does not exist yet, with no module). Nothing is built while the live terminal runs without /portable, or
+    while another process builds."""
+    with RH.alone(root) as ok:
+        if not ok:
+            return "another process builds the live host: this one waits for the next cycle"
+        return build_host(cfg, g, root, launcher, now_s, force, restarter, portable)
+
+
+def build_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
+               now_s: float | None = None, force: bool = False, restarter: Callable[[Path], str] | None = None,
+               portable: Callable[[Path], list[int]] | None = None) -> str:
+    """update_live_host for a caller that holds rehearse.alone."""
     if research_session():
         raise GoldRefused("the live host is never built in research sessions")
     term = live_terminal(g)
@@ -400,10 +438,9 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
         return "no gold.live.terminal configured (the live account is not set up)"
     if research_lock_held(root):
         return "a gold research run is going on: the live host waits"
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         entries = plan_live(reg, root)
-        sp = live_state_path(root)
-        prev = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else None
+        sp, prev = live_state_path(root), live_state(root)
         if prev is not None and load_state(g, root, now_s)[0] == "ok":
             from .control import forget_stops        # control.py imports this module
 
@@ -435,15 +472,18 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
             if busy:      # a reload with open positions is avoided: new modules wait until the host is flat
                 waiting = adding
                 entries = [e for e in entries if (e["name"], e["version"]) in prev_keys]
-        bh = build_hash(entries, root)
+        prefix, limits = RH.prefix(root), RH.limits(root)
+        kind, bh = prefix.rstrip("-"), build_hash(entries, root)
+        if kind != "live":
+            bh = hashlib.sha256(f"{kind} {bh} {limits[1]}".encode()).hexdigest()[:12]
         if prev is not None and prev.get("build_hash") == bh:
             if waiting:
                 return (f"{len(waiting)} approved module(s) wait until the live host is flat: "
                         + ", ".join(f"{e['name']} v{e['version']}" for e in waiting))
             return f"live host up to date ({len(entries)} modules, build {bh})"
-        build_id = f"live-{bh}"
-        text = render_host(entries, build_id, "live", root)
-        install_host_sources(entries, term / "MQL5", root)
+        build_id = f"{prefix}{bh}"
+        text = render_host(entries, build_id, kind, root)
+        install_host_sources(entries, term / "MQL5", root, limits)
         try:
             compile_expert(text, LIVE_EXPERT, _live_g(g, term), launcher or Launcher(), bh)
         except CompileError as e:
@@ -503,7 +543,7 @@ def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) 
         return []
     trials = parse_trials(s)
     out = []
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         for magic, (name, version) in sorted(reg.slots().items()):
             t = trials.get(magic)
             if t is None or reg.status(name, version) != "live":
@@ -522,6 +562,8 @@ def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) 
 # ------------------------------------------------------------------ does it still earn its place? (2026-12-24)
 Z80 = 1.2816                     # 80 % of a normal distribution lie within +- this many standard deviations
 PAIR = pd.Timedelta(minutes=2)   # the live and the demo entry of one signal
+# closes by a human or by a limit of one of the two accounts: such a pair says nothing about prices and fills
+NOT_THE_MODULE = ("kill", "halt", "manual_window", "removed", "trial_loss", "account_daily_loss", "account_stop")
 
 
 def removal_limit(gate_dd_r: float | None, g: dict) -> float:
@@ -557,9 +599,10 @@ def demo_gap(live: pd.DataFrame, demo: pd.DataFrame) -> tuple[int, float | None]
     forward demo with the same magic, so what differs is the real account's prices and fills."""
     if not len(live) or not len(demo):
         return 0, None
-    a, b = (x.loc[x["signal_time"].notna(), ["signal_time", "side", "r"]].sort_values("signal_time")
+    a, b = (x.loc[x["signal_time"].notna(), ["signal_time", "side", "r", "close_reason"]].sort_values("signal_time")
             for x in (live, demo))
     m = pd.merge_asof(a, b, on="signal_time", by="side", tolerance=PAIR, direction="nearest").dropna()
+    m = m[~m["close_reason_x"].isin(NOT_THE_MODULE) & ~m["close_reason_y"].isin(NOT_THE_MODULE)]
     return len(m), float((m["r_x"] - m["r_y"]).mean()) if len(m) else None
 
 
@@ -571,23 +614,23 @@ def _own(t: pd.DataFrame, magic: int, d0) -> pd.DataFrame:
                                                                                                   kind="stable")
 
 
-def _known_risk(t: pd.DataFrame) -> pd.DataFrame:
+def known_risk(t: pd.DataFrame) -> pd.DataFrame:
     """The trades that have an R (a position adopted with its stop already in profit has none)."""
     return t[pd.to_numeric(t["risk_money"], errors="coerce").fillna(0.0) > 0] if len(t) else t
 
 
 def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, trades: pd.DataFrame | None = None,
                demo: pd.DataFrame | None = None, status: dict | None = None) -> list[dict]:
-    """One row per version on the live account, on its closed live trades so far (the host's log, builds live-*), with
-    `why` it must leave (decide_live). Reads only."""
+    """One row per version on the live account, on its closed live trades so far (the host's log, the live builds'),
+    with `why` it must leave (decide_live). Reads only."""
     rule = g["server_time"]
     now_s = time.time() if now_s is None else now_s
     today = server_date(now_s, rule)
-    trades = host_trades(g, "live-") if trades is None else trades
+    trades = host_trades(g, RH.prefix(root)) if trades is None else trades
     demo = host_trades(g) if demo is None else demo
     trials = parse_trials(live_status(g) if status is None else status)
     rows = []
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         for magic, (name, version) in sorted(reg.slots().items()):
             evs = reg.forward_events(name, version)
             entered = [e for e in evs if e["event"] == "live_entered"]
@@ -595,14 +638,14 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
                 continue
             d0 = server_date(entered[0]["ts"], rule)
             tt = _own(trades, magic, d0)
-            rt = _known_risk(tt)
+            rt = known_risk(tt)
             rs = [float(x) for x in rt["r"]] if len(rt) else []
             full = rt[rt["close_time"].dt.date < today] if len(rt) else rt      # complete days: the e-value's batches
             r_days = [(int(len(v)), float(v["r"].sum())) for _, v in full.groupby(full["close_time"].dt.normalize())] \
                 if len(full) else []
             summ = _gate_summary(reg, name, version)
             avg, sd = summ.get("avg_r_per_trade"), summ.get("sd_r_per_trade")
-            pairs, gap = demo_gap(rt, _known_risk(_own(demo, magic, d0)))
+            pairs, gap = demo_gap(rt, known_risk(_own(demo, magic, d0)))
             row = {"name": name, "version": version, "magic": magic, "status": reg.status(name, version),
                    "since": d0.isoformat(), "trades": int(len(tt)), "net": float(tt["net"].sum()) if len(tt) else 0.0,
                    "wins": int((tt["net"] > 0).sum()) if len(tt) else 0, "rs": rs, "r": float(np.sum(rs)),
@@ -636,6 +679,13 @@ def evaluate_live(g: dict, root: Path | None = None, now_s: float | None = None,
     """Every worker cycle: the versions that must leave the live account are stopped there at once and get their
     `live_retired` record, so the next build drops them. During a gold research run they are only stopped (its end would
     remove the record: it is written after it)."""
+    with RH.alone(root) as ok:          # the books must not change between the judgement and its record
+        if not ok:
+            return ["another process builds the live host: the live records wait for the next cycle"]
+        return _evaluate(g, root, now_s, trades)
+
+
+def _evaluate(g: dict, root: Path | None, now_s: float | None, trades: pd.DataFrame | None) -> list[str]:
     held = research_lock_held(root)
     out = [] if held else check_trials(g, root, now_s)
     rows = judge_live(g, root, now_s, trades)
@@ -648,7 +698,7 @@ def evaluate_live(g: dict, root: Path | None = None, now_s: float | None = None,
     if held:
         return out + ["a gold research run is going on: the live records wait"] + [
             f"{r['name']} v{r['version']}: stopped, its record waits ({r['why']})" for r in due]
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         for r in due:
             reg.forward_event(r["name"], r["version"], "live_retired",
                               {k: r[k] for k in ("why", "trades", "net", "r", "dd_r", "e_short")})
@@ -679,7 +729,7 @@ def live_fit(trades: pd.DataFrame, balance: float, lim: dict) -> dict | None:
 
 def retire_by_human(name: str, version: str, user_id, root: Path | None = None) -> str:
     """A human's このモジュールを外す on Discord: recorded now, dropped by the next build. 'retired', else why not."""
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         st = reg.status(name, version)
         if st not in LIVE_STATUSES:
             return f"already {st}" if st == "retired" else st
@@ -690,9 +740,10 @@ def retire_by_human(name: str, version: str, user_id, root: Path | None = None) 
 # ------------------------------------------------------------------ status text (CLI)
 def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -> str:
     lines = []
-    sp = live_state_path(root)
-    prev = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else None
+    prev = live_state(root)
     lines.append(f"live terminal: {live_terminal(g) or '(not configured)'}")
+    if RH.running(root):
+        lines.append("REHEARSAL on a demo account (`botterter fx gold live --rehearse --off` ends it)")
     if prev:
         lines.append(f"live build {prev['build_id']}: " + (", ".join(f"{m['name']} v{m['version']} #{m['magic']}"
                                                                     for m in prev["modules"]) or "no module"))
@@ -723,7 +774,7 @@ def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -
     lines += [f"no position {jst_text(g, w['from'])} - {jst_text(g, w['to'])} JST {w['name']}" for w in ctl["windows"]]
     lines += [f"stopped until the next build: {x['name'] or x['magic']} ({x['why']})" for x in ctl["stops"]]
     trials = parse_trials(s)
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         slots = {v: k for k, v in reg.slots().items()}
         for a in reg.approved():
             t = trials.get(slots.get((a["name"], a["version"]), -1))

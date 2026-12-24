@@ -1,15 +1,17 @@
-"""The operations panel of the GOLD real account on Discord (human decision 2026-12-24): what a human sees and does while the
-PC is out of reach. One pinned message in the operations channel (DISCORD_CHANNEL_GOLD_OPS), rewritten every 2 minutes.
+"""The operations panel of the GOLD real account on Discord (human decision 2026-12-24): what a human sees and does
+while the PC is out of reach. One pinned message in the operations channel (DISCORD_CHANNEL_GOLD_OPS), rewritten every
+2 minutes.
 
-- `snapshot` / `panel_text`: what holds trading now, the account, how much it may still lose, positions, modules, the next
-  releases. Read from the live host's status file, botterter's own files and the collected calendar.
-- "the operations": what a button asks for. Each one writes the file the EA reads, waits until the EA's status file shows
-  the effect (fx/gold/control.py wait_effect, at most 60 s) and returns the answer; without an effect it says what is in the
-  way and how to close by phone. They block: `handle` runs them in a thread. No order is ever sent from here.
+- `snapshot` / `panel_text`: what holds trading now, the account, how much it may still lose, positions, modules, the
+  next releases. Read from the live host's status file, botterter's own files and the collected calendar.
+- "the operations": what a button asks for. Each one writes the file the EA reads, waits until the EA's status file
+  shows the effect (fx/gold/control.py wait_effect, at most 60 s) and returns the answer; without an effect it says
+  what is in the way and how to close by phone. They block: `handle` runs them in a thread. No order is ever sent from
+  here.
 - MT5 を再起動: the terminal lives in the user's session, the ops service does not. It starts the on-demand task
   botterter-gold-live-restart (scripts/install_gold_restart_task.ps1, `botterter fx gold restart-live`).
-- `PanelPost`: keeps the message. An edit that changes nothing is left out (Discord limits edits of old messages), and a
-  message that cannot be edited any more is replaced.
+- `PanelPost`: keeps the message. An edit that changes nothing is left out (Discord limits edits of old messages), and
+  a message that cannot be edited any more is replaced.
 """
 from __future__ import annotations
 
@@ -21,17 +23,17 @@ import time
 import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import discord
 
 from ..fx.gold import control as C
 from ..fx.gold import live as L
+from ..fx.gold import rehearse as RH
 from ..fx.gold import releases as R
 from ..fx.gold.forward import host_trades, server_date
 from ..fx.gold.gate import GoldRefused
-from ..fx.gold.registry import GoldRegistry
-from ..fx.gold.settings import common_files, load_gold_limits, load_gold_settings
+from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
 
 log = logging.getLogger(__name__)
@@ -62,11 +64,11 @@ def num(s: dict | None, key: str) -> float:
 
 
 # ------------------------------------------------------------------ what the panel shows
-def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None = None) -> dict:
+def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None = None, ahead_h: float = 72.0) -> dict:
     now = time.time() if now_s is None else now_s
     s = L.live_status(g)
-    trades = host_trades(g, "live-")
-    with GoldRegistry(root=root) as reg:
+    trades = host_trades(g, RH.prefix(root))
+    with L.registry(root) as reg:
         slots = reg.slots()
         waiting = [nv for nv in slots.values() if reg.status(*nv) == "approved"]
     try:
@@ -74,14 +76,15 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
     except Exception:                       # noqa: BLE001 - the panel works without the names of the releases
         log.warning("gold panel: the calendar was not read", exc_info=True)
         cal, cal_at = None, None
-    lim = load_gold_limits(root)
+    lim = RH.limits(root)[0]
     today = server_date(now, g["server_time"])
-    return {"now": now, "g": g, "status": s, "age_min": L.status_age_min(s, now), "limits": lim, "trades": trades,
+    return {"now": now, "g": g, "rehearsal": RH.running(root), "status": s, "age_min": L.status_age_min(s, now),
+            "limits": lim, "trades": trades,
             "day_net": float(trades.loc[trades["close_time"].dt.date == today, "net"].sum()) if len(trades) else 0.0,
             "kill": L.live_kill_path(g).exists(), "kill_all": (common_files(g) / C.KILL_ALL_FILE).exists(),
             "halts": L.halts(g), "control": C.read_control(g), "rows": L.judge_live(g, root, now, trades, status=s),
             "names": {m: nv[0] for m, nv in slots.items()}, "waiting": waiting, "calendar_at": cal_at,
-            "releases": R.ahead(cal, lim, now)}
+            "releases": R.ahead(cal, lim, now, ahead_h)}
 
 
 def halt_ja(g: dict, reason: str) -> str:
@@ -103,8 +106,8 @@ def halt_ja(g: dict, reason: str) -> str:
 
 
 def room(s: dict, lim: dict) -> dict[str, float]:
-    """How much the account may still lose, open positions included, before each of the EA's limits (Framework.mqh Tick and
-    LiveGuard). Today's limit ends at the next server day, the others need a human."""
+    """How much the account may still lose, open positions included, before each of the EA's limits (Framework.mqh Tick
+    and LiveGuard). Today's limit ends at the next server day, the others need a human."""
     bal, eq = num(s, "balance"), num(s, "equity")
     floating, out = eq - bal, {}
     if num(s, "day_start_equity") > 0:
@@ -141,8 +144,10 @@ def states(snap: dict) -> list[tuple[str, str]]:
             out.append(("⚠", "**MT5 の自動売買がオフです**（EA は注文も決済も出せません）"))
         if int(s.get("control") or 0) < ctl["id"]:
             out.append(("⚠", "いちばん新しい操作が、まだ EA に届いていません"))
-        if s.get("trade_mode") == "demo":
+        if s.get("trade_mode") == "demo" and not snap["rehearsal"]:
             out.append(("ℹ", "デモ口座で動いています"))
+        if s.get("build", "").startswith("rehearse-") and s.get("trade_mode") == "real":
+            out.append(("⚠", "リハーサル用のビルドなので、本番口座では何もしません"))
         if s.get("news_ok") == "0":
             out.append(("⚠", "指標カレンダーを読めないので、新規を止めています"))
         if s.get("day_halted") == "1":
@@ -221,6 +226,8 @@ def window_text(g: dict, w: dict) -> str:
 def panel_text(snap: dict) -> str:
     s, st = snap["status"], states(snap)
     head = [f"{st[0][0] if st else '🟢'} **GOLD 本番の操作パネル**（更新 <t:{int(snap['now'])}:R>）"]
+    if snap["rehearsal"]:
+        head.append("🧪 **リハーサル中**（デモ口座。本番と同じコードで動き、本物の記録には残りません）")
     head += [f"{i} {t}" for i, t in st] or ["**稼働中**（新規エントリーあり）"]
     if s is not None and num(s, "balance") > 0:
         floating = num(s, "equity") - num(s, "balance")
@@ -362,11 +369,11 @@ def cancel(g: dict, value: str, who: str, root: Path | None = None) -> str:
     return _answer(f"🗑 取り消しました: {text}", f"取り消しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
-def remove(g: dict, key: str, user_id, root: Path | None = None) -> str:
+def remove(g: dict, key: str, user_id: int, root: Path | None = None) -> str:
     """このモジュールを外す: stopped on the live host first, then the journaled record; the next worker cycle rebuilds."""
     name, _, version = key.partition("@")
     who, asked = f"discord:{user_id}", time.time()
-    with GoldRegistry(root=root) as reg:
+    with L.registry(root) as reg:
         st = reg.status(name, version)
         magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
     if st not in L.LIVE_STATUSES or magic is None:
@@ -453,7 +460,7 @@ def parse_event(when: str, minutes: str, now_s: float | None = None) -> tuple[fl
 
 # ------------------------------------------------------------------ Discord: the buttons
 class _View(discord.ui.View):
-    def __init__(self, bot, timeout: float | None = None):
+    def __init__(self, bot: Any, timeout: float | None = None):
         super().__init__(timeout=timeout)
         self.bot = bot
 
@@ -473,10 +480,10 @@ class _View(discord.ui.View):
 
 
 class GoldPanelView(_View):
-    """Fixed custom ids. Without a snapshot it holds every button: attached at the start, it answers for a panel that was
-    posted before a restart."""
+    """Fixed custom ids. Without a snapshot it holds every button: attached at the start, it answers for a panel that
+    was posted before a restart."""
 
-    def __init__(self, bot, snap: dict | None = None):
+    def __init__(self, bot: Any, snap: dict | None = None):
         super().__init__(bot)
         paused = None if snap is None else snap["control"]["pause"]
         self.button("本番を全停止", "goldkill:live", "danger")
@@ -488,7 +495,9 @@ class GoldPanelView(_View):
         self.button("イベントを登録", "goldevent:live", "secondary")
         self.button("MT5 を再起動", "goldrestart:live", "secondary")
         any_ = [("-", "-", "")]
-        day = "" if snap is None else C.jst_text(snap["g"], C.server_now(snap["g"], C.next_day_utc_s(snap["g"], snap["now"])))
+        day = ""
+        if snap is not None:
+            day = C.jst_text(snap["g"], C.server_now(snap["g"], C.next_day_utc_s(snap["g"], snap["now"])))
         self.select("今すぐ決済して休む", "goldrest:live", [
             (k, label, f"{day} に再開" if sec is None and day else "そのあと自動で再開") for k, (label, sec) in REST.items()])
         for placeholder, cid, options in (
@@ -499,16 +508,17 @@ class GoldPanelView(_View):
 
 
 class ConfirmView(_View):
-    """One button under a question only the asker sees. Its custom id is of this question alone (`asked`: the interaction's
-    id): discord.py forgets the id when the view ends, for every other message that has the same one too."""
+    """One button under a question only the asker sees. Its custom id is of this question alone (`asked`: the
+    interaction's id): discord.py forgets the id when the view ends, for every other message that has the same one
+    too."""
 
-    def __init__(self, bot, label: str, action: str, asked: int, key: str = "", style: str = "danger"):
+    def __init__(self, bot: Any, label: str, action: str, asked: int, key: str = "", style: str = "danger"):
         super().__init__(bot, timeout=300)
         self.button(label, f"{action}:{asked}:{key}", style)
 
 
 class GoldEventModal(discord.ui.Modal):
-    def __init__(self, bot):
+    def __init__(self, bot: Any):
         super().__init__(title="GOLD 本番: イベントを登録", timeout=900)
         self.bot = bot
         self.when = discord.ui.TextInput(label="日時（日本時間）", placeholder="12/26 23:30", max_length=20)
@@ -528,11 +538,11 @@ class GoldEventModal(discord.ui.Modal):
                   f"discord:{interaction.user.id}")
 
 
-ACTIONS = ("goldkill", "goldresume", "goldresumeyes", "goldpause", "goldunpause", "goldevent", "goldrestart", "goldrest",
-           "goldpick", "goldretire", "goldretireyes", "goldcancel")
+ACTIONS = ("goldkill", "goldresume", "goldresumeyes", "goldpause", "goldunpause", "goldevent", "goldrestart",
+           "goldrest", "goldpick", "goldretire", "goldretireyes", "goldcancel")
 
 
-async def run(bot, interaction: discord.Interaction, fn: Callable[..., str], *args) -> None:
+async def run(bot: Any, interaction: discord.Interaction, fn: Callable[..., str], *args) -> None:
     """Do it in a thread (it waits for the EA), answer in the channel, and bring the panel up to date."""
     if not interaction.response.is_done():
         await interaction.response.defer(thinking=True)
@@ -550,7 +560,7 @@ async def run(bot, interaction: discord.Interaction, fn: Callable[..., str], *ar
         bot.gold_panel.wake.set()
 
 
-async def handle(bot, interaction: discord.Interaction, action: str, key: str) -> None:
+async def handle(bot: Any, interaction: discord.Interaction, action: str, key: str) -> None:
     """A press on the panel, on an alert's buttons or on an older post (the caller checked that it is an admin)."""
     who = f"discord:{interaction.user.id}"
     if action == "goldevent":                       # a modal must be the first answer
@@ -594,7 +604,7 @@ async def handle(bot, interaction: discord.Interaction, action: str, key: str) -
 class PanelPost:
     """The panel's message: made once, then edited; its ids are kept in state/discord_state.json."""
 
-    def __init__(self, bot):
+    def __init__(self, bot: Any):
         self.bot = bot
         self.wake = asyncio.Event()
         self.fails = 0

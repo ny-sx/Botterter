@@ -49,6 +49,10 @@
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
 //|    BOTTERTER_GOLD_LIVE (only `botterter fx gold build-live`      |
 //|    does, for human-approved modules)                             |
+//|  - (2026-12-24) a rehearsal (BOTTERTER_GOLD_REHEARSE too) is the |
+//|    live build for a demo account: on a real one, or on the one   |
+//|    the forward host trades, it stays on its chart and does       |
+//|    nothing                                                       |
 //|  - one CSV row per closed trade (Common\Files\botterter_gold\);  |
 //|    in the strategy tester also the ticks per server day and a    |
 //|    summary (OnTester)                                            |
@@ -61,6 +65,9 @@
 #ifdef BOTTERTER_GOLD_LIVE
 #undef BOTTERTER_GOLD_FORWARD          // the real account never runs on the forward demo's limits
 #define BG_HOST
+#ifndef BOTTERTER_GOLD_REHEARSE
+#define BG_REAL_MONEY
+#endif
 #endif
 #ifdef BOTTERTER_GOLD_FORWARD
 #define BG_HOST
@@ -250,6 +257,7 @@ private:
    datetime          m_resumed;
    string            m_halt;          // why the live host halted itself ("" = not halted by itself)
    string            m_status_key;    // live: what the last status file said of stops and positions (StatusKey)
+   bool              m_taken;         // rehearsal: this is the forward demo's account
 #ifdef BOTTERTER_GOLD_LIVE
    CGoldControl      m_control;       // what a human operates from Discord (2026-12-24)
 #endif
@@ -476,12 +484,46 @@ private:
      {
       if(m_tester)
          return true;
-#ifdef BOTTERTER_GOLD_LIVE
+#ifdef BG_REAL_MONEY
       return true;
 #else
       return AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO;
 #endif
      }
+
+   // a rehearsal build that must do nothing here: the terminal is logged in to a real account
+   bool              Idle(void)
+     {
+#ifdef BOTTERTER_GOLD_REHEARSE
+      return !CanSend() || m_taken;
+#else
+      return false;
+#endif
+     }
+
+#ifdef BOTTERTER_GOLD_REHEARSE
+   // the forward demo's host trades this account (its status file is newer than 5 minutes): with the same modules and
+   // magic numbers the two would take each other's positions for their own
+   bool              Taken(void)
+     {
+      int h = FileOpen(AcctFile("status"), FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ, '\t',
+                       CP_UTF8);
+      if(h == INVALID_HANDLE)
+         return false;
+      bool forward = false;
+      long ts = 0;
+      while(!FileIsEnding(h))
+        {
+         string line = FileReadString(h);
+         if(line == "kind=forward")
+            forward = true;
+         if(StringFind(line, "ts_utc=") == 0)
+            ts = StringToInteger(StringSubstr(line, 7));
+        }
+      FileClose(h);
+      return forward && (long)TimeGMT() - ts < 300;
+     }
+#endif
 
    // "market closed" (10018): nothing is sent for BG_CLOSED_WAIT_S, instead of one refused order a tick
    bool              MarketClosed(void)
@@ -862,7 +904,7 @@ private:
    // botterter_gold\status_<login>.txt (charts only): what the ops service shows and alerts on
    void              WriteStatus(bool force)
      {
-      if(m_tester || m_probe)
+      if(m_tester || m_probe || m_taken)
          return;
       datetime gmt = TimeGMT();
       datetime now = TimeCurrent();
@@ -1632,6 +1674,7 @@ public:
       m_resumed = 0;
       m_halt = "";
       m_status_key = "";
+      m_taken = false;
      }
 
    // takes ownership of sig (deleted in Deinit, or here when false is returned)
@@ -1673,13 +1716,23 @@ public:
          PrintFormat("botterter gold: this EA trades GOLD only, not %s", m_symbol);
          return INIT_FAILED;
         }
-      if(!CanSend())
+#ifdef BOTTERTER_GOLD_REHEARSE
+      m_taken = !m_tester && Taken();
+#endif
+      if(!CanSend() && !Idle())
         {
          Print("botterter gold: REFUSED: this account is not a DEMO account (only a live build trades real money)");
          return INIT_FAILED;
         }
       m_risk.Init(m_symbol);
       m_news.Init(m_tester);
+      if(Idle())
+        {
+         Print("botterter gold: this REHEARSAL build does nothing on ", m_taken ? "the account of the forward demo: "
+               "log in to another demo account" : "a real account");
+         WriteStatus(true);
+         return INIT_SUCCEEDED;               // a failed start would take the EA off its chart
+        }
       m_start_balance = StartBalance();
       OpenLog();
       for(int i = 0; i < ArraySize(m_slots); i++)
@@ -1740,6 +1793,10 @@ public:
          LoadPeak();
          Resumed();                       // stamps the resume: the week and the month count from now
          m_guard_checked = 0;
+         // money taken out while it was stopped is not a loss of today: the day's start is measured again on the next
+         // tick (LoadDay keeps today's closed losses)
+         m_day_reloads = MathMax(m_day_reloads, 1);
+         m_day_reload_at = 0;
 #endif
         }
       m_killed = k;
@@ -1752,6 +1809,11 @@ public:
      {
       if(m_tester || m_probe)
          return;
+      if(Idle())
+        {
+         WriteStatus(false);
+         return;
+        }
       if(CheckKill())
         {
          for(int i = 0; i < ArraySize(m_slots); i++)
@@ -1778,7 +1840,7 @@ public:
       double ask = SymbolInfoDouble(m_symbol, SYMBOL_ASK);
       if(m_tester)
          CountTick(now);
-      if(m_probe || bid <= 0.0 || ask <= 0.0)
+      if(m_probe || bid <= 0.0 || ask <= 0.0 || Idle())
          return;
       // kill switch (live only): close everything and trade nothing while the file exists
       if(!m_tester && now - m_kill_checked >= 5)
@@ -1915,7 +1977,7 @@ public:
 
    void              Deinit(const int reason)
      {
-      for(int i = 0; i < ArraySize(m_slots); i++)
+      for(int i = 0; i < ArraySize(m_slots) && !Idle(); i++)
          Sync(m_slots[i]);
       WriteTesterFiles();
       for(int i = 0; i < ArraySize(m_slots); i++)

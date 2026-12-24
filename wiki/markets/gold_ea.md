@@ -34,6 +34,7 @@ botterter fx gold gate            the one gate run of a file version -> queued -
 botterter fx gold worker          (operating PC, every 15 min) journal scan -> taints, gate jobs, forward host, evaluation
 botterter fx gold replace a:b     (operating PC, a human's decision) the waiting module b runs in the forward host instead of a
 botterter fx gold exclude <pos>   (operating PC, a human's decision) a forward trade that the kill switch closed does not count
+botterter fx gold live --rehearse (operating PC, a human) the live lane on a demo account (`gold_live_runbook.md`); --off ends it
 state/fx/gold/                    registry.sqlite (records), runs/ (raw tester logs, holdout included: hidden from agents),
                                   modules/ (pinned gated files), manual/ (manual test packages), live/ (live builds)
 reports/fx_gold/                  gate/ (reports + the exact gated files), tests/, daily/, profile.md, forward.md, comments.md
@@ -56,6 +57,10 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
   `news_major_codes` (nonfarm-payrolls, consumer-price-index*, fed-interest-rate-decision, fomc-press-conference) —
   block from `news_major_before_min` (30) before to `news_major_after_min` (60) after. On a chart a calendar that could
   not be read for `news_calendar_stale_min` (6 h) blocks new entries (fails closed; before, the rule switched off).
+  (2026-12-24, human decision) `news_extra_codes` names releases that count at any importance, with the normal window:
+  the FOMC minutes are only 2 in the calendar, and gold's range in the 30 min after them was 1.9 x the usual one (2024 -
+  2025; PPI is similar; ECB / BoJ / BoE decisions 1.0 .. 1.25 x: left out). The key is optional; the tester, the forward
+  demo and the live account follow the same list, and passed modules are not gated again for it.
   The tester reads `Common\Files\botterter_gold_news.tsv` (written by botterter before each run from `fx_calendar`
   with each release's own server time and its event code; the calendar export uses one offset for every row); charts
   use `CalendarValueHistory`.
@@ -69,12 +74,18 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
   start again from the resume.
 - **Kill switch**: `Common\Files\botterter_gold_kill` (`botterter fx gold kill`) → close everything and stop; live
   builds also read `botterter_gold_kill_live` (`fx gold kill --live`, Discord 本番を全停止: the live account only). Checked every 5 s on ticks and, since 2026-12-20, on a 5 s timer too (a quiet or closed market sends no ticks; found in handoff Step 7-5).
+  Discord's `/kill` is Hyperliquid's and never reaches GOLD; `/gold_stop` does (2026-12-24).
+- **Control file** (live builds, human decision 2026-12-24; `Control.mqh`): `botterter_gold\control_live.txt`, read every
+  5 s, with or without ticks: `pause=1` no new trade, `window=<from>-<to>` closed and no new trade inside, `stop=<magic>`
+  one module closed and stopped. Only a complete file (`end=1`) changes something; a restart reads it again. The host
+  answers with its number (`control=`) in the status file.
 - **Real accounts refused** unless the build defines `BOTTERTER_GOLD_LIVE` (only the live builds do, only for approved
   versions). A host (live, and since 2026-12-24 the forward one) closes positions with a GOLD-lane magic that none of
   its modules owns (a module dropped from the build).
 - **Status file** (charts, 2026-12-22): `botterter_gold\status_<login>.txt` every 30 s (on the timer, so also without
   ticks): build, login, demo / real, algo trading switches, balance, equity, day / week / month, peak, halts, calendar
-  state, the next release window. The ops service alerts on it.
+  state, the next release window. The ops service alerts on it. Live builds (2026-12-24) also list the open positions and
+  what was set on Discord, and write it at once when a position, a stop or the connection changes.
 - **Logs**: `Common\Files\botterter_gold\<run>.csv` (one row per closed trade: signal bid / ask, fill, stop, target,
   reason, profit, R), `<run>_daily.csv` (ticks per server day: the real-tick quality) and `<run>_summary.csv`
   (hashes, skip counts, the tester's own net and trade count for reconciliation).
@@ -258,8 +269,8 @@ the 日報 and the reviews (commit 817bc14).
 - The holdout's figures stay in `state/` and in the posts to the human; `forward.md` has neither them nor unseen t.
 
 ## Live (`fx/gold/live.py`, `gold.live`; human decision 2026-12-22: automatic management)
-- **Setup (human, once)**: a portable MT5 at `C:/MT5/xm_gold_live` logged in to the real KIWAMI account (nothing
-  else runs on that account), `botterter fx gold live` (builds `GoldHostLive`, also with no module), `GoldHostLive`
+- **Setup (human, once; channels, heartbeat and secrets: `gold_live_runbook.md`)**: a portable MT5 at
+  `C:/MT5/xm_gold_live` logged in to the real KIWAMI account (nothing else runs on that account), `botterter fx gold live` (builds `GoldHostLive`, also with no module), `GoldHostLive`
   on one GOLD# chart (any timeframe), algo trading on, DLLs off. `DISCORD_CHANNEL_GOLD_APPROVALS` in the secrets.
   Done 2026-12-22 (server XMTrading-MT5 3); the restart, the status file, kill and resume were checked
   on the real terminal with no module.
@@ -287,12 +298,37 @@ the 日報 and the reviews (commit 817bc14).
   ~100,000 JPY the minimum lot (0.01) already risks ~500-2,500 JPY a trade (median ~1,300-1,500, gate logs of the two
   passes), so 0.25 % (250 JPY) would skip almost every trade; even "1 %" is in fact the minimum lot almost always.
   A budget of 5 % ≈ 4 R can also retire a real edge on bad luck (the gate's drawdowns reach about −10 R).
-- **Retirement (daily, on the host's own trade log, builds `live-*`)**: drawdown in R beyond `remove_dd_mult` × the
-  gate's, or e(far below the backtest) ≥ `remove_e_short` (the forward rules); a version removed from the forward
-  demo; a human's このモジュールを外す. The live version keeps running on the forward demo meanwhile.
-- **Discord (approvals channel)**: 本番に昇格 / 見送り; live entries (このモジュールを外す / 本番を全停止); the host's
-  halts (再開); alerts when the status file is stale (> `stale_min`), algo trading is off, the terminal is
-  disconnected, the calendar cannot be read or the host runs on a demo login; a daily summary.
+- **Removal** (human decision 2026-12-24, 標準; `live.decide_live`, `gold.live.remove_*`): from the first live close, on
+  the host's own trade log. A version leaves when its total R falls from its best by 1.5 × the gate's largest drawdown
+  or by 15 R, whichever is less; when its total R is negative at the 60th close or at every 20th after it; when e(far
+  below the backtest) ≥ `gold.forward.remove_e_short`; when it left the forward demo; when its trial failed; when a human
+  takes it out. Ops looks every 2 minutes and stops the module on the host at once (control file), the worker records
+  it and builds the host without it (its live steps now run before the gate jobs). It comes back only through the gate.
+  Simulated year at 300,000 JPY (the forward modules' gate results, real lot sizes): a module without an edge is still
+  live after it in 4 % of the cases (55 % with the rule before, 2 × the gate's drawdown), its mean effect on the balance
+  is −1.7 % (−4.8 %); 47 % of the good ones leave by bad luck (10 %). The live version keeps running on the forward demo:
+  the difference over the same signals is the real account's fills (`demo_gap`).
+- **Account halts by the number of live modules** (the 2025 gate trades, reshuffled, all as good as in the gate): about 1
+  a year with 3, 2-3 with 5, 7 with 10. The question 本番に昇格 says so, with the risk of one trade at today's balance
+  and the share of trades the trial would skip.
+- **Discord** (2026-12-24): 本番に昇格 / 見送り stay in the approvals channel. The operations channel
+  (`DISCORD_CHANNEL_GOLD_OPS`) has the panel (`ops/gold_panel.py`: 本番を全停止, 再開, 新規だけ止める, 今すぐ決済して休む,
+  イベントを登録, モジュールを外す, MT5 を再起動) and every alert of the real account; the results channel
+  (`DISCORD_CHANNEL_GOLD_RESULTS`) the results. Unset = the approvals channel. Every operation answers after at most 60 s
+  whether the EA did it (`control.wait_effect`), else what is in the way and how to close by phone. The human's guide:
+  `gold_live_runbook.md`.
+- **Alerts** (`ops/gold_watch.py`): the host's halts; a stale status file (> `stale_min`) with the reason (nobody is
+  logged on after a reboot, or MT5 is down), algo trading off, disconnected for longer than ~2 minutes (MT5 drops for
+  5-35 s about once a day), no calendar, a demo login; a position still open 2 minutes into a release window or a rest;
+  the EA's next window more than an hour away from the collected calendar's. Each is told once, and once when it is over.
+- **Results** (`ops/gold_live_report.py`): after every server day (Friday's on Saturday morning), week and month:
+  JPY, % and R, deposits and withdrawals apart, room to the limits, every module against its gate, costs, the demo's same
+  signals, skips, operations, the next releases; `state/fx/gold/live_daily.jsonl`.
+- **Heartbeat** (human decision 2026-12-24): ops calls `HEALTHCHECK_URL_GOLD` every 2 minutes while the live EA answers
+  and is connected; healthchecks.io tells the human when the calls stop. Nothing but the call is sent. No auto-logon and
+  no remote desktop (human decision): after a reboot a human logs on, then the worker starts the terminals.
+- **Rehearsal** (`fx/gold/rehearse.py`, `botterter fx gold live --rehearse`): the live code with every forward version on a
+  demo account of its own, with a copy of the registry; required before the first deposit (checklist in the runbook).
 - `botterter fx gold build-live` still writes a standalone copy with a README into `state/fx/gold/live/<build>/` (a
   VPS would need it; automatic management needs the operating PC).
 

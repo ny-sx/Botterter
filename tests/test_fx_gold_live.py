@@ -67,7 +67,8 @@ def _approved(root, name="gold_ema_cross", summary=None, **kw):
 
 
 def _status(g, login="123", whole=False, **kw):
-    """The live host's status file (whole: moved into place at once, as the EA does it, for tests with a second thread)."""
+    """The live host's status file (whole: moved into place at once, as the EA does it, for tests with a second
+    thread)."""
     d = L.host_dir(g)
     d.mkdir(parents=True, exist_ok=True)
     s = {"kind": "live", "build": "live-x", "ts_utc": str(int(time.time())), "server_time": str(int(time.time())),
@@ -177,7 +178,8 @@ def _live_trades(magic: int, start: date, days: int, r_mean: float, seed: int = 
             t = pd.Timestamp(datetime(d.year, d.month, d.day, 9 + 3 * k))
             rows.append({"run_id": "live-abc", "magic": magic, "side": "buy", "signal_time": t, "open_time": t,
                          "signal_bid": 2000.0, "signal_ask": 2000.2, "open_price": 2000.25, "close_time": t,
-                         "lots": 0.01, "conviction": 1.0, "risk_money": 1000.0, "r": r, "net": r * 1000.0})
+                         "close_reason": "tp", "lots": 0.01, "conviction": 1.0, "risk_money": 1000.0, "r": r,
+                         "net": r * 1000.0})
     return pd.DataFrame(rows)
 
 
@@ -290,10 +292,6 @@ def test_the_watch_posts_live_entries_halts_kills_and_a_dead_live_host(tmp_path,
     asyncio.run(w.tick())
     texts = [e["text"] for e in _drain(events)]
     assert any("自動停止が解除" in t for t in texts) and any("全停止が解除" in t for t in texts)
-    # a new server day: yesterday's summary
-    w.state["live_day"] = "2000-01-01"
-    asyncio.run(w.tick())
-    assert any("📊 GOLD 本番" in e["text"] for e in _drain(events))
 
 
 # ---------------------------------------------------------------- the framework (static checks; compiled on the PC)

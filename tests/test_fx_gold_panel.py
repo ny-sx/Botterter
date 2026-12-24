@@ -1,5 +1,5 @@
-"""The GOLD operations panel on Discord (2026-12-24, ops/gold_panel.py): what it shows, what its buttons do to the files the
-live host reads, and what the human is told. A thread plays the live host."""
+"""The GOLD operations panel on Discord (2026-12-24, ops/gold_panel.py): what it shows, what its buttons do to the
+files the live host reads, and what the human is told. A thread plays the live host."""
 from __future__ import annotations
 
 import asyncio
@@ -115,8 +115,8 @@ def test_resuming_a_pause_does_not_restart_the_loss_limits(tmp_path, root):  # n
         assert "数え直します" not in P.resume_question(g)
         P.resume(g, "discord:42", root)
         assert peak.exists()                                 # only a stop's resume measures from now on
-        (L.host_dir(g) / "halt_123.txt").write_text("week_loss: -8100 this week (-8.1% of 100000)\t2026.12.24 13:31:00\n",
-                                                    encoding="utf-8")
+        halt = "week_loss: -8100 this week (-8.1% of 100000)\t2026.12.24 13:31:00\n"
+        (L.host_dir(g) / "halt_123.txt").write_text(halt, encoding="utf-8")
         assert "今週の損失が上限を超えました（-8,100 円、-8.1%、12/24 20:31）" in P.resume_question(g) or \
             g["server_time"] != "eet"
         (L.common_files(g) / C.KILL_ALL_FILE).write_text("x", encoding="utf-8")
@@ -286,7 +286,8 @@ def test_a_long_panel_stays_within_discords_limit(tmp_path, root):  # noqa: F811
 # ---------------------------------------------------------------- the releases ahead
 def _cal(rows):
     return pd.DataFrame([{"ts": int(pd.Timestamp(t, tz="UTC").timestamp() * 1000), "currency": cur, "time_mode": mode,
-                          "importance": imp, "event_code": code, "name": name} for t, cur, mode, imp, code, name in rows])
+                          "importance": imp, "event_code": code, "name": name}
+                         for t, cur, mode, imp, code, name in rows])
 
 
 def test_the_releases_ahead_have_the_eas_windows():
@@ -373,7 +374,7 @@ def test_the_buttons(tmp_path, root, monkeypatch):  # noqa: F811
         w = C.read_control(g)["windows"][0]
         assert "🗑" in _press(g, "goldcancel", values=[f"{w['from']}-{w['to']}"])[1][1]
         assert "できませんでした" in _press(g, "goldcancel", values=[f"{w['from']}-{w['to']}"])[1][1]
-        assert "/gold" in _press(g, "goldrest", values=["-"])[0][1]                         # an old panel's empty choice
+        assert "/gold" in _press(g, "goldrest", values=["-"])[0][1]                       # an old panel's empty choice
         assert _press(g, "goldevent")[0][0] == "modal"
 
 
@@ -482,7 +483,8 @@ def test_the_live_account_has_its_own_channels():
     src = (ROOT / "src" / "botterter" / "ops" / "discord_bot.py").read_text(encoding="utf-8")
     assert 'name="gold_stop"' in src and 'name="gold"' in src and src.count("Hyperliquid のみ: ") == 2
     secrets = (ROOT / "scripts" / "setup_secrets.ps1").read_text(encoding="utf-8")
-    assert all(f"{k}=" in secrets for k in ("DISCORD_CHANNEL_GOLD_OPS", "DISCORD_CHANNEL_GOLD_RESULTS", "HEALTHCHECK_URL_GOLD"))
+    for k in ("DISCORD_CHANNEL_GOLD_OPS", "DISCORD_CHANNEL_GOLD_RESULTS", "HEALTHCHECK_URL_GOLD"):
+        assert f"{k}=" in secrets
 
 
 # ---------------------------------------------------------------- the watch
@@ -651,3 +653,73 @@ def test_a_short_loss_of_the_connection_is_not_told(tmp_path, root):  # noqa: F8
     assert _told(w, events, "接続していません") and not _told(w, events, "接続していません")
     _status(g)
     assert _told(w, events, "つながりました") and not _told(w, events, "つながりました")
+
+
+# ---------------------------------------------------------------- the PC or MT5 is down
+def test_the_heartbeat_is_sent_only_while_the_live_ea_answers(tmp_path, root, monkeypatch):  # noqa: F811
+    from botterter.ops import gold_watch as GW
+
+    _, g, _, _, _, _ = _live_version(tmp_path, root)
+    w, events = _watch(g, root)
+    calls, answer = [], ["OK"]
+
+    def ping(url):
+        calls.append(url)
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+    monkeypatch.setattr(GW, "ping", ping)
+    _status(g)
+    asyncio.run(w.check_heartbeat())
+    assert calls == []                                                       # no address, no call
+    w.heartbeat_url = "https://example.invalid/x"
+    asyncio.run(w.check_heartbeat())
+    assert calls == [w.heartbeat_url]
+    for kw in ({"ts_utc": str(int(time.time()) - 1200)}, {"connected": "0"}):
+        _status(g, **kw)
+        asyncio.run(w.check_heartbeat())
+    assert len(calls) == 1                                                   # silence is the message
+    _status(g)
+    answer[0] = OSError("no network")
+    asyncio.run(w.check_heartbeat())
+    assert events.empty()
+    answer[0] = "OK (not found)"
+    asyncio.run(w.check_heartbeat())
+    asyncio.run(w.check_heartbeat())
+    answer[0] = "OK"
+    asyncio.run(w.check_heartbeat())
+    asyncio.run(w.check_heartbeat())
+    assert [e["text"][:1] for e in _drain(events)] == ["⚠", "✅"]
+    src = (ROOT / "src" / "botterter" / "ops" / "app.py").read_text(encoding="utf-8")
+    assert 'gold_watch.heartbeat_url = secrets.get("HEALTHCHECK_URL_GOLD") or None' in src
+
+
+def test_a_wrong_heartbeat_address_is_an_answer_not_an_error(monkeypatch):
+    import io
+    import urllib.error
+
+    from botterter.ops import gold_watch as GW
+
+    def refuse(url, timeout):
+        raise urllib.error.HTTPError(url, 404, "x", {}, io.BytesIO())
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+    assert "not found" in GW.ping("https://example.invalid/x")
+    monkeypatch.setattr("urllib.request.urlopen", lambda url, timeout: io.BytesIO(b"OK (not found)"))
+    assert GW.ping("https://example.invalid/x") == "OK (not found)"
+
+
+def test_a_silent_ea_after_a_reboot_says_that_somebody_must_log_on(tmp_path, root, monkeypatch):  # noqa: F811
+    from botterter.ops import pc_state
+
+    _, g, _, _, _, _ = _live_version(tmp_path, root)
+    w, events = _watch(g, root)
+    monkeypatch.setattr(pc_state, "user_logged_on", lambda: False)
+    monkeypatch.setattr(pc_state, "boot_time", lambda now=None: time.time() - 600)
+    _status(g, ts_utc=str(int(time.time()) - 1200))
+    text = _told(w, events, "更新されていません")
+    assert len(text) == 1 and "に再起動しましたが、PC に誰もログオンしていません" in text[0] and "XM のサーバー" in text[0]
+    _status(g)
+    assert _told(w, events, "本番の EA が戻りました")
+    monkeypatch.setattr(pc_state, "user_logged_on", lambda: True)
+    _status(g, ts_utc=str(int(time.time()) - 1200))
+    assert "MT5 を再起動" in _told(w, events, "更新されていません")[0]
