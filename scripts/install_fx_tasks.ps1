@@ -124,6 +124,8 @@ if ($Gold) {
         -Principal $principal -Description "botterter: GOLD EA lane worker (tester gate jobs, forward host, evaluation)" -Force | Out-Null
     Write-Host "registered botterter-fx-gold-worker (every 15 min)"
     Restore-Disabled "botterter-fx-gold-worker" $wasDisabled
+    # the on-demand restart of the real account's MT5 from Discord (2026-12-24)
+    & (Join-Path $PSScriptRoot "install_gold_restart_task.ps1")
 }
 
 $da = New-ScheduledTaskAction -Execute $exe -Argument "fx duka --budget-min 180" -WorkingDirectory $root

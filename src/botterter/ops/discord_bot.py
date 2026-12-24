@@ -247,16 +247,15 @@ class GoldView(discord.ui.View):
 
 
 class GoldLiveView(discord.ui.View):
-    """The GOLD live account's buttons (2026-12-22): "halt" 再開; "module" このモジュールを外す + 本番を全停止 (key =
-    name@version); "panel" 本番を全停止 + 再開. Fixed custom ids, re-attached at every start."""
+    """The buttons under the GOLD live account's posts (2026-12-22): "halt" 再開; "module" このモジュールを外す + 本番を全停止
+    (key = name@version). Fixed custom ids, re-attached at every start. The operations panel: gold_panel.py."""
 
     def __init__(self, bot: OpsBot, which: str, key: str | None = None):
         super().__init__(timeout=None)
         self.bot = bot
         items = {"halt": [("再開", "goldresume", "live", "success")],
                  "module": [("このモジュールを外す", "goldretire", key, "secondary"),
-                            ("本番を全停止", "goldkill", "live", "danger")],
-                 "panel": [("本番を全停止", "goldkill", "live", "danger"), ("再開", "goldresume", "live", "success")]}
+                            ("本番を全停止", "goldkill", "live", "danger")]}
         for label, action, k, style in items[which]:
             if not k:
                 continue
@@ -268,7 +267,8 @@ class GoldLiveView(discord.ui.View):
         await self.bot.handle_button(interaction)
 
 
-GOLD_ACTIONS = ("goldcand", "goldskip", "goldresume", "goldkill", "goldretire")
+GOLD_ACTIONS = ("goldcand", "goldskip", "goldkill", "goldresume", "goldresumeyes", "goldpause", "goldunpause",
+                "goldevent", "goldrestart", "goldrest", "goldpick", "goldretire", "goldretireyes", "goldcancel")
 
 
 HL_ROUTES = {"alert": "alerts", "paper": "trade", "daily": "daily", "approval": "approvals",
@@ -291,8 +291,12 @@ def route(ev: dict, ch_ids: dict) -> str | None:
             return "fx_strategy"
         return "fx" if "fx" in ch_ids else None
     if ev.get("domain") == "gold":       # GOLD EA lane (2026-12-20): its own channels, nowhere else
-        # (2026-12-22) promotion questions and the live account's events: the GOLD approvals channel when it is set
-        if ev.get("kind") in ("gold_candidate", "gold_live") and "gold_approvals" in ch_ids:
+        # (2026-12-22) promotion questions and the live account's events: the GOLD approvals channel when it is set;
+        # (2026-12-24, human decision) the live account's alerts and results have their own channels when set
+        own = {"gold_live": "gold_ops", "gold_result": "gold_results"}.get(ev.get("kind"))
+        if own in ch_ids:
+            return own
+        if ev.get("kind") in ("gold_candidate", "gold_live", "gold_result") and "gold_approvals" in ch_ids:
             return "gold_approvals"
         if ev.get("kind") == "strategy" and "gold_strategy" in ch_ids:
             return "gold_strategy"
@@ -364,10 +368,15 @@ class OpsBot(discord.Client):
         # gate results and manual gate jobs (human request 2026-12-23); without it they go to the GOLD channel
         if secrets.get("DISCORD_CHANNEL_GOLD_GATE"):
             self.ch_ids["gold_gate"] = int(secrets["DISCORD_CHANNEL_GOLD_GATE"])
-        # promotion to the real account and the live account's halts / buttons (human request 2026-12-22); without
-        # it they go to the GOLD channel
+        # promotion to the real account (human request 2026-12-22); without it they go to the GOLD channel
         if secrets.get("DISCORD_CHANNEL_GOLD_APPROVALS"):
             self.ch_ids["gold_approvals"] = int(secrets["DISCORD_CHANNEL_GOLD_APPROVALS"])
+        # (human decision 2026-12-24) the real account: the operations panel with its alerts, and its results. Without
+        # them both go to the approvals channel
+        for k in ("gold_ops", "gold_results"):
+            if secrets.get(f"DISCORD_CHANNEL_{k.upper()}"):
+                self.ch_ids[k] = int(secrets[f"DISCORD_CHANNEL_{k.upper()}"])
+        self.gold_panel = None    # set by setup_hook (gold_panel.PanelPost)
         self.kill = KillSwitch()
         self.live = None          # set by run_ops (LiveRuntime)
         self.eq = None            # set by run_ops (EqRuntime, moomoo)
@@ -385,21 +394,22 @@ class OpsBot(discord.Client):
                 return await interaction.response.send_message("権限がありません", ephemeral=True)
             await interaction.response.send_message(self.status_text()[:MAX_MSG], ephemeral=True)
 
-        @self.tree.command(name="kill", description="キルスイッチ: 全戦略を停止・フラット化", guild=g)
+        @self.tree.command(name="kill", description="Hyperliquid のみ: 全戦略を停止・フラット化（GOLD は /gold_stop）", guild=g)
         @app_commands.describe(reason="理由")
         async def kill(interaction: discord.Interaction, reason: str = "manual"):
             if not self.is_admin(interaction):
                 return await interaction.response.send_message("権限がありません", ephemeral=True)
             self.kill.engage(reason, f"discord:{interaction.user.id}")
-            await interaction.response.send_message(f"🛑 キルスイッチ ON（{reason}）。新規ポジションは取らず、paper/live はフラット化します。")
+            await interaction.response.send_message(f"🛑 Hyperliquid のキルスイッチ ON（{reason}）。新規ポジションは取らず、paper/live は"
+                                                    "フラット化します。GOLD 本番は止まりません（止めるときは `/gold_stop`）。")
             await self.post("alerts", f"🛑 <@{interaction.user.id}> がキルスイッチを入れました: {reason}")
 
-        @self.tree.command(name="resume", description="キルスイッチ解除", guild=g)
+        @self.tree.command(name="resume", description="Hyperliquid のみ: キルスイッチ解除（GOLD は操作パネルの「再開」）", guild=g)
         async def resume(interaction: discord.Interaction):
             if not self.is_admin(interaction):
                 return await interaction.response.send_message("権限がありません", ephemeral=True)
             self.kill.release(f"discord:{interaction.user.id}")
-            await interaction.response.send_message("✅ キルスイッチ解除")
+            await interaction.response.send_message("✅ Hyperliquid のキルスイッチ解除")
             await self.post("alerts", f"✅ <@{interaction.user.id}> がキルスイッチを解除しました")
 
         @self.tree.command(name="live_test", description="テストネット専用: BTC/ETH を $12 ずつ建て、ストップ置き直しと funding 読取を確認して決済", guild=g)
@@ -441,6 +451,23 @@ class OpsBot(discord.Client):
 
             KillSwitch(EQ_KILL_FILE).release(f"discord:{interaction.user.id}")
             await interaction.response.send_message("✅ 株のキルスイッチ解除")
+
+        @self.tree.command(name="gold", description="GOLD 本番の操作パネルを出し直す", guild=g)
+        async def gold(interaction: discord.Interaction):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            ch = await self.gold_panel.show(new=True) if self.gold_panel is not None else None
+            await interaction.followup.send(f"操作パネルを <#{ch}> に出しました。" if ch else
+                                            "GOLD 本番の設定がないか、GOLD のチャンネルが未設定です。", ephemeral=True)
+
+        @self.tree.command(name="gold_stop", description="GOLD 本番を全停止: 全決済して新規も止める（どのチャンネルからでも）", guild=g)
+        async def gold_stop(interaction: discord.Interaction):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
+            from .gold_panel import handle
+
+            await handle(self, interaction, "goldkill", "live")
 
         @self.tree.command(name="registry", description="戦略レジストリ", guild=g)
         async def registry(interaction: discord.Interaction):
@@ -493,9 +520,16 @@ class OpsBot(discord.Client):
                         self.add_view(GoldView(self, f"{r['name']}@{r['version']}"))
                     if r["event"] == "live_entered" and reg.status(r["name"], r["version"]) == "live":
                         self.add_view(GoldLiveView(self, "module", f"{r['name']}@{r['version']}"))
-            self.add_view(GoldLiveView(self, "panel"))
         except Exception:
             log.exception("gold views not attached")
+        try:                                        # the operations panel; its view also answers for older posts
+            from .gold_panel import GoldPanelView, PanelPost
+
+            self.add_view(GoldPanelView(self))
+            self.gold_panel = PanelPost(self)
+            self.loop.create_task(self.gold_panel.loop())
+        except Exception:
+            log.exception("gold panel not started")
         self.loop.create_task(self._event_pump())
 
     async def on_ready(self) -> None:
@@ -577,13 +611,13 @@ class OpsBot(discord.Client):
             return
 
         image = Path(ev["image"]) if ev.get("image") else None       # the chart of a GOLD backtest / gate post
-        if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate"):    # never carry buttons
+        if channel in ("fx", "fx_strategy", "gold_backtest", "gold_forward", "gold_gate", "gold_results"):  # no buttons
             await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None, image=image)
             return
-        if channel in ("gold", "gold_strategy", "gold_approvals"):   # GOLD: promotion and live buttons only
+        if channel in ("gold", "gold_strategy", "gold_approvals", "gold_ops"):   # GOLD: promotion and live buttons only
             view = (GoldView(self, ev["strategy"]) if ev["kind"] == "gold_candidate" and ev.get("strategy")
                     else GoldLiveView(self, ev["view"], ev.get("strategy"))
-                    if ev["kind"] == "gold_live" and ev.get("view") in ("halt", "module", "panel")
+                    if ev["kind"] == "gold_live" and ev.get("view") in ("halt", "module")
                     else None)
             sent = await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None,
                                    view=view, image=image)
@@ -665,8 +699,10 @@ class OpsBot(discord.Client):
         from ..fx.gold.mql import load_pinned
         from ..fx.gold.registry import GoldRegistry
 
-        if action in ("goldresume", "goldkill", "goldretire"):
-            return await self._gold_live_button(interaction, action, key)
+        if action not in ("goldcand", "goldskip"):          # the real account: gold_panel.py
+            from .gold_panel import handle
+
+            return await handle(self, interaction, action, key)
         name, _, version = key.partition("@")
         uid = interaction.user.id
         with GoldRegistry() as reg:
@@ -698,33 +734,6 @@ class OpsBot(discord.Client):
                    "デモでのフォワードも続けます。")
         else:
             msg = f"⏭ <@{uid}> が GOLD `{name}` v{version} を見送りました（次の再生成でフォワードから外れます）。"
-        await interaction.response.send_message(msg)
-
-    async def _gold_live_button(self, interaction: discord.Interaction, action: str, key: str) -> None:
-        """本番を全停止 / 再開 / このモジュールを外す (2026-12-22): files the live host reads (Common\\Files)."""
-        from ..fx.gold import live as L
-        from ..fx.gold.settings import load_gold_settings
-
-        uid = interaction.user.id
-        g = load_gold_settings()
-        if action == "goldkill":
-            L.kill_live(g, True, str(uid))
-            msg = (f"🛑 <@{uid}> が GOLD 本番を全停止しました。本番ホスト EA は数秒以内に全決済し、新規エントリーを止めます"
-                   "（デモのフォワードは続けます）。再開は「再開」ボタンか `botterter fx gold resume`。")
-        elif action == "goldresume":
-            done = L.resume_live(g, str(uid))
-            msg = f"▶ <@{uid}> が GOLD 本番を再開しました: " + "、".join(done)
-            from .gold_watch import ALL_KILL_FILE
-
-            if (L.common_files(g) / ALL_KILL_FILE).exists():
-                msg += "\n⚠ 全 GOLD EA の停止ファイル（botterter_gold_kill）が残っているため、まだ止まっています（`botterter fx gold kill --off`）。"
-        else:
-            name, _, version = key.partition("@")
-            st = L.retire_by_human(name, version, uid)
-            if st != "retired":
-                return await interaction.response.send_message(f"`{name}` v{version}: {st}", ephemeral=True)
-            msg = (f"⏹ <@{uid}> が GOLD `{name}` v{version} を本番から外しました。次の GOLD ワーカー（15 分以内）が本番ホストを"
-                   "作り直し、そのモジュールのポジションは決済されます。")
         await interaction.response.send_message(msg)
 
     async def on_message(self, message: discord.Message) -> None:

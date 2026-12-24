@@ -680,6 +680,7 @@ async def run_ops(settings: Settings) -> None:
             raise SecretsUnavailable("DISCORD_BOT_TOKEN empty")
         from .discord_bot import OpsBot
 
+        gold_watch.heartbeat_url = secrets.get("HEALTHCHECK_URL_GOLD") or None
         gold_comments = {"on": True}
 
         async def discord_bot():

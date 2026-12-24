@@ -8,6 +8,10 @@
 //| starts with one of BG_NEWS_MAJOR_CODES (payrolls, CPI, the Fed's |
 //| rate decision, the FOMC press conference), get the wider window  |
 //| BG_NEWS_MAJOR_BEFORE_MIN .. BG_NEWS_MAJOR_AFTER_MIN.             |
+//| (human decision 2026-12-24) Releases whose event code starts     |
+//| with one of BG_NEWS_EXTRA_CODES count whatever their importance  |
+//| (the FOMC minutes are only 2 in the calendar), with the normal   |
+//| window.                                                          |
 //|                                                                  |
 //| Strategy tester: MQL5's Calendar functions do not work there, so |
 //| the releases come from Common\Files\botterter_gold_news.tsv,     |
@@ -30,6 +34,7 @@ private:
    datetime          m_times[];       // release times (server clock), ascending
    bool              m_major[];       // the wide window applies
    string            m_codes[];       // prefixes of the major event codes
+   string            m_extra[];       // prefixes of the codes that count at any importance
    bool              m_tester;
    bool              m_ok;            // the last read worked (tester: the file was read)
    datetime          m_loaded;        // the last read attempt (chart)
@@ -45,14 +50,21 @@ private:
       return 60 * (major ? MathMax(BG_NEWS_MAJOR_AFTER_MIN, BG_NEWS_AFTER_MIN) : BG_NEWS_AFTER_MIN);
      }
 
-   bool              Major(string code)
+   bool              Starts(string code, string &prefixes[])
      {
       if(code == "")
          return false;
-      for(int i = 0; i < ArraySize(m_codes); i++)
-         if(m_codes[i] != "" && StringFind(code, m_codes[i]) == 0)
+      for(int i = 0; i < ArraySize(prefixes); i++)
+         if(prefixes[i] != "" && StringFind(code, prefixes[i]) == 0)
             return true;
       return false;
+     }
+   bool              Major(string code) { return Starts(code, m_codes); }
+
+   // a release that opens a window
+   bool              Relevant(int importance, string code)
+     {
+      return importance >= BG_NEWS_MIN_IMPORTANCE || Starts(code, m_extra);
      }
 
    // inserted in time order (the file and the calendar come almost sorted: cheap)
@@ -111,9 +123,10 @@ private:
             continue;
          if(parts[1] != "USD")
             continue;
-         if((int)StringToInteger(parts[2]) < BG_NEWS_MIN_IMPORTANCE)
+         string code = (k >= 4) ? parts[3] : "";
+         if(!Relevant((int)StringToInteger(parts[2]), code))
             continue;
-         Add((datetime)StringToInteger(parts[0]), k >= 4 && Major(parts[3]), times, majors);
+         Add((datetime)StringToInteger(parts[0]), Major(code), times, majors);
         }
       FileClose(h);
       Adopt(times, majors);
@@ -146,7 +159,7 @@ private:
                         values[i].event_id, GetLastError());
             return false;
            }
-         if((int)ev.importance < BG_NEWS_MIN_IMPORTANCE || (int)ev.time_mode != 0)
+         if(!Relevant((int)ev.importance, ev.event_code) || (int)ev.time_mode != 0)
             continue;
          Add(values[i].time, Major(ev.event_code), times, majors);
         }
@@ -169,6 +182,7 @@ public:
       m_tester = tester;
       m_cursor = 0;
       StringSplit(BG_NEWS_MAJOR_CODES, ',', m_codes);
+      StringSplit(BG_NEWS_EXTRA_CODES, ',', m_extra);
       if(m_tester)
          m_ok = LoadFile();
      }

@@ -17,12 +17,22 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
   (2026-12-24, human request) both in Japanese with a chart and the details as files: ops/gold_report.py
 - state/fx/gold/forward_status/<run>.md                  after each research run's 日報: the forward demo's trades and
                                                          P&L, to DISCORD_CHANNEL_GOLD_FORWARD (human request 2026-12-23)
-- (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_APPROVALS when set)
+- (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_OPS when set, else the GOLD
+  approvals channel; what a human did there on Discord was answered there and is not told again)
   forward_events live_entered / live_retired           a version entered / left the live host (buttons)
+  the removal rule (live.judge_live, 2026-12-24)       checked here every 2 minutes: the version is stopped on the live
+                                                         host at once, the worker records it and rebuilds
   Common\\Files\\botterter_gold\\halt_<login>.txt        the live host halted itself (再開 button)
   Common\\Files\\botterter_gold_kill_live                 the live kill switch on / off
   Common\\Files\\botterter_gold\\status_<login>.txt      the live host not running, algo trading off, no
-                                                         calendar, disconnected, a demo login; a daily summary
+                                                         calendar, disconnected, a demo login;
+                                                         (2026-12-24) a position still open inside a release's or a
+                                                         rest's window, the EA's calendar unlike the collected one
+  its results (2026-12-24)                             after every server day, week and month, kind gold_result ->
+                                                         DISCORD_CHANNEL_GOLD_RESULTS: ops/gold_live_report.py
+- HEALTHCHECK_URL_GOLD (2026-12-24, human decision)      called every 2 minutes while the live EA answers and is
+                                                         connected: healthchecks.io tells the human when that stops
+                                                         (the PC, the network, ops or MT5 is down)
 """
 from __future__ import annotations
 
@@ -30,6 +40,9 @@ import asyncio
 import json
 import logging
 import time
+import urllib.error
+import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
@@ -46,9 +59,46 @@ REALERT_S = 12 * 3600
 WORKER_OVER_S = 25 * 60        # a failed worker step that then worked in two runs (15 min apart) is over
 NEWS_CONFIRM_S = (60, 900)     # server seconds between two news_ok=0 reads that confirm each other
 ALL_KILL_FILE = "botterter_gold_kill"
+OPEN_IN_WINDOW_S = 120         # closing before a release takes the EA seconds
+CALENDAR_AHEAD_S = 5 * 86400   # the EA reads 7 days ahead
+CALENDAR_GAP_S = 3600          # the two calendars' next windows start this far apart ...
+CALENDAR_GAP_FOR_S = 1800      # ... for this long (both are read every 10 minutes)
+CALENDAR_FRESH_S = 3600
+HEARTBEAT_TIMEOUT_S = 10
+CONN_LOST_S = 100              # seen in two checks: MT5 loses its connection for some seconds about once a day
+
+
+def ping(url: str) -> str:
+    """One call of the heartbeat address (nothing but the call is sent); the answer's text."""
+    try:
+        with urllib.request.urlopen(url, timeout=HEARTBEAT_TIMEOUT_S) as r:
+            return r.read(200).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return f"HTTP {e.code} {'not found' if e.code == 404 else ''}".strip()
+
+
+def why_silent(s: dict | None, now: float) -> str:
+    """What keeps the live EA silent, and what helps: nobody is logged on after a reboot, or MT5 / its EA is down."""
+    from .pc_state import boot_time, user_logged_on
+
+    try:
+        logged_on, boot = user_logged_on(), boot_time(now)
+    except Exception:                       # noqa: BLE001 - the alert goes out without the reason
+        log.warning("gold watch: the PC's state was not read", exc_info=True)
+        logged_on, boot = None, None
+    if logged_on is False:
+        since = ""
+        if boot is not None and boot > float((s or {}).get("ts_utc") or 0):
+            t = datetime.fromtimestamp(boot)
+            since = f"PC が {t.month}/{t.day} {t:%H:%M} に再起動しましたが、"
+        return (f"{since}PC に誰もログオンしていません。ログオンすると、15 分以内に GOLD ワーカーが本番の MT5 を起動します。"
+                "それまで EA は動きませんが、建玉の損切りと利確は XM のサーバーで効いています（指標前の決済は動きません）。")
+    return "MT5 が落ちているか、GoldHostLive がチャートから外れています。操作パネルの「MT5 を再起動」で戻せます。"
 
 
 class GoldWatch:
+    heartbeat_url: str | None = None        # HEALTHCHECK_URL_GOLD, given by run_ops: the secrets are read there
+
     def __init__(self, settings: Settings, events: asyncio.Queue, root: Path = PROJECT_ROOT):
         self.s = settings
         self.events = events
@@ -72,13 +122,16 @@ class GoldWatch:
         self.state.setdefault("alerted", {})
         self.state.setdefault("halts_seen", {})
         self.state.setdefault("live_kill", None)
-        self.state.setdefault("live_day", None)
+        self.state.setdefault("live_stopped", [])
+        self.state.setdefault("rehearsal", None)
 
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
 
     async def emit(self, text: str, file: str | None = None, kind: str = "daily", **extra) -> None:
+        if kind == "gold_live" and self.state["rehearsal"]:
+            text = "🧪 リハーサル: " + text
         ev = {"kind": kind, "text": text, "domain": DOMAIN, **extra}
         if file:
             ev["file"] = file
@@ -88,6 +141,19 @@ class GoldWatch:
         if time.time() - float(self.state["alerted"].get(key, 0)) > REALERT_S:
             self.state["alerted"][key] = time.time()
             await self.emit(text, kind=kind, once=True)
+
+    async def _over(self, key: str, text: str, kind: str = "alert") -> None:
+        """What was told under this key is over: told once, too."""
+        if self.state["alerted"].pop(key, None) is not None:
+            await self.emit(text, kind=kind, once=True)
+
+    def _lasts(self, key: str, bad: bool, seconds: float) -> bool:
+        """True while a fault has been there at every check for this long."""
+        since = self.state.setdefault("since", {})
+        if not bad:
+            since.pop(key, None)
+            return False
+        return time.time() - since.setdefault(key, time.time()) >= seconds
 
     def _news_unread(self, key: str, s: dict) -> bool:
         """news_ok=0 in two reads 1-15 min apart on the server's clock (2026-12-24). The EA writes its status before
@@ -187,35 +253,66 @@ class GoldWatch:
         for r in _rows_after(self.db, "select * from forward_events where id > ? order by id",
                              self.state["forward_id"]):
             self.state["forward_id"] = r["id"]
-            d = json.loads(r["detail_json"] or "{}")
-            key = f"{r['name']}@{r['version']}"
-            if r["event"] == "entered":
-                from ..fx.gold.forward import TIER_JA
+            await self._forward_event(r)
 
-                tier = f"{TIER_JA[d['tier']]}、" if d.get("tier") in TIER_JA else ""
-                await self.emit(f"▶ GOLD `{r['name']}` v{r['version']} をフォワード用ホストに組み込みました"
-                                f"（{tier}magic {d.get('magic')}、ビルド {d.get('build')}）\n"
-                                f"{summary_line(r['name'], self.root)}")
-            elif r["event"] == "alarm":
-                await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
-                                f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
-                                "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
-                                f"{self._trial_text()}）{self._same_trades_text(r['name'], r['version'])}",
-                                kind="gold_candidate", strategy=key)
-            elif r["event"] == "live_entered":
-                await self.emit(f"🟢 GOLD `{r['name']}` v{r['version']} を本番ホスト EA に組み込みました（magic "
-                                f"{d.get('magic')}、ビルド {d.get('build')}、パラメータ {json.dumps(d.get('params') or {})}）",
-                                kind="gold_live", view="module", strategy=key)
-            elif r["event"] == "live_trial_passed":
-                await self.emit(f"✅ GOLD `{r['name']}` v{r['version']} が本番の試用期間を終えました（決済 "
-                                f"{d.get('closes')} 回、{float(d.get('net') or 0):+,.0f} 円）。これからは通常のルールで動きます",
-                                kind="gold_live")
-            elif r["event"] == "live_retired":
-                await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} を本番から外します: {d.get('why', '')}"
-                                "（次の GOLD ワーカーで本番ホストを作り直し、ポジションは決済されます）", kind="gold_live")
-            elif r["event"] == "removed":
-                await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: "
-                                f"{d.get('why') or d.get('reason', '')}")
+    async def _forward_event(self, r: sqlite3.Row) -> None:
+        d = json.loads(r["detail_json"] or "{}")
+        key = f"{r['name']}@{r['version']}"
+        if r["event"] == "entered":
+            from ..fx.gold.forward import TIER_JA
+
+            tier = f"{TIER_JA[d['tier']]}、" if d.get("tier") in TIER_JA else ""
+            await self.emit(f"▶ GOLD `{r['name']}` v{r['version']} をフォワード用ホストに組み込みました"
+                            f"（{tier}magic {d.get('magic')}、ビルド {d.get('build')}）\n"
+                            f"{summary_line(r['name'], self.root)}")
+        elif r["event"] == "alarm":
+            await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
+                            f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
+                            "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
+                            f"{self._trial_text()}）{self._live_fit_text(r['name'], r['version'])}"
+                            f"{self._same_trades_text(r['name'], r['version'])}",
+                            kind="gold_candidate", strategy=key)
+        elif r["event"] == "live_entered":
+            await self.emit(f"🟢 GOLD `{r['name']}` v{r['version']} を本番ホスト EA に組み込みました（magic "
+                            f"{d.get('magic')}、ビルド {d.get('build')}、パラメータ {json.dumps(d.get('params') or {})}）",
+                            kind="gold_live", view="module", strategy=key)
+        elif r["event"] == "live_trial_passed":
+            await self.emit(f"✅ GOLD `{r['name']}` v{r['version']} が本番の試用期間を終えました（決済 "
+                            f"{d.get('closes')} 回、{float(d.get('net') or 0):+,.0f} 円）。これからは通常のルールで動きます",
+                            kind="gold_live")
+        elif r["event"] == "live_retired":
+            # told already: by the answer of the button, or by the removal rule below
+            if not d.get("user_id") and key not in self.state["live_stopped"]:
+                await self.emit(f"⏹ GOLD `{r['name']}` を本番から外します: {d.get('why', '')}"
+                                "（本番ホストを作り直し、建玉が残っていれば閉じます）", kind="gold_live")
+            if key in self.state["live_stopped"]:
+                self.state["live_stopped"].remove(key)
+        elif r["event"] == "removed":
+            await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: "
+                            f"{d.get('why') or d.get('reason', '')}")
+
+    async def check_rehearsal(self) -> None:
+        """A rehearsal of the real account began or ended (fx/gold/rehearse.py), and what happened to its modules."""
+        from ..fx.gold import rehearse as RH
+        from ..fx.gold.settings import paths
+
+        mark, seen = RH.running(self.root), self.state["rehearsal"]
+        if (mark or {}).get("started") != (seen or {}).get("started"):
+            self.state["rehearsal"] = mark and {"started": mark["started"], "event_id": mark["events_from"]}
+            # other books and another account: what was told of the old ones counts no more
+            self.state["live_stopped"], self.state["halts_seen"] = [], {}
+            self.state["alerted"] = {k: v for k, v in self.state["alerted"].items() if not k.startswith("live_")}
+            await self.emit(
+                f"デモ口座で、フォワード中の {mark['modules']} 本を本番と同じコードで動かします。本物の記録には残りません。"
+                "終わるときは PC で `botterter fx gold live --rehearse --off`。" if mark else
+                "🧪 GOLD 本番のリハーサルを終えました。本番ホストを作り直します。", kind="gold_live")
+        if mark:
+            for r in _rows_after(paths(RH.folder(self.root)).registry,
+                                 "select * from forward_events where id > ? order by id",
+                                 self.state["rehearsal"]["event_id"]):
+                self.state["rehearsal"]["event_id"] = r["id"]
+                if r["event"] != "live_entered":        # they came in with the rehearsal
+                    await self._forward_event(r)
 
     async def check_taints(self) -> None:
         for r in _rows_after(self.db, "select * from taints where id > ? order by id", self.state["taint_id"]):
@@ -331,6 +428,38 @@ class GoldWatch:
         except Exception:                   # noqa: BLE001 - the question goes out without the numbers
             return "最初の決済の一定回数は試用期間で、損失の枠を超えたら自動で外します"
 
+    def _live_fit_text(self, name: str, version: str) -> str:
+        """What this candidate would risk on the live balance of now, and what one more live module means for the
+        account's own halts (2026-12-24)."""
+        g = self._gold_settings()
+        if g is None:
+            return ""
+        try:
+            from ..fx.gold import live as L
+            from ..fx.gold.forward import host_trades
+            from ..fx.gold.registry import GoldRegistry
+            from ..fx.gold.settings import load_gold_limits
+
+            lim = load_gold_limits(root=self.root)
+            balance = float((L.live_status(g) or {}).get("balance") or 0) or float(g["tester"]["deposit"])
+            with GoldRegistry(root=self.root) as reg:
+                magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
+                n = sum(reg.status(*nv) in L.LIVE_STATUSES for nv in reg.slots().values())
+            t = host_trades(g)
+            fit = L.live_fit(t[t["magic"] == magic] if len(t) else t, balance, lim)
+        except Exception:                   # noqa: BLE001 - the question goes out without the numbers
+            log.exception("gold live fit not measured")
+            return ""
+        out = ""
+        if fit is not None:
+            if fit["risk_pct"] is not None:
+                out += f"\n残高 {balance:,.0f} 円なら、1 回のリスクは残高の {fit['risk_pct']:.1f}% ほどです（中央値）。"
+            out += (f"デモの {fit['n']} 回の取引のうち {fit['trial_skips']:.0%} は、最小ロットでも試用の上限を超えるため、"
+                    "本番の試用中は見送りになります。" + ("⚠ 半分以上なので、デモとはかなり違う成績になります。"
+                                                          if fit["trial_skips"] >= 0.5 else ""))
+        return out + (f"\n本番は今 {n} 本です。{n + 1} 本にすると、どれも想定どおりに稼いでいても、口座全体の自動停止が年に "
+                      f"{L.halts_a_year(n + 1):.1f} 回ほど起きる試算です（残高 30 万円、2025 年の取引で計算）。")
+
     def _same_trades_text(self, name: str, version: str) -> str:
         """The versions on their way to live, or there, that make the same trades as this candidate (2026-12-24)."""
         g = self._gold_settings()
@@ -367,22 +496,28 @@ class GoldWatch:
         g = self._gold_settings()
         if g is None or not (g.get("live") or {}).get("terminal"):
             return
+        from ..fx.gold import control as C
         from ..fx.gold import live as L
+        from .gold_panel import halt_ja
 
+        # a kill or a resume on Discord was answered there: not told again
+        last = [o for o in C.read_ops(self.root, since_s=time.time() - 900) if o["op"] in (C.KILL, C.RESUME)][-1:]
+        told = {o["op"] for o in last if str(o["who"]).startswith("discord")}
         seen = self.state["halts_seen"]
         now_h = {h["login"]: h["reason"] for h in L.halts(g)}
         for login, reason in now_h.items():
             if seen.get(login) != reason:
-                await self.emit(f"⛔ GOLD 本番ホスト EA が自動停止しました（口座 {login}）: {reason}\n"
-                                "全ポジションを決済し、新規エントリーを止めています。人間が「再開」を押すまで止まったままです"
-                                "（再開すると損失の計測はその時点からやり直します）。", kind="gold_live", view="halt")
-        for login in set(seen) - set(now_h):
-            await self.emit(f"▶ GOLD 本番ホスト EA の停止が解除されました（口座 {login}）", kind="gold_live")
+                await self.emit(f"⛔ GOLD 本番が自動停止しました: {halt_ja(g, reason)}\n"
+                                "建玉をすべて閉じ、新規も止めています。「再開」を押すまで止まったままです"
+                                "（再開すると、損失の上限はその時点から数え直します）。", kind="gold_live", view="halt")
+        if set(seen) - set(now_h) and C.RESUME not in told:
+            await self.emit("▶ GOLD 本番の自動停止が解除されました", kind="gold_live")
         self.state["halts_seen"] = now_h
         kill = L.live_kill_path(g).exists()
-        if self.state["live_kill"] is not None and kill != self.state["live_kill"]:
-            await self.emit("🛑 GOLD 本番の停止スイッチが入りました（本番ホストは全決済・新規停止）" if kill else
-                            "▶ GOLD 本番の停止スイッチが切れました", kind="gold_live", view="halt" if kill else None)
+        if self.state["live_kill"] is not None and kill != self.state["live_kill"] and \
+                (C.KILL if kill else C.RESUME) not in told:
+            await self.emit("🛑 GOLD 本番の全停止が入りました（建玉をすべて閉じ、新規も止めます）" if kill else
+                            "▶ GOLD 本番の全停止が解除されました", kind="gold_live", view="halt" if kill else None)
         self.state["live_kill"] = kill
         term = L.live_terminal(g)
         try:
@@ -400,13 +535,13 @@ class GoldWatch:
             self.state["alerted"].pop("live_portable", None)
         if not L.live_state_path(self.root).exists():
             return                                  # the live host was never built: nothing to watch yet
+        await self._removals(g)
         s = L.live_status(g)
         age = L.status_age_min(s)
         stale = float(g["live"]["stale_min"])
         if s is None or age is None or age > stale:
-            what = "状態ファイルがありません" if s is None else f"状態が {age:.0f} 分更新されていません"
-            await self._once("live_stale", f"⚠ GOLD 本番ホスト EA の{what}。MT5（{L.live_terminal(g)}）が落ちているか、"
-                                           "GoldHostLive がチャートから外れています。", kind="gold_live")
+            what = "状態ファイルがありません" if s is None or age is None else f"状態が {age:.0f} 分更新されていません"
+            await self._once("live_stale", f"⚠ GOLD 本番の EA の{what}。{why_silent(s, time.time())}", kind="gold_live")
             return
         load, load_text = L.load_state(g, self.root)
         if load == "failed":
@@ -415,39 +550,149 @@ class GoldWatch:
                                           "（ナビゲーター > エキスパートアドバイザ > Botterter > Gold）。", kind="gold_live")
         elif load == "ok":
             self.state["alerted"].pop("live_load", None)
+        await self._over("live_stale", "✅ GOLD 本番の EA が戻りました", kind="gold_live")
         checks = [("live_algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1",
-                   "⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は発注できません"),
-                  ("live_conn", s.get("connected") != "1", "⚠ GOLD 本番の MT5 がサーバーに接続していません"),
+                   "⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は注文も決済も出せません",
+                   "✅ GOLD 本番の MT5 の自動売買がオンに戻りました"),
+                  ("live_conn", self._lasts("live_conn", s.get("connected") != "1", CONN_LOST_S),
+                   "⚠ GOLD 本番の MT5 がサーバーに接続していません", "✅ GOLD 本番の MT5 がサーバーにつながりました"),
                   ("live_news", self._news_unread("live_news", s),
-                   "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています"),
-                  ("live_demo", s.get("trade_mode") == "demo",
-                   f"ℹ GOLD 本番ホスト EA がデモ口座（{s.get('login')}）で動いています")]
-        for key, bad, text in checks:
+                   "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています",
+                   "✅ GOLD 本番の EA がカレンダーを読めるようになりました（新規エントリーも再開）"),
+                  ("live_demo", s.get("trade_mode") == "demo" and not self.state["rehearsal"],
+                   f"ℹ GOLD 本番ホスト EA がデモ口座（{s.get('login')}）で動いています",
+                   "ℹ GOLD 本番ホスト EA がリアル口座で動いています")]
+        for key, bad, text, over in checks:
             if bad:
                 await self._once(key, text, kind="gold_live")
             else:
-                self.state["alerted"].pop(key, None)
-        self.state["alerted"].pop("live_stale", None)
-        day = time.strftime("%Y-%m-%d", time.gmtime(int(s.get("server_time") or 0)))
-        last = self.state.get("live_last")
-        if self.state["live_day"] and day != self.state["live_day"] and last:
-            await self.emit(self.live_summary(last), kind="gold_live")
-        self.state["live_day"] = day
-        self.state["live_last"] = s
+                await self._over(key, over, kind="gold_live")
+        await self._open_in_window(g, s)
+        await self._calendars(g, s)
 
-    @staticmethod
-    def live_summary(s: dict) -> str:
-        f = lambda k: float(s.get(k) or 0)   # noqa: E731
-        day = f("balance") - f("day_start_balance")
-        return (f"📊 GOLD 本番 {time.strftime('%Y-%m-%d', time.gmtime(int(s.get('server_time') or 0)))}（サーバー日）: "
-                f"残高 {f('balance'):,.0f} 円（当日 {day:+,.0f}）、今週 {f('week_net'):+,.0f}、今月 {f('month_net'):+,.0f}、"
-                f"残高ピーク {f('peak'):,.0f}、モジュール {s.get('modules')} 個"
-                + (f"、停止中: {s.get('halt')}" if s.get("halt") else ""))
+    async def check_heartbeat(self) -> None:
+        g = self._gold_settings()
+        if not self.heartbeat_url or g is None:
+            return
+        from ..fx.gold import live as L
+
+        s = L.live_status(g)
+        age = L.status_age_min(s)
+        if s is None or age is None or age > float(g["live"]["stale_min"]) or s.get("connected") != "1":
+            return                                  # silence is the message
+        try:
+            answer = await asyncio.to_thread(ping, self.heartbeat_url)
+        except OSError as e:                        # no network: the other side notices by itself
+            log.warning("gold watch: the heartbeat was not sent: %r", e)
+            return
+        if "not found" in answer:
+            await self._once("heartbeat", "⚠ GOLD 本番の死活監視が働いていません: healthchecks.io に、設定した URL"
+                             "（HEALTHCHECK_URL_GOLD）のチェックがありません。PC が落ちても知らせが届かない状態です。",
+                             kind="gold_live")
+        else:
+            await self._over("heartbeat", "✅ GOLD 本番の死活監視が働くようになりました", kind="gold_live")
+
+    async def _removals(self, g: dict) -> None:
+        """The removal rule (human decision 2026-12-24, 標準), every 2 minutes: the worker, which records it and
+        rebuilds the host, can be busy with a gate run for hours."""
+        from ..fx.gold import control as C
+        from ..fx.gold import live as L
+
+        rows = await asyncio.to_thread(L.judge_live, g, self.root)
+        await asyncio.to_thread(L.stop_due, g, rows)         # it may wait for the control file's lock
+        for r in rows:
+            key = f"{r['name']}@{r['version']}"
+            if not r["why"] or key in self.state["live_stopped"]:
+                continue
+            self.state["live_stopped"].append(key)
+            self._save()
+            e = await asyncio.to_thread(C.wait_effect, g, C.STOP, C.read_control(g)["id"], r["magic"])
+            C.log_op(C.STOP, f"`{r['name']}` を外す（自動: {r['why']}）", "rule", self.root, e.ok)
+            await self.emit(f"⛔ GOLD `{r['name']}` を本番から外します: {r['why']}\n"
+                            f"通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）。建玉を閉じ、新規も止めます。戻すには"
+                            f"ゲートからやり直しです。\n{'' if e.ok else '⚠ まだ効いていません: '}{e.text}", kind="gold_live")
+
+    async def _open_in_window(self, g: dict, s: dict) -> None:
+        """A position the live host should have closed for a release or a rest (human decision 2026-12-24). The EA
+        closes it within seconds, which is not told; one still open OPEN_IN_WINDOW_S after the window began is."""
+        from ..fx.gold import control as C
+        from ..fx.gold.registry import GoldRegistry
+        from .gold_panel import position_line
+
+        clock, n, begun = int(s.get("server_time") or 0), C.position_count(s), []
+        if s.get("news_window") == "1" and s.get("next_news_from"):
+            begun.append((int(s["next_news_from"]), "経済指標の時間帯"))
+        if s.get("manual_window") == "1":
+            ctl = C.read_control(g)
+            told = C.server_now(g, ctl["id"])               # the file's id is the time it was written
+            begun += [(max(int(w["from"]), told), f"休み（{w['name'] or '時刻指定'}）") for w in C.running(ctl, clock)]
+        if not n or not begun:
+            await self._over("live_open", "✅ GOLD 本番: 残っていた建玉は閉じました" if not n else
+                             f"ℹ GOLD 本番: 建玉 {n} 件を残したまま時間帯が終わりました。ここからは通常のルールで動きます",
+                             kind="gold_live")
+            return
+        start, what = min(begun)
+        if clock - start <= OPEN_IN_WINDOW_S or C.server_now(g) - clock > C.QUIET_S:      # closed market: nothing to do
+            return
+        with GoldRegistry(root=self.root) as reg:
+            names = {m: nv[0] for m, nv in reg.slots().items()}
+        await self._once("live_open", "\n".join(
+            [f"🛑 GOLD 本番: {what}に入って {(clock - start) // 60} 分たちましたが、建玉 {n} 件が残っています"]
+            + [position_line(p, names) for p in C.open_positions(s)[:8]] + [C.why_open(g, s)]), kind="gold_live")
+
+    async def _calendars(self, g: dict, s: dict) -> None:
+        """The live host reads the calendar of its own terminal; the collecting terminals export theirs. Their next
+        release windows must agree (2026-12-23: a terminal that did not know its server's offset yet gave every
+        release 2 h early; the EA would hold positions through the release)."""
+        from ..fx.gold import control as C
+        from ..fx.gold import rehearse as RH
+        from ..fx.gold import releases as R
+        from ..fx.gold.settings import load_gold_limits
+        from ..fx.settings import load_fx_settings
+
+        now = time.time()
+        if C.server_now(g, now) - int(s.get("server_time") or 0) > C.QUIET_S or s.get("news_ok") != "1" \
+                or s.get("limits") != RH.limits(self.root)[1]:
+            return                                          # no ticks, told by live_news, or built with other limits
+        cal, at = await asyncio.to_thread(R.load, load_fx_settings(self.root))
+        if cal is None or now - at > CALENDAR_FRESH_S:
+            return
+        ours = next(iter(R.ahead(cal, load_gold_limits(self.root), now, hours=7 * 24)), None)
+        shift = C.server_now(g, now) - int(now)             # MT5 gives every release at the server's offset of today
+        ea = int(s["next_news_from"]) - shift if s.get("next_news_from") else float("inf")
+        col = ours["from"] if ours else float("inf")
+        bad = min(ea, col) - now < CALENDAR_AHEAD_S and not abs(ea - col) < CALENDAR_GAP_S
+        if self._lasts("live_calendar", bad, CALENDAR_GAP_FOR_S):
+            at_ = lambda t: "なし" if t == float("inf") else C.jst_text(g, C.server_now(g, t)) + " から"   # noqa: E731
+            await self._once("live_calendar", "⚠ GOLD 本番の EA と収集側で、次の指標の時間帯が 30 分以上食い違っています\n"
+                             f"本番の EA: {at_(ea)}\n収集側: {at_(col)}{'（' + ours['name'] + '）' if ours else ''}\n"
+                             "EA が指標を見落とすと、建玉を持ったまま発表を迎えます。操作パネルの「イベントを登録」で時間帯を足せます。",
+                             kind="gold_live")
+        elif not bad:
+            await self._over("live_calendar", "✅ GOLD 本番の EA と収集側の指標カレンダーが一致しました", kind="gold_live")
+
+    async def check_live_report(self) -> None:
+        """The real account's results after a server day, a week and a month (ops/gold_live_report.py)."""
+        g = self._gold_settings()
+        if g is None or not (g.get("live") or {}).get("terminal"):
+            return
+        from ..fx.settings import load_fx_settings
+        from . import gold_live_report as LR
+
+        posts, rows, prefix = await asyncio.to_thread(LR.make, load_fx_settings(self.root), g, self.root, self.state,
+                                                      time.time())
+        if rows:
+            LR.write_days(rows, self.root)      # first: a chart that fails must not bring the report again
+        for post in posts:
+            made = {}
+            if "period" in post:
+                made = await asyncio.to_thread(LR.render_child, *post["period"], self.root, prefix)
+            await self.emit(post["text"], file=made.get("md"), image=made.get("png"), kind="gold_result")
 
     async def tick(self) -> None:
         for fn in (self.check_agent_runs, self.check_agent_skips, self.check_gate, self.check_manual,
-                   self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_live,
-                   self.check_forward_host):
+                   self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_rehearsal,
+                   self.check_live, self.check_live_report, self.check_heartbeat, self.check_forward_host):
             try:
                 await fn()
                 await self.failures.ok(fn.__name__)

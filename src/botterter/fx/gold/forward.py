@@ -72,8 +72,10 @@ FWD_EXPERT = "GoldHostFwd"
 ACTIVE = ("forward", "candidate", "approved", "live")   # live versions keep running on the demo too
 IN_A_SLOT = ("forward", "candidate")                    # they take one of the max_modules slots
 OUT_ENTRIES = (1, 2, 3)          # DEAL_ENTRY_OUT, _INOUT, _OUT_BY
-# what the framework builds: a live build may trade a real account, a forward build has the forward demo's limits
-HOST_DEFINES = {"live": "#define BOTTERTER_GOLD_LIVE", "forward": "#define BOTTERTER_GOLD_FORWARD"}
+# what the framework builds: a live build may trade a real account, a forward build has the forward demo's limits, a
+# rehearsal (rehearse.py) is a live build for a demo account
+HOST_DEFINES = {"live": "#define BOTTERTER_GOLD_LIVE", "forward": "#define BOTTERTER_GOLD_FORWARD",
+                "rehearse": "#define BOTTERTER_GOLD_LIVE\n#define BOTTERTER_GOLD_REHEARSE"}
 
 
 # ------------------------------------------------------------------ host generation
@@ -102,7 +104,7 @@ def build_hash(entries: list[dict], root: Path | None = None) -> str:
 
 
 def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None = None) -> str:
-    """entries: {name, version, magic, params, module: Module}. kind forward | live."""
+    """entries: {name, version, magic, params, module: Module}. kind: one of HOST_DEFINES."""
     tmpl = (paths(root).mql5 / "Experts" / "Botterter" / "Gold" / "GoldHost.mq5.tmpl").read_text(encoding="utf-8")
     incs, adds = [], []
     for e in sorted(entries, key=lambda e: e["magic"]):
@@ -124,12 +126,15 @@ def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None
             .replace("{{ADD_MODULES}}", "\n".join(adds)))
 
 
-def install_host_sources(entries: list[dict], mql5_dir: Path, root: Path | None = None) -> None:
+def install_host_sources(entries: list[dict], mql5_dir: Path, root: Path | None = None,
+                         limits: tuple[dict, str] | None = None) -> None:
+    """limits: (values, hash) in place of the yaml's (a rehearsal that tries out a halt)."""
     src = paths(root).mql5 / "Include" / "Botterter" / "Gold"
     dst = Path(mql5_dir) / "Include" / "Botterter" / "Gold"
     for f in FRAMEWORK_FILES:
         _copy_checked(src / f, dst / f)
-    _write_checked(render_limits_mqh(load_gold_limits(root), limits_hash(root)), dst / "GoldRiskLimits.mqh")
+    _write_checked(render_limits_mqh(*(limits or (load_gold_limits(root), limits_hash(root)))),
+                   dst / "GoldRiskLimits.mqh")
     for e in entries:
         _write_checked(host_module_text(e["module"]), dst / "Modules" / host_module_file(e["module"]))
 
@@ -576,6 +581,19 @@ def _dd_r(r: np.ndarray) -> float:
     return float((c - np.maximum.accumulate(np.r_[0.0, c])[1:]).min())
 
 
+def entry_cost(tt: pd.DataFrame, summ: dict) -> tuple[float | None, float | None]:
+    """(mean entry cost: fill vs the signal's mid, in price; that / the tester's) of a host's trades. Trades without a
+    signal price (a position adopted after a restart) stay out; None = not measured."""
+    if not len(tt):
+        return None, None
+    t = tt[(pd.to_numeric(tt["signal_bid"], errors="coerce").fillna(0.0) > 0)
+           & (pd.to_numeric(tt["signal_ask"], errors="coerce").fillna(0.0) > 0)]
+    s = ((t["open_price"] - (t["signal_bid"] + t["signal_ask"]) / 2) * np.where(t["side"] == "buy", 1.0, -1.0)).dropna()
+    slip = float(s.mean()) if len(s) else None
+    t_slip = summ.get("tester_slippage")
+    return slip, (slip / t_slip) if (slip is not None and t_slip and t_slip > 0) else None
+
+
 def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFrame, g: dict, today_srv: date,
                       skips: pd.DataFrame | None = None) -> list[dict]:
     """One row per version that ever entered the forward host, on server days before today_srv.
@@ -623,15 +641,7 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
             if len(tt) and "risk_money" in tt.columns else tt               # adopted positions carry no risk
         r_days = [(int(len(v)), float(v["r"].sum())) for _, v in rt.groupby(rt["close_time"].dt.normalize())] \
             if len(rt) else []
-        slip = None
-        st_ = tt[(pd.to_numeric(tt["signal_bid"], errors="coerce").fillna(0.0) > 0)
-                 & (pd.to_numeric(tt["signal_ask"], errors="coerce").fillna(0.0) > 0)] if len(tt) else tt
-        if len(st_):
-            mid = (st_["signal_bid"] + st_["signal_ask"]) / 2
-            s = ((st_["open_price"] - mid) * np.where(st_["side"] == "buy", 1.0, -1.0)).dropna()
-            slip = float(s.mean()) if len(s) else None
-        t_slip = summ.get("tester_slippage")
-        ratio = (slip / t_slip) if (slip is not None and t_slip and t_slip > 0) else None
+        slip, ratio = entry_cost(tt, summ)
         dd_r = _dd_r(rt.sort_values("close_time")["r"].to_numpy(dtype=float)) if len(rt) else 0.0
         rows.append({
             "name": name, "version": version, "magic": magic, "status": reg.status(name, version),
@@ -639,7 +649,7 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
             "net": float(pnl.sum()) if len(pnl) else 0.0, "ret": float(np.sum(rets)),
             "e_edge": self_scaled_e(rets), "e_short": _e_short(r_days, summ.get("avg_r_per_trade"),
                                                                  summ.get("sd_r_per_trade")),
-            "slippage": slip, "tester_slippage": t_slip, "cost_ratio": ratio, "dd_r": dd_r,
+            "slippage": slip, "tester_slippage": summ.get("tester_slippage"), "cost_ratio": ratio, "dd_r": dd_r,
             "r": float(rt["r"].sum()) if len(rt) else 0.0,
             "gate_dd_r": summ.get("oos_max_dd_r"), "calendar_days": (d1 - d0).days,
             "tier": evidence_tier(summ, fw),
@@ -794,7 +804,7 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
 
 
 STATUS_JA = {"forward": "フォワード中", "candidate": "本番候補", "approved": "昇格済み", "live": "本番稼働中",
-             "removed": "終了", "declined": "見送り", "tainted": "無効"}
+             "retired": "本番から外したもの", "removed": "終了", "declined": "見送り", "tainted": "無効"}
 
 
 def forward_status_path(started: float, root: Path | None = None) -> Path:

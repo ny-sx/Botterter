@@ -36,9 +36,15 @@ DISCORD_CHANNEL_GOLD_BACKTEST=
 DISCORD_CHANNEL_GOLD_FORWARD=
 # GOLD gate results and manual gate jobs (empty = they go to DISCORD_CHANNEL_GOLD)
 DISCORD_CHANNEL_GOLD_GATE=
-# GOLD real account (2026-12-22): 本番に昇格 / 見送り, the live host's halts and 再開 / 本番を全停止 / このモジュールを外す
-# buttons, live entries and the daily live summary (empty = they go to DISCORD_CHANNEL_GOLD)
+# GOLD real account (2026-12-22): 本番に昇格 / 見送り (empty = DISCORD_CHANNEL_GOLD)
 DISCORD_CHANNEL_GOLD_APPROVALS=
+# GOLD real account (2026-12-24): the operations panel (pinned: the bot needs View, Send, Attach Files and Pin Messages
+# there) with the live alerts, and the daily / weekly / monthly results (empty = both go to the GOLD approvals channel)
+DISCORD_CHANNEL_GOLD_OPS=
+DISCORD_CHANNEL_GOLD_RESULTS=
+# a ping URL of healthchecks.io: ops calls it every 2 minutes while the real account's EA answers; when the calls stop
+# (the PC, the network, ops or MT5 is down) that service tells you (empty = off). Nothing but the call is sent
+HEALTHCHECK_URL_GOLD=
 # Discord user IDs allowed to press approve / kill buttons (comma-separated)
 DISCORD_ADMIN_USER_IDS=
 # Phase 4b (live). LIVE_ENABLED=1 turns order placement on. HL_NETWORK = testnet | mainnet

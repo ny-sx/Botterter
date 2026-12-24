@@ -21,7 +21,7 @@ from .settings import FAMILIES, TIMEFRAMES, paths
 HEADER = re.compile(r"/\*\s*botterter-gold\s*\n(.*?)\*/", re.S)
 _NAME = re.compile(r"^gold_[a-z0-9_]{2,40}$")
 _PARAM = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
-FRAMEWORK_FILES = ("Framework.mqh", "Context.mqh", "News.mqh", "Risk.mqh")
+FRAMEWORK_FILES = ("Framework.mqh", "Context.mqh", "News.mqh", "Risk.mqh", "Control.mqh")
 INCLUDE_OK = re.compile(r'^#include\s*<Botterter/Gold/(Framework|Context|News|Risk)\.mqh>\s*$')
 
 # (pattern on the code without comments and strings, why)

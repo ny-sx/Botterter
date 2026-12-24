@@ -15,8 +15,11 @@
                        count in the forward record (fx/gold/excluded.py)
   build-live           a standalone copy of the live host with a procedure (e.g. for a VPS)
   live                 (2026-12-22) build GoldHostLive into the live terminal now (also with no module: the first
-                       setup), evaluate the live versions (--force: again today) and show the live status
+                       setup), evaluate the live versions and show the live status
+  live --rehearse      (2026-12-24, before money is deposited) every forward version in the live terminal, logged in
+                       to a demo account; --params live_week_loss_pct=0.1 tries out a limit; --off ends it
   resume               lift the live kill switch and the live host's halts (Discord 再開 does the same)
+  restart-live         close the live MT5 gracefully and start it again (the task behind MT5 を再起動 on Discord)
   comments             rewrite reports/fx_gold/comments.md
   kill [--off] [--live]  the kill switch file every GOLD EA on this PC reads (Common\\Files\\botterter_gold_kill);
                        --live: only the live host (botterter_gold_kill_live)
@@ -40,8 +43,9 @@ from .settings import common_files, load_gold_settings, paths
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
-           "exclude", "build-live", "live", "resume", "comments", "kill", "history", "screen")
-OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "exclude", "build-live", "live", "resume", "kill")
+           "exclude", "build-live", "live", "resume", "restart-live", "comments", "kill", "history", "screen")
+OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "exclude", "build-live", "live", "resume",
+                  "restart-live", "kill")
 KILL_FILE = "botterter_gold_kill"
 
 
@@ -202,7 +206,10 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     from .m1 import update as m1_update
     from .xm_ticks import worker_step as keep_xm_ticks
 
-    for what, fn in (("live terminal", lambda: [ensure_live_terminal(g, root)]),     # first: a gate run takes 40 min
+    # the real account first: a gate run takes 40 min to hours
+    for what, fn in (("live terminal", lambda: [ensure_live_terminal(g, root)]),
+                     ("live eval", lambda: evaluate_live(g, root)),
+                     ("live host", lambda: [update_live_host(cfg, g, root)]),
                      ("terminals", lambda: ensure_other_terminals(cfg, g)),
                      ("calendar", lambda: calendar_step(cfg)), ("early closes", lambda: early_close_step(root)), ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]), ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),
@@ -210,7 +217,6 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("host", lambda: [update_host(cfg, g, root)]),
                      ("host load", lambda: [check_host_loaded(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)),
-                     ("live eval", lambda: evaluate_live(g, root)), ("live host", lambda: [update_live_host(cfg, g, root)]),
                      ("comments", lambda: [str(render(root))]),
                      ("screen", lambda: screen_step(cfg, g, root))):
         try:
@@ -221,6 +227,15 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
     p = paths(root).worker_status
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({"ts": time.time(), "lines": out}, indent=1), encoding="utf-8")
+    return out
+
+
+def _rehearsal_limits(text: str | None) -> dict:
+    out = {}
+    for part in (text or "").split(","):
+        if part.strip():
+            k, _, v = part.partition("=")
+            out[k.strip()] = float(v)
     return out
 
 
@@ -276,14 +291,25 @@ def run(args, cfg: dict, data_dir=None) -> None:
         elif action == "build-live":
             from .forward import build_live
             print(f"live build in {build_live(cfg, g, root)} (README.md: the steps for the human)")
+        elif action == "live" and getattr(args, "rehearse", False):
+            from .rehearse import end, start
+            if getattr(args, "off", False):
+                print(end(cfg, g, root, force=bool(getattr(args, "force", False))))
+            else:
+                print(start(cfg, g, root, _rehearsal_limits(getattr(args, "params", None))))
         elif action == "live":
             from .live import evaluate_live, status_text as live_status_text, update_live_host
             print(update_live_host(cfg, g, root, force=True))
-            print("\n".join(evaluate_live(g, root, force=bool(getattr(args, "force", False)))) or "live evaluated")
+            print("\n".join(evaluate_live(g, root)) or "live evaluated: every version stays")
             print(live_status_text(g, root), end="")
         elif action == "resume":
+            from .control import RESUME, log_op
             from .live import resume_live
             print("\n".join(resume_live(g, "cli")))
+            log_op(RESUME, "再開（PC から）", "cli", root)
+        elif action == "restart-live":
+            from .live import restart_by_request
+            print(restart_by_request(g, root))
         elif action == "comments":
             from .comments import open_comments, render
             print(f"{render(root)}: {len(open_comments(root))} open")
@@ -304,9 +330,11 @@ def run(args, cfg: dict, data_dir=None) -> None:
                 print(H.import_days(cfg, g, root, max_days=10 ** 6, lock_wait_s=600))
             print(H.status_text(g, root), end="")
         elif action == "kill" and getattr(args, "live", False):
+            from .control import KILL, RESUME, log_op
             from .live import kill_live
             off = bool(getattr(args, "off", False))
             p = kill_live(g, not off, "cli")
+            log_op(RESUME if off else KILL, "全停止を解除（PC から）" if off else "本番を全停止（PC から）", "cli", root)
             print(f"live kill switch {'off' if off else 'ON'}: {p}" + (
                 "" if off else " (the live host closes its positions and stops within seconds; the demo keeps going)"))
         elif action == "kill":

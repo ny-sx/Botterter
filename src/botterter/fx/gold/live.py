@@ -26,14 +26,22 @@ Stops:
     on the live account; a loss of live_trial_loss_pct of the balance in them makes the host stop it at once, and
     `check_trials` (every worker cycle, from the status file's trial=) retires it; a finished trial is recorded once
     (`live_trial_passed`). During the trial the host skips trades risking more than live_trial_max_risk_pct.
-  - Here, once per server day: a live version whose drawdown in R passes remove_dd_mult x the gate's, or whose
-    e(far below the backtest) reaches remove_e_short, is retired (`live_retired`; the next build drops it). A version
-    removed from the forward demo leaves the live build too. A human can retire one on Discord.
+  - Here (human decision 2026-12-24, 標準; before: 2 x the gate's drawdown, once a day): `decide_live` on each live
+    version's closed live trades, from the first one: its R falls from its best by 1.5 x the gate's largest drawdown
+    (at most 15 R), or is negative at the 60th close and every 20 closes after, or e(far below the backtest) reaches
+    remove_e_short, or the version left the forward demo. The ops service checks every 2 min and stops the module on the
+    live host at once (`stop_due`, control.py: closed, no new trade); the worker records `live_retired` and the next
+    build drops it. Back only through the gate. A human's このモジュールを外す on Discord does the same.
   - `kill_live` (botterter_gold_kill_live: the live host closes everything and trades nothing while it exists) and
     `resume_live` (removes it and the halt files; the halts measure again from the resume): Discord or the CLI.
+  - What else a human operates from Discord (no new trades, a time without positions): control.py.
+
+Before money is deposited all of this is rehearsed on a demo account (rehearse.py): the same code, with books of its
+own (`registry`, `live_state_path`).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import subprocess
@@ -41,11 +49,13 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 import pandas as pd
 
 from ...child import background_window, fast_cores
-from .forward import (_dd_r, _e_short, _gate_summary, _magic_of, build_hash, host_trades, install_host_sources,
-                      render_host, server_date)
+from . import rehearse as RH
+from .forward import (STATUS_JA, _dd_r, _e_short, _gate_summary, _magic_of, build_hash, entry_cost, host_trades,
+                      install_host_sources, render_host, server_date)
 from .gate import GoldRefused, research_lock_held, research_session
 from .mql import load_pinned
 from .registry import GoldRegistry
@@ -112,6 +122,14 @@ def status_age_min(s: dict | None, now_s: float | None = None) -> float | None:
     return ((time.time() if now_s is None else now_s) - float(s["ts_utc"])) / 60
 
 
+def _left_alone(g: dict) -> set[str]:
+    """The real account's login in a rehearsal: its halts and baselines wait there untouched."""
+    rows = read_statuses(g, "live")
+    if not rows or not rows[0].get("build", "").startswith("rehearse-"):
+        return set()
+    return {s["login"] for s in rows if s.get("trade_mode") == "real" and s.get("login")}
+
+
 def live_kill_path(g: dict) -> Path:
     return common_files(g) / KILL_LIVE_FILE
 
@@ -128,9 +146,11 @@ def kill_live(g: dict, on: bool, who: str = "cli") -> Path:
 
 def halts(g: dict) -> list[dict]:
     """The live hosts' halt files: login, reason, file."""
-    d = host_dir(g)
+    d, alone = host_dir(g), _left_alone(g)
     out = []
     for p in sorted(d.glob("halt_*.txt")) if d.exists() else []:
+        if p.stem.split("_", 1)[1] in alone:
+            continue
         try:
             reason = p.read_text(encoding="utf-8", errors="replace").strip().replace("\t", " at ")
         except OSError:
@@ -149,7 +169,7 @@ def resume_live(g: dict, who: str = "cli") -> list[str]:
         p.unlink()
         out.append("live kill switch off")
     logins = {h["login"] for h in halts(g)} | {s["login"] for s in read_statuses(g, "live") if s.get("login")}
-    for login in sorted(logins):
+    for login in sorted(logins - _left_alone(g)):
         h = d / f"halt_{login}.txt"
         if h.exists():
             out.append(f"halt of {login} lifted ({h.read_text(encoding='utf-8', errors='replace').strip()})")
@@ -210,6 +230,37 @@ def restart_terminal(term: Path, close_wait_s: float = CLOSE_WAIT_S, label: str 
     if _start_checked(term, start_terminal, terminal_pids):
         return f"{label} terminal restarted"
     return f"FAILED the {label} terminal was started {START_TRIES} times and does not run ({exe} /portable)"
+
+
+def restart_path(root: Path | None = None) -> Path:
+    return paths(root).state / "live_restart.json"
+
+
+def read_restart(root: Path | None = None) -> dict | None:
+    try:
+        return json.loads(restart_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def restart_by_request(g: dict, root: Path | None = None, restarter: Callable[[Path], str] | None = None) -> str:
+    """`fx gold restart-live` (human decision 2026-12-24): MT5 を再起動 on Discord. The ops service cannot start a desktop
+    program in the user's session, so it starts the user's on-demand task botterter-gold-live-restart, which runs this;
+    the result goes back in state/fx/gold/live_restart.json. Open positions keep their stop loss and take profit on XM's
+    server, and the host takes them over again when it is back."""
+    p = restart_path(root)
+    rec: dict = {"started": time.time(), "done": False}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(rec), encoding="utf-8")
+    term = live_terminal(g)
+    try:
+        text = (restarter or restart_terminal)(term) if term else "FAILED no gold.live.terminal configured"
+    except Exception as e:  # noqa: BLE001 - the human on Discord must hear it
+        log.exception("gold live: the restart failed")
+        text = f"FAILED {e!r}"
+    rec.update(done=True, finished=time.time(), ok=not text.startswith("FAILED"), text=text)
+    p.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    return text
 
 
 def _start_checked(term: Path, starter: Callable[[Path], None], pids: Callable[[Path], list[int]]) -> bool:
@@ -309,10 +360,9 @@ def ensure_other_terminals(cfg: dict, g: dict, starter: Callable[[Path], None] |
 
 def load_state(g: dict, root: Path | None = None, now_s: float | None = None) -> tuple[str, str]:
     """('ok' | 'waiting' | 'failed' | 'none', text): does the live host run the newest build?"""
-    sp = live_state_path(root)
-    if not sp.exists():
+    st = live_state(root)
+    if st is None:
         return "none", "no live build yet"
-    st = json.loads(sp.read_text(encoding="utf-8"))
     want = str(st.get("build_id"))
     s = live_status(g)
     age = status_age_min(s, now_s)
@@ -326,8 +376,21 @@ def load_state(g: dict, root: Path | None = None, now_s: float | None = None) ->
 
 
 # ------------------------------------------------------------------ the live build
+def registry(root: Path | None = None) -> GoldRegistry:
+    """The registry the live host follows: in a rehearsal a copy of it."""
+    return GoldRegistry(root=RH.books(root))
+
+
 def live_state_path(root: Path | None = None) -> Path:
-    return paths(root).state / "host_live.json"
+    return paths(RH.books(root)).state / "host_live.json"
+
+
+def live_state(root: Path | None = None) -> dict | None:
+    """The newest live build: {build_id, build_hash, ts, modules}; None before the first."""
+    try:
+        return json.loads(live_state_path(root).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
 
 
 def plan_live(reg: GoldRegistry, root: Path | None = None) -> list[dict]:
@@ -356,7 +419,18 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
                      restarter: Callable[[Path], str] | None = None,
                      portable: Callable[[Path], list[int]] | None = None) -> str:
     """Rebuild GoldHostLive in the live terminal when the set of approved versions changed (force: also when the
-    host does not exist yet, with no module). Nothing is built while the live terminal runs without /portable."""
+    host does not exist yet, with no module). Nothing is built while the live terminal runs without /portable, or
+    while another process builds."""
+    with RH.alone(root) as ok:
+        if not ok:
+            return "another process builds the live host: this one waits for the next cycle"
+        return build_host(cfg, g, root, launcher, now_s, force, restarter, portable)
+
+
+def build_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher | None = None,
+               now_s: float | None = None, force: bool = False, restarter: Callable[[Path], str] | None = None,
+               portable: Callable[[Path], list[int]] | None = None) -> str:
+    """update_live_host for a caller that holds rehearse.alone."""
     if research_session():
         raise GoldRefused("the live host is never built in research sessions")
     term = live_terminal(g)
@@ -364,10 +438,16 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
         return "no gold.live.terminal configured (the live account is not set up)"
     if research_lock_held(root):
         return "a gold research run is going on: the live host waits"
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         entries = plan_live(reg, root)
-        sp = live_state_path(root)
-        prev = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else None
+        sp, prev = live_state_path(root), live_state(root)
+        if prev is not None and load_state(g, root, now_s)[0] == "ok":
+            from .control import forget_stops        # control.py imports this module
+
+            try:                                     # the running build no longer has them: these stops are done
+                forget_stops(g, {int(m["magic"]) for m in prev["modules"]})
+            except (OSError, RuntimeError) as e:
+                log.warning("gold live: old stops stay in the control file: %r", e)
         if prev is None and not entries and not force:
             return "no approved GOLD module yet (`botterter fx gold live` builds the empty host for the first setup)"
         if not (term / "terminal64.exe").exists() and not (term / "MQL5").exists():
@@ -392,15 +472,18 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
             if busy:      # a reload with open positions is avoided: new modules wait until the host is flat
                 waiting = adding
                 entries = [e for e in entries if (e["name"], e["version"]) in prev_keys]
-        bh = build_hash(entries, root)
+        prefix, limits = RH.prefix(root), RH.limits(root)
+        kind, bh = prefix.rstrip("-"), build_hash(entries, root)
+        if kind != "live":
+            bh = hashlib.sha256(f"{kind} {bh} {limits[1]}".encode()).hexdigest()[:12]
         if prev is not None and prev.get("build_hash") == bh:
             if waiting:
                 return (f"{len(waiting)} approved module(s) wait until the live host is flat: "
                         + ", ".join(f"{e['name']} v{e['version']}" for e in waiting))
             return f"live host up to date ({len(entries)} modules, build {bh})"
-        build_id = f"live-{bh}"
-        text = render_host(entries, build_id, "live", root)
-        install_host_sources(entries, term / "MQL5", root)
+        build_id = f"{prefix}{bh}"
+        text = render_host(entries, build_id, kind, root)
+        install_host_sources(entries, term / "MQL5", root, limits)
         try:
             compile_expert(text, LIVE_EXPERT, _live_g(g, term), launcher or Launcher(), bh)
         except CompileError as e:
@@ -414,8 +497,9 @@ def update_live_host(cfg: dict, g: dict, root: Path | None = None, launcher: Lau
                                   {"magic": e["magic"], "params": e["params"], "build": build_id})
         for name, version in sorted(prev_keys - new_keys):
             if not any(r["event"] == "live_retired" for r in reg.forward_events(name, version)):
+                st = reg.status(name, version)
                 reg.forward_event(name, version, "live_retired",
-                                  {"why": f"no longer approved for live (status {reg.status(name, version)})"})
+                                  {"why": f"本番の対象ではなくなりました（{STATUS_JA.get(st, st)}）", "status": st})
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.write_text(json.dumps({"build_hash": bh, "build_id": build_id, "ts": time.time(),
                                   "modules": [{k: e[k] for k in ("name", "version", "magic", "params")}
@@ -446,6 +530,10 @@ def parse_trials(s: dict | None) -> dict[int, dict]:
     return out
 
 
+def trial_failed_text(t: dict) -> str:
+    return f"試用期間の損失が枠に達しました（決済 {t['closes']} 回で {t['net']:+,.0f} 円、枠 -{t['limit']:,.0f} 円）"
+
+
 def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) -> list[str]:
     """Every worker cycle: a module whose live trial failed (the live host already stopped it) is retired, so the next
     build drops it; one that finished its trial gets a `live_trial_passed` record (once)."""
@@ -455,15 +543,14 @@ def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) 
         return []
     trials = parse_trials(s)
     out = []
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         for magic, (name, version) in sorted(reg.slots().items()):
             t = trials.get(magic)
             if t is None or reg.status(name, version) != "live":
                 continue
             evs = {e["event"] for e in reg.forward_events(name, version)}
             if t["state"] == "failed":
-                why = (f"live trial failed: {t['net']:+,.0f} in its first {t['closes']} live closes (budget "
-                       f"-{t['limit']:,.0f})")
+                why = trial_failed_text(t)
                 reg.forward_event(name, version, "live_retired", {"why": why, **t})
                 out.append(f"{name} v{version}: live_retired ({why})")
             elif t["state"] == "passed" and "live_trial_passed" not in evs:
@@ -472,74 +559,184 @@ def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) 
     return out
 
 
-# ------------------------------------------------------------------ the daily live evaluation
-def live_eval_path(root: Path | None = None) -> Path:
-    return paths(root).state / "live_eval.json"
+# ------------------------------------------------------------------ does it still earn its place? (2026-12-24)
+Z80 = 1.2816                     # 80 % of a normal distribution lie within +- this many standard deviations
+PAIR = pd.Timedelta(minutes=2)   # the live and the demo entry of one signal
+# closes by a human or by a limit of one of the two accounts: such a pair says nothing about prices and fills
+NOT_THE_MODULE = ("kill", "halt", "manual_window", "removed", "trial_loss", "account_daily_loss", "account_stop")
 
 
-def evaluate_live(g: dict, root: Path | None = None, now_s: float | None = None, force: bool = False,
-                  trades: pd.DataFrame | None = None) -> list[str]:
-    """Once per server day: each live version on its live trades (the host's log, builds live-*), retired when it
-    falls far below its backtest (the forward removal rules) or left the forward demo."""
-    if research_lock_held(root):
-        return ["a gold research run is going on: the live evaluation waits"]
-    rule = g.get("server_time", "ny_close")
+def removal_limit(gate_dd_r: float | None, g: dict) -> float:
+    """How far (R, positive) a version may fall from its best on the live account."""
+    lv = g["live"]
+    cap = float(lv["remove_dd_max_r"])
+    return min(cap, float(lv["remove_dd_mult"]) * -float(gate_dd_r)) if gate_dd_r is not None and gate_dd_r < 0 else cap
+
+
+def decide_live(row: dict, g: dict) -> str | None:
+    """Why this version must leave the live account (None = it stays). Pre-registered (human decision 2026-12-24) and
+    read off the sequence of its closed trades, so it does not matter when or how often it is asked."""
+    lv = g["live"]
+    if row["status"] != "live":
+        return f"フォワードデモから外れました（{STATUS_JA.get(row['status'], row['status'])}）"
+    if (row.get("trial") or {}).get("state") == "failed":        # the host stopped it by itself already
+        return trial_failed_text(row["trial"])
+    limit = row["limit_r"]
+    if -row["dd_r"] >= limit:
+        return f"通算の R が最高点から {-row['dd_r']:.1f}R 下がり、外す基準の {limit:.1f}R に達しました"
+    total = np.cumsum(row["rs"])
+    for n in range(int(lv["remove_check_from"]), len(total) + 1, int(lv["remove_check_every"])):
+        if total[n - 1] < 0:
+            return (f"{n} 回決済した時点の通算が {total[n - 1]:+.1f}R です（{lv['remove_check_from']} 回目と、その後 "
+                    f"{lv['remove_check_every']} 回ごとに、マイナスなら外します）")
+    if row["e_short"] >= float(g["forward"]["remove_e_short"]):
+        return f"バックテストを大きく下回っています（e = {row['e_short']:.0f}、基準 {g['forward']['remove_e_short']:g}）"
+    return None
+
+
+def demo_gap(live: pd.DataFrame, demo: pd.DataFrame) -> tuple[int, float | None]:
+    """(pairs, mean R of the live trades minus the demo's) over the same signals: a live version keeps running on the
+    forward demo with the same magic, so what differs is the real account's prices and fills."""
+    if not len(live) or not len(demo):
+        return 0, None
+    a, b = (x.loc[x["signal_time"].notna(), ["signal_time", "side", "r", "close_reason"]].sort_values("signal_time")
+            for x in (live, demo))
+    m = pd.merge_asof(a, b, on="signal_time", by="side", tolerance=PAIR, direction="nearest").dropna()
+    m = m[~m["close_reason_x"].isin(NOT_THE_MODULE) & ~m["close_reason_y"].isin(NOT_THE_MODULE)]
+    return len(m), float((m["r_x"] - m["r_y"]).mean()) if len(m) else None
+
+
+def _own(t: pd.DataFrame, magic: int, d0) -> pd.DataFrame:
+    """One version's trades since the server day d0, in the order they closed."""
+    if not len(t):
+        return t
+    return t[(t["magic"].astype("int64") == magic) & (t["close_time"].dt.date >= d0)].sort_values("close_time",
+                                                                                                  kind="stable")
+
+
+def known_risk(t: pd.DataFrame) -> pd.DataFrame:
+    """The trades that have an R (a position adopted with its stop already in profit has none)."""
+    return t[pd.to_numeric(t["risk_money"], errors="coerce").fillna(0.0) > 0] if len(t) else t
+
+
+def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, trades: pd.DataFrame | None = None,
+               demo: pd.DataFrame | None = None, status: dict | None = None) -> list[dict]:
+    """One row per version on the live account, on its closed live trades so far (the host's log, the live builds'),
+    with `why` it must leave (decide_live). Reads only."""
+    rule = g["server_time"]
     now_s = time.time() if now_s is None else now_s
-    trial = check_trials(g, root, now_s)              # every cycle, not once a day: the host already stopped it
-    today_srv = server_date(now_s, rule)
-    sp = live_eval_path(root)
-    st = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
-    if not force and st.get("day") == today_srv.isoformat():
-        return trial
-    fw = g["forward"]
-    trades = host_trades(g, "live-") if trades is None else trades
-    out, rows = [], []
-    with GoldRegistry(root=root) as reg:
+    today = server_date(now_s, rule)
+    trades = host_trades(g, RH.prefix(root)) if trades is None else trades
+    demo = host_trades(g) if demo is None else demo
+    trials = parse_trials(live_status(g) if status is None else status)
+    rows = []
+    with registry(root) as reg:
         for magic, (name, version) in sorted(reg.slots().items()):
             evs = reg.forward_events(name, version)
             entered = [e for e in evs if e["event"] == "live_entered"]
             if not entered or any(e["event"] == "live_retired" for e in evs):
                 continue
-            status = reg.status(name, version)
-            if status != "live":
-                reg.forward_event(name, version, "live_retired", {"why": f"status {status} (the forward demo)"})
-                out.append(f"{name} v{version}: live_retired (status {status})")
-                continue
             d0 = server_date(entered[0]["ts"], rule)
-            tt = trades[trades["magic"].astype("int64") == magic] if len(trades) else trades
-            if len(tt):
-                tt = tt[(tt["close_time"].dt.date >= d0) & (tt["close_time"].dt.date < today_srv)]
-            rt = tt[pd.to_numeric(tt["risk_money"], errors="coerce").fillna(0.0) > 0] \
-                if len(tt) and "risk_money" in tt.columns else tt               # no risk known: no R (as in forward.py)
-            r_days = [(int(len(v)), float(v["r"].sum())) for _, v in rt.groupby(rt["close_time"].dt.normalize())] \
-                if len(rt) else []
+            tt = _own(trades, magic, d0)
+            rt = known_risk(tt)
+            rs = [float(x) for x in rt["r"]] if len(rt) else []
+            full = rt[rt["close_time"].dt.date < today] if len(rt) else rt      # complete days: the e-value's batches
+            r_days = [(int(len(v)), float(v["r"].sum())) for _, v in full.groupby(full["close_time"].dt.normalize())] \
+                if len(full) else []
             summ = _gate_summary(reg, name, version)
-            dd_r = _dd_r(rt.sort_values("close_time")["r"].to_numpy(dtype=float)) if len(rt) else 0.0
-            e_short = _e_short(r_days, summ.get("avg_r_per_trade"), summ.get("sd_r_per_trade"))
-            row = {"name": name, "version": version, "magic": magic, "since": d0.isoformat(),
-                   "trades": int(len(tt)), "net": float(tt["net"].sum()) if len(tt) else 0.0,
-                   "r": float(rt["r"].sum()) if len(rt) else 0.0, "dd_r": dd_r, "e_short": e_short,
-                   "gate_dd_r": summ.get("oos_max_dd_r")}
+            avg, sd = summ.get("avg_r_per_trade"), summ.get("sd_r_per_trade")
+            pairs, gap = demo_gap(rt, known_risk(_own(demo, magic, d0)))
+            row = {"name": name, "version": version, "magic": magic, "status": reg.status(name, version),
+                   "since": d0.isoformat(), "trades": int(len(tt)), "net": float(tt["net"].sum()) if len(tt) else 0.0,
+                   "wins": int((tt["net"] > 0).sum()) if len(tt) else 0, "rs": rs, "r": float(np.sum(rs)),
+                   "dd_r": _dd_r(np.asarray(rs)), "gate_dd_r": summ.get("oos_max_dd_r"),
+                   "limit_r": removal_limit(summ.get("oos_max_dd_r"), g), "e_short": _e_short(r_days, avg, sd),
+                   "expected_r": avg * len(rs) if avg is not None else None,
+                   "band_r": Z80 * sd * len(rs) ** 0.5 if sd else None,
+                   "cost_ratio": entry_cost(tt, summ)[1], "demo_pairs": pairs, "demo_gap_r": gap,
+                   "trial": trials.get(magic)}
+            row["why"] = decide_live(row, g)
             rows.append(row)
-            why = None
-            gdd = row["gate_dd_r"]
-            if gdd is not None and gdd < 0 and dd_r < float(fw["remove_dd_mult"]) * gdd:
-                why = f"live drawdown {dd_r:+.1f} R beyond {fw['remove_dd_mult']:g} x the gate's {gdd:+.1f} R"
-            elif e_short >= float(fw["remove_e_short"]):
-                why = f"live e(far below the backtest) {e_short:.1f} >= {fw['remove_e_short']:g}"
-            if why:
-                reg.forward_event(name, version, "live_retired",
-                                  {"why": why, **{k: row[k] for k in ("trades", "net", "r", "dd_r", "e_short")}})
-                out.append(f"{name} v{version}: live_retired ({why})")
-    sp.parent.mkdir(parents=True, exist_ok=True)
-    sp.write_text(json.dumps({"day": today_srv.isoformat(), "ts": time.time(), "rows": rows}, indent=1,
-                             default=float), encoding="utf-8")
-    return trial + out
+    return rows
+
+
+def stop_due(g: dict, rows: list[dict]) -> list[dict]:
+    """Stop the versions that must leave (judge_live rows) on the live host now; the ones that were not stopped yet.
+    The ops service calls this every 2 min: the worker, which records it, can be busy with a gate run for hours."""
+    from .control import read_control, stop_module       # control.py imports this module
+
+    due = [r for r in rows if r["why"]]
+    known = {int(s["magic"]) for s in read_control(g)["stops"]} if due else set()
+    new = [r for r in due if r["magic"] not in known]
+    for r in new:
+        stop_module(g, r["magic"], r["name"], r["version"], r["why"])
+        log.warning("gold live: %s v%s is stopped on the live host: %s", r["name"], r["version"], r["why"])
+    return new
+
+
+def evaluate_live(g: dict, root: Path | None = None, now_s: float | None = None,
+                  trades: pd.DataFrame | None = None) -> list[str]:
+    """Every worker cycle: the versions that must leave the live account are stopped there at once and get their
+    `live_retired` record, so the next build drops them. During a gold research run they are only stopped (its end would
+    remove the record: it is written after it)."""
+    with RH.alone(root) as ok:          # the books must not change between the judgement and its record
+        if not ok:
+            return ["another process builds the live host: the live records wait for the next cycle"]
+        return _evaluate(g, root, now_s, trades)
+
+
+def _evaluate(g: dict, root: Path | None, now_s: float | None, trades: pd.DataFrame | None) -> list[str]:
+    held = research_lock_held(root)
+    out = [] if held else check_trials(g, root, now_s)
+    rows = judge_live(g, root, now_s, trades)
+    due = [r for r in rows if r["why"]]
+    try:
+        stop_due(g, rows)
+    except Exception as e:  # noqa: BLE001 - the record and the next build still take it out
+        log.exception("gold live: the control file was not written")
+        out.append(f"FAILED {', '.join(r['name'] for r in due)}: not stopped on the live host yet: {e!r}")
+    if held:
+        return out + ["a gold research run is going on: the live records wait"] + [
+            f"{r['name']} v{r['version']}: stopped, its record waits ({r['why']})" for r in due]
+    with registry(root) as reg:
+        for r in due:
+            reg.forward_event(r["name"], r["version"], "live_retired",
+                              {k: r[k] for k in ("why", "trades", "net", "r", "dd_r", "e_short")})
+            out.append(f"{r['name']} v{r['version']}: live_retired ({r['why']})")
+    return out
+
+
+# ------------------------------------------------------------------ what a promotion means (2026-12-24)
+# Halts of the whole account a year with this many live modules that all do what their gate showed (the gates' trades of
+# 2025 in shuffled order, 300,000 JPY, the EA's lots and live_* limits)
+HALTS_A_YEAR = {1: 0.1, 2: 0.3, 3: 1.1, 4: 2.0, 5: 2.5, 10: 7.0}
+
+
+def halts_a_year(modules: int) -> float:
+    return float(np.interp(modules, list(HALTS_A_YEAR), list(HALTS_A_YEAR.values())))
+
+
+def live_fit(trades: pd.DataFrame, balance: float, lim: dict) -> dict | None:
+    """What these trades (a host's log) would risk on a live account of this balance, with the EA's lots (Risk.mqh): n,
+    the median risk of one trade in % of the balance, and the share the live trial would skip. None without trades."""
+    t = trades
+    if len(t):
+        t = t[(pd.to_numeric(t["risk_money"], errors="coerce") > 0) & (t["lots"] > 0)]
+    if not len(t) or balance <= 0:
+        return None
+    per_lot = (t["risk_money"] / t["lots"]).to_numpy(dtype=float)
+    want = balance * lim["risk_per_trade_pct"] / 100 * t["conviction"].to_numpy(dtype=float) / per_lot
+    lots = np.maximum(np.floor(np.minimum(want, lim["max_lots"]) * 100 + 1e-9) / 100, 0.01)
+    risk = lots * per_lot / balance * 100
+    traded = want >= 0.005
+    in_trial = traded & (risk <= lim["live_trial_max_risk_pct"])
+    return {"n": len(t), "risk_pct": float(np.median(risk[traded])) if traded.any() else None,
+            "trial_skips": float(1 - in_trial.mean())}
 
 
 def retire_by_human(name: str, version: str, user_id, root: Path | None = None) -> str:
     """A human's このモジュールを外す on Discord: recorded now, dropped by the next build. 'retired', else why not."""
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         st = reg.status(name, version)
         if st not in LIVE_STATUSES:
             return f"already {st}" if st == "retired" else st
@@ -550,9 +747,10 @@ def retire_by_human(name: str, version: str, user_id, root: Path | None = None) 
 # ------------------------------------------------------------------ status text (CLI)
 def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -> str:
     lines = []
-    sp = live_state_path(root)
-    prev = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else None
+    prev = live_state(root)
     lines.append(f"live terminal: {live_terminal(g) or '(not configured)'}")
+    if RH.running(root):
+        lines.append("REHEARSAL on a demo account (`botterter fx gold live --rehearse --off` ends it)")
     if prev:
         lines.append(f"live build {prev['build_id']}: " + (", ".join(f"{m['name']} v{m['version']} #{m['magic']}"
                                                                     for m in prev["modules"]) or "no module"))
@@ -575,8 +773,15 @@ def status_text(g: dict, root: Path | None = None, now_s: float | None = None) -
         lines.append(f"LIVE KILL SWITCH ON ({live_kill_path(g)})")
     for h in halts(g):
         lines.append(f"HALTED {h['login']}: {h['reason']}")
+    from .control import jst_text, read_control        # control.py imports this module
+
+    ctl = read_control(g)
+    if ctl["pause"]:
+        lines.append("no new trades (新規だけ止める on Discord)")
+    lines += [f"no position {jst_text(g, w['from'])} - {jst_text(g, w['to'])} JST {w['name']}" for w in ctl["windows"]]
+    lines += [f"stopped until the next build: {x['name'] or x['magic']} ({x['why']})" for x in ctl["stops"]]
     trials = parse_trials(s)
-    with GoldRegistry(root=root) as reg:
+    with registry(root) as reg:
         slots = {v: k for k, v in reg.slots().items()}
         for a in reg.approved():
             t = trials.get(slots.get((a["name"], a["version"]), -1))

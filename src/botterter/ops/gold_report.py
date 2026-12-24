@@ -32,7 +32,7 @@ STATUS_JA = {"failed": "実行失敗", "error": "エラー", "timeout": "時間�
 REASON_JA = {"tp": "利確", "sl": "損切り", "time": "保有時間の上限", "news": "指標発表の前", "manage": "EA の判断（建値など）",
              "eod": "日次の終了", "friday": "週末の前", "signal": "反対シグナル", "reverse": "ドテン",
              "account_daily_loss": "1 日の損失上限", "account_stop": "口座の損失上限", "trial_loss": "試用の損失枠",
-             "halt": "自動停止", "kill": "停止スイッチ"}
+             "halt": "自動停止", "kill": "全停止", "manual_window": "休み・登録イベント", "removed": "外す指示"}
 CHECK_JA = {"tester": "テスターの実行", "history": "実ティックの割合", "log_matches_tester": "取引記録とテスターの一致",
             "walk_forward": "検証に必要な日数", "oos_net": "検証期間すべての損益",
             "costs_stressed": "検証期間すべて（スプレッド 2 倍）", "window_consistency": "プラスの区間の数",
@@ -275,7 +275,7 @@ def _bars(ax, title: str, labels: list[str], values: list[float], solid: list[bo
         ax.margins(y=0.18)
 
 
-def _equity(ax, t, start, end, title: str, shade_from=None) -> None:
+def _equity(ax, t, start, end, title: str, shade_from=None, shade_text: str = "最終確認期間") -> None:
     import matplotlib.dates as mdates
     import pandas as pd
 
@@ -283,7 +283,7 @@ def _equity(ax, t, start, end, title: str, shade_from=None) -> None:
     y = [0.0, *t["net"].cumsum()]
     if shade_from is not None:
         ax.axvspan(pd.Timestamp(shade_from), pd.Timestamp(end), color=SHADE, linewidth=0)
-        ax.annotate("最終確認期間", (pd.Timestamp(shade_from), 1), xycoords=("data", "axes fraction"), xytext=(0, 4),
+        ax.annotate(shade_text, (pd.Timestamp(shade_from), 1), xycoords=("data", "axes fraction"), xytext=(0, 4),
                     textcoords="offset points", va="bottom", fontsize=10, color=SUB)
     ax.plot(x, y, color=BLUE, linewidth=2, solid_joinstyle="round")
     ax.fill_between(x, y, 0, color=BLUE, alpha=0.1, linewidth=0)
