@@ -26,6 +26,13 @@ Execution venue: Hyperliquid perps. Reference data: Binance USD-M, Bybit linear 
 - The research, reviewer and fixer runs of a domain receive its rules file with their prompt. The domains are completely separate (human decision 2026-12-15): a run of one domain never reads, writes or runs another domain's hypotheses, strategies, data views, commands or reports, and posts only to its own Discord channels.
 - `agents/rules/` is human-owned like `agents/`. Superseded rules and dated rule history: `agents/rules/changelog.md` (only needed to read old records).
 
+## Development (sessions working at a human's request)
+Several sessions work in parallel. Before changing anything read `agents/rules/dev.md` (branches, worktrees, merging, tests, coding rules). The core:
+- The main checkout is production and stays on `main`: a merge is a deployment. Human-owned files (rule 1) are changed only when the human asked for it, on an own branch `feat|fix|perf|refactor|docs/<topic>` in an own worktree `C:\claude\botterter-<topic>`, never directly on `main`. First check `git worktree list` and the open branches for the same files.
+- In a worktree set `PYTHONPATH` to its `src`, else main's code is tested.
+- In the main checkout only records (`wiki/`, `strategies/`, `hypotheses/`, `reports/`) are written: commit at once, own paths only, not during a research run (`state/agent.lock`). No `add -A`, `stash`, `reset`, branch switch or `--amend` there.
+- Merge only with the human's OK for that branch, with `main` merged in and the full suite passed, `--no-ff`, never forced.
+
 ## Data lake (all domains)
 - DuckDB views via `botterter.data.query.connect()`; all `ts` are UTC epoch ms.
 - Research sessions see HL-collected data only up to `holdout_days` (45) before now, and the bulk / reference histories (Binance bulk, `eq_*`, `fx_*` as each domain's rules say) only up to `bulk.confirm_days` (365) before today ("cut like the bulk data"): the newest year is reserved for confirmations and gate holdouts. Never read hidden rows another way (raw Parquet, APIs).

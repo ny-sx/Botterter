@@ -1,6 +1,6 @@
-"""The GOLD forward demo since 2026-12-24 (human decision: strong passes enter at once, one after another): 30 slots that
-approved / live versions do not use, a strong pass takes the slot of a weaker version, the demo's own risk limits so
-that no module stops another one, improved versions side by side on the demo but one of them live, and the evidence
+"""The GOLD forward demo since 2026-12-24 (human decision: strong passes enter at once, one after another): 30 slots
+that approved / live versions do not use, a strong pass takes the slot of a weaker version, the demo's own risk limits
+so that no module stops another one, improved versions side by side on the demo but one of them live, and the evidence
 preview that orders the research run's gate requests."""
 from __future__ import annotations
 
@@ -98,7 +98,8 @@ def test_a_strong_pass_takes_the_slot_of_the_weakest_version(tmp_path, root):
     assert len(ev) == 1 and d["displaced_by"] == f"gold_new_a@{n1.version}"
     assert "`gold_new_a`" in d["why"] and "弱い合格" in d["why"] and "-2.0R" in d["why"]
     # three more: the last weak one, then the standard one; the strong ones and the candidate stay, the third waits
-    more = [_passed(root, f"gold_new_{c}", summary={**STRONG, "dsr": x}) for c, x in (("b", 0.9), ("c", 0.7), ("d", 0.6))]
+    more = [_passed(root, f"gold_new_{c}", summary={**STRONG, "dsr": x})
+            for c, x in (("b", 0.9), ("c", 0.7), ("d", 0.6))]
     assert "2 left for a stronger one" in FW.update_host(cfg, g, root, launcher=fl)
     assert _status(root, w_good, std, s, cand, n1, *more) == \
         ["removed", "removed", "forward", "candidate", "forward", "forward", "forward", "waiting"]
@@ -113,7 +114,8 @@ def test_nobody_leaves_when_the_new_host_does_not_compile(tmp_path, root):
     w = _passed(root, "gold_w_one", summary=WEAK)
     FW.update_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     n = _passed(root, "gold_n_one", summary=STRONG)
-    bad = FakeLauncher(root, tmp_path / "common", compile_out="x.mq5(1,1) : error 100: boom\nResult: 1 errors, 0 warnings")
+    bad = FakeLauncher(root, tmp_path / "common",
+                       compile_out="x.mq5(1,1) : error 100: boom\nResult: 1 errors, 0 warnings")
     assert "FAILED the forward host does not compile" in FW.update_host(cfg, g, root, launcher=bad)
     assert _status(root, w, n) == ["forward", "waiting"]
     assert "1 left for a stronger one" in FW.update_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
@@ -189,7 +191,8 @@ def test_the_framework_leaves_out_the_shared_limits_only_in_a_forward_build():
     off = [x.split("#endif")[0] for x in fw.split("#ifndef BOTTERTER_GOLD_FORWARD")[1:]]
     assert len(off) == 2 and '"open_risk"' in off[0] and "BG_ACCOUNT_DAILY_LOSS_PCT" in off[1]
     assert fw.count("BG_MAX_OPEN_RISK_PCT") == off[0].count("BG_MAX_OPEN_RISK_PCT")
-    assert "BG_USE_MODULE_DAY_PCT / 100.0)\n            s.day_halted = true;" in fw and "BG_MODULE_DAILY_LOSS_PCT" not in fw
+    assert "BG_USE_MODULE_DAY_PCT / 100.0)\n            s.day_halted = true;" in fw
+    assert "BG_MODULE_DAILY_LOSS_PCT" not in fw
     fwd, rest = risk.split("#ifdef BOTTERTER_GOLD_FORWARD\n")[1].split("#endif")[0].split("#else")
     assert "BG_FORWARD_RISK_PER_TRADE_PCT" in fwd and "BG_FORWARD_MODULE_DAILY_LOSS_PCT" in fwd
     assert "BG_RISK_PER_TRADE_PCT" in rest and "BG_MODULE_DAILY_LOSS_PCT" in rest
@@ -203,7 +206,8 @@ def test_the_framework_sends_chart_entries_without_waiting_and_works_flat_module
     # refused at once by the terminal, or later by the server: sent again where that can help (found in the tester)
     assert "if(!sent && !waited && MayResend(res.retcode))" in fw and "if(MayResend(code))" in fw
     assert "s.request_id = waited ? -1 : (long)res.request_id;" in fw   # the terminal's ids start at 0
-    tr = fw.split("void              Transaction(const MqlTradeTransaction &trans")[1].split("double            Tester(void)")[0]
+    tr = fw.split("void              Transaction(const MqlTradeTransaction &trans")[1]
+    tr = tr.split("double            Tester(void)")[0]
     assert "trans.type != TRADE_TRANSACTION_REQUEST" in tr and "s.request_id != (long)result.request_id" in tr
     assert 'SkipLog(s, "order_failed", TimeCurrent());\n         s.ClearTrade();' in tr
     tick = fw.split("for(int round = 0; round < 2; round++)")[1].split("// OnTradeTransaction")[0]
@@ -229,7 +233,7 @@ def test_same_trades_is_the_larger_share_of_entries_made_together():
     assert FW.same_trades(pd.concat([a, _log(2, near, "sell")]), 1, 2) == 0.0       # the other side
     far = _log(2, [x.replace("10:00:00", "10:16:00") for x in day])
     assert FW.same_trades(pd.concat([a, far]), 1, 2) == 0.0
-    few = _log(2, day[:4])                                                          # 4 trades: only the other's share counts
+    few = _log(2, day[:4])                                        # 4 trades: only the other's share counts
     assert FW.same_trades(pd.concat([a, few]), 1, 2) == pytest.approx(0.4)
     assert FW.same_trades(pd.concat([_log(1, day[:4]), few]), 1, 2) is None
     assert FW.same_trades(pd.DataFrame(), 1, 2) is None
