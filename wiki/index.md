@@ -35,6 +35,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [gold_trend_pullback](fx_gold/gold_trend_pullback.md) — 2026-12-20, GOLD M5 dip to EMA20 in the H1 trend; failed 2026-12-21 (Python 2024-26: -122 R, PF 0.89)
 - [cross_asset_20261224](fx_gold/cross_asset_20261224.md) — 2026-12-24 (interactive), other markets as filters for GOLD trades (USDJPY, EURUSD, US500, US100, SILVER M1): dollar / stocks within chance, silver-led moves faded since 2025, no lead-lag: framework change not built
 - [gold_level_break_vol_on](fx_gold/gold_level_break_vol_on.md) — 2026-12-24 (interactive), first OVERNIGHT: yes module, gold_level_break_vol entries held up to 3 days; tester over a year (2025-09-24..2026-09-23) +25.5 R (target 6) / +38.0 R (trailing) vs +38.6 R intraday: not gated
+- [gold_level_break_vol_be](fx_gold/gold_level_break_vol_be.md) — 2026-12-24 (interactive), break-even exit on gold_level_break_vol, and partial profit taking on 8 forward modules: be 50 fails the pre-set drawdown rule, be 75 meets all rules (+48.1 R vs +38.5 R over a year), partial exits dropped; gate job 22 as gold_level_break_vol_be75
 - [gold_level_break_vol_x](fx_gold/gold_level_break_vol_x.md) — 2026-12-23 (interactive), exits of gold_level_break_vol (stop 1.0 / target 3, stop 1.5 / target 6); Python M1 looked +30-45 % better, tester 2026-03-24..09-23 worse (+7.0 R / +8.8 R vs +14.8 R): not gated
 
 ## Methods

@@ -25,6 +25,8 @@ PARAMS:
 //   per closed bar of TIMEFRAME: read closed bars through ctx (shift >= 1) and fill `intent`: BG_BUY / BG_SELL with
 //   sl_dist and tp_dist (price distances, required), optional max_hold_min, conviction 0..1 and trail_dist; or
 //   BG_CLOSE. OnTickManage (optional) may close the open position between bars.
+// - Break-even exit (human decision 2026-12-24): compare every idea with and without it; how to write it (OnTickManage,
+//   parameter be with the grid [0, 75]) is in strategies/gold/gold_level_break_vol_be.mqh.
 // - The framework sizes, sends and closes every order, applies the spread guard, the release windows, the daily
 //   break, the loss limits and the kill switch. Modules never call order, position, account, file, chart, network,
 //   timer or random functions (botterter fx gold lint lists what it refuses).
