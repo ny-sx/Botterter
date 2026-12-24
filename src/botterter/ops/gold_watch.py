@@ -39,6 +39,7 @@ log = logging.getLogger(__name__)
 DOMAIN = "gold"
 WORKER_STALE_MIN = 60          # the worker runs every 15 min
 REALERT_S = 12 * 3600
+NEWS_CONFIRM_S = (60, 900)     # server seconds between two news_ok=0 reads that confirm each other
 ALL_KILL_FILE = "botterter_gold_kill"
 
 
@@ -106,6 +107,26 @@ class GoldWatch:
         if time.time() - float(self.state["alerted"].get(key, 0)) > REALERT_S:
             self.state["alerted"][key] = time.time()
             await self.emit(text, kind=kind)
+
+    def _news_unread(self, key: str, s: dict) -> bool:
+        """news_ok=0 in two reads 1-15 min apart on the server's clock (2026-12-24). The EA writes its status before
+        its first calendar read (at the start, and at the first tick after a weekend), so one read of 0 is normal for
+        ~30 s. The server's clock stands still while the market is closed: nothing is confirmed then, and a jump
+        (the reopening) starts over."""
+        pending = self.state.setdefault("news_pending", {})
+        if s.get("news_ok") == "1":
+            pending.pop(key, None)
+            return False
+        if key in self.state["alerted"]:
+            return True                 # confirmed: it holds until a read works
+        now = int(s.get("server_time") or 0)
+        if now <= 0:
+            return True                 # no clock to check it with: alert rather than stay silent
+        gap = now - int(pending.get(key, 0))
+        if gap < 0 or gap > NEWS_CONFIRM_S[1]:
+            pending[key] = now
+            return False
+        return gap >= NEWS_CONFIRM_S[0]
 
     def _file(self, p: str | None) -> str | None:
         if not p:
@@ -276,7 +297,7 @@ class GoldWatch:
         checks = [("fwd_algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1",
                    "⚠ GOLD フォワード用の MT5 で自動売買（アルゴリズム取引）がオフです: フォワードの EA は発注できません"),
                   ("fwd_conn", s.get("connected") != "1", "⚠ GOLD フォワード用の MT5 がサーバーに接続していません"),
-                  ("fwd_news", s.get("news_ok") != "1",
+                  ("fwd_news", self._news_unread("fwd_news", s),
                    "⚠ GOLD フォワード用の EA が経済指標カレンダーを読めないため、新規エントリーを止めています")]
         for key, bad, text in checks:
             if bad:
@@ -360,7 +381,7 @@ class GoldWatch:
         checks = [("live_algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1",
                    "⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は発注できません"),
                   ("live_conn", s.get("connected") != "1", "⚠ GOLD 本番の MT5 がサーバーに接続していません"),
-                  ("live_news", s.get("news_ok") != "1",
+                  ("live_news", self._news_unread("live_news", s),
                    "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています"),
                   ("live_demo", s.get("trade_mode") == "demo",
                    f"ℹ GOLD 本番ホスト EA がデモ口座（{s.get('login')}）で動いています")]

@@ -560,3 +560,52 @@ def test_the_framework_adopts_a_position_with_its_stop_and_logs_skips_per_module
     for reason in ("open_risk", "account_loss", "module_loss", "trial_risk", "news", "spread", "clock", "lots",
                    "invalid", "trial_failed"):
         assert f'"{reason}"' in fw, reason
+
+
+def test_the_watch_alerts_on_an_unread_calendar_only_when_it_lasts(tmp_path, root):
+    """The EA writes news_ok=0 before its first calendar read (a restart, the first tick after a weekend)."""
+    from botterter.ops.gold_watch import GoldWatch
+
+    fwd = tmp_path / "FWD"
+    fwd.mkdir()
+    cfg, g = gold_cfg(tmp_path, root, gold={"forward_bridge": "xm_gold_fwd"},
+                      bridges={"xm_gold_fwd": {"terminal": str(fwd / "terminal64.exe"), "role": "ea_host", "port": 1}})
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    hp = root / "state" / "fx" / "gold" / "host_fwd.json"
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    hp.write_text(json.dumps({"build_id": "fwd-x", "ts": time.time(), "modules": []}), encoding="utf-8")
+    t0 = 1798086000
+
+    def alerts(server_time: int, ok: str) -> int:
+        _fwd_status(g, server_time=str(server_time), news_ok=ok)
+        asyncio.run(w.tick())
+        return sum("経済指標カレンダーを読めない" in e["text"] for e in _drain(events))
+
+    assert alerts(t0, "0") == 0 and alerts(t0 + 120, "1") == 0              # a restart: read a moment later
+    assert alerts(t0 + 240, "0") == 0 and alerts(t0 + 360, "1") == 0        # the next restart is not its second read
+    assert alerts(t0 + 1000, "0") == 0 and alerts(t0 + 1000, "0") == 0      # closed market: the clock stands still
+    assert alerts(t0 + 180000, "0") == 0                                    # the reopening: the clock jumps
+    assert alerts(t0 + 180120, "0") == 1                                    # it lasts: a real failure
+    for s in (180240, 180240, 181300, 181420, 400000):                      # once, however long it lasts
+        assert alerts(t0 + s, "0") == 0
+    assert alerts(t0 + 400120, "1") == 0 and alerts(t0 + 400240, "0") == 0
+    assert alerts(t0 + 400360, "0") == 1                                    # a new failure after a recovery
+
+
+def test_the_live_calendar_alert_also_needs_a_second_read(tmp_path, root):
+    from botterter.ops.gold_watch import GoldWatch
+
+    cfg, g = _live_cfg(tmp_path, root)
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+    _approved(root)
+    L.update_live_host(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    seen = []
+    for i in range(2):
+        _status(g, news_ok="0", server_time=str(1798086000 + 120 * i))
+        asyncio.run(w.tick())
+        seen.append(sum("経済指標カレンダーを読めない" in e["text"] for e in _drain(events)))
+    assert seen == [0, 1]
