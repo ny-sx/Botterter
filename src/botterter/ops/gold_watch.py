@@ -35,6 +35,7 @@ from pathlib import Path
 from ..config import PROJECT_ROOT, Settings
 from .alerts import Incidents, same_text_key
 from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
+from ..fx.gold.summaries import summary_line
 from .gold_report import gate_text, render_child, test_text
 
 log = logging.getLogger(__name__)
@@ -160,7 +161,7 @@ class GoldWatch:
         for r in _rows_after(self.db, "select * from gate_results where id > ? order by id", self.state["gate_id"]):
             self.state["gate_id"] = r["id"]
             extra = await self._pictures("gate", r["id"], r["checks_json"])
-            await self.emit(gate_text(r), **{"file": self._gate_file(r), "kind": "gate", **extra})
+            await self.emit(gate_text(r, self.root), **{"file": self._gate_file(r), "kind": "gate", **extra})
 
     async def _pictures(self, kind: str, row_id: int, wanted) -> dict:
         """The chart and the Japanese details of a post (ops/gold_report.py, a child process). What could not be made
@@ -190,7 +191,7 @@ class GoldWatch:
             key = f"{r['name']}@{r['version']}"
             if r["event"] == "entered":
                 await self.emit(f"▶ GOLD `{r['name']}` v{r['version']} をフォワード用ホストに組み込みました"
-                                f"（magic {d.get('magic')}、ビルド {d.get('build')}）")
+                                f"（magic {d.get('magic')}、ビルド {d.get('build')}）\n{summary_line(r['name'], self.root)}")
             elif r["event"] == "alarm":
                 await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
                                 f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
@@ -223,7 +224,7 @@ class GoldWatch:
             if r["kind"] != "test":
                 continue
             extra = await self._pictures("test", r["id"], r["status"] == "done" and r["trades"])
-            await self.emit(test_text(r), **{"file": self._file(f"reports/fx_gold/tests/{r['name']}_{r['run_id']}.md"),
+            await self.emit(test_text(r, self.root), **{"file": self._file(f"reports/fx_gold/tests/{r['name']}_{r['run_id']}.md"),
                                              "kind": "backtest", **extra})
 
     async def check_worker(self) -> None:

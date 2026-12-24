@@ -128,3 +128,20 @@ def test_old_gates_without_r_figures_and_known_failures_read_well():
     assert "書き出しませんでした" in R.message_ja("the framework wrote no summary (x). Not counted as a test")
     assert R.message_ja("'x' - undeclared identifier") == "'x' - undeclared identifier"
     assert R.check_text("tester", "point 0: the framework wrote no summary (x)", {}).startswith("テスターの実行: EA が結果を")
+
+
+def test_each_post_says_what_the_module_does_under_its_name(root):
+    from botterter.fx.gold.summaries import summary_line
+    from gold_helpers import write_module
+
+    f = root / "strategies" / "gold" / "summaries_ja.yaml"
+    f.write_text('gold_a: "M5：節目を抜けた方向へ入る"\n', encoding="utf-8")
+    test = {"name": "gold_a", "version": "v1", "result_json": None, "research_run": None, "from_date": "a", "to_date": "b",
+            "params_json": None, "status": "done", "trades": 1, "net": 1.0, "net_r": 1.0, "quality": None}
+    gate = {"name": "gold_a", "version": "v1", "passed": 0, "summary_json": None, "checks_json": None}
+    for text in (R.test_text(test, root), R.gate_text(gate, root)):
+        assert "`gold_a`\n📝 M5：節目を抜けた方向へ入る\n" in text
+    write_module(root, "gold_b")                             # no line yet: what the header says
+    assert summary_line("gold_b", root) == "📝 M5：順張り（概要は未記入）"
+    f.write_text("a: [", encoding="utf-8")                   # a broken file does not stop a post
+    assert summary_line("gold_a", root) == "📝 （概要は未記入）"

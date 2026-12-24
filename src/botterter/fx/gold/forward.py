@@ -55,6 +55,7 @@ from .gate import GoldRefused, research_lock_held, research_session
 from .mql import FRAMEWORK_FILES, Module, framework_hash, load_pinned
 from .registry import GoldRegistry
 from .settings import MAGIC_BASE, MAGIC_MAX, common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
+from .summaries import summary_line
 from .tester import (LOG_DIR, CompileError, Launcher, TesterUnavailable, _copy_checked, _write_checked,
                      compile_expert, parse_compile_log, read_text_any, read_trades, weekdays)
 
@@ -771,6 +772,7 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         lines = [f"**`{r['name']}`** v{r['version']}（{STATUS_JA.get(r['status'], r['status'])}、"
                  f"{TIER_JA.get(r.get('tier') or 'standard')}、"
                  f"{r['entered']} から {days} 営業日）",
+                 summary_line(r["name"], root),
                  f"- 決済 {n} 回（勝ち {wins}・負け {n - wins}"
                  + (f"、勝率 {wins / n:.0%}" if n else "") + f"）　損益 {r['net']:+,.0f} 円（{r['r']:+.1f}R）",
                  f"- 今日 {t_n} 回 {t_net:+,.0f} 円　最大下落 {r['dd_r']:.1f}R"
