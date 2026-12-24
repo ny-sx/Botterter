@@ -45,7 +45,7 @@ def _gate(root: Path, reg: GoldRegistry) -> int:
         results.append(RunResult(None, "done", trades=t, quality=1.0))
     g = {"holdout_days": 45, "tester": {"deposit": 300000},
          "gate": {"wfo_folds": 6, "min_tick_quality": 0.95, "min_positive_folds": 4, "min_trades_oos": 50,
-                  "min_dsr": 0.5, "holdout_min_trades": 20, "recent_folds": 2,
+                  "min_dsr": 0.5, "holdout_min_trades": 20, "slow_holdout_min_trades": 15, "recent_folds": 2,
                   "required": ["recent_windows", "recent_costs_stressed"]}}
     ok, checks, s = G.evaluate(results, grid, g, 0, F, TO)
     s["segments"] = []

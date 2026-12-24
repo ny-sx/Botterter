@@ -104,8 +104,8 @@ point chosen before them; ≥ 95 % real-tick days (else `history`); the trade lo
 version whose file was run in the tester outside botterter's records (the journal scan) is tainted and refused.
 **Since 2026-12-21 (human decision: weigh the recent past, send more modules to the forward demo)** a pass needs
 only `gold.gate.required`: the newest 2 walk-forward windows positive in sum (`recent_windows`), still positive with
-one more spread (`recent_costs_stressed`), the holdout positive with ≥ 50 trades, real-tick quality and matching
-logs. The whole walk-forward, ≥ 4 of 6 windows, ≥ 200 trades and the DSR are still computed and shown in the report
+one more spread (`recent_costs_stressed`), the holdout positive with ≥ 50 trades (since 2026-12-24 also with fewer:
+"Old years" below), real-tick quality and matching logs. The whole walk-forward, ≥ 4 of 6 windows, ≥ 200 trades and the DSR are still computed and shown in the report
 ("shown only"), not required. Reason: gold's volatility in 2026 is several times 2024's, so rules that work now
 often lost in calm 2024 (gold_level_break_hv: 2024H2 −6.3 R, 2026H1 +42.8 R). Live candidacy is the forward
 lane's confirmation (since 2026-12-22; before, an e-value rule) and the live trial after it.
@@ -113,6 +113,29 @@ A gate run that stops without the framework's logs (a ~10 s tester flake; jobs 4
 never evaluated) is run again by the next worker run, up to 3 times a job, before it fails the version (2026-12-22).
 When the tester cannot run (not installed, MetaEditor gives no result, two timeouts), the job becomes manual: a
 package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `botterter fx gold import <job>`.
+
+### Old years: 2015-08 .. 2023-12 (human decision 2026-12-24, `fx/gold/old_years.py`)
+- **Why**: a review of the research ran the forward modules unchanged on XM's M1 bars of these years, which no research
+  run had seen. Most made nothing there; following a move of several days made money in most years, and the gate's 50
+  trades in 90 days kept exactly those ideas out (`wiki/fx_gold/old_years_20261224.md`).
+- **Data**: `fx_gold_m1_old` (data/fx_gold_m1_old/<YYYY-MM>.parquet), read once by the worker like `fx_gold_m1`. Research
+  sees it up to 2020; 2021-2023 are hidden (`GOLD_OLD_HIDDEN_FROM` in `data/query.py`) and stay out of reports/ and the wiki.
+- **Day bars among the minutes**: until 2018-04-04 the history holds 658 "minutes" at 00:00 server time with the range, the
+  volume and the close of the whole day that begins there. The view leaves them out (`GOLD_OLD_MAX_TICKS`). The tester
+  cannot: it would trade on the day's close in advance, and on 2017-02-02 it stalls with 5 to 6 GB of memory (seen with two
+  modules). So the tester starts at **2018-07-01**; Python uses the bars from 2015-08.
+- **Cost**: the recorded spread is 0 until mid-2018, and gold moved a fraction of what it moves now. Python charges a share of
+  the range (`COST_SHARE`: 0.0394 x the mean true range of the last 480 M15 bars, 0.30 USD at the median since 2025). A
+  tester run gets its recorded spread back and pays the share of the stop that a round trip costs in the module's own gate
+  log before the holdout.
+- **Tester**: MT5 replays the bars themselves (`Model=1`, 1 minute OHLC; real ticks begin in 2024), recorded in
+  `tester_runs` with kind `old`, deposit 3,000,000 JPY at the usual fixed 0.01 lots, so that no account stop ends the run;
+  2018-07 .. 2023-12 takes about a minute.
+- **Gate**: a module with 15 .. 49 holdout trades (`gold.gate.slow_holdout_min_trades`) whose other checks pass is run once at
+  the chosen point and passes when 2021-2023 are above 0 over at least 50 trades (`slow_old_min_trades`). No result after 6
+  tries is a fail. From 50 holdout trades on nothing changed.
+- **Existing and fast passes**: the worker runs each once, live candidates first (`old_years` in `forward_events`, no change
+  of status); `reports/fx_gold/old_years.md` lists them, and the question 本番に昇格 shows the figures. To weigh, no condition.
 
 ### Data now: rolling holdout (human decision 2026-12-21)
 - The holdout is the newest 90 days before the gate day (`gold.holdout_days: 90`, `xm_real_from: null`); research
@@ -125,7 +148,7 @@ package under `state/fx/gold/manual/<job>/` and a request on the GOLD channel; `
 - GOLD# real ticks from 2025-01-01: walk-forward on the days before 2026-07-13, holdout 2026-07-13 .. the gate day;
   research tests end at 2026-07-13 (`gold.history.source: xm`, `from`, `xm_real_from`; `gold.tester.history_from`
   2024-01-01 is the earliest test day). Reason: XM serves them back to 2024-01 (correction below), and the human
-  wants only the last one to two years. Plan 1 below is superseded; its code stays (`source: dukascopy`).
+  wanted only the last one to two years (until 2026-12-24: "Old years" above). Plan 1 below is superseded; its code stays (`source: dukascopy`).
 - `fx_gold_m1` (2026-12-20): XM KIWAMI's GOLD# M1 bars since 2024 (data/fx_gold_m1/<YYYY-MM>.parquet). A terminal
   hands Python only "Max bars in chart" bars (100,000 = ~70 days of M1), so the worker step "m1 bars" starts the
   tester terminal with a startup config raising MaxBars for that session (common.ini unchanged), reads month by
