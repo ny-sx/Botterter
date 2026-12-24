@@ -10,16 +10,19 @@ RATIONALE: >
   close, (4) the prior day's high or low breaks after an inside day, (5) the first break of the prior week's high or low
   and (6) of the prior day's high or low of the day, both on the side of the daily EMA(20), (7) the H4 close leaves its
   20-bar mean by one standard deviation. GOLD trends for days because large buyers spread their orders; many slow and
-  different looks at the same trend are steadier than one. The signals keep the definitions they were first screened
-  with; all share the exits of gold_week_stretch (stop 1.5 x, target 4 x ATR(14) of H1, at most one day, held over
-  weekday nights), so no number was chosen for this module.
-  Python (XM GOLD# M1 2024-01 .. 2026-09-24, bar spread + 0.05, release windows out, one position at a time): 920 trades
-  +150.7 R, PF 1.37, half years -4 +45 +30 +40 +20 +20, newest 180 days +35 R / 147, drawdown 15.6 R, 65 .. 92 trades in 90
-  days. Beats 100 % of random bars on the side of the 20-day mean (98 % in the newest 180 days) and 100 % / 93 % of random
-  busy bars on the H4 side. Weak points: 35 % of the trades are entered while gold_week_stretch holds the same side (the
-  limit set before looking was 30 %; the other 596 trades made +0.17 R each), longs made +135 of the +151 R, and the
-  seven were picked from about 230 screened ideas, so expect less than these figures.
-  be = break-even exit (human decision 2026-12-24): +156.4 R with the same drawdown in Python, so the gate chooses.
+  different looks at the same trend are steadier than one: over 23 families of such rules, losers included, following
+  made +0.07 R a trade and fading -0.07 R (research/gold_slow_screen_20261224.py). The signals keep the definitions they
+  were first screened with; target (4 x ATR(14) of H1) and holding time (at most one day, over weekday nights) are those
+  of gold_week_stretch. The stop, 0.75 x ATR(14) of H1, comes from the live account: 0.01 lot may lose at most 1 % of
+  300,000 JPY, which 90 % of the trades of the newest 180 days then do (6 % with 1.5 x).
+  Python (XM GOLD# M1 2024-01 .. 2026-09-24, bar spread + 0.05, release windows out, one position at a time): 1,150 trades
+  +303.1 R, PF 1.41, half years +18 +84 +38 +87 +45 +31, newest 180 days +62 R / 197, drawdown 20.0 R, 88 .. 117 trades in
+  90 days; stops of 0.5, 1 and 1.5 x are positive too (1.5 x: the same money with twice the risk a trade). Beats 100 % of
+  random bars on the side of the 20-day mean (98 % in the newest 180 days) and 100 % / 97 % of random busy bars on the H4
+  side. Weak points: 37 % of the trades are entered while gold_week_stretch holds the same side (the limit set before
+  looking was 30 %), longs made +253 of the +303 R, only one trade in three wins, and the seven signals were picked from
+  about 230 screened ideas, so expect less than these figures.
+  be = break-even exit (human decision 2026-12-24): +312.6 R with a drawdown of 19.0 R in Python, so the gate chooses.
 PARAMS:
   be: {default: 0, grid: [0, 75]}
 */
@@ -211,7 +214,7 @@ public:
       if(atr <= 0.0)
          return;
       intent.action = up ? BG_BUY : BG_SELL;
-      intent.sl_dist = 1.5 * atr;
+      intent.sl_dist = 0.75 * atr;
       intent.tp_dist = 4.0 * atr;
       intent.max_hold_min = 1440;
       intent.conviction = 1.0;
