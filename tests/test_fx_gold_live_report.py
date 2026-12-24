@@ -23,6 +23,7 @@ from botterter.fx.gold import rehearse as RH
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.tester import TRADE_COLS
 from botterter.ops import gold_live_report as LR
+from botterter.ops import gold_panel as P
 
 MON, TUE, WED, THU = (date(2026, 12, 28 + i) for i in range(4))         # the week and the month end on Thursday (1 Jan)
 
@@ -188,6 +189,31 @@ def test_the_log_is_checked_against_the_eas_own_count(live):
     assert LR.week_gap(live.g, s, trades) == 0.0
     f.write_text("0", encoding="utf-8")                                          # not stamped by the EA yet
     assert LR.week_gap(live.g, s, trades) is None
+
+
+def test_after_a_resume_the_results_stay_and_the_limits_say_since_when_they_count(live):
+    """(2026-12-25) The EA counts its limits from a 再開 on. The panel called those figures 今週 / 今月: beside the loss of
+    the day that had stopped the account stood a week of +0, and the daily report told another week."""
+    _trade(live, MON, "15:31", 1000.0)
+    assert len(_run(live, TUE, **_money(301000, week_net="1000"))) == 1
+    _trade(live, TUE, "15:31", -24000.0, "halt")
+    f = L.host_dir(live.g) / "resume_123.txt"
+    seen = {}
+    for name, stamp in (("asked", "0"), ("resumed", str(LR._server_s(TUE) + 18 * 3600))):
+        f.write_text(stamp, encoding="utf-8")
+        _status(live.g, **_money(277000, week_net="0", month_net="0", day_start_equity="301000"))
+        seen[name] = P.panel_text(P.snapshot(live.cfg, live.g, live.root, _clock(live, TUE, 19)))
+        assert "今日 -24,000 円・今週 -23,000 円・今月 -23,000 円" in seen[name]
+        assert "・今週 22,160 円・今月 41,550 円・" in seen[name]                      # 8 % and 15 % of 277,000: anew
+    assert "再開から" not in seen["asked"]                                          # the EA has not carried it out yet
+    assert "-# 「今日」のほかの上限は、12/30 01:00 の再開から数えています" in seen["resumed"]
+    text = _run(live, WED, **_money(277000, week_net="0", month_net="0"))[0]["text"]
+    assert "｜今週 -23,000 円｜今月 -23,000 円｜" in text and "差があります" not in text
+    assert "-# 最高値と損失の上限は、12/30 01:00 の再開から数えています" in text
+    january = _clock(live, date(2027, 1, 4), 12)
+    assert P.counted_from(live.g, L.live_status(live.g), january) == ""             # not said for ever
+    f.unlink()
+    assert L.resumed_at(live.g, "123") == 0.0 and P.counted_from(live.g, L.live_status(live.g), january) == ""
 
 
 def test_a_module_that_left_and_a_stopped_account_are_named(live):

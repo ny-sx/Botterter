@@ -135,21 +135,12 @@ def new_rows(days: list[date], trades: pd.DataFrame, s: dict, prev: dict | None)
     return rows
 
 
-def _resumed(g: dict, s: dict) -> float:
-    """The server time the EA measures the week from after a 再開 (0 = none, inf = not stamped yet)."""
-    try:
-        v = float((L.host_dir(g) / f"resume_{s.get('login')}.txt").read_text(encoding="utf-8").strip() or 0)
-    except (OSError, ValueError):
-        return 0.0
-    return v or float("inf")
-
-
 def week_gap(g: dict, s: dict, trades: pd.DataFrame) -> float | None:
     """The closed deals the EA counted this week minus the log's trades (both since the last 再開); None = not
     comparable."""
     clock = pd.Timestamp(int(P.num(s, "server_time")), unit="s")
     monday = clock.normalize() - pd.Timedelta(days=clock.weekday())
-    resumed = _resumed(g, s)
+    resumed = L.resumed_at(g, s.get("login"))
     if resumed == float("inf") or "week_net" not in s:
         return None
     t = trades[trades["close_time"] >= max(monday, pd.Timestamp(int(resumed), unit="s"))] if len(trades) else trades
@@ -278,6 +269,9 @@ def daily_text(snap: dict, rows: list[dict], skips: pd.DataFrame, ops: list[dict
     peak = P.num(s, "peak")
     below = round(min(P.num(s, "equity") / peak - 1, 0), 3) or 0.0 if peak > 0 else 0.0
     out.append(f"最高値から {below:.1%}｜損失の上限まで: " + "・".join(f"{k} {max(v, 0):,.0f} 円" for k, v in room.items()))
+    counted = P.counted_from(g, s, snap["now"])
+    if counted:
+        out.append(f"-# 最高値と損失の上限は、{counted}")
     if other:
         out.append(f"入出金など（EA の取引以外の増減）: {yen(other)}　※損益には入れていません")
     if rows[0]["late"]:

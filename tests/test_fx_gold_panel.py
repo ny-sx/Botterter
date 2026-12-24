@@ -250,14 +250,13 @@ def test_the_panel_shows_what_holds_trading(tmp_path, root):  # noqa: F811
     cfg, g, m, magic, start, _ = _live_version(tmp_path, root)
     text = P.panel_text(_snap(cfg, g, root))
     assert text.startswith("⚠") and "状態ファイルがありません" in text
-    ea = LiveEa(g, [(magic, "buy")], balance="300000", equity="300120", week_net="3400", month_net="5000",
-                trial=f"{magic}:12:900.00:5000.00:trial")
+    ea = LiveEa(g, [(magic, "buy")], balance="300000", equity="300120", trial=f"{magic}:12:900.00:5000.00:trial")
     with ea:
         text = P.panel_text(_snap(cfg, g, root))
         assert text.startswith("🟢") and "**稼働中**" in text and "残高 **300,000 円**（含み損益 +120 円）" in text
         assert "**建玉 1 件**" in text and f"`{m.name}` 買い 0.01 ロット @2,650.10 → 含み +120 円" in text
         assert "**モジュール 1 本**" in text and "外す基準まで 9.0R、試用 12/30 回" in text
-        assert "今週 +3,400 円" in text and "損失の上限まで: 今日 " in text and "MT5: 接続 OK・自動売買 OK" in text
+        assert "\n今日 +0 円・今週 " in text and "損失の上限まで: 今日 " in text and "MT5: 接続 OK・自動売買 OK" in text
         P.pause(g, True, "discord:42", root)
         assert P.panel_text(_snap(cfg, g, root)).startswith("⏸")
         P.rest(g, "1h", "discord:42", root)
