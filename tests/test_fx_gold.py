@@ -507,6 +507,35 @@ def test_the_worker_waits_while_a_gold_research_run_holds_the_lock(tmp_path, roo
         assert reg.gate_result(m.name, m.version) is not None
 
 
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_verdict_reached_during_a_research_run_is_recorded_after_it(tmp_path, root, broken, monkeypatch):
+    """2026-12-24, job 22: a run started during the last point; its wrapper deletes gate_results added meanwhile."""
+    cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    lock, real, n = paths(root).research_lock, tst.run, []
+
+    def run(spec, **kw):
+        res = real(spec, **kw)
+        n.append(spec.run_id)
+        if broken or len(n) == 2:
+            lock.write_text("run", encoding="utf-8")      # the research run starts while this point is in the tester
+        if broken:
+            res.status, res.message = "failed", "bad build"
+        return res
+
+    monkeypatch.setattr(tst, "run", run)
+    assert "running" in G.run_gate_jobs(cfg, g, root, tester=tst)[0]
+    with GoldRegistry(root=root) as reg:
+        assert reg.gate_result(m.name, m.version) is None and reg.job(jid)["status"] == "running"
+    lock.unlink()
+    ran = len(n)
+    assert "done" in G.run_gate_jobs(cfg, g, root, tester=tst)[0]
+    assert len(n) == ran                                  # evaluated from the kept logs, no point run again
+    with GoldRegistry(root=root) as reg:
+        r = reg.gate_result(m.name, m.version)
+        assert r["passed"] == (0 if broken else 1)
+        assert not broken or "bad build" in r["checks_json"]
+
+
 def test_two_timeouts_make_a_manual_job_and_import_finishes_it(tmp_path, root):
     cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
     fl.mode = "timeout"
