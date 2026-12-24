@@ -141,7 +141,7 @@ def test_the_defaults_are_the_values_of_the_config():
     own = {("tester", "terminal"), ("tester", "metaeditor"), ("tester", "common_files"), ("forward_bridge", ""),
            ("live", "terminal"), ("live", "metaeditor")}                                     # this PC's: no default
     # the running ops service refuses a key it does not know: into fx.yaml only after its restart
-    later = {("terminals_autostart", "")}
+    later = {("terminals_autostart", ""), ("forward", "look_every_days"), ("forward", "slow"), ("live", "max_modules")}
     raw = flat(yaml.safe_load((ROOT / "config" / "fx.yaml").read_text(encoding="utf-8"))["gold"])
     ours = {k: v for k, v in flat(_DEFAULTS).items() if k not in own | later}
     assert {k: v for k, v in raw.items() if k not in own} == ours

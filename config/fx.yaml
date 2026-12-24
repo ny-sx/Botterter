@@ -281,6 +281,13 @@ gold:
                                 # not reload a recompiled EA; its charts come back with the new build)
     autostart: true             # (human request 2026-12-23) the worker starts the live terminal (/portable) when it is not
                                 # running (after a reboot / logon or a crash); false keeps it closed
+    # max_modules: 3            # (human decision 2026-12-25) modules on the real account at a time, approved ones included:
+                                # the button 本番に昇格 is refused for one more until a human takes one out. The minimum
+                                # lot goes in above 1 % too, so max_open_risk_pct does not hold the real open risk: up to
+                                # 10 % of 300,000 JPY with 3 modules, 14 % with 5, 21 % with 11 (a year of the forward
+                                # modules). Raise it when the balance has grown. In force from fx/gold/settings.py; the
+                                # line stays commented out until ops was restarted: an ops process from before 2026-12-25
+                                # refuses a file with a key it does not know, and with it the live stop button
     same_trades_max: 0.5        # (human decision 2026-12-24) versions that make at least this share of their trades at the
                                 # same time on the same side (measured on the forward demo) may all run there, but only
                                 # one may be live. The button 本番に昇格 is refused until the other one is taken out of
@@ -354,12 +361,15 @@ gold:
     # cost <= max_cost_ratio, drawdown in R within the gate's, e(far below the backtest) < confirm_e_short_max, the
     # forward's own net in R > 0 (same day: the gate's R per trade may be <= 0 after the recent-weighted gate). What it
     # lets through is guarded by the live trial (live_trial_* in config/fx_gold_risk_limits.yaml).
+    # (human decision 2026-12-25) Judged on the day the business days are there and then every look_every_days, not every
+    # morning; min_unseen_t 1.5; no early removal while slots are free. Simulated on the gate trades of the passes, before ->
+    # since: 56 -> 60 % of the modules as good as their backtest become a candidate, 31 -> 21 % of those without an edge
     min_days: 20                # business days (~4 weeks; was 5 with the e-value rule, 2026-12-20)
     min_trades: 30              # was 50
+    # look_every_days: 10       # business days between two looks. Commented out like live.max_modules above, in force
     confirm_e_short_max: 5
-    min_unseen_t: 1.0           # (human decision 2026-12-24) the trades no research run saw, the gate's holdout and the
-                                # forward's together: net R / (SD of R x sqrt(trades)). Simulated: 22 -> 15 % of the
-                                # modules without an edge become a candidate, 46 -> 40 % of those as good as their backtest
+    min_unseen_t: 1.5           # (human decision 2026-12-24: 1.0; 2026-12-25: 1.5) the trades no research run saw, the
+                                # gate's holdout and the forward's together: net R / (SD of R x sqrt(trades))
     # (human decision 2026-12-23) evidence tiers: how strong the gate's own evidence is sets how long the forward runs.
     # strong = walk-forward out of sample > 0 in JPY and R, DSR >= strong_min_dsr and >= strong_min_folds windows positive;
     # weak = out of sample <= 0 in JPY or R, or DSR < weak_max_dsr; the rest: min_days / min_trades above. Waiting versions
@@ -371,13 +381,20 @@ gold:
     weak_max_dsr: 0.2
     weak_min_days: 40
     weak_min_trades: 60
+    # (human decision 2026-12-25) a slow pass (gate.slow_*: 15 .. 49 holdout trades) makes about 0.3 trades a day and could
+    # not reach the closes above before max_days. These take the place of the keys of the same name for it. Simulated: 45 % of
+    # the standard ones as good as their backtest become a candidate, 22 % of those without an edge. Commented out like
+    # live.max_modules above, in force
+    # slow: {min_days: 40, min_trades: 12, strong_min_days: 20, strong_min_trades: 8, weak_min_days: 60,
+    #        weak_min_trades: 18, max_days: 180, early_remove_days: 0}
     fdr_alpha: 0.10             # shown only since 2026-12-22 (e-BH over all versions, no part of the rule)
     max_cost_ratio: 1.5         # measured cost vs the tester's (median slippage from the signal mid)
     remove_dd_mult: 2.0         # remove when the forward drawdown (in R) exceeds this x the gate's
     remove_e_short: 20          # remove when e(forward far below the backtest) reaches this
     max_days: 120               # remove when not a candidate after this many days
     early_remove_days: 20       # (human decision 2026-12-23) remove a forward version whose own net in R is <= 0 after
-                                # this many business days (the host has max_modules slots; 0 = off)
+                                # this many business days; since 2026-12-25 only while every slot (max_modules) is taken.
+                                # 0 = off
     restart: true               # (human request 2026-12-22) when the forward EA has not loaded the newest host build, the
                                 # worker closes the forward demo terminal gracefully and starts it again, once per build
                                 # (a running terminal does not reload a recompiled EA; its charts come back with the new

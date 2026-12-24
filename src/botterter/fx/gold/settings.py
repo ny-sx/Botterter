@@ -47,12 +47,14 @@ _DEFAULTS: dict[str, Any] = {
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 3},
     "forward": {"start_balance": 3000000, "max_modules": 30, "min_days": 20, "min_trades": 30, "fdr_alpha": 0.10,
                 "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20, "confirm_e_short_max": 5,
-                "max_days": 120, "early_remove_days": 20, "restart": True, "min_unseen_t": 1.0,
+                "max_days": 120, "early_remove_days": 20, "restart": True, "min_unseen_t": 1.5, "look_every_days": 10,
                 "strong_min_dsr": 0.5, "strong_min_folds": 4, "strong_min_days": 10, "strong_min_trades": 20,
-                "weak_max_dsr": 0.2, "weak_min_days": 40, "weak_min_trades": 60},
+                "weak_max_dsr": 0.2, "weak_min_days": 40, "weak_min_trades": 60,
+                "slow": {"min_days": 40, "min_trades": 12, "strong_min_days": 20, "strong_min_trades": 8,
+                         "weak_min_days": 60, "weak_min_trades": 18, "max_days": 180, "early_remove_days": 0}},
     "live": {"terminal": None, "metaeditor": None, "stale_min": 5, "restart": True, "autostart": True,
-             "same_trades_max": 0.5, "remove_dd_mult": 1.5, "remove_dd_max_r": 15.0, "remove_check_from": 60,
-             "remove_check_every": 20},
+             "max_modules": 3, "same_trades_max": 0.5, "remove_dd_mult": 1.5, "remove_dd_max_r": 15.0,
+             "remove_check_from": 60, "remove_check_every": 20},
 }
 
 # key: (lowest, highest, integer)
@@ -109,22 +111,13 @@ CODE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,60}$")
 
 
 def _merge(d: dict, raw: dict, where: str) -> dict:
-    out = {}
-    for k, v in d.items():
-        if isinstance(v, dict):
-            sec = raw.get(k) or {}
-            if not isinstance(sec, dict):
-                raise ValueError(f"{where}.{k} must be a mapping")
-            unknown = set(sec) - set(v)
-            if unknown:
-                raise ValueError(f"{where}.{k}: unknown keys {sorted(unknown)}")
-            out[k] = {**v, **sec}
-        else:
-            out[k] = raw.get(k, v)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} must be a mapping")
     unknown = set(raw) - set(d)
     if unknown:
         raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
-    return out
+    return {k: _merge(v, raw.get(k) or {}, f"{where}.{k}") if isinstance(v, dict) else raw.get(k, v)
+            for k, v in d.items()}
 
 
 def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dict:
@@ -190,6 +183,8 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.live.terminal must not be the tester's terminal")
     if not 1 <= float(lv["stale_min"]) <= 120:
         raise ValueError("gold.live.stale_min must be 1 .. 120")
+    if int(lv["max_modules"]) < 1:
+        raise ValueError("gold.live.max_modules must be >= 1")
     if not 0 < float(lv["same_trades_max"]) <= 1:
         raise ValueError("gold.live.same_trades_max must be in (0, 1]")
     if not 0 < float(lv["remove_dd_mult"]) <= 10 or not 0 < float(lv["remove_dd_max_r"]) <= 100:
@@ -200,8 +195,12 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
     if not 0 <= float(g["forward"]["min_unseen_t"]) <= 5:
         raise ValueError("gold.forward.min_unseen_t must be 0 .. 5")
-    if int(g["forward"]["early_remove_days"]) < 0:
+    if int(g["forward"]["look_every_days"]) < 1:
+        raise ValueError("gold.forward.look_every_days must be >= 1")
+    if min(int(g["forward"]["early_remove_days"]), int(g["forward"]["slow"]["early_remove_days"])) < 0:
         raise ValueError("gold.forward.early_remove_days must be >= 0 (0 = off)")
+    if min(int(v) for k, v in g["forward"]["slow"].items() if k != "early_remove_days") < 1:
+        raise ValueError("gold.forward.slow: the days and the closes must be >= 1")
     g["server_time"] = check_rule(g["server_time"] or cfg.get("server_time", "ny_close"))
     return g
 

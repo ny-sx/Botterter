@@ -420,6 +420,13 @@ def decide(g: dict, key: str, promote: bool, user_id: int, root: Path | None = N
                     raise GoldRefused(f"昇格していません。本番の {who} と取引が重なっていて、本番では 1 本だけにする決まりです。"
                                       f"`{name}` に替えるなら、先に本番のほうの「このモジュールを外す」を押してから、もう一度"
                                       "押してください")
+                # (human decision 2026-12-25) 0.01 lot goes in above 1 % too, so the cap on the open risk does not hold
+                # it: 10 % of the balance with 3 modules in the worst hour of a year, 21 % with 11
+                on = [f"`{n}` v{v}" for n, v in reg.slots().values() if reg.status(n, v) in L.LIVE_STATUSES]
+                if len(on) >= int(g["live"]["max_modules"]):
+                    raise GoldRefused(f"昇格していません。本番で同時に動かすのは {g['live']['max_modules']} 本までの決まりです"
+                                      f"（いま {'、'.join(on)}）。`{name}` に替えるなら、先に操作パネルの「モジュールを外す」で"
+                                      "1 本外してから、もう一度押してください")
             reg.approve(name, version, "approve" if promote else "decline", user_id,
                         load_pinned(name, version, root).sha256)
     except GoldRefused:

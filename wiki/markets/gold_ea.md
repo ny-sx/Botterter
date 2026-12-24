@@ -197,15 +197,36 @@ to its file and the parameters chosen before the holdout, on the
 `xm_gold_fwd` demo account (bridge role `ea_host`: the engine and the lab may not use it). Daily, on complete server
 days: P&L from the account's deals (bridge `POST /deals`, read only) ÷ the balance at the day's start → e(edge)
 (`self_scaled_e`); e(R per trade below half the gate's); entry cost vs the tester's. **Live candidate (pre-registered;
-human decision 2026-12-22: the forward confirms the gate instead of proving the edge again)**: ≥ 20 business days,
-≥ 30 closes, cost ≤ 1.5 × the tester's, drawdown in R within the gate's out-of-sample maximum, e(far below the
-backtest) < 5, the forward's own net in R > 0 (added the same day: e(far below) measures against the gate's R per
-trade, which the recent-weighted gate lets be ≤ 0, e.g. gold_lowvol_fade −0.02 R) → one question on the GOLD approvals channel (本番に昇格 / 見送り, admins; the GOLD channel when it is not set). **Removed**: drawdown in R beyond 2 × the gate's, e(far
-below) ≥ 20, (human decision 2026-12-23, to free slots: ~2 passes a day) its own net in R ≤ 0 after 20
-business days (`early_remove_days`), no candidacy after 120 days, a 見送り, an independent reviewer's reject, a strong pass
-that takes its slot, or a human's replacement by a waiting version (`fx gold replace <old>:<new>`, since 2026-12-24: the
-new one gets the free slot first and starts its own forward record; answering the question on Discord does not run it, a
-human runs the command).
+human decision 2026-12-22: the forward confirms the gate instead of proving the edge again)**: the business days and closes
+of its evidence tier (below), cost ≤ 1.5 × the tester's, drawdown in R within the gate's out-of-sample maximum, e(far below
+the backtest) < 5, the forward's own net in R > 0 (added the same day: e(far below) measures against the gate's R per
+trade, which the recent-weighted gate lets be ≤ 0, e.g. gold_lowvol_fade −0.02 R), unseen t ≥ 1.5 ("The evidence behind a
+live candidate" below) → one question on the GOLD approvals channel (本番に昇格 / 見送り, admins; the GOLD channel when it is
+not set). **Removed**: drawdown in R beyond 2 × the gate's, e(far below) ≥ 20, while every slot is taken its own net in
+R ≤ 0 after 20 business days (`early_remove_days`), no candidacy after 120 days (a slow pass: 180), a 見送り, an independent
+reviewer's reject, a strong pass that takes its slot, or a human's replacement by a waiting version
+(`fx gold replace <old>:<new>`, since 2026-12-24: the new one gets the free slot first and starts its own forward record;
+answering the question on Discord does not run it, a human runs the command).
+
+### Looks, free slots, slow passes, 3 live modules (human decisions 2026-12-25, after the overall review)
+- **A look every 10 business days** (`look_every_days`, `look_due`): a version is judged when it has the business days of its
+  tier and then every 10. Before, every morning: a module without an edge got a new chance each day. A look that falls on a
+  day without an evaluation (the PC was off) is made up for; the last one judged is `look` in `forward_state.json`.
+- **unseen t ≥ 1.5** (was 1.0).
+- **No early removal while slots are free**: the rule of 2026-12-23 was made for 10 slots; with 11 of 30 taken it only threw
+  out good modules after four bad weeks.
+- Simulated together on the trades of the gate's passes before the holdout: of the modules as good as their backtest 60 %
+  become a candidate (before: 56 %), of those with half of it 41 % (44 %), of those without an edge 21 % (31 %).
+- **Slow passes** (the gate's `slow`: 15 .. 49 holdout trades; `gold.forward.slow`, `rules_for`): at about 0.3 trades a day a
+  weak one could never reach 60 closes in 120 days, a standard one 30 in about one case of ten. Theirs: 20 / 40 / 60 business
+  days and 8 / 12 / 18 closes (strong / standard / weak), 180 days, no early removal. Of the standard ones 45 % as good as
+  their backtest become a candidate, 22 % without an edge.
+- **At most 3 modules on the real account** (`gold.live.max_modules`; approved ones count): 本番に昇格 is refused for a
+  fourth until a human takes one out. The cap on the open risk (3 %) counts a trade of 0.01 lot that risks more than 1 % as
+  1 %, so the real open risk goes above it: at 300,000 JPY up to 10 % with 3 modules, 14 % with 5, 21 % with 11 in a year of
+  the forward modules. Raise it when the balance has grown.
+- Until ops was restarted with this code, `look_every_days`, `slow`, `live.max_modules` and `terminals_autostart` stand only in
+  `fx/gold/settings.py` (in force) and as comments in `config/fx.yaml`: an older ops refuses a file with an unknown key.
 **Left out of the record** (human request 2026-12-24, `fx/gold/excluded.py`): a forward trade that a human closed with the
 kill switch, after `fx gold exclude <position id>`. Only the close reason `kill` is accepted: what the module, its stop or
 a loss limit closed always counts. The status post shows the number and the money of these trades, and the account's
@@ -267,8 +288,8 @@ forward length (`evidence_tier`, `tier_needs` in `fx/gold/forward.py`; keys `str
 | standard | the rest | 20 business days, 30 closes |
 | weak | out of sample ≤ 0 in JPY or R, or DSR < 0.2 | 40 business days, 60 closes |
 
-The other conditions (cost, drawdown, e(far below) < 5, own net in R > 0) and the early removal after 20 business days
-are unchanged. Waiting passes enter strongest first (tier, DSR, out-of-sample R), not in pass
+A slow pass needs 20 / 40 / 60 business days and 8 / 12 / 18 closes (since 2026-12-25, above). The other conditions are the
+same for all. Waiting passes enter strongest first (tier, DSR, out-of-sample R), not in pass
 order (since 2026-12-24 a strong one does not wait, see above). On 2026-12-23: gold_level_break_vol and gold_psar_vol strong, gold_level_break_hv standard (DSR 0.41), the three
 above weak.
 
@@ -283,7 +304,7 @@ the 日報 and the reviews (commit 817bc14).
   random, so a guide only), a module without an edge passed "holdout > 0", then "forward R > 0", in 22 % of the paths, one
   as good as its backtest in 46 %.
 - **unseen t** = (net R of the holdout + of the forward) / (the gate's SD of R x sqrt(trades)); a candidacy needs
-  ≥ `min_unseen_t` (1.0), on top of every earlier condition.
+  ≥ `min_unseen_t` (1.5 since 2026-12-25, 1.0 before), on top of every other condition.
 - **Only trades the live account can take** (`live_risk`, at `gold.tester.deposit`) count for the closes, the R and
   unseen t of a candidacy. Since the lot rule of the same day (**Lots** under "Live" below) those are all trades of
   today's modules; before it, a trade whose minimum lot risked more than 1 % of 300,000 JPY did not count. Removal from
@@ -308,7 +329,8 @@ the 日報 and the reviews (commit 817bc14).
   today's baselines are taken from the first balance after the deposit (`Funded()` in the framework), so the stops
   measure from the deposit without a reload.
 - **Promotion**: 本番に昇格 on Discord (journaled in `secrets/gold_approvals.jsonl` by the ops service: only such
-  approvals count; since 2026-12-24 refused while a live version makes the same trades) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
+  approvals count; since 2026-12-24 refused while a live version makes the same trades, since 2026-12-25 for a fourth
+  module) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
   the forward magic) into the live terminal and recompiles. A running terminal does not reload a recompiled EA
   (found on the forward terminal 2026-12-22), so the worker then closes the live terminal gracefully and starts it
   again (`gold.live.restart`); its chart comes back with the new build. Ops alerts when the status file does not

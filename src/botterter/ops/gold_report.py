@@ -165,10 +165,10 @@ def _tier(s: dict, root: Path | None) -> tuple[str, str]:
     """(the evidence tier of a pass, what it needs in the forward before a live candidacy), as the forward lane will
     use them (human request 2026-12-24); empty when they cannot be worked out: the post goes out without them."""
     try:
-        from ..fx.gold.forward import TIER_JA, evidence_tier, tier_needs
+        from ..fx.gold.forward import TIER_JA, evidence_tier, rules_for, tier_needs
         from ..fx.gold.settings import load_gold_settings
 
-        fw = load_gold_settings(root=root)["forward"]
+        fw = rules_for(bool(s.get("slow")), load_gold_settings(root=root)["forward"])
         tier = evidence_tier(s, fw)
         days, closes = tier_needs(tier, fw)
     except Exception:  # noqa: BLE001 - the gate's result must be told whatever is wrong with the settings

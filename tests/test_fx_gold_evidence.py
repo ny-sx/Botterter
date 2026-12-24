@@ -186,7 +186,7 @@ def test_a_candidate_carries_its_evidence_into_the_question(tmp_path, root, monk
 
 def test_min_unseen_t_is_checked(tmp_path, root):
     cfg, g = gold_cfg(tmp_path, root)
-    assert g["forward"]["min_unseen_t"] == 1.0
+    assert g["forward"]["min_unseen_t"] == 1.5                 # (human decision 2026-12-25) was 1.0
     cfg["gold"]["forward"] = {**(cfg["gold"].get("forward") or {}), "min_unseen_t": -1}
     with pytest.raises(ValueError, match="min_unseen_t"):
         load_gold_settings(cfg, root)
