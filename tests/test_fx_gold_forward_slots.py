@@ -1,6 +1,6 @@
 """The GOLD forward demo since 2026-12-24 (human decision: strong passes enter at once, one after another): 30 slots
-that approved / live versions do not use, a strong pass takes the slot of a weaker version, the demo's own risk limits so
-that no module stops another one, improved versions side by side on the demo but one of them live, and the evidence
+that approved / live versions do not use, a strong pass takes the slot of a weaker version, the demo's own risk limits
+so that no module stops another one, improved versions side by side on the demo but one of them live, and the evidence
 preview that orders the research run's gate requests."""
 from __future__ import annotations
 
