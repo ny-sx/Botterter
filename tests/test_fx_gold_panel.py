@@ -300,7 +300,7 @@ def test_the_releases_ahead_have_the_eas_windows():
                 ("2026-12-25 13:30", "USD", 0, 3, "retail", "小売"),
                 ("2026-12-26 19:00", "USD", 0, 2, "fomc-minutes", "FOMC議事録")])
     at = lambda t: pd.Timestamp(t, tz="UTC").timestamp()                              # noqa: E731
-    out = R.ahead(cal, LIM, at("2026-12-24 12:00"))
+    out = R.ahead(cal, {**LIM, "news_extra_codes": []}, at("2026-12-24 12:00"))
     assert [(w["name"], w["major"]) for w in out] == [("フィリー指数 ほか 1 件", False), ("CPI ほか 2 件", True)]
     assert (out[0]["from"], out[0]["to"]) == (at("2026-12-24 13:15"), at("2026-12-24 13:45"))
     assert (out[1]["from"], out[1]["to"]) == (at("2026-12-25 13:00"), at("2026-12-25 14:30"))
