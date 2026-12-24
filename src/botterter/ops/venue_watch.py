@@ -18,6 +18,7 @@ import logging
 import time
 from pathlib import Path
 
+from .alerts import Incident
 from .protected import RUNTIME_DIR
 
 log = logging.getLogger(__name__)
@@ -30,14 +31,14 @@ def agent_expiry_problems(agents: list[dict], signer: str, now_ms: int, warn_day
     if not signer:
         return []
     if not mine:
-        return ["the signing API wallet is not among the account's approved agents (expired or revoked?)"]
+        return ["署名用の API ウォレットが口座の承認済み一覧にありません（期限切れか取り消し）。新しい API ウォレットの承認が必要です"]
     vu = mine[0].get("validUntil")
     if vu is None:
         return []
     left = (int(vu) - now_ms) / 86_400_000
     if left <= warn_days:
-        return [f"API wallet '{mine[0].get('name', '')}' expires in {left:.1f} days "
-                f"({time.strftime('%Y-%m-%d', time.gmtime(int(vu) / 1000))} UTC): renew it (human: approve a new API wallet)"]
+        return [f"API ウォレット '{mine[0].get('name', '')}' の期限まであと {left:.1f} 日です"
+                f"（{time.strftime('%Y-%m-%d', time.gmtime(int(vu) / 1000))} UTC）。新しい API ウォレットを承認してください"]
     return []
 
 
@@ -53,11 +54,11 @@ def venue_changes(universe: list[dict], coins: set[str], seen: dict, oi_capped: 
         prev = seen.get(c, {})
         lev, dl, cap = int(u.get("maxLeverage") or 0), bool(u.get("isDelisted")), c in oi_capped
         if dl and not prev.get("isDelisted"):
-            out.append(f"{c} is DELISTED on Hyperliquid (settles at the oracle TWAP): flatten or check the position")
+            out.append(f"{c} が Hyperliquid で上場廃止になりました（オラクルの TWAP で清算）。建玉を確認してください")
         if prev.get("maxLeverage") and lev and lev < int(prev["maxLeverage"]):
-            out.append(f"{c} max leverage cut {prev['maxLeverage']}x -> {lev}x (margin rises on the next modify)")
+            out.append(f"{c} の最大レバレッジが {prev['maxLeverage']}x → {lev}x に下がりました（次の変更時に必要証拠金が増えます）")
         if cap and not prev.get("capped"):
-            out.append(f"{c} is at its open-interest cap: new orders that add exposure will be rejected")
+            out.append(f"{c} が建玉上限に達しています。建玉を増やす注文は拒否されます")
         new[c] = {"maxLeverage": lev, "isDelisted": dl, "capped": cap}
     return out, new
 
@@ -65,6 +66,11 @@ def venue_changes(universe: list[dict], coins: set[str], seen: dict, oi_capped: 
 class VenueWatch:
     def __init__(self, live, state_path: Path | None = None):
         self.live = live
+        say = lambda text: self.live.emit("alert", text)   # noqa: E731
+        self.incident = Incident(say, "取引所の変更の監視", "API ウォレットの期限・上場廃止・建玉上限の確認が止まっています",
+                                 grace_s=3000, settle_s=0)
+        self.beat = Incident(say, "注文の自動取消タイマーの更新", "この PC が止まったときの保険です。更新できないと、設定時間後に"
+                             "未約定の注文が取り消されます（建玉とは無関係）")
         cfg = live.s.get("live", {}) or {}
         self.warn_days = float(cfg.get("agent_expiry_warn_days", 14))
         self.schedule_cancel_s = float(cfg.get("schedule_cancel_seconds", 0) or 0)
@@ -113,7 +119,7 @@ class VenueWatch:
                 log.info("venue meta check failed: %s", e)
         self._save()
         for m in msgs:
-            await self.live.emit("alert", f"🛡 venue watch: {m}")
+            await self.live.emit("alert", f"🛡 取引所の変更: {m}")
 
     async def heartbeat(self) -> None:
         """Dead man's switch: cancel resting orders `schedule_cancel_seconds` after the last heartbeat."""
@@ -124,7 +130,9 @@ class VenueWatch:
         try:
             await asyncio.to_thread(c.ex.schedule_cancel, t)
         except Exception as e:  # noqa: BLE001
-            await self.live.emit("alert", f"venue watch: scheduleCancel heartbeat failed: {type(e).__name__}: {e}")
+            await self.beat.fail(e)
+        else:
+            await self.beat.ok()
 
     async def run(self) -> None:
         last = 0.0
@@ -135,7 +143,7 @@ class VenueWatch:
                     if time.time() - last >= 3600:
                         last = time.time()
                         await self.check()
+                        await self.incident.ok()
             except Exception as e:  # noqa: BLE001
-                log.exception("venue watch failed")
-                await self.live.emit("alert", f"venue watch error: {type(e).__name__}: {e}")
+                await self.incident.fail(e)
             await asyncio.sleep(60)

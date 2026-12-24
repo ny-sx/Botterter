@@ -114,7 +114,7 @@ def test_unfit_pilot_is_skipped_with_one_alert_a_day(tmp_path, monkeypatch):
     asyncio.run(rt.cycle(0))
     asyncio.run(rt.cycle(3_600_000))
     assert _gross(rt) == 0.0
-    assert sum("pilot s not traded" in t for _, t in events) == 1
+    assert sum("パイロット `s` は取引しません" in t for _, t in events) == 1
 
 
 class FakeRT:

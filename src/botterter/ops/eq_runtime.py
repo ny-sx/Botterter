@@ -37,6 +37,7 @@ from ..fsutil import write_json
 from ..config import PROJECT_ROOT, Settings
 from ..equity import sessions
 from . import eq_monitor as M
+from .alerts import Incident, explain
 
 log = logging.getLogger(__name__)
 NY = ZoneInfo("America/New_York")
@@ -865,7 +866,7 @@ class EqRuntime:
                 except Exception as e:  # noqa: BLE001 - one failing check must not hide the others
                     log.exception("equity %s failed", fn.__name__)
                     events.append({"kind": "alert", "text": f"⚠ 株の {fn.__name__} に失敗しました: "
-                                                            f"{type(e).__name__}: {e}"})
+                                                            f"{explain(e)}"})
             for req in events:
                 await self.emit(req.pop("text"), **req)
             if lines:
@@ -873,12 +874,14 @@ class EqRuntime:
         self.save()
 
     async def run(self) -> None:
+        incident = Incident(lambda text: self.emit(text, kind="alert"), "株の売買処理", "株の発注と日次の評価が遅れます",
+                            grace_s=300)
         while True:
             try:
                 await self.tick()
-            except Exception:
-                log.exception("equity runtime tick failed")
-                await self.alert_once("tick_failed", "⚠ 株の runtime でエラーが起きました（logs/ops.log）", 3600)
+                await incident.ok()
+            except Exception as e:
+                await incident.fail(e)
             await asyncio.sleep(30)
 
     # ------------------------------------------------------------------------------------------------ status

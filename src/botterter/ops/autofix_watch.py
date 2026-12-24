@@ -297,9 +297,14 @@ class AutofixWatch:
         await self._emit(dom, "autofix", "\n".join(lines), key=fid, file=str(dpath))
 
     async def run(self) -> None:
+        from .alerts import Incident
+
+        incident = Incident(lambda text: self._emit("hl", "alert", text), "日報の懸念の自動修正の監視",
+                            "Merge ボタンや判断待ちの投稿、マージ後の push が遅れます", hard_grace_s=600)
         while True:
             try:
                 await self.check()
-            except Exception:
-                log.exception("autofix watch failed")
+                await incident.ok()
+            except Exception as e:
+                await incident.fail(e)
             await asyncio.sleep(60)

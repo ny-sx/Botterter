@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
+from .alerts import Incidents
 from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
 
 log = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ class FxWatch:
         self.s = settings
         self.events = events
         self.root = root
+        self.failures = Incidents(lambda text: self.emit(text, kind="alert"), hard_grace_s=600, settle_s=0,
+                                  remind_s=86400)
         self.state_path = root / "state" / "fx_watch.json"
         try:
             self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -221,8 +224,10 @@ class FxWatch:
                    self.check_lab, self.check_sweep):
             try:
                 await fn()
-            except Exception:
-                log.exception("fx watch %s failed", fn.__name__)
+                await self.failures.ok(fn.__name__)
+            except Exception as e:
+                await self.failures.fail(fn.__name__, f"FX の定期チェック `{fn.__name__}`", e,
+                                         "このチェックが出すはずの通知が届きません")
         self._save()
 
     async def run(self) -> None:
