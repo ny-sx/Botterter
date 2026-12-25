@@ -46,6 +46,9 @@ MAX_BODY = 64 * 1024
 MAX_FILE = 2 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024         # as on Discord (fx/gold/comments.py)
 LIST_TEXT = 400                     # characters of a post in the list
+# (2026-12-25) `/gold_app` without its option only gives a new code and throws nobody out
+THROW_OUT = ("覚えがなければ、アプリの設定の「登録した端末」で解除するか、Discord で `/gold_app` を `remove_all: True` で実行して"
+             "ください。")
 HOST_OK = re.compile(r"(?:[a-z0-9-]+\.)+ts\.net|localhost|127\.0\.0\.1", re.I)
 OPEN_PATHS = ("/api/register",)
 HEADERS = {
@@ -86,9 +89,6 @@ def device_name(text: object) -> str:
     return re.sub(r"[^\w .()（）・ー-]+", "", str(text or "")).strip()[:30] or "名前のない端末"
 
 
-class GoldApp:
-    def __init__(self, port: int, say: asyncio.Queue, views: Views | None = None, path: Path | None = None,
-                 clock: Callable[[], float] = time.time):
 def broken(method: str, e: Exception) -> str:
     """What the page says after an error in here. To a press, 全停止 above all, never that the human should wait."""
     said = "PC の中でエラーが起きました。1 分ほど待って、もう一度開いてください。" if method == "GET" else \
@@ -96,6 +96,9 @@ def broken(method: str, e: Exception) -> str:
     return f"{said}詳細: {clean_text(explain(e), 100)}"
 
 
+class GoldApp:
+    def __init__(self, port: int, say: asyncio.Queue, views: Views | None = None, path: Path | None = None,
+                 clock: Callable[[], float] = time.time):
         """say: the Discord bot's queue; views and path (the store) are given by tests and the preview only."""
         self.port, self.views, self.clock = port, views or Views(), clock
         self.notifier = Notifier(say, path, clock)
@@ -157,9 +160,6 @@ def broken(method: str, e: Exception) -> str:
         res.headers.update(HEADERS)
         return res
 
-    def _admit(self, request: web.Request) -> dict | None:
-        """The registered device behind a request for data (None: a request that anybody may make)."""
-        host = request.headers.get("X-Forwarded-Host") or request.host
     def _add_news(self, res: web.StreamResponse, device: dict, token: str) -> None:
         """What a device hears with every answer. A press that worked stays one when this fails."""
         try:
@@ -171,6 +171,9 @@ def broken(method: str, e: Exception) -> str:
         except sqlite3.Error:
             log.exception("gold app: an answer went out without the number of unread posts")
 
+    def _admit(self, request: web.Request) -> dict | None:
+        """The registered device behind a request for data (None: a request that anybody may make)."""
+        host = request.headers.get("X-Forwarded-Host") or request.host
         if not HOST_OK.fullmatch(host.rsplit(":", 1)[0]) or "Tailscale-Funnel-Request" in request.headers:
             raise Refused(403, "この住所からは使えません")
         if request.method != "GET" and urlsplit(request.headers.get("Origin", "")).netloc.lower() != host.lower():
@@ -187,6 +190,11 @@ def broken(method: str, e: Exception) -> str:
     @staticmethod
     def _set_cookie(res: web.StreamResponse, token: str) -> None:
         res.set_cookie(COOKIE, token, max_age=COOKIE_S, path="/", secure=True, httponly=True, samesite="Strict")
+
+    def address(self) -> str | None:
+        """Where the human's devices open the app, for a new one (Discord's /gold_app). It is never logged."""
+        return next((d["origin"] for d in self.notifier.store.devices() if (d["origin"] or "").startswith("https://")),
+                    None)
 
     def new_code(self) -> str:
         """The code for one device (Discord's /gold_app, admins only); an older one stops working."""
@@ -210,9 +218,8 @@ def broken(method: str, e: Exception) -> str:
         d = await self._body(request)
         await self._use_code(d.get("code"))
         name = device_name(d.get("name"))
-        token = self.notifier.store.add_device(name, bool(d.get("phone")), self.clock())
-        await self.notifier.tell(f"📱 GOLD アプリに端末「{name}」を登録しました。覚えがなければ、Discord の `/gold_app` で"
-                                 "すべての端末を解除してください。")
+        token = self.notifier.store.add_device(name, bool(d.get("phone")), self.clock(), request.headers["Origin"])
+        await self.notifier.tell(f"📱 GOLD アプリに端末「{name}」を登録しました。{THROW_OUT}")
         res = reply({"ok": True})
         self._set_cookie(res, token)
         return res
@@ -227,8 +234,7 @@ def broken(method: str, e: Exception) -> str:
         if not self._just_registered(me):
             await self._use_code(d.get("code"))
         await asyncio.to_thread(self.actions.set_pin, pin)
-        await self.notifier.tell(f"🔑 GOLD アプリの暗証番号を、端末「{me['name']}」で決めました。覚えがなければ、Discord の "
-                                 "`/gold_app` ですべての端末を解除してください。")
+        await self.notifier.tell(f"🔑 GOLD アプリの暗証番号を、端末「{me['name']}」で決めました。{THROW_OUT}")
         return reply({"ok": True})
 
     @staticmethod
