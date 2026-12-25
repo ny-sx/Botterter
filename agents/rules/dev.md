@@ -17,7 +17,7 @@ For every session that changes this repo at a human's request, and for the codin
 
 One task = one branch = one worktree = one session. Never edit, commit or merge in another session's worktree; ask that session (`ListAgents`, `SendMessage`) or the human.
 
-**Branch names**: `<type>/<topic>`, lower case with hyphens. Types: `feat`, `fix`, `perf`, `refactor`, `docs`. `autofix/*` belongs to the fixer: merged and discarded only with its Discord buttons.
+**Branch names**: `<type>/<topic>`, lower case with hyphens. Types: `feat`, `fix`, `perf`, `refactor`, `docs`. `autofix/*` belongs to the fixer: merged and discarded only with its buttons (on Discord; GOLD's also in the human's GOLD app).
 **Worktree folder**: `C:\claude\botterter-<topic>`, next to the main checkout, never inside it.
 **Short-lived**: aim to merge within a day or two. Split a large task into branches that each work alone. Do not mix unrelated changes, renames or reformatting into a branch.
 
