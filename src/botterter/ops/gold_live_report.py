@@ -49,7 +49,8 @@ SKIP_JA = {"lots": "最小ロットに届かない", "no_price": "円に換算�
            "manual_window": "休み・登録イベント", "removed": "外す指示のあと"}
 
 
-EARLY = ("news", "manual_window", "kill", "halt", "removed", "trial_loss")     # closed before the module wanted to
+# closed before the module wanted to ("other": by hand, the phone)
+EARLY = ("news", "manual_window", "kill", "halt", "removed", "trial_loss", "other")
 
 
 # ------------------------------------------------------------------ the record

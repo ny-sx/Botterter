@@ -573,8 +573,10 @@ def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) 
 # ------------------------------------------------------------------ does it still earn its place? (2026-12-24)
 Z80 = 1.2816                     # 80 % of a normal distribution lie within +- this many standard deviations
 PAIR = pd.Timedelta(minutes=2)   # the live and the demo entry of one signal
-# closes by a human or by a limit of one of the two accounts: such a pair says nothing about prices and fills
-NOT_THE_MODULE = ("kill", "halt", "manual_window", "removed", "trial_loss", "account_daily_loss", "account_stop")
+# closes by a human ("other": by hand, the phone) or by a limit of one of the two accounts: such a pair says nothing
+# about prices and fills
+NOT_THE_MODULE = ("kill", "halt", "manual_window", "removed", "trial_loss", "account_daily_loss", "account_stop",
+                  "other", "stop_out")
 
 
 def removal_limit(gate_dd_r: float | None, sd_r: float | None, g: dict) -> float:

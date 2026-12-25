@@ -579,15 +579,19 @@ def deals_frame(deals: list[dict]) -> pd.DataFrame:
 
 
 def fetch_deals(bridge, from_day: date, to_day: date, chunk_days: int = 30) -> list[dict]:
-    """Every deal of the forward account with a GOLD-lane magic number, [from_day, to_day] in server days."""
+    """Every deal of the forward account that belongs to a GOLD-lane magic number, [from_day, to_day] in server days.
+    (2026-12-25) A close by hand (phone, web) has the magic 0: it is the module's that opened the position, as in the EA
+    (Framework.mqh, Opener)."""
     out, d = [], from_day
     while d <= to_day:
         e = min(d + timedelta(days=chunk_days - 1), to_day)
         f_s = int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
         t_s = int(datetime(e.year, e.month, e.day, tzinfo=timezone.utc).timestamp()) + 86399
-        out += bridge.deals(f_s, t_s, MAGIC_BASE + 1, MAGIC_MAX)
+        out += bridge.deals(f_s, t_s)
         d = e + timedelta(days=1)
-    return out
+    opener = {x["position_id"]: x["magic"] for x in out if x["entry"] not in OUT_ENTRIES}
+    out = [x if x["magic"] else {**x, "magic": opener.get(x["position_id"], 0)} for x in out]
+    return [x for x in out if MAGIC_BASE < int(x["magic"]) <= MAGIC_MAX]
 
 
 def host_trades(g: dict, prefix: str = "fwd-") -> pd.DataFrame:

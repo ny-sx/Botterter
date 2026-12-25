@@ -32,7 +32,8 @@ STATUS_JA = {"failed": "実行失敗", "error": "エラー", "timeout": "時間�
 REASON_JA = {"tp": "利確", "sl": "損切り", "time": "保有時間の上限", "news": "指標発表の前", "manage": "EA の判断（建値など）",
              "eod": "日次の終了", "friday": "週末の前", "signal": "反対シグナル", "reverse": "ドテン",
              "account_daily_loss": "1 日の損失上限", "account_stop": "口座の損失上限", "trial_loss": "試用の損失枠",
-             "halt": "自動停止", "kill": "全停止", "manual_window": "休み・登録イベント", "removed": "外す指示"}
+             "halt": "自動停止", "kill": "全停止", "manual_window": "休み・登録イベント", "removed": "外す指示",
+             "other": "手動・その他", "stop_out": "強制ロスカット"}
 SIDE_JA = {"buy": "買い", "sell": "売り"}
 CHECK_JA = {"tester": "テスターの実行", "history": "実ティックの割合", "log_matches_tester": "取引記録とテスターの一致",
             "walk_forward": "検証に必要な日数", "oos_net": "検証期間すべての損益",

@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from botterter.fx.gold import cli as C
+from botterter.fx.gold import forward as FW
 from botterter.fx.gold import gate as G
+from botterter.fx.gold import live as L
 from botterter.fx.gold import m1 as M1
 from botterter.fx.gold import tester as T
 from botterter.fx.gold.settings import paths
 
-from gold_helpers import FakeLauncher, gold_cfg, make_root, write_module
+from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, write_module
+from test_fx_gold_lane import FakeBridge
 
 
 @pytest.fixture
@@ -175,3 +179,59 @@ def test_a_tester_terminal_left_open_is_told_after_two_hours(tmp_path, root):
         assert step(9) == []                                     # a test is running in it
     finally:
         lock.release()
+
+
+# ---------------------------------------------------------------- 2. a position closed by hand (its deal has the magic 0)
+def _deal(day: date, magic: int, position: int, entry: int, profit: float = 0.0, kind: int = 1) -> dict:
+    return {"ticket": 10 * position + entry, "position_id": position, "type": kind, "entry": entry, "magic": magic,
+            "time": int(datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc).timestamp()), "profit": profit,
+            "commission": 0.0, "swap": 0.0, "fee": 0.0, "volume": 0.1, "price": 2000.0}
+
+
+def test_a_close_by_phone_belongs_to_the_module_that_opened_the_position():
+    d0, d1 = date(2026, 11, 2), date(2026, 12, 15)                 # asked for in two parts of 30 days
+    deals = [_deal(d0, 0, 0, 0, 300_000.0, kind=2),                # the deposit
+             _deal(d0, 78002, 5, 0), _deal(d1, 0, 5, 1, -4000.0),  # closed on the phone, weeks later
+             _deal(d1, 78002, 6, 0), _deal(d1, 78002, 6, 1, 900.0),
+             _deal(d1, 0, 7, 0), _deal(d1, 0, 7, 1, 50_000.0),     # a human's own trade
+             _deal(d1, 90001, 8, 0), _deal(d1, 0, 8, 1, 70_000.0)]                               # another EA's
+    got = FW.deals_frame(FW.fetch_deals(FakeBridge(deals), d0, d1))
+    assert set(got["magic"]) == {78002} and len(got) == 4
+    assert got["net"].sum() == -3100.0 and got["entry"].isin(FW.OUT_ENTRIES).sum() == 2
+
+
+def test_the_live_demo_gap_leaves_out_what_was_closed_by_hand():
+    t0 = pd.Timestamp("2026-12-28 10:00")
+    live = pd.DataFrame([{"signal_time": t0 + timedelta(hours=i), "side": "buy", "r": 0.5, "close_reason": "tp"}
+                         for i in range(4)])
+    demo = live.assign(r=0.6)
+    live.loc[1, ["r", "close_reason"]] = [-3.0, "other"]
+    demo.loc[2, ["r", "close_reason"]] = [-1.0, "stop_out"]
+    assert L.demo_gap(live, demo) == (2, pytest.approx(-0.1))
+
+
+def _mql(name: str = "Framework.mqh") -> str:
+    return (ROOT / "mql5" / "Include" / "Botterter" / "Gold" / name).read_text(encoding="utf-8")
+
+
+def _method(text: str, head: str) -> str:
+    """One method of the class, from its first line to the closing brace."""
+    a = text.index(head)
+    return text[a:text.index("\n     }\n", a)]
+
+
+def test_the_ea_counts_a_close_by_hand_in_the_day_and_the_trial_of_its_module():
+    """Measured in the tester with a copy of the framework (wiki/markets/gold_ea.md): here only that it stays so."""
+    fw = _mql()
+    net, trial = _method(fw, "double            TradeNet("), _method(fw, "void              TrialLoad(")
+    assert "Opener(position[k]) == magic" in net and net.index("HistoryDealGetTicket") < net.index("Opener(")
+    assert "owner[i] = Opener(position[i]);" in trial and trial.index("DealNet(d)") < trial.index("Opener(")
+
+
+# ---------------------------------------------------------------- 3. the last close of the trial
+def test_the_ea_judges_the_last_close_of_the_trial():
+    fw = _mql()
+    trial, text = _method(fw, "void              TrialLoad("), _method(fw, "string            TrialText(")
+    assert "s.trial_end = balance;\n         JudgeTrial(s, 0.0);" in trial
+    assert "MathAbs(total - AccountInfoDouble(ACCOUNT_BALANCE)) < 1.0" in trial       # never on an incomplete history
+    assert 's.trial_failed ? "failed" : (s.trial_end > 0.0 ? "passed" : "trial")' in text
