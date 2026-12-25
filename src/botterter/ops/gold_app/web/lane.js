@@ -8,8 +8,9 @@ import {card, chip, day, empty, fold, h, heroPnl, icon, isoDay, item, line, list
   progress, small, stamp, table, tabs, tiles} from "./ui.js";
 
 const TIER = {strong: "good", standard: "", weak: "low"};
-const verdict = (passed) => h("span", {class: `verdict ${passed ? "yes" : "no"}`}, icon(passed ? "check" : "cross"),
-  passed ? "合格" : "不合格");
+const PASSED = {strong: "強い合格", standard: "標準合格", weak: "弱い合格"};
+const verdict = (passed, tier) => h("span", {class: `verdict ${passed ? "yes" : "no"}`}, icon(passed ? "check" : "cross"),
+  passed ? PASSED[tier] ?? "合格" : "不合格");
 
 // ---------------------------------------------------------------- フォワード
 export async function forward() {
@@ -57,9 +58,9 @@ export async function backtests() {
 }
 
 const gated = (m) => item(`#/module/${m.name}@${m.version}`,
-  line(h("b", {}, m.name), m.gate ? verdict(m.gate.passed) : chip(m.status_ja)),
+  line(h("b", {}, m.name), m.gate ? verdict(m.gate.passed, m.tier) : chip(m.status_ja)),
   m.summary && h("p", {class: "small clamp"}, m.summary),
-  line([stamp(m.gate?.ts ?? m.ts), m.gate?.passed && `　${[m.tier_ja, m.status_ja].filter(Boolean).join("、")}`],
+  line([stamp(m.gate?.ts ?? m.ts).split(" ")[0], m.gate?.passed && `　${m.status_ja}`],
     typeof m.gate?.r === "number" && ["最終確認 ", pnl(m.gate.r, "R")], "small"));
 
 /** The tests of one module in a row belong together: tried one after the other with other settings. */

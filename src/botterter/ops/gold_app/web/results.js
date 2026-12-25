@@ -5,10 +5,13 @@ import {api} from "./net.js";
 import {card, clock, empty, h, heroPnl, isoDay, item, line, list, more, notice, num, percent, pnl, serverDay, small,
   stamp, tabs, tiles, yen} from "./ui.js";
 
+const SHORT = {"保有時間の上限": "時間切れ"};         // it must fit beside the times on a phone
+
 /** A closed trade; named: in a list of several modules. */
 export function trade(t, named = true) {
   const time = `${stamp(t.opened)}→${clock(t.closed)}`;
-  const how = `${t.side} ${num(t.lots, 2)}　${t.why.split("（")[0]}`;
+  const why = t.why.split("（")[0];
+  const how = `${t.side} ${num(t.lots, 2)}　${SHORT[why] ?? why}`;
   return item(null, line(named ? code(t.name) : time, pnl(t.net, "円", "b")),
     line(named ? `${time}　${how}` : how, pnl(t.r, "R"), "small"));
 }
