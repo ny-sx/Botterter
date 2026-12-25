@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 
 from ...child import background_window, fast_cores
+from ...fsutil import write_json
 from .mql import FRAMEWORK_FILES, Module, framework_hash, module_file_name, render_test_wrapper, set_file_text, \
     test_expert_name
 from .settings import common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
@@ -80,6 +81,8 @@ class CompileError(TesterError):
 REAL_TICKS = 4               # the ini's Model: every tick based on real ticks (1 = 1 minute OHLC, old_years.py)
 NO_SUMMARY = "the framework wrote no summary"   # a failed run without results: not counted (decision 2026-12-21)
 NOT_RUN = "not_run"          # the tester agent never started (memory pressure, 2026-12-20): not counted as a test
+ABORTED = "aborted"          # the PC or the process stopped before the run was recorded (gate.scan_taints)
+STARTED_FILE = "started.json"        # in the run's folder: the record it gets then
 COMPILE_RETRY_S = 30
 RUN_RETRY_S = 60
 TERMINAL_CRASH_S = 30     # 2026-12-24: a tester terminal that ends this soon, without a summary and without one line
@@ -581,7 +584,7 @@ class RunSpec:
 @dataclass
 class RunResult:
     spec: RunSpec
-    status: str                       # done | failed | timeout | compile_error | unavailable
+    status: str                       # done | failed | timeout | compile_error | not_run | aborted
     trades: pd.DataFrame = field(default_factory=pd.DataFrame)
     daily: pd.DataFrame = field(default_factory=pd.DataFrame)
     summary: dict = field(default_factory=dict)
@@ -743,6 +746,8 @@ class Tester:
                                 spec.from_date, spec.to_date, report_rel, spec.symbol, spec.model, spec.deposit),
                        encoding="utf-8")
         t0 = time.time()
+        cut_off = RunResult(spec, ABORTED, message="the PC or the process stopped before the run was recorded")
+        write_json(ini.parent / STARTED_FILE, {**cut_off.record(), "started": t0, "finished": None})
         outcome = self.launcher.run_terminal(Path(g["tester"]["terminal"]), ini, float(g["tester"]["timeout_min"]) * 60)
         res = RunResult(spec, "done", run_dir=ini.parent)
         if outcome == "timeout":

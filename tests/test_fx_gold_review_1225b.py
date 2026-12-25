@@ -17,9 +17,12 @@ from botterter.fx.gold import gate as G
 from botterter.fx.gold import live as L
 from botterter.fx.gold import m1 as M1
 from botterter.fx.gold import tester as T
+from botterter.fx.gold.mql import load_module
+from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import paths
+from botterter.ops import gold_report as GR
 
-from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, write_module
+from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, write_agent_journal, write_module
 from test_fx_gold_lane import FakeBridge
 
 
@@ -262,3 +265,40 @@ def test_a_resumed_host_never_sees_the_old_baselines(tmp_path, root, monkeypatch
         mp.setattr(Path, "write_text", look(Path.write_text))
         assert len(L.resume_live(g)) == 2
     assert seen == [{"resume": "0"}]
+
+
+# ---------------------------------------------------------------- 5. a run that was cut off
+class _CutOff(FakeLauncher):
+    """The PC is restarted while the tester runs: it has written its journal, botterter records nothing."""
+    def run_terminal(self, terminal, ini, timeout_s):
+        super().run_terminal(terminal, ini, timeout_s)
+        raise KeyboardInterrupt
+
+
+def test_a_run_that_was_cut_off_counts_and_does_not_take_the_version_away(tmp_path, root):
+    cfg, g = gold_cfg(tmp_path, root)
+    p = write_module(root)
+    m = load_module(p, root)
+    t = T.Tester(cfg, g, root, launcher=_CutOff(root, tmp_path / "common"))
+    for start in ("2024-01-01", "2024-03-01"):
+        with pytest.raises(KeyboardInterrupt):
+            G.run_test(p, None, start, "2024-05-01", cfg, g, root, tester=t)
+    # the tester's own log has the second run without its inputs, so without the run id
+    (tmp_path / "MT5" / "Tester" / "logs").mkdir(parents=True)
+    (tmp_path / "MT5" / "Tester" / "logs" / "20261220.log").write_text(
+        "CS\t0\t10:00:00.000\tTester\ttesting of Experts\\Botterter\\Gold\\"
+        f"{T.test_expert_name(m)}.ex5 from 2024.03.01 00:00 to 2024.04.30 00:00\n", encoding="utf-8")
+    assert G.scan_taints(g, root) == []
+    with GoldRegistry(root=root) as reg:
+        rows = reg.runs(name=m.name, version=m.version)
+        assert not reg.tainted(m.name, m.version) and reg.count_tests(version=m.version) == 2
+        assert [(r["kind"], r["status"], r["from_date"], r["to_date"]) for r in rows] == [
+            ("test", "aborted", "2024-01-01", "2024-05-01"), ("test", "aborted", "2024-03-01", "2024-05-01")]
+        assert "**結果なし: 中断（aborted）** テストの途中で" in GR.test_text(rows[0], root)
+    assert G.scan_taints(g, root) == []                                       # once
+    # a run that botterter did not start still costs the version its gate
+    write_agent_journal(tmp_path / "MT5", f"Botterter\\Gold\\{T.test_expert_name(m)}.ex5", "handmade", date(2024, 1, 1),
+                        date(2026, 12, 1), "GOLD", None)
+    assert len(G.scan_taints(g, root)) == 1
+    with GoldRegistry(root=root) as reg:
+        assert "handmade" in reg.tainted(m.name, m.version)

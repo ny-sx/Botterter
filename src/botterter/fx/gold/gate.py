@@ -40,14 +40,15 @@ import pandas as pd
 from ...backtest.gate import min_backtest_years, walk_forward
 from ...backtest.metrics import deflated_sharpe, sharpe_per_bar
 from ...data.query import bulk_cutoff_ms, research_cutoff_ms
+from ...fsutil import read_json
 from . import old_years
 from .mql import LintError, Module, load_module, load_pinned, pin_module
 from .registry import GoldRegistry
 from .settings import limits_hash, paths
 from .summaries import FILE as SUMMARIES
 from .summaries import written_summary
-from .tester import (NO_SUMMARY, RunResult, RunSpec, Tester, TesterBusy, TesterUnavailable, _dd, daily_pnl,
-                     manual_package, read_daily, read_real_from, read_trades, run_real_from, scan_journal,
+from .tester import (NO_SUMMARY, STARTED_FILE, RunResult, RunSpec, Tester, TesterBusy, TesterUnavailable, _dd,
+                     daily_pnl, manual_package, read_daily, read_real_from, read_trades, run_real_from, scan_journal,
                      slippage, terminal_dir, tick_quality, trade_stats, write_real_from)
 
 log = logging.getLogger(__name__)
@@ -893,26 +894,43 @@ def run_gate_jobs(cfg: dict, g: dict, root: Path | None = None, tester: Tester |
 
 
 def scan_taints(g: dict, root: Path | None = None) -> list[str]:
-    """Runs of GoldTest_ experts in the tester's journals that botterter did not record -> taints."""
+    """Runs of GoldTest_ experts in the tester's journals that botterter did not record -> taints.
+
+    (2026-12-25) Not a run that botterter started itself: the PC was restarted, or the process stopped, while the tester
+    ran. Its own note of the start (Tester._execute) is recorded instead, as aborted, and counts as a test. Before, a
+    cut-off test or old-years check took its version away, also one on the forward demo."""
     term = terminal_dir(g)
     if not term.exists():
         return []
-    out = []
+    out, started = [], None
     with GoldRegistry(root=root) as reg:
         known = reg.known_run_ids()
         for job in reg.jobs():           # manual jobs: a human runs these ids before the import
             known |= set(json.loads(job["state_json"] or "{}").get("run_ids", []))
         for r in scan_journal(term, known):
-            if reg.tainted(r["name"], r["version"]):
+            if r["run_id"] in known or reg.tainted(r["name"], r["version"]):
                 continue
-            if r["run_id"] is None:      # the inputs were not found in the journal: match the window instead
-                fr, to = date.fromisoformat(r["from"].replace(".", "-")), date.fromisoformat(r["to"].replace(".", "-"))
-                if any(x["from_date"] == fr.isoformat() and x["to_date"] in (to.isoformat(),
-                                                                             (to + timedelta(days=1)).isoformat())
-                       for x in reg.runs(name=r["name"], version=r["version"])):
-                    continue
+            # the inputs were not found in the journal: match the window instead
+            if r["run_id"] is None and any(_same_window(x, r) for x in reg.runs(name=r["name"], version=r["version"])):
+                continue
+            if started is None:
+                started = [read_json(p) for p in sorted(paths(root).runs.glob(f"*/{STARTED_FILE}"))]
+            own = next((x for x in started if x and x["run_id"] not in known and r["run_id"] in (None, x["run_id"])
+                        and (x["name"], x["version"]) == (r["name"], r["version"]) and _same_window(x, r)), None)
+            if own:
+                reg.record_run(own)
+                known.add(own["run_id"])
+                log.warning("tester run %s of %s v%s was cut off before it was recorded: counted, no taint",
+                            own["run_id"], r["name"], r["version"])
+                continue
             reason = (f"tester journal {r['file']}: a run of {r['expert']} {r['from']} .. {r['to']} "
                       f"(RunId {r['run_id'] or 'none'}) that botterter did not record")
             reg.taint(r["name"], r["version"], reason)
             out.append(f"{r['name']} v{r['version']}: {reason}")
     return out
+
+
+def _same_window(rec, r: dict) -> bool:
+    """A recorded run and a journal line of the same window (the ini's ToDate is a day earlier: tester.ini_to_date)."""
+    fr, to = (date.fromisoformat(r[k].replace(".", "-")) for k in ("from", "to"))
+    return rec["from_date"] == fr.isoformat() and rec["to_date"] in (to.isoformat(), (to + timedelta(days=1)).isoformat())
