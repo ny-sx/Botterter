@@ -33,6 +33,7 @@ REASON_JA = {"tp": "利確", "sl": "損切り", "time": "保有時間の上限",
              "eod": "日次の終了", "friday": "週末の前", "signal": "反対シグナル", "reverse": "ドテン",
              "account_daily_loss": "1 日の損失上限", "account_stop": "口座の損失上限", "trial_loss": "試用の損失枠",
              "halt": "自動停止", "kill": "全停止", "manual_window": "休み・登録イベント", "removed": "外す指示"}
+SIDE_JA = {"buy": "買い", "sell": "売り"}
 CHECK_JA = {"tester": "テスターの実行", "history": "実ティックの割合", "log_matches_tester": "取引記録とテスターの一致",
             "walk_forward": "検証に必要な日数", "oos_net": "検証期間すべての損益",
             "costs_stressed": "検証期間すべて（スプレッド 2 倍）", "window_consistency": "プラスの区間の数",
@@ -423,9 +424,10 @@ def _stats_md(t, deposit: float) -> list[str]:
            f"- 最大ドローダウン: {yen(st['max_dd'])}（{st['max_dd_pct']:+.2%}）、{rr(st['max_dd_r'])}",
            "- 決済の理由: " + "、".join(f"{REASON_JA.get(k, k)} {v} 回" for k, v in
                                   sorted(st["reasons"].items(), key=lambda kv: -kv[1]))]
-    for title, key in (("年", "by_year"), ("月", "by_month"), ("エントリー時刻（サーバー）", "by_hour")):
+    for title, key in (("年", "by_year"), ("向き", "by_side"), ("月", "by_month"), ("エントリー時刻（サーバー）", "by_hour")):
         out += ["", f"| {title} | 取引 | 損益（円） | R |", "|---|---:|---:|---:|"]
-        out += [f"| {k} | {v['trades']} | {v['net']:+,.0f} | {v['r']:+.1f} |" for k, v in st[key].items()]
+        out += [f"| {SIDE_JA.get(k, k)} | {v['trades']} | {v['net']:+,.0f} | {v['r']:+.1f} |"
+                for k, v in st[key].items()]
     return out
 
 

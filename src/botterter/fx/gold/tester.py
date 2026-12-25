@@ -481,29 +481,31 @@ def _dd(x: np.ndarray) -> float:
     return float((c - np.maximum.accumulate(np.r_[0.0, c])[1:]).min())
 
 
+def grouped(t: pd.DataFrame, key) -> dict[str, dict]:
+    """Trades, net (JPY) and R per value of `key` (a column or a series like t)."""
+    return {str(k): {"trades": int(len(v)), "net": float(v["net"].sum()), "r": float(v["r"].sum())}
+            for k, v in t.groupby(key)}
+
+
 def trade_stats(t: pd.DataFrame, deposit: float) -> dict:
     """What `fx gold test` prints: trades, net (JPY and R), profit factor, max drawdown, win rate, average holding
-    time, by year / month / entry hour (server clock)."""
+    time, by year / month / entry hour (server clock) and by side (2026-12-25)."""
     if t.empty:
         return {"trades": 0, "net": 0.0, "net_r": 0.0, "pf": None, "max_dd": 0.0, "max_dd_r": 0.0,
                 "max_dd_pct": 0.0, "win_rate": None, "avg_hold_min": None, "by_year": {}, "by_month": {},
-                "by_hour": {}, "reasons": {}}
+                "by_hour": {}, "by_side": {}, "reasons": {}}
     t = t.sort_values("close_time")
     net = t["net"].to_numpy(dtype=float)
     r = t["r"].to_numpy(dtype=float)
     gp, gl = net[net > 0].sum(), -net[net < 0].sum()
-
-    def group(key) -> dict:
-        g = t.groupby(key)
-        return {str(k): {"trades": int(len(v)), "net": float(v["net"].sum()), "r": float(v["r"].sum())}
-                for k, v in g}
-
     return {"trades": int(len(t)), "net": float(net.sum()), "net_r": float(np.nansum(r)),
             "pf": float(gp / gl) if gl > 0 else None, "max_dd": _dd(net), "max_dd_r": _dd(np.nan_to_num(r)),
             "max_dd_pct": _dd(net) / deposit if deposit else 0.0, "win_rate": float((net > 0).mean()),
             "avg_hold_min": float(t["hold_min"].mean()),
-            "by_year": group(t["close_time"].dt.year), "by_month": group(t["close_time"].dt.strftime("%Y-%m")),
-            "by_hour": group(t["open_time"].dt.hour), "reasons": t["close_reason"].value_counts().to_dict()}
+            "by_year": grouped(t, t["close_time"].dt.year), "by_side": grouped(t, "side"),
+            "by_month": grouped(t, t["close_time"].dt.strftime("%Y-%m")),
+            "by_hour": grouped(t, t["open_time"].dt.hour),
+            "reasons": t["close_reason"].value_counts().to_dict()}
 
 
 def daily_pnl(t: pd.DataFrame, from_d: date, to_d: date, deposit: float, col: str = "net") -> pd.Series:

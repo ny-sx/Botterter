@@ -381,7 +381,9 @@ the 日報 and the reviews (commit 817bc14).
   the difference over the same signals is the real account's fills (`demo_gap`).
 - **Account halts by the number of live modules** (`HALTS_A_YEAR`, from the year under **Lots**, when all trade as
   backtested): 0.3 a year with 1, 1 with 2, 2 with 3, 5 with 5, 11 with 10. The question 本番に昇格 says so, with the risk
-  of one trade at today's balance and the share of trades that go in with 0.01 lot above 1 %.
+  of one trade at today's balance and the share of trades that go in with 0.01 lot above 1 %. Since 2026-12-25 it also
+  gives buys and sells apart (`live.by_side`: the gate run before the holdout, and the forward), like the reports of a
+  test and a gate: to weigh, no condition. A trend follower leans to the side the market went.
 - **Discord** (2026-12-24): only 本番に昇格 / 見送り go to the approvals channel. The operations channel
   (`DISCORD_CHANNEL_GOLD_OPS`) has the panel (`ops/gold_panel.py`: 本番を全停止, 再開, 新規だけ止める, 今すぐ決済して休む,
   イベントを登録, モジュールを外す, MT5 を再起動) and every alert of the real account; the results channel

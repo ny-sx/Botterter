@@ -50,7 +50,7 @@ from ..config import PROJECT_ROOT, Settings
 from .alerts import Incidents, same_text_key
 from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
 from ..fx.gold.summaries import summary_line
-from .gold_report import gate_text, render_child, test_text
+from .gold_report import SIDE_JA, gate_text, render_child, test_text
 
 log = logging.getLogger(__name__)
 
@@ -286,7 +286,8 @@ class GoldWatch:
             await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
                             f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
                             "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
-                            f"{self._trial_text()}）{_evidence_text(d)}{self._old_years_text(r['name'], r['version'])}"
+                            f"{self._trial_text()}）{_evidence_text(d)}{self._by_side_text(r['name'], r['version'])}"
+                            f"{self._old_years_text(r['name'], r['version'])}"
                             f"{self._live_fit_text(r['name'], r['version'])}"
                             f"{self._same_trades_text(r['name'], r['version'])}",
                             kind="gold_candidate", strategy=key)
@@ -485,6 +486,28 @@ class GoldWatch:
         return out + (f"\n本番は今 {n} 本です（上限 {cap} 本）。{n + 1} 本にすると、どれも想定どおりに稼いでいても、口座全体の"
                       f"自動停止が年に {L.halts_a_year(n + 1):.1f} 回ほど起きる試算です（残高 30 万円、2026 年 9 月までの "
                       "1 年の値動きで計算）。")
+
+    def _by_side_text(self, name: str, version: str) -> str:
+        """This candidate's buys and sells apart, in its gate run and on the forward demo (2026-12-25)."""
+        g = self._gold_settings()
+        if g is None:
+            return ""
+        try:
+            from ..fx.gold.live import by_side
+            from ..fx.gold.registry import GoldRegistry
+
+            with GoldRegistry(root=self.root) as reg:
+                parts = by_side(reg, g, name, version, self.root)
+        except Exception:                   # noqa: BLE001 - the question goes out without the line
+            log.exception("gold sides not measured")
+            return ""
+
+        def sides(by: dict) -> str:
+            return "・".join(f"{ja} {by[k]['r']:+.1f}R（{by[k]['trades']} 回）" if k in by else f"{ja} 0 回"
+                            for k, ja in SIDE_JA.items())
+        said = [f"{where}が{sides(parts[k])}" for k, where in (("gate", "ゲートのテスト（最終確認期間の前）"),
+                                                              ("forward", "フォワード")) if parts[k]]
+        return f"\n買いと売りの内訳は、{'、'.join(said)}です。" if said else ""
 
     def _old_years_text(self, name: str, version: str) -> str:
         """How this candidate did in 2018-07 .. 2023, before the years it was chosen on (human decision 2026-12-24)."""
