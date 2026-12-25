@@ -376,6 +376,13 @@ def test_chart(r, t, root: Path, out: Path) -> None:
     plt.close(fig)
 
 
+def deciding_folds(s: dict) -> list[bool]:
+    """Which walk-forward windows the verdict of a gate rests on (the others are only shown)."""
+    n, req, n_rec = len(s["folds"]), s.get("required"), int(s.get("recent_folds") or 0)
+    every = req is None or bool({"oos_net", "costs_stressed", "window_consistency"} & set(req))
+    return [every or i >= n - n_rec for i in range(n)]
+
+
 def _grid_labels(grid: list[dict]) -> list[str]:
     vary = [k for k in sorted(grid[0]) if len({json.dumps(p.get(k)) for p in grid}) > 1]
     return ["\n".join(f"{k}={p[k]:g}" if isinstance(p.get(k), (int, float)) else f"{k}={p.get(k)}" for k in vary)
@@ -393,10 +400,7 @@ def gate_chart(r, s: dict, t, points: list[list], root: Path, out: Path) -> None
     _head(fig, f"{r['name']}　{'合格' if r['passed'] else '不合格'}",
           f"ゲート　{start} 〜 {end}　採用パラメータ: {params_text(s.get('params'))}")
     _equity(fig.add_subplot(gs[0, :]), t, start, end, "累積損益（円、採用パラメータで全期間）", s["holdout_start"])
-    folds, dep, req = s["folds"], float(s["deposit"]), s.get("required")
-    n_rec = int(s.get("recent_folds") or 0)
-    every_fold = req is None or bool({"oos_net", "costs_stressed", "window_consistency"} & set(req))
-    decides = [every_fold or i >= len(folds) - n_rec for i in range(len(folds))] + [True]
+    folds, dep, decides = s["folds"], float(s["deposit"]), deciding_folds(s) + [True]
     labels = [f"{pd.Timestamp(f['test_start']):%y/%m}〜{pd.Timestamp(f['test_end']):%y/%m}" for f in folds] + \
         ["最終確認"]
     labels = [f"{a}\n{'【合否】' if d else '参考'}" for a, d in zip(labels, decides)]

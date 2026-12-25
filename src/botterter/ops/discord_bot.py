@@ -378,6 +378,7 @@ class OpsBot(discord.Client):
         self.live = None          # set by run_ops (LiveRuntime)
         self.eq = None            # set by run_ops (EqRuntime, moomoo)
         self.fast = None          # set by run_ops (FastLane)
+        self.gold_app = None      # set by run_ops (gold_app.GoldApp) while config/settings.yaml gold_app.enabled
         self.state_file = PROJECT_ROOT / "state" / "discord_state.json"
         self._register_commands()
 
@@ -465,6 +466,22 @@ class OpsBot(discord.Client):
             from .gold_panel import handle
 
             await handle(self, interaction, "goldkill", "live")
+
+        @self.tree.command(name="gold_app", description="GOLD のアプリ: 端末を登録するコードを出す", guild=g)
+        @app_commands.describe(remove_all="True: 登録した端末をすべて解除する（スマホをなくしたときなど）")
+        async def gold_app(interaction: discord.Interaction, remove_all: bool = False):
+            if not self.is_admin(interaction):
+                return await interaction.response.send_message("権限がありません", ephemeral=True)
+            if self.gold_app is None:
+                text = "GOLD のアプリはオフです（`config/settings.yaml` の `gold_app.enabled`）。"
+            elif remove_all:
+                n = self.gold_app.notifier.store.remove_all()
+                text = f"📴 登録した端末 {n} 台をすべて解除しました。使うには、もう一度 `/gold_app` で登録してください。"
+            else:
+                code = self.gold_app.new_code()
+                text = (f"📱 登録コード: **{code[:4]} {code[4:]}**\n10 分間有効で、1 台だけ登録できます。登録する端末でアプリを開き、"
+                        "このコードを入れてください。\n⚠ iPhone では、先に「ホーム画面に追加」をして、追加したアプリの中で登録します。")
+            await interaction.response.send_message(text, ephemeral=True)
 
         @self.tree.command(name="registry", description="戦略レジストリ", guild=g)
         async def registry(interaction: discord.Interaction):

@@ -417,6 +417,13 @@ the 日報 and the reviews (commit 817bc14).
   whether the EA did it (`control.wait_effect`), else what is in the way and how to close by phone. The human's guide:
   `gold_live_runbook.md`. The manual channel (`DISCORD_CHANNEL_GOLD_MANUAL`) says what each GOLD channel is for and what
   can be done there (text: `ops/gold_manual.py`; ops posts it at its start and edits it there when it changed).
+- **App** (2026-12-25, human request; `ops/gold_app/`, `gold_app` in `config/settings.yaml`): what the GOLD channels show,
+  as the human's own app on their iPhone and PC: the live account with the open questions, every module with its gate, demo
+  and tests, the 日報 with comments, the results, all posts. It runs inside ops on `127.0.0.1:8788`; `tailscale serve`
+  gives it an https address for the human's own devices, never the internet. A device is registered with a code from
+  Discord's `/gold_app` (10 minutes, admins). Notifications go by Web Push, encrypted for the device. Every event of ops
+  goes to Discord first, then to the app (`fan.py`), and the screens use the functions behind the Discord posts, so both
+  say the same. So far it only shows and notifies. Set-up, faults and the off switch: runbook section 10.
 - **Alerts** (`ops/gold_watch.py`): the host's halts; a stale status file (> `stale_min`) with the reason (nobody is
   logged on after a reboot, or MT5 is down), algo trading off, disconnected for longer than ~2 minutes (MT5 drops for
   5-35 s about once a day), no calendar, a demo login; a position still open 2 minutes into a release window or a rest;

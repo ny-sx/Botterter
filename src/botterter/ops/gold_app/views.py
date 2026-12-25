@@ -1,0 +1,405 @@
+"""What each screen of the GOLD app shows, as JSON (human decision 2026-12-25).
+
+Read from the lane's own records, with the functions behind the Discord posts, so that both always say the same.
+Nothing in here writes or decides, and no terminal is asked (the forward demo's figures are those of the morning's
+evaluation). Everything blocks: server.py calls it in a thread.
+
+Times go out as UTC seconds (the pages show Japan time), days as the server's days (ISO). Texts keep their Markdown."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from collections.abc import Callable
+from datetime import date, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+from ...agent import fixer
+from ...agent.report import GOLD_STATUS_JA, daily_report_path
+from ...fx.gold import comments
+from ...fx.gold import control as C
+from ...fx.gold import forward as F
+from ...fx.gold import live as L
+from ...fx.gold import rehearse as RH
+from ...fx.gold.mql import LintError, parse_header
+from ...fx.gold.registry import GoldRegistry
+from ...fx.gold.settings import paths
+from ...fx.gold.summaries import FAMILY_JA, summary_line
+from ...fx.gold.tester import trade_stats, weekdays
+from .. import gold_live_report as LR
+from .. import gold_panel as P
+from .. import gold_report as GR
+from ..autofix_watch import AutofixStore
+
+GROUPS = (("live", "本番", ("live", "approved")), ("candidate", "本番候補（質問中）", ("candidate",)),
+          ("forward", "デモで確認中", ("forward",)),
+          ("gate", "ゲート中・組み込み待ち", ("waiting", "gate queued", "gate running", "gate manual")),
+          ("test", "テストだけ", ("not gated",)),
+          ("out", "不合格・終了", ("gate failed", "removed", "retired", "declined", "tainted")))
+MAX_TRADES = 300                # in one list
+AGENDA_H = 7 * 24
+EVENT_JA = {"entered": "デモに組み込み", "alarm": "本番候補の条件を満たした", "removed": "デモから外した",
+            "live_entered": "本番に組み込み", "live_trial_passed": "本番の試用期間を終えた", "live_retired": "本番から外した"}
+
+
+def _load(text: str | None) -> dict:
+    return json.loads(text or "{}")
+
+
+def _lines(p: Path) -> list[dict]:
+    try:
+        return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def _when(run: sqlite3.Row) -> float | None:
+    """The time of a tester run: one that was cut off has no end, and an older one of these no start either."""
+    return run["finished"] or run["started"]
+
+
+def _seconds(t: pd.Timestamp) -> float:
+    """A time of the trade logs (server clock) as seconds of that clock."""
+    return (t - pd.Timestamp(0)).total_seconds()
+
+
+def _by_day(t: pd.DataFrame) -> list[list]:
+    """The running total (JPY and R) after each day with a close: [day, JPY, R]."""
+    d = t.groupby(t["close_time"].dt.strftime("%Y-%m-%d"))[["net", "r"]].sum().cumsum()
+    return [[day, round(float(x.net), 2), round(float(x.r), 3)] for day, x in d.iterrows()]
+
+
+def _groups(stats: dict, key: str) -> list[dict]:
+    return [{"key": str(k), "trades": v["trades"], "net": v["net"], "r": v["r"]} for k, v in stats[key].items()]
+
+
+def lead(text: str) -> str:
+    """The first thing a 日報 says about its work: the first line of 今日の流れ, without Markdown."""
+    m = re.search(r"^#+\s*今日の流れ\s*$", text, re.M)
+    for line in (text[m.end():] if m else text).splitlines():
+        line = re.sub(r"^\s*(?:[-*・]|\d+\.)\s*|\*\*|`", "", line).strip()
+        if line and not line.startswith(("#", "|", "未回答のコメント")):
+            return line
+    return ""
+
+
+class Views:
+    def __init__(self, root: Path | None = None, settings: Callable[[], tuple[dict, dict]] = P.settings,
+                 autofix: Path | None = None, clock: Callable[[], float] = time.time):
+        """All given by tests and the preview only; autofix: the folder of the pending fixes."""
+        self.root, self.settings, self.autofix, self.clock = root, settings, autofix, clock
+        self.base = paths(root).root
+
+    # ---- 本番
+    def live(self) -> dict:
+        cfg, g = self.settings()
+        snap = P.snapshot(cfg, g, self.root, self.clock(), AGENDA_H)
+        s, now_srv = snap["status"], C.server_now(g, snap["now"])
+        return {"now": snap["now"], "rehearsal": bool(snap["rehearsal"]), "age_min": snap["age_min"],
+                "states": [{"icon": i, "text": t} for i, t in P.states(snap)],
+                "account": self._account(snap) if s is not None and P.num(s, "balance") > 0 else None,
+                "positions": [{**p, "name": snap["names"].get(p["magic"], str(p["magic"])),
+                               "time": C.utc_of(g, p["time"])} for p in C.open_positions(s)],
+                "position_count": C.position_count(s), "other_positions": int(P.num(s, "other_positions")),
+                "modules": [self._live_module(r, snap) for r in P.live_rows(snap)],
+                "waiting": [{"name": n, "version": v} for n, v in snap["waiting"]],
+                "agenda": [{"kind": "release", "ts": w["ts"], "from": w["from"], "to": w["to"], "name": w["name"]}
+                           for w in snap["releases"]],
+                "rests": [{"from": C.utc_of(g, w["from"]), "to": C.utc_of(g, w["to"]), "name": w["name"],
+                           "on": w["from"] <= now_srv} for w in snap["control"]["windows"] if w["to"] > now_srv],
+                "calendar": snap["calendar_at"] is not None, "health": P.health(snap) if s is not None else {}}
+
+    @staticmethod
+    def _account(snap: dict) -> dict:
+        s, whole = snap["status"], P.allowance(snap["status"], snap["limits"])
+        return {"balance": P.num(s, "balance"), "equity": P.num(s, "equity"), "nets": snap["nets"],
+                "room": [{"name": k, "left": v, "whole": whole[k]} for k, v in P.room(s, snap["limits"]).items()],
+                "counted": P.counted_from(snap["g"], s, snap["now"])}
+
+    @staticmethod
+    def _live_module(r: dict, snap: dict) -> dict:
+        trial = r["trial"] or {}
+        return {"name": r["name"], "version": r["version"], "r": r["r"], "net": r["net"], "trades": r["trades"],
+                "wins": r["wins"], "why": r["why"], "left_r": r["limit_r"] + r["dd_r"], "limit_r": r["limit_r"],
+                "since": r["since"], "expected": LR.expected_text(r) if r["trades"] else None,
+                "trial": [trial["closes"], int(snap["limits"]["live_trial_trades"])]
+                if trial.get("state") == "trial" else None}
+
+    def todo(self) -> list[dict]:
+        """What waits for the human's answer: {kind, key, title, text, options, ref}."""
+        out = []
+        with GoldRegistry(root=self.root) as reg:
+            for name, version in reg.slots().values():
+                if reg.status(name, version) == "candidate":
+                    out.append({"kind": "candidate", "key": f"{name}@{version}", "text": "", "options": [],
+                                "title": f"`{name}` を本番に昇格しますか？", "ref": f"module/{name}@{version}"})
+        for fid, pin in AutofixStore(self.autofix).load()["pins"].items():
+            if pin.get("status") == "pending" and pin.get("domain") == "gold":
+                out.append({"kind": "fix", "key": fid, "title": f"自動修正 `{fid}` をマージしますか？", "options": [],
+                            "text": "変えるファイル:\n" + "\n".join(f"- `{f}`" for f in pin["files"]), "ref": f"fix/{fid}"})
+        for key, item in fixer.open_decisions(self.base / fixer.DECISIONS.relative_to(fixer.PROJECT_ROOT)).items():
+            if "gold" in (item.get("domains") or []):
+                out.append({"kind": "decision", "key": key, "title": fixer.decision_stem(item),
+                            "ref": f"decision/{key}", "text": item.get("detail") or "",
+                            "options": [fixer.option_label(i, o) for i, o in enumerate(fixer.decision_options(item))]})
+        return out
+
+    # ---- 戦略
+    def _demo_today(self, g: dict) -> dict[int, tuple[int, float]]:
+        """magic -> (closes, JPY) on the forward demo since the server's midnight, from the host's own log."""
+        t = F.host_trades(g)
+        if not len(t):
+            return {}
+        t = t[t["close_time"] >= pd.Timestamp(F.server_date(self.clock(), g["server_time"]))]
+        return {int(m): (int(len(x)), float(x["net"].sum())) for m, x in t.groupby("magic")}
+
+    @staticmethod
+    def _demo(r: dict, fw: dict, today: dict) -> dict:
+        """A version on the forward demo: its result, and what it still needs before 本番に昇格 is asked."""
+        rules = F.rules_for(r["slow"], fw)
+        need_closes, last = F.tier_needs(r.get("tier"), rules)[1], r.get("look_day")
+        n, net = today.get(int(r["magic"]), (0, 0.0))
+        return {"r": r["r"], "net": r["net"], "trades": r["closes"], "since": r["entered"], "days": r["days"],
+                "due_days": F.next_look(last, r.get("tier"), rules), "first": last is None,
+                "closes": r["live_closes"], "need_closes": need_closes,
+                "t": r["unseen_t"], "need_t": float(rules["min_unseen_t"]), "dd_r": r["dd_r"],
+                "gate_dd_r": r["gate_dd_r"], "warnings": F.warnings_ja(r, fw), "today": {"trades": n, "net": net}}
+
+    def _item(self, reg: GoldRegistry, name: str, version: str, fw: dict, rows: dict, today: dict) -> dict:
+        st, res, row = reg.status(name, version), reg.gate_result(name, version), rows.get((name, version))
+        s = _load(res["summary_json"]) if res else {}
+        tier = row.get("tier") if row else \
+            F.evidence_tier(s, F.rules_for(bool(s.get("slow")), fw)) if res and res["passed"] else None
+        return {"name": name, "version": version, "status": st, "status_ja": GOLD_STATUS_JA.get(st, st), "tier": tier,
+                "tier_ja": F.TIER_JA.get(tier), "slow": bool(s.get("slow")),
+                "summary": summary_line(name, self.root).removeprefix("📝 "),
+                "gate": {"passed": bool(res["passed"]), "ts": res["ts"], "net": s.get("holdout_net"),
+                         "r": s.get("holdout_r")} if res else None,
+                "demo": self._demo(row, fw, today) if row else None}
+
+    def modules(self) -> dict:
+        _, g = self.settings()
+        fw, rows, today = g["forward"], F.last_rows(self.root), self._demo_today(g)
+        with GoldRegistry(root=self.root) as reg:
+            items = [{**self._item(reg, c["name"], c["version"], fw, rows, today), "ts": c["ts"]}
+                     for c in reg.gate_calls_since(0)]
+            gated, tested = {i["name"] for i in items}, {}
+            for r in reg.runs(kind="test"):
+                if r["name"] not in gated:
+                    tested.setdefault(r["name"], []).append(r)
+            for name, runs in tested.items():
+                last = max(runs, key=lambda r: r["id"])
+                items.append({**self._item(reg, name, last["version"], fw, rows, today), "ts": _when(last),
+                              "tests": len(runs),
+                              "last": {"net": last["net"], "r": last["net_r"], "status": last["status"]}})
+
+        def order(key: str) -> Callable[[dict], tuple]:
+            if key == "forward":
+                return lambda i: (F.TIERS.index(i["tier"] or "standard"), -(i["demo"] or {}).get("r", 0.0))
+            return lambda i: (-(i["ts"] or 0),)
+        groups = [{"key": k, "title": title, "items": sorted((i for i in items if i["status"] in of), key=order(k))}
+                  for k, title, of in GROUPS]
+        return {"groups": [x for x in groups if x["items"]], "evaluated": self._evaluated(),
+                "slots": [sum(i["status"] in F.IN_A_SLOT for i in items), int(fw["max_modules"])],
+                "rules": F.rules_ja(g)}
+
+    def _evaluated(self) -> float | None:
+        try:
+            return _load(F.forward_state_path(self.root).read_text(encoding="utf-8")).get("ts")
+        except (OSError, ValueError):
+            return None
+
+    def _header(self, name: str, version: str) -> dict:
+        """What the module's own file says: the pinned one of a gated version, else the file of today."""
+        at = paths(self.root)
+        for p in (at.state / "modules" / f"{name}_{version}.mqh", at.strategies / f"{name}.mqh"):
+            try:
+                h = parse_header(p.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, LintError):
+                continue
+            return {"timeframe": h.get("TIMEFRAME"), "family": FAMILY_JA.get(h.get("FAMILY"), "その他"),
+                    "overnight": bool(h.get("OVERNIGHT")), "rationale": " ".join(str(h.get("RATIONALE") or "").split()),
+                    "params": [{"name": k, "default": v.get("default"), "grid": v.get("grid")}
+                               for k, v in (h.get("PARAMS") or {}).items() if isinstance(v, dict)]}
+        return {}
+
+    def module(self, key: str) -> dict | None:
+        """key: name@version, or a name alone: its newest version."""
+        name, _, version = key.partition("@")
+        _, g = self.settings()
+        with GoldRegistry(root=self.root) as reg:
+            tests = [r for r in reg.runs(name) if r["kind"] == "test"]
+            calls = [c for c in reg.gate_calls_since(0) if c["name"] == name]
+            known = [c["version"] for c in calls] + [r["version"] for r in tests]
+            if not version and known:
+                version = known[len(calls) - 1] if calls else tests[-1]["version"]
+            if version not in known:
+                return None
+            item = self._item(reg, name, version, g["forward"], F.last_rows(self.root), self._demo_today(g))
+            res, evs = reg.gate_result(name, version), reg.forward_events(name, version)
+            magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
+            asked = next((c["ts"] for c in calls if c["version"] == version), None)
+            approval = reg.approval(name, version)
+        steps = [{"ts": asked, "text": "ゲートに送った"}] if asked else []
+        if res:
+            steps.append({"ts": res["ts"], "text": "ゲートに" + ("合格" if res["passed"] else "不合格")})
+        if approval is not None:
+            steps.append({"ts": approval["ts"], "text": "本番に昇格と回答" if approval["decision"] == "approve" else "見送りと回答"})
+        for e in evs:
+            if e["event"] in EVENT_JA:
+                d = _load(e["detail_json"])
+                steps.append({"ts": e["ts"], "text": EVENT_JA[e["event"]], "why": d.get("why") or d.get("reason")})
+        return {**item, **self._header(name, version), "steps": sorted(steps, key=lambda x: x["ts"]),
+                "result": self._gate(res) if res else None, "demo_trades": self._demo_trades(g, magic),
+                "tests": [self._test_row(r) for r in sorted(tests, key=lambda r: -r["id"])],
+                "versions": [v for v in dict.fromkeys(reversed(known)) if v != version]}
+
+    def _demo_trades(self, g: dict, magic: int | None) -> dict | None:
+        t = F.host_trades(g)
+        t = t[t["magic"].astype("int64") == magic] if len(t) and magic is not None else t[:0]
+        return {"curve": _by_day(t), "trades": self._trades(g, t)} if len(t) else None
+
+    @staticmethod
+    def _trades(g: dict, t: pd.DataFrame) -> list[dict]:
+        """The newest first."""
+        t = t.sort_values("close_time", ascending=False, kind="stable").head(MAX_TRADES)
+        return [{"name": x.module, "side": GR.SIDE_JA.get(x.side, x.side), "lots": x.lots, "net": x.net, "r": x.r,
+                 "open": x.open_price, "close": x.close_price, "opened": C.utc_of(g, _seconds(x.open_time)),
+                 "closed": C.utc_of(g, _seconds(x.close_time)), "why": GR.REASON_JA.get(x.close_reason, x.close_reason)}
+                for x in t.itertuples()]
+
+    @staticmethod
+    def _test_row(r: sqlite3.Row) -> dict:
+        res = _load(r["result_json"])
+        return {"id": r["id"], "version": r["version"], "ts": _when(r), "from": r["from_date"], "to": r["to_date"],
+                "params": GR.params_text(r["params_json"]), "status": r["status"], "trades": r["trades"],
+                "net": r["net"], "r": r["net_r"], "pf": (res.get("stats") or {}).get("pf"), "run": r["research_run"]}
+
+    def _gate(self, r: sqlite3.Row) -> dict:
+        """A gate's verdict with its reasons; the charts' figures when the walk-forward was reached."""
+        need, shown, s = GR.split_checks(r)
+        out = {"passed": bool(r["passed"]), "ts": r["ts"],
+               "params": GR.params_text(s["params"]) if s.get("params") else "",
+               "checks": [{"text": GR.check_text(k, m, s), "ok": ok, "used": used}
+                          for used, rows in ((True, need), (False, shown)) for k, ok, m in rows],
+               "window": s.get("window"), "holdout_start": s.get("holdout_start"), "folds": [], "curve": [], "grid": []}
+        if not s.get("folds"):
+            return out
+        db = GR._connect(self.base)
+        try:
+            points = GR.gate_points(db, r)
+        finally:
+            db.close()
+        deposit = float(s["deposit"])
+        out["folds"] = [{"from": f["test_start"][:10], "to": f["test_end"][:10], "net": f["test_return"] * deposit,
+                         "trades": f["test_trades"], "params": GR.params_text(f["params"]), "used": used}
+                        for f, used in zip(s["folds"], GR.deciding_folds(s))]
+        out["folds"].append({"from": s["holdout_start"], "to": s["window"][1], "net": s["holdout_net"], "final": True,
+                             "trades": s["holdout_trades"], "params": out["params"], "used": True})
+        out["grid"] = [{"params": GR.params_text(p), "net": sum(float(x["net"] or 0) for x in runs),
+                        "trades": sum(int(x["trades"] or 0) for x in runs), "chosen": i == s["chosen"]}
+                       for i, (p, runs) in enumerate(zip(s["grid"], points))] if len(points) > 1 and all(points) else []
+        t = GR._trades(self.base, [x["run_id"] for x in points[s["chosen"]]]) if points else None
+        if t is not None:
+            out["curve"] = _by_day(t)
+            out["stats"] = self._stats(t, deposit)
+        return out
+
+    @staticmethod
+    def _stats(t: pd.DataFrame, deposit: float) -> dict:
+        st = trade_stats(t, deposit)
+        one = ("trades", "net", "net_r", "pf", "win_rate", "max_dd", "max_dd_r", "avg_hold_min")
+        return {**{k: st[k] for k in one}, "months": _groups(st, "by_month"), "hours": _groups(st, "by_hour"),
+                "sides": [{**x, "key": GR.SIDE_JA.get(x["key"], x["key"])} for x in _groups(st, "by_side")],
+                "reasons": [{"key": GR.REASON_JA.get(k, k), "trades": v} for k, v in st["reasons"].items()]}
+
+    def test(self, row_id: int) -> dict | None:
+        """One research tester run."""
+        db = GR._connect(self.base)
+        try:
+            r = db.execute("select * from tester_runs where id = ?", (row_id,)).fetchone()
+        finally:
+            db.close()
+        if r is None:
+            return None
+        res = _load(r["result_json"])
+        t = GR._trades(self.base, [r["run_id"]]) if r["status"] == "done" else None
+        failed = "" if r["status"] == "done" else (f"{GR.STATUS_JA.get(r['status'], r['status'])}: "
+                                                   f"{GR.message_ja(res.get('message') or '')}")
+        return {**self._test_row(r), "name": r["name"],
+                "summary": summary_line(r["name"], self.root).removeprefix("📝 "),
+                "symbol": res.get("symbol"), "quality": r["quality"], "failed": failed, "mismatch": res.get("mismatch"),
+                "curve": _by_day(t) if t is not None else [],
+                "stats": self._stats(t, float(self.settings()[1]["tester"]["deposit"])) if t is not None else None}
+
+    # ---- 研究
+    def _runs(self) -> list[dict]:
+        return _lines(self.base / "state" / "gold_agent_runs.jsonl")
+
+    def _comments(self) -> list[dict]:
+        """Every comment with its answers, the newest first."""
+        db = comments.connect(self.root)
+        try:
+            rows = db.execute("select * from comments order by id desc").fetchall()
+            answers = db.execute("select * from answers order by id").fetchall()
+        finally:
+            db.close()
+        return [{"id": r["id"], "ts": r["ts"], "text": r["content"], "run_id": r["run_id"],
+                 "images": len(json.loads(r["attachments_json"] or "[]")),
+                 "answers": [{"run_id": a["run_id"], "ts": a["ts"], "text": a["summary"] or ""}
+                             for a in answers if a["comment_id"] == r["id"]]} for r in rows]
+
+    def reports(self) -> dict:
+        said = self._comments()
+        return {"reports": [{"run_id": r["run_id"], "ts": r["started"], "minutes": (r["finished"] - r["started"]) / 60,
+                             "tests": (r.get("candidates_touched") or {}).get("gold_tests", 0),
+                             "gates": [s["name"] for s in r.get("strategies") or []],
+                             "lead": lead(r.get("summary") or ""), "warnings": len(r.get("warnings") or []),
+                             "comments": sum(c["run_id"] == r["run_id"] for c in said)}
+                            for r in reversed(self._runs())],
+                "comments": said}
+
+    def report(self, run_id: str) -> dict | None:
+        runs = self._runs()
+        i = next((i for i, r in enumerate(runs) if r["run_id"] == run_id), None)
+        if i is None:
+            return None
+        r = runs[i]
+        try:
+            text = daily_report_path(r["started"], paths(self.root).reports / "daily").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            text = r.get("summary") or ""
+        return {"run_id": run_id, "ts": r["started"], "minutes": (r["finished"] - r["started"]) / 60, "text": text,
+                "warnings": r.get("warnings") or [],
+                "comments": [c for c in self._comments()
+                             if run_id in (c["run_id"], *(a["run_id"] for a in c["answers"]))],
+                "older": runs[i - 1]["run_id"] if i else None,
+                "newer": runs[i + 1]["run_id"] if i + 1 < len(runs) else None}
+
+    # ---- 成績
+    def results(self) -> dict:
+        """The live account's days (all since its first trade or record), modules and trades; of the rehearsal while one
+        runs."""
+        (_, g), now = self.settings(), self.clock()
+        t, booked = F.host_trades(g, RH.prefix(self.root)), {r["day"]: r for r in LR.read_days(self.root)}
+        today = F.server_date(now, g["server_time"])
+        first = min([date.fromisoformat(d) for d in booked] + ([t["close_time"].min().date()] if len(t) else []),
+                    default=None)
+        by = {str(d): x for d, x in t.groupby(t["close_time"].dt.date)} if len(t) else {}
+        days = []
+        for d in sorted({*map(str, weekdays(first, today + timedelta(days=1)) if first else []), *by, *booked}):
+            x, b = by.get(d, t[:0]), booked.get(d, {})
+            days.append({"day": d, "net": LR.money(x), "r": LR.r_sum(x), "trades": int(len(x)),
+                         "wins": int((x["net"] > 0).sum()) if len(x) else 0,
+                         "gain": float(x.loc[x["net"] > 0, "net"].sum()) if len(x) else 0.0,
+                         "loss": float(x.loc[x["net"] < 0, "net"].sum()) if len(x) else 0.0,
+                         "balance": b.get("balance"), "other": b.get("other", 0.0) + b.get("late", 0.0)})
+        modules = [{"name": r["name"], "version": r["version"], "r": r["r"], "net": r["net"], "trades": r["trades"],
+                    "wins": r["wins"], "expected": LR.expected_text(r) if r["trades"] else None,
+                    "cost": r["cost_ratio"], "demo_gap": r["demo_gap_r"], "why": r["why"]}
+                   for r in L.judge_live(g, self.root, now, t)]
+        return {"rehearsal": bool(RH.running(self.root)), "today": str(today), "days": days, "modules": modules,
+                "trades": self._trades(g, t) if len(t) else []}

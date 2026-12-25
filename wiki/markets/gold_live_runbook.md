@@ -189,3 +189,56 @@ Discord から効かないときの最後の手段。**入金の前に、本番�
 - [x] 本番用 MT5 の「ツール > オプション > MCP」で「Enable internal server」を外した（2026-12-25。PC 上のほかの AI から注文も
   出せる接続口で、MT5 の更新で付き、最初からオン。設定ファイルで確認済み。次に MT5 が起動したら、ログに MCP の行が出ないことも見る）
 - [ ] 本番用 MT5 が本番口座に戻り、パネルが「入金を待っています」と表示している
+
+## 10. GOLD アプリ（iPhone と PC）
+
+Discord の GOLD チャンネルに届く内容を、1 つの画面で見る自分専用のアプリ（2026-12-25）。**今は見ることと通知だけ**で、操作・承認・回答は
+Discord で行う。PC の ops サービスの中で動き、インターネットには公開しない。自分の端末だけが、Tailscale（自分の端末どうしをつなぐ VPN）で開ける。
+
+**Tailscale の設定（1 回だけ、約 15 分）**
+
+1. PC: [Tailscale](https://tailscale.com/download) を入れてサインインする。使うアカウントは 2 段階認証をオンにしておく。トレイのアイコン >
+   Preferences > **Run unattended** をオンにする（ログオンしていなくても、つながったままになる）。
+2. [管理画面](https://login.tailscale.com/admin/machines): **先に PC の名前を無難なものに変える**。HTTPS を使うと、PC とネットワークの名前が
+   公開の証明書台帳に載るため（中身は見えない）。次に、その PC のメニューで **Disable key expiry**（そのままだと 180 日で切れる）。
+   DNS の画面で MagicDNS と HTTPS をオンにする。
+3. PC の管理者の PowerShell で `tailscale serve --bg 8788`。表示される `https://….ts.net` がアプリの住所。PC を再起動しても続く。
+   確認は `tailscale serve status`、取り消しは `tailscale serve reset`。**`tailscale funnel` は使わない**（インターネットに公開される。
+   アプリの側でも断る）。
+4. iPhone: Tailscale アプリを入れ、同じアカウントでサインインする。VPN On Demand で `*.ts.net` をオンにすると、アプリを開いたときに自動で
+   つながる。
+
+**端末の登録**
+
+1. iPhone は、Safari でアプリの住所を開き、共有ボタン →「ホーム画面に追加」。**追加した「GOLD EA」を開いて**、その中で登録する
+   （通知は、ホーム画面のアプリでだけ使える）。PC は、ブラウザで同じ住所を開く。
+2. Discord で `/gold_app`。自分だけに見える 8 桁のコード（10 分間有効、1 台分）を入れる。登録すると Discord にも知らせが出る。
+3. 設定の画面で通知を「オン」にし、「テスト通知を送る」で確かめる（10 秒後に届くので、画面をロックして待つ）。
+
+**困ったとき**
+
+| 状況 | すること |
+|---|---|
+| 「PC につながりません」 | iPhone の Tailscale がオンか見る。ほかの VPN（ExpressVPN など）とは同時に使えない。オンなら PC か回線が止まっている（1 節） |
+| 「アプリが動いていません」 | ops が止まっているか、再起動の途中。1 分待っても戻らなければ、PC の管理者の PowerShell で `nssm restart botterter-ops` |
+| PC でだけ見たい | Tailscale が使えなくても、PC のブラウザで `http://127.0.0.1:8788` が開ける（住所が違うので、登録はもう一度） |
+| 通知が来ない | 設定の画面で通知がオンか、「最後の通知を送れませんでした」が出ていないか。iPhone の消音・集中モードも見る。本番の警報は Discord にも届く |
+| 「通知が届かなくなりました」と Discord に出た | その端末のアプリの設定で、通知をオンにし直す |
+| スマホをなくした | Discord で `/gold_app`（`remove_all` を True）。全部の端末がその場で見られなくなる。Tailscale の管理画面でも、その端末を消す |
+| アプリをやめる | `config/settings.yaml` の `gold_app.enabled` を `false` にして ops を再起動する。Discord は今までどおり動く |
+
+**使い始めの確認**（結果を書き込む）
+
+| # | 確認 | 合格の条件 | 結果（日付・合否・メモ） |
+|---|---|---|---|
+| 1 | アプリと Discord の操作パネルを同じ時刻に見る | 残高・今日/今週/今月・建玉・モジュールの数字が一致 | |
+| 2 | 「テスト通知を送る」を押し、すぐ画面をロックする | ロック画面に届く | |
+| 3 | 「テスト通知を送る」を押し、すぐ Tailscale をオフにする | 届く | |
+| 4 | Wi-Fi を切り、携帯回線で開く | 開ける | |
+| 5 | PC を再起動し、ログオンの前に iPhone で開く | 開ける | |
+
+出典: [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)、
+[ログオンなしの運転](https://tailscale.com/docs/how-to/run-unattended)、[鍵の期限](https://tailscale.com/docs/features/access-control/key-expiry)、
+[HTTPS の証明書](https://tailscale.com/docs/how-to/set-up-https-certificates)、
+[VPN On Demand](https://tailscale.com/docs/features/client/ios-vpn-on-demand)、
+[iPhone の Web アプリの通知](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
