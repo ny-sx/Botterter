@@ -3,6 +3,8 @@ end (TOLD), and the lines of the GOLD worker (fx/gold/cli.py, "step: FAILED ..."
 what it means for the live account and what helps now; it must be true in a rehearsal and in a closed market, too."""
 from __future__ import annotations
 
+import logging
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -11,6 +13,8 @@ from ..fx.gold import control as C
 from ..fx.gold.settings import LIMITS_FILE, load_gold_limits, load_gold_settings
 from ..fx.settings import SETTINGS_FILE
 from .alerts import clean_text
+
+log = logging.getLogger(__name__)
 
 AT_PC = "PC での作業が要ります（スマホからはできません）"
 SAFE = "建玉の損切りと利確は XM のサーバーで効いています。"
@@ -142,7 +146,8 @@ _TERMINALS_JA = {"forward": "デモ（フォワード）用の", "(collector, ca
 
 def worker_ja(line: str) -> tuple[str, str]:
     """(a FAILED or NOTICE line of the worker in Japanese, the English to show behind it)."""
-    return in_japanese(line, _WORKER_JA, _TERMINALS_JA) or (UNKNOWN, line)
+    ja, en = in_japanese(line, _WORKER_JA, _TERMINALS_JA) or (UNKNOWN, line)
+    return ja.removesuffix("。"), en
 
 
 def day_limit_ja(g: dict, s: dict) -> str:
@@ -173,3 +178,44 @@ def broken_settings(root: Path) -> dict[str, str] | None:
                     "go_on": "は続けます。" if file == LIMITS_FILE else "は、最後に読めた設定で続けます。" if kept else
                     f"も、直るまで動きません。{C.PHONE}"}
     return None
+
+
+def logged_off(last_s: float, now: float) -> tuple[str, bool | None]:
+    """(That nobody is logged on, "" = somebody is, whether anybody is: None = not known). MT5 and the worker run only
+    while somebody is, and after a reboot nobody may be. last_s: their last sign of life (UTC s)."""
+    from .pc_state import boot_time, user_logged_on
+
+    try:
+        logged_on, boot = user_logged_on(), boot_time(now)
+    except Exception:                       # noqa: BLE001 - the alert goes out without the reason
+        log.warning("gold watch: the PC's state was not read", exc_info=True)
+        logged_on, boot = None, None
+    if logged_on is not False:
+        return "", logged_on
+    since = ""
+    if boot is not None and boot > last_s:
+        t = datetime.fromtimestamp(boot)
+        since = f"PC が {t.month}/{t.day} {t:%H:%M} に再起動しましたが、"
+    return f"{since}PC に誰もログオンしていません。", False
+
+
+def silence(s: dict | None, now: float) -> tuple[str, bool | None]:
+    """(What keeps the live EA silent, whether anybody is logged on: None = not known)."""
+    nobody, logged_on = logged_off(float((s or {}).get("ts_utc") or 0), now)
+    if nobody:
+        return (f"{nobody}ログオンすると、15 分以内に GOLD ワーカーが本番の MT5 を起動します。"
+                "それまで EA は動きませんが、建玉の損切りと利確は XM のサーバーで効いています（指標前の決済は動きません）。",
+                False)
+    return "MT5 が落ちているか、GoldHostLive がチャートから外れています。", logged_on
+
+
+def why_silent(s: dict | None, now: float) -> str:
+    """The same for an alert, with what helps."""
+    why, logged_on = silence(s, now)
+    return why + (f"{AT_PC}。" if logged_on is False else HELPS["live_stale"])
+
+
+def why_down(key: str, last_s: float) -> str:
+    """The same for the worker and the forward demo."""
+    nobody, _ = logged_off(last_s, time.time())
+    return f"{nobody}ログオンすると、15 分ほどで動き始めます。{AT_PC}。" if nobody else HELPS[key]

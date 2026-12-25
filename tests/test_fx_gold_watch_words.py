@@ -181,7 +181,7 @@ def test_a_failed_step_of_the_worker_is_told_in_japanese(line, parts):
     ja, en = W.worker_ja(line)
     assert all(p in ja for p in parts), ja
     assert en == ("" if line.startswith("tester terminal") else line)
-    assert "FAILED" not in ja and "terminal " not in ja and "だけで" not in ja
+    assert "FAILED" not in ja and "terminal " not in ja and not ja.endswith("。")
 
 
 def test_every_step_of_the_worker_has_its_words():
@@ -358,6 +358,17 @@ def test_a_worker_that_stands_still_and_runs_again(root, monkeypatch):
     text, = [e["text"] for e in _drain(w)]
     assert "PC に誰もログオンしていません。ログオンすると、15 分ほどで動き始めます。" + AT_PC in text
     assert "ワーカーなしでも" not in text                                         # MT5 needs the user's session, too
+
+
+def test_a_silent_live_ea_is_only_restarted_from_the_phone_while_somebody_is_logged_on(monkeypatch):
+    """MT5 runs in the user's session: after a reboot that nobody logged on after 「MT5 を再起動」 cannot start it."""
+    s = {"ts_utc": str(NOW - 600)}
+    on = W.why_silent(s, NOW)
+    assert "「MT5 を再起動」" in on and SAFE in on and AT_PC in on
+    monkeypatch.setattr(pc_state, "user_logged_on", lambda: False)
+    off = W.why_silent(s, NOW)
+    assert "に再起動しましたが、PC に誰もログオンしていません" in off and SAFE in off and off.endswith(f"{AT_PC}。")
+    assert "「MT5 を再起動」" not in off
 
 
 def test_a_broken_status_of_the_worker_does_not_hide_that_it_stands_still(root):
