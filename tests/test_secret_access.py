@@ -11,6 +11,7 @@ from botterter.fx.gold import registry as R
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.ops import app as A
 from botterter.ops import secret_access as SA
+from botterter.ops.post_merge import _ps
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
@@ -73,6 +74,25 @@ def test_the_script_finds_other_accounts_and_missing_folders(tmp_path):
     assert [x for x in SA.open_access(secrets, journal) if x[0] == str(journal) and x[2] != "owner"] == []
     subprocess.run(["icacls", str(journal), "/grant:r", f"{users}:(OI)(CI)M"], check=True, capture_output=True)
     assert [x for x in SA.open_access(secrets, journal) if x[0] == str(journal) and "Modify" in x[2]]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access lists")
+def test_a_file_that_goes_away_during_the_check_is_no_fault_but_an_unreadable_one_is(tmp_path):
+    secrets, journal = tmp_path / "secrets", tmp_path / "journal"
+    secrets.mkdir()
+    journal.mkdir()
+    (secrets / "gone.tmp").write_text("x", encoding="utf-8")
+
+    def run(script: str) -> tuple[bool, str]:
+        return _ps("function Get-Acl($LiteralPath) { if ($LiteralPath -like '*gone.tmp') { "
+                   "Remove-Item -LiteralPath $LiteralPath; throw 'denied' }; if ($LiteralPath -like '*locked.env') { "
+                   "throw 'denied' }; Microsoft.PowerShell.Security\\Get-Acl -LiteralPath $LiteralPath }; " + script)
+
+    SA.open_access(secrets, journal, run)
+    assert not (secrets / "gone.tmp").exists()
+    (secrets / "locked.env").write_text("x", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="denied"):
+        SA.open_access(secrets, journal, run)
 
 
 # ---------------------------------------------------------------- the human hears of it once

@@ -1,6 +1,7 @@
 """Is secrets/ still closed, and can only ops write the GOLD approvals journal? (2026-12-25, GOLD security check)
 
-That day the interactive user, and with it the research agent, had full control of secrets/, and nothing had noticed.
+That day the interactive user, and with it the research agent, had full control of the folder and of secrets/runtime/
+(the kill switch, the GOLD app's devices and PIN; not of botterter.env), and nothing had noticed.
 The ops service (LocalSystem) asks scripts/check_secret_access.ps1 at its start and once a day. The human is told once
 when an account appears that should not be there, again when the accounts change, and once when all is closed."""
 from __future__ import annotations
@@ -49,7 +50,7 @@ def text(found: list[tuple[str, str, str]]) -> str:
     if len(found) > SHOWN:
         lines.append(f"・ほか {len(found) - SHOWN} 件")
     return ("⚠ **秘密の情報か本番の承認の記録を守る設定が崩れています**\n" + "\n".join(lines) +
-            "\n影響: 研究エージェントなど、この PC のほかのプログラムが、Discord のトークンや承認の記録に触れるおそれがあります。"
+            "\n影響: 研究エージェントなど、この PC のほかのプログラムが、停止スイッチ、アプリの端末と暗証番号、承認の記録などに触れるおそれがあります。"
             "\n対処: 管理者の PowerShell で `powershell -ExecutionPolicy Bypass -File "
             f"{PROJECT_ROOT / 'scripts' / 'setup_secrets.ps1'}`。`secrets` をエクスプローラーで開いて「続行」を押すと、"
             "また開いてしまいます。")
