@@ -140,8 +140,9 @@ def test_the_defaults_are_the_values_of_the_config():
         return {(k, kk): x for k, v in d.items() for kk, x in (v.items() if isinstance(v, dict) else [("", v)])}
     own = {("tester", "terminal"), ("tester", "metaeditor"), ("tester", "common_files"), ("forward_bridge", ""),
            ("live", "terminal"), ("live", "metaeditor")}                                     # this PC's: no default
+    later = {("live", "remove_wide_sd_r"), ("live", "remove_wide_max_r")}     # 2026-12-25: until ops knows these keys
     raw = flat(yaml.safe_load((ROOT / "config" / "fx.yaml").read_text(encoding="utf-8"))["gold"])
-    ours = {k: v for k, v in flat(_DEFAULTS).items() if k not in own}
+    ours = {k: v for k, v in flat(_DEFAULTS).items() if k not in own | later}
     assert {k: v for k, v in raw.items() if k not in own} == ours
 
 
