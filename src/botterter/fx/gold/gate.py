@@ -48,8 +48,8 @@ from .settings import limits_hash, paths
 from .summaries import FILE as SUMMARIES
 from .summaries import written_summary
 from .tester import (NO_SUMMARY, STARTED_FILE, RunResult, RunSpec, Tester, TesterBusy, TesterUnavailable, _dd,
-                     daily_pnl, manual_package, read_daily, read_real_from, read_trades, run_real_from, scan_journal,
-                     slippage, terminal_dir, tick_quality, trade_stats, write_real_from)
+                     daily_pnl, journal_cache, manual_package, read_daily, read_real_from, read_trades, run_real_from,
+                     scan_journal, slippage, terminal_dir, tick_quality, trade_stats, write_real_from)
 
 log = logging.getLogger(__name__)
 RUN_ENV = "BOTTERTER_GOLD_RUN"          # set by the research wrapper for a gold run: the per-run budgets
@@ -907,7 +907,7 @@ def scan_taints(g: dict, root: Path | None = None) -> list[str]:
         known = reg.known_run_ids()
         for job in reg.jobs():           # manual jobs: a human runs these ids before the import
             known |= set(json.loads(job["state_json"] or "{}").get("run_ids", []))
-        for r in scan_journal(term, known):
+        for r in scan_journal(term, known, journal_cache(root)):
             if r["run_id"] in known or reg.tainted(r["name"], r["version"]):
                 continue
             # the inputs were not found in the journal: match the window instead

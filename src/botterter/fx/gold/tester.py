@@ -44,7 +44,7 @@ import numpy as np
 import pandas as pd
 
 from ...child import background_window, fast_cores
-from ...fsutil import write_json
+from ...fsutil import read_json, write_json
 from .mql import FRAMEWORK_FILES, Module, framework_hash, module_file_name, render_test_wrapper, set_file_text, \
     test_expert_name
 from .settings import common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
@@ -892,11 +892,11 @@ _REAL = re.compile(r"\t(?P<sym>[^\t]+?)\s*:\s*real ticks begin from (?P<d>\d{4}\
 REAL_FROM_FILE = "real_ticks_from.txt"
 
 
-def real_ticks_from(term_dir: Path, run_id: str, symbol: str) -> date | None:
+def real_ticks_from(term_dir: Path, run_id: str, symbol: str, cache: Path | None = None) -> date | None:
     """First day of `symbol`'s real ticks in run `run_id`, from the tester agent's journal ("GOLD# : real ticks begin
     from 2026.07.13 00:00:00" after the run's RunId input). None when the journal has no such line."""
     found = None
-    for r in journal_runs(Path(term_dir)):
+    for r in journal_runs(Path(term_dir), cache):
         if r["run_id"] == run_id and symbol in r["real_from"]:
             found = r["real_from"][symbol]
     return datetime.strptime(found, "%Y.%m.%d").date() if found else None
@@ -906,7 +906,7 @@ def run_real_from(g: dict, spec: RunSpec, root: Path | None = None) -> date | No
     """First real-tick day of a run: the journal's line for the run's symbol; for the Dukascopy custom symbol, when
     the journal has no such line, the first day the import put into it (its ticks are all real)."""
     sym = spec.symbol or str(g["symbol"])
-    d = real_ticks_from(terminal_dir(g), spec.run_id, sym)
+    d = real_ticks_from(terminal_dir(g), spec.run_id, sym, journal_cache(root))
     h = g.get("history") or {}
     if d is None and h.get("source") == "dukascopy" and sym == h.get("custom_symbol"):
         from .history import first_imported
@@ -927,40 +927,63 @@ def read_real_from(run_dir: Path) -> date | None:
     return None if s in ("", "none") else date.fromisoformat(s)
 
 
-def journal_runs(term_dir: Path) -> list[dict]:
+def journal_cache(root: Path | None = None) -> Path:
+    return paths(root).state / "journal_cache.json"
+
+
+def journal_runs(term_dir: Path, cache: Path | None = None) -> list[dict]:
     """Every 'testing of ...' line in the tester's journals with the RunId input that follows it and the first day
-    of real ticks per symbol the run reported (real_from: {symbol: 'YYYY.MM.DD'})."""
-    out = []
+    of real ticks per symbol the run reported (real_from: {symbol: 'YYYY.MM.DD'}).
+
+    cache: what each file gave, by its size and time. MT5 keeps every journal (330 MB after six days), and the worker
+    reads them every 15 minutes and after every run: only the files that changed are read (2026-12-25)."""
     logs = list((term_dir / "Tester" / "logs").glob("*.log")) + list(term_dir.glob("Tester/Agent-*/logs/*.log"))
+    how = [x.pattern for x in (_TESTING, _RUNID, _REAL)]            # other patterns read the files again
+    old = read_json(cache) if cache else {}
+    before = old.get("files", {}) if old.get("how") == how else {}
+    files = {}
     for p in sorted(logs):
+        was = before.get(str(p)) or {}
         try:
-            lines = read_text_any(p).splitlines()
+            st = p.stat()                                           # before the read: what is added meanwhile is read later
+            seen = [st.st_size, st.st_mtime_ns]
+            files[str(p)] = was if was.get("seen") == seen else {"seen": seen, "runs": _file_runs(read_text_any(p))}
         except OSError:
             continue
-        for i, line in enumerate(lines):
-            m = _TESTING.search(line)
-            if not m:
-                continue
-            expert = m.group("expert").replace("/", "\\").split("\\")[-1]
-            run_id, real_from = None, {}
-            for k, nxt in enumerate(lines[i + 1:]):
-                if _TESTING.search(nxt):
-                    break
-                r = _RUNID.search(nxt) if run_id is None and k < 80 else None
-                if r:
-                    run_id = r.group(1)
-                rt = _REAL.search(nxt)
-                if rt:
-                    real_from.setdefault(rt.group("sym").strip(), rt.group("d"))
-            out.append({"file": p.name, "expert": expert, "from": m.group("frm"), "to": m.group("to"),
-                        "run_id": run_id, "real_from": real_from})
+    if cache and files != before:
+        try:
+            write_json(cache, {"how": how, "files": files}, indent=None)
+        except OSError as e:                                        # another process writes it, too
+            log.info("journal cache not written: %r", e)
+    return [{"file": Path(p).name, **r} for p, f in files.items() for r in f["runs"]]
+
+
+def _file_runs(text: str) -> list[dict]:
+    out, lines = [], text.splitlines()
+    for i, line in enumerate(lines):
+        m = _TESTING.search(line)
+        if not m:
+            continue
+        expert = m.group("expert").replace("/", "\\").split("\\")[-1]
+        run_id, real_from = None, {}
+        for k, nxt in enumerate(lines[i + 1:]):
+            if _TESTING.search(nxt):
+                break
+            r = _RUNID.search(nxt) if run_id is None and k < 80 else None
+            if r:
+                run_id = r.group(1)
+            rt = _REAL.search(nxt)
+            if rt:
+                real_from.setdefault(rt.group("sym").strip(), rt.group("d"))
+        out.append({"expert": expert, "from": m.group("frm"), "to": m.group("to"), "run_id": run_id,
+                    "real_from": real_from})
     return out
 
 
-def scan_journal(term_dir: Path, known_run_ids: set[str]) -> list[dict]:
+def scan_journal(term_dir: Path, known_run_ids: set[str], cache: Path | None = None) -> list[dict]:
     """Runs of GoldTest_ experts that botterter did not record (name, version, run_id, from, to)."""
     out, seen = [], set()
-    for r in journal_runs(Path(term_dir)):
+    for r in journal_runs(Path(term_dir), cache):
         m = _EXPERT.search(r["expert"])
         if not m or (r["run_id"] and r["run_id"] in known_run_ids):
             continue

@@ -447,3 +447,29 @@ def test_a_change_of_the_host_template_alone_builds_the_host_again(tmp_path, roo
     assert "compiled with 0 modules" in L.update_live_host(g, root, launcher=fake)
     built = tmp_path / "LIVE" / "MQL5" / "Experts" / "Botterter" / "Gold" / "GoldHostLive.mq5"
     assert "// changed" in built.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- 13. the tester's journals grow without end
+def test_only_the_journals_that_changed_are_read_again(tmp_path, root, monkeypatch):
+    cfg, g = gold_cfg(tmp_path, root)
+    logs, read, real = tmp_path / "MT5" / "Tester" / "logs", [], T.read_text_any
+    logs.mkdir(parents=True)
+
+    def line(name: str, run: str) -> str:
+        return (f"CS\t0\t10:00:00.000\tTester\ttesting of Experts\\Botterter\\Gold\\GoldTest_{name}_0123456789ab.ex5 "
+                f"from 2024.03.01 00:00 to 2024.04.30 00:00\nCS\t0\t10:00:00.000\tTester\t  RunId={run}\n")
+
+    def scan() -> list[str]:
+        read.clear()
+        return sorted(x.split(" v")[0] for x in G.scan_taints(g, root))
+    monkeypatch.setattr(T, "read_text_any", lambda p: read.append(Path(p).name) or real(p))
+    for day, name in (("20261220", "gold_one_aa"), ("20261221", "gold_two_bb")):
+        (logs / f"{day}.log").write_text(line(name, day), encoding="utf-8")
+    assert scan() == ["gold_one_aa", "gold_two_bb"] and read == ["20261220.log", "20261221.log"]
+    assert scan() == [] and read == []
+    with open(logs / "20261221.log", "a", encoding="utf-8") as f:
+        f.write(line("gold_three_cc", "x"))
+    assert scan() == ["gold_three_cc"] and read == ["20261221.log"]
+    T.journal_cache(root).write_text("damaged", encoding="utf-8")
+    assert scan() == [] and len(read) == 2
+    assert T.journal_runs(tmp_path / "MT5") == T.journal_runs(tmp_path / "MT5", T.journal_cache(root))
