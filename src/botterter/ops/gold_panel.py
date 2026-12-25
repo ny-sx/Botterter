@@ -219,15 +219,21 @@ def _position_lines(snap: dict) -> list[str]:
     return out + [position_line(p, snap["names"]) for p in pos[:8]]
 
 
+def trial_ja(r: dict, trial_n: int) -> str:
+    """A version in its trial: what it may still lose, which ends it before the fall in R does ("": not in one)."""
+    trial = r.get("trial") or {}
+    if trial.get("state") != "trial":
+        return ""
+    if r["trial_left"] is None:                 # the EA does not know the balance yet
+        return f"試用 {trial['closes']}/{trial_n} 回"
+    return f"試用の損失の枠まで あと {max(r['trial_left'], 0):,.0f} 円（{trial['closes']}/{trial_n} 回）"
+
+
 def module_line(r: dict, trial_n: int) -> str:
-    trial = r.get("trial")
     text = f"・`{r['name']}` 通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）"
     if r["why"]:
         return text + f" → **本番から外します**: {r['why']}"
-    text += f"、外す基準まで {r['limit_r'] + r['dd_r']:.1f}R"
-    if trial and trial["state"] == "trial":
-        text += f"、試用 {trial['closes']}/{trial_n} 回"
-    return text
+    return "、".join(filter(None, [text, trial_ja(r, trial_n), f"外す基準まで {r['limit_r'] + r['dd_now']:.1f}R"]))
 
 
 def live_rows(snap: dict) -> list[dict]:

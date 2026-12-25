@@ -406,6 +406,32 @@ def test_a_live_row_compares_with_the_gate_and_the_demo(tmp_path, root):  # noqa
     assert L.demo_gap(live, demo) == (33, pytest.approx(-0.1))
 
 
+def test_the_way_left_to_the_removal_counts_from_where_the_version_is_now(tmp_path, root):  # noqa: F811
+    """(2026-12-25) The screens counted from the deepest fall so far: a version at its best stood 3 R from the end."""
+    _, g, _m, magic, start, _ = _live_version(tmp_path, root)
+    t = _live_trades(magic, start, 3, 0.0).head(8)
+    row = lambda rs, s=None: L.judge_live(g, root, trades=t.head(len(rs)).assign(r=rs), demo=pd.DataFrame(),  # noqa: E731
+                                          status=s or {})[0]
+    assert (row([2.0, -6.0, 1.0])["dd_r"], row([2.0, -6.0, 1.0])["dd_now"]) == (-6.0, -5.0)
+    assert (row([2.0, -6.0, 9.0])["dd_r"], row([2.0, -6.0, 9.0])["dd_now"]) == (-6.0, 0.0)              # a new best
+    assert row([-1.0, -1.0])["dd_now"] == -2.0 and row([])["dd_now"] == 0.0                         # the start counts
+    assert row([1.0])["trial_left"] is None
+
+
+def test_the_budget_left_in_the_trial_counts_the_open_trade(tmp_path, root):  # noqa: F811
+    """Framework.mqh JudgeTrial: the trial's closed trades plus the profit of its open one, against the budget."""
+    _, g, _m, magic, _start, _ = _live_version(tmp_path, root)
+
+    def row(trial, pos=""):
+        return L.judge_live(g, root, trades=pd.DataFrame(), demo=pd.DataFrame(), status={"trial": trial, "pos": pos})[0]
+    pos = f"{magic}:buy:0.01:1:1:1:-1500.50:1;99999:buy:0.01:1:1:1:-9000:1"
+    assert row(f"{magic}:4:-2000.00:30000.00:trial", pos)["trial_left"] == 26499.5
+    assert row(f"{magic}:4:-2000.00:30000.00:trial")["trial_left"] == 28000
+    assert row(f"{magic}:0:0.00:0.00:trial")["trial_left"] is None     # the EA does not know the balance yet
+    for state in ("passed", "failed"):
+        assert row(f"{magic}:30:-2000.00:30000.00:{state}")["trial_left"] is None
+
+
 def test_a_module_that_must_go_is_stopped_at_once_and_recorded_after_a_research_run(tmp_path, root):  # noqa: F811
     cfg, g, m, magic, start, fake = _live_version(tmp_path, root)
     bad = _live_trades(magic, start, 12, -1.0)

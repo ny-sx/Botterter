@@ -55,7 +55,11 @@ def test_the_live_screen_says_what_the_panel_on_discord_says(world, v):
     for m in d["modules"]:
         assert f"`{m['name']}` 通算 {m['r']:+.1f}R（{m['trades']} 回、{m['net']:+,.0f} 円）" in panel
         assert f"外す基準まで {m['left_r']:.1f}R" in panel
-    assert next(m for m in d["modules"] if m["name"].endswith("level"))["trial"] == [12, 30]
+    trend, level = d["modules"]
+    assert level["trial"] == [12, 30] and (level["trial_left"], level["trial_limit"]) == (32310.0, 30000.0)
+    assert "試用の損失の枠まで あと 32,310 円（12/30 回）、外す基準まで" in panel
+    assert trend["trial"] is trend["trial_left"] is trend["trial_limit"] is None
+    assert d["removal"] and all(isinstance(x, str) for x in d["removal"])
     p, = d["positions"]
     assert (p["name"], p["side"], p["profit"]) == ("gold_sample_trend", "buy", 1240.0)
     assert NOW - p["time"] == pytest.approx(2400, abs=60)                # utc, not the server's clock

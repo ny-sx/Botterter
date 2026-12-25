@@ -617,7 +617,8 @@ def removal_limit(gate_dd_r: float | None, sd_r: float | None, g: dict) -> float
 
 def decide_live(row: dict, g: dict) -> str | None:
     """Why this version must leave the live account (None = it stays). Pre-registered (human decision 2026-12-24) and
-    read off the sequence of its closed trades, so it does not matter when or how often it is asked."""
+    read off the sequence of its closed trades, so it does not matter when or how often it is asked. The app tells the
+    rule in words: ops/gold_live_report.py removal_ja."""
     lv = g["live"]
     if row["status"] != "live":
         return f"フォワードデモから外れました（{STATUS_JA.get(row['status'], row['status'])}）"
@@ -661,6 +662,23 @@ def known_risk(t: pd.DataFrame) -> pd.DataFrame:
     return t[pd.to_numeric(t["risk_money"], errors="coerce").fillna(0.0) > 0] if len(t) else t
 
 
+def _fall_now(rs: list[float]) -> float:
+    """R below the best so far (<= 0, the start counts): what is left of `removal_limit` is counted from here, while the
+    rule itself judges the deepest fall (dd_r)."""
+    c = np.cumsum(np.r_[0.0, rs])
+    return float(c[-1] - c.max())
+
+
+def _trial_left(t: dict | None, magic: int, s: dict | None) -> float | None:
+    """What a version may still lose in its trial (JPY), its open trade counted (Framework.mqh JudgeTrial). None: it is
+    in none, or the EA does not know the balance yet."""
+    from .control import open_positions             # control.py imports this module
+
+    if t is None or t["state"] != "trial" or t["limit"] <= 0:
+        return None
+    return t["limit"] + t["net"] + sum(p["profit"] for p in open_positions(s) if p["magic"] == magic)
+
+
 def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, trades: pd.DataFrame | None = None,
                demo: pd.DataFrame | None = None, status: dict | None = None) -> list[dict]:
     """One row per version on the live account, on its closed live trades so far (the host's log, the live builds'),
@@ -670,7 +688,8 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
     today = server_date(now_s, rule)
     trades = host_trades(g, RH.prefix(root)) if trades is None else trades
     demo = host_trades(g) if demo is None else demo
-    trials = parse_trials(live_status(g) if status is None else status)
+    s = live_status(g) if status is None else status
+    trials = parse_trials(s)
     rows = []
     with registry(root) as reg:
         for magic, (name, version) in sorted(reg.slots().items()):
@@ -691,12 +710,12 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
             row = {"name": name, "version": version, "magic": magic, "status": reg.status(name, version),
                    "since": d0.isoformat(), "trades": int(len(tt)), "net": float(tt["net"].sum()) if len(tt) else 0.0,
                    "wins": int((tt["net"] > 0).sum()) if len(tt) else 0, "rs": rs, "r": float(np.sum(rs)),
-                   "dd_r": _dd_r(np.asarray(rs)), "gate_dd_r": summ.get("oos_max_dd_r"),
+                   "dd_r": _dd_r(np.asarray(rs)), "dd_now": _fall_now(rs), "gate_dd_r": summ.get("oos_max_dd_r"),
                    "limit_r": removal_limit(summ.get("oos_max_dd_r"), sd, g), "e_short": _e_short(r_days, avg, sd),
                    "expected_r": avg * len(rs) if avg is not None else None,
                    "band_r": Z80 * sd * len(rs) ** 0.5 if sd else None,
                    "cost_ratio": entry_cost(tt, summ)[1], "demo_pairs": pairs, "demo_gap_r": gap,
-                   "trial": trials.get(magic)}
+                   "trial": trials.get(magic), "trial_left": _trial_left(trials.get(magic), magic, s)}
             row["why"] = decide_live(row, g)
             rows.append(row)
     return rows

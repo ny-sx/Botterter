@@ -21,6 +21,7 @@ from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
 from botterter.fx.gold import rehearse as RH
 from botterter.fx.gold.registry import GoldRegistry
+from botterter.fx.gold.settings import load_gold_limits
 from botterter.fx.gold.tester import TRADE_COLS
 from botterter.ops import gold_live_report as LR
 from botterter.ops import gold_panel as P
@@ -78,6 +79,17 @@ def _money(balance, **kw):
     return {"balance": str(balance), "equity": str(balance), "peak": "300000", "start_balance": "300000", **kw}
 
 
+# ---------------------------------------------------------------- the words
+def test_the_removal_rule_is_told_with_the_numbers_of_the_settings(live):
+    g, lim = live.g, load_gold_limits(ROOT)
+    text = "\n".join(LR.removal_ja(g, lim))
+    for words in ("30 回", "残高の 10%", "1.5 倍", "15R", "25R", "60 回目", "20 回ごと", "20 回に 1 回", "デモから外れ", "ゲート"):
+        assert words in text, words
+    g["live"]["remove_dd_max_r"], lim = 11.0, {**lim, "live_trial_loss_pct": 7.5}
+    text = "\n".join(LR.removal_ja(g, lim))
+    assert "11R" in text and "7.5%" in text and "15R" not in text
+
+
 # ---------------------------------------------------------------- the day
 def test_a_day_is_told_with_its_trades_and_the_modules_state(live):
     _trade(live, MON, "15:31", 1200.0)
@@ -99,7 +111,8 @@ def test_a_day_is_told_with_its_trades_and_the_modules_state(live):
     assert "残高 **301,000 円**｜今週 +1,000 円｜今月 +1,000 円｜通算 +1,000 円" in text
     assert f"・`{live.m.name}` 買い 22:31→23:01 **+1,200 円**（+1.2 R、利確）" in text
     assert "この日 +1.0 R（3 回、+1,000 円）｜通算 +1.0 R（3 回）: 想定の範囲内（-1.3〜+3.1 R）" in text
-    assert "外す基準まで 8.5 R｜試用 3/30 回" in text                      # 9 R, 0.5 R below the highest point
+    # its trades +1.2, +0.3, -0.5 R: 9 R less the 0.5 R it is below its best; the trial's money first (2026-12-25)
+    assert "試用の損失の枠まで あと 16,000 円（3/30 回）｜外す基準まで 8.5 R" in text
     assert "見送り 3 回: スプレッドの広がり 2、試用中のリスク上限 1" in text
     assert "途中の決済 1 回: 指標発表の前 1" in text and "操作: 03:00 新規だけ停止" in text
     assert "12/29（火）の指標: カレンダーを読めませんでした" in text and "入出金" not in text and "⚠" not in text

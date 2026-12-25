@@ -126,6 +126,7 @@ class Views:
                 "paused": bool(snap["control"]["pause"]), "held": bool(P.held(g, snap["now"])),
                 "next_day": C.next_day_utc_s(g, snap["now"]),
                 "removable": [{"key": k, "name": n, "text": t} for k, n, t in P.module_options(snap)],
+                "removal": LR.removal_ja(g, snap["limits"]),
                 "calendar": snap["calendar_at"] is not None, "health": P.health(snap) if s is not None else {}}
 
     @staticmethod
@@ -139,10 +140,11 @@ class Views:
     def _live_module(r: dict, limits: dict) -> dict:
         trial = r["trial"] or {}
         return {"name": r["name"], "version": r["version"], "r": r["r"], "net": r["net"], "trades": r["trades"],
-                "wins": r["wins"], "why": r["why"], "left_r": r["limit_r"] + r["dd_r"], "limit_r": r["limit_r"],
+                "wins": r["wins"], "why": r["why"], "left_r": r["limit_r"] + r["dd_now"], "limit_r": r["limit_r"],
                 "since": r["since"], "expected": LR.expected_text(r) if r["trades"] else None,
                 "trial": [trial["closes"], int(limits["live_trial_trades"])]
-                if trial.get("state") == "trial" else None}
+                if trial.get("state") == "trial" else None, "trial_left": r["trial_left"],
+                "trial_limit": None if r["trial_left"] is None else trial["limit"]}
 
     def _on_live(self, g: dict) -> dict[tuple[str, str], dict]:
         """The versions on the real account, in a rehearsal those on its demo account."""

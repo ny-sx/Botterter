@@ -356,7 +356,8 @@ def test_the_panel_shows_what_holds_trading(tmp_path, root):  # noqa: F811
         text = P.panel_text(_snap(cfg, g, root))
         assert text.startswith("🟢") and "**稼働中**" in text and "残高 **300,000 円**（含み損益 +120 円）" in text
         assert "**建玉 1 件**" in text and f"`{m.name}` 買い 0.01 ロット @2,650.10 → 含み +120 円" in text
-        assert "**モジュール 1 本**" in text and "外す基準まで 9.0R、試用 12/30 回" in text
+        assert "**モジュール 1 本**" in text
+        assert "試用の損失の枠まで あと 6,020 円（12/30 回）、外す基準まで 9.0R" in text   # 5,000 + 900 + 120
         assert "\n今日 +0 円・今週 " in text and "損失の上限まで: 今日 " in text and "MT5: 接続 OK・自動売買 OK" in text
         P.pause(g, True, "discord:42", root)
         assert P.panel_text(_snap(cfg, g, root)).startswith("⏸")
@@ -371,6 +372,15 @@ def test_the_panel_shows_what_holds_trading(tmp_path, root):  # noqa: F811
     L.kill_live(g, False)
     C.set_pause(g, False)
     assert "入金を待っています" in P.panel_text(_snap(cfg, g, root))
+
+
+def test_the_trial_is_named_only_while_it_goes_on():
+    t = {"closes": 4, "net": -2000.0, "limit": 30000.0, "state": "trial"}
+    assert P.trial_ja({"trial": t, "trial_left": 28000.4}, 30) == "試用の損失の枠まで あと 28,000 円（4/30 回）"
+    assert P.trial_ja({"trial": t, "trial_left": -100.0}, 30) == "試用の損失の枠まで あと 0 円（4/30 回）"
+    assert P.trial_ja({"trial": {**t, "limit": 0.0}, "trial_left": None}, 30) == "試用 4/30 回"      # not known yet
+    for x in (None, {**t, "state": "passed"}, {**t, "state": "failed"}):
+        assert P.trial_ja({"trial": x, "trial_left": None}, 30) == ""
 
 
 def test_a_long_panel_stays_within_discords_limit(tmp_path, root):  # noqa: F811

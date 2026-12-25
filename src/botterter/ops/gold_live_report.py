@@ -186,10 +186,22 @@ def module_text(r: dict, t: pd.DataFrame, label: str, trial_n: int) -> str:
     if r["why"]:
         out.append(f"**外します**: {r['why']}")
     else:
-        out.append(f"外す基準まで {r['limit_r'] + r['dd_r']:.1f} R")
-        if (r.get("trial") or {}).get("state") == "trial":
-            out.append(f"試用 {r['trial']['closes']}/{trial_n} 回")
-    return "｜".join(out)
+        out += [P.trial_ja(r, trial_n), f"外す基準まで {r['limit_r'] + r['dd_now']:.1f} R"]
+    return "｜".join(filter(None, out))
+
+
+def removal_ja(g: dict, lim: dict) -> list[str]:
+    """When a version is taken off the live account (live.decide_live, the EA's trial), with the numbers in force."""
+    lv = g["live"]
+    return [
+        f"最初の {lim['live_trial_trades']} 回の決済は試用です。その損失（含み損も数えます）が残高の {lim['live_trial_loss_pct']:g}% に"
+        "達したら、EA がすぐに止めます。",
+        f"通算の R が最高点から、ゲートのテストでの最大の下落の {lv['remove_dd_mult']:g} 倍まで下がったら外します。多くても "
+        f"{lv['remove_dd_max_r']:g}R、1 回ごとの差が大きい版は {lv['remove_wide_max_r']:g}R です。",
+        f"決済 {lv['remove_check_from']} 回目と、その後 {lv['remove_check_every']} 回ごとに、通算がマイナスなら外します。",
+        f"バックテストどおりなら {g['forward']['remove_e_short']:g} 回に 1 回も起きないほど悪い成績なら外します。",
+        "フォワードのデモから外れたら、本番からも外します。",
+        "外した版を本番に戻すには、ゲートからやり直しです。"]
 
 
 def gone_modules(rows: list[dict], t: pd.DataFrame) -> list[str]:
@@ -335,7 +347,7 @@ def period_details(kind: str, a: date, b: date, g: dict, trades: pd.DataFrame, r
     out += [f"| {day_ja(d['day'])} | {d['net']:+,.0f} | {d['r']:+.1f} | {d['trades']} | {d['wins']} | "
             f"{d['other'] + d['late']:+,.0f} | {d['balance']:,.0f} |" for d in days if a <= _day(d["day"]) <= b]
     out += ["", "## モジュール（いま本番にあるもの）", "",
-            "| モジュール | 期間の R | 期間の取引 | 通算 R | 通算の取引 | 通算（円） | 想定 R（80% の幅） | 最高点からの下落 R | 外す基準 R | "
+            "| モジュール | 期間の R | 期間の取引 | 通算 R | 通算の取引 | 通算（円） | 想定 R（80% の幅） | 最高点からの下落 R（いま / 最大） | 外す基準 R | "
             "約定コスト（想定比） | デモとの差（R/回） |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for r in rows:
         x = t[t["magic"].astype("int64") == r["magic"]] if len(t) else t
@@ -343,7 +355,7 @@ def period_details(kind: str, a: date, b: date, g: dict, trades: pd.DataFrame, r
         cost = "―" if r["cost_ratio"] is None else f"{r['cost_ratio']:.2f}"
         gap = "―" if r["demo_gap_r"] is None else f"{r['demo_gap_r']:+.2f}（{r['demo_pairs']} 回）"
         out.append(f"| {r['name']} | {r_sum(x):+.1f} | {len(x)} | {r['r']:+.1f} | {r['trades']} | {r['net']:+,.0f} | "
-                   f"{exp} | {r['dd_r']:.1f} | -{r['limit_r']:.1f} | {cost} | {gap} |")
+                   f"{exp} | {r['dd_now']:.1f} / {r['dd_r']:.1f} | -{r['limit_r']:.1f} | {cost} | {gap} |")
     out += ["", *gone_modules(rows, t)]
     if len(skips):
         out += ["", "## 見送り", "", "| モジュール | 理由 | 回数 |", "|---|---|---:|"]
