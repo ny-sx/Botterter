@@ -254,8 +254,13 @@ class Runner:
                 f"Where-Object {{ $_.CommandLine -match 'botterterw?\\.exe\"?\\s+{cmd}\\s*$' }}; "
                 "foreach ($x in $p) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }; "
                 f"Start-Sleep -Seconds 3; Start-ScheduledTask -TaskName '{name}'; Start-Sleep -Seconds 5; "
-                f"\"動いていた $(@($p).Count) 個を止めて、始め直しました（$((Get-ScheduledTask -TaskName '{name}').State)）\"")
-            res.append((name, ok, msg.splitlines()[-1] if msg else ""))
+                f"\"$(@($p).Count) $((Get-ScheduledTask -TaskName '{name}').State)\"")
+            msg = msg.splitlines()[-1] if msg else ""
+            if ok:
+                ended, _, state = msg.partition(" ")
+                ok = state == "Running"                            # else it ended at once, with the new code
+                msg = f"動いていた {ended} 個を止めて、始め直しました" if ok else "始め直しましたが、動いていません"
+            res.append((name, ok, msg))
         return res
 
     def start_push_task(self) -> tuple[bool, str]:

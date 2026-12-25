@@ -236,14 +236,18 @@ def test_a_failed_fx_task_is_not_called_restarted(tmp_path, monkeypatch):
 
 
 def test_what_is_said_about_the_fx_tasks(tmp_path, monkeypatch):
-    """A merged GOLD fix restarts them (src/botterter/fx/), so this stands in the GOLD channel: no English, and tasks
-    that the human switched off are not "not registered"."""
-    asked, answers = [], [(True, "botterter-fx-collect|C:\\b\\botterterw.exe|fx collect\nbotterter-fx-daily|x|y"),
-                          (True, "said"), (True, "")]
+    """A merged GOLD fix restarts them (src/botterter/fx/), so this stands in the GOLD channel: no English, one that
+    ended at once with the new code is not called restarted, and tasks that the human switched off are not "not
+    registered"."""
+    asked, tasks = [], "botterter-fx-collect|C:\\b\\botterterw.exe|fx collect\nbotterter-fx-daily|x|y"
+    answers = [(True, tasks), (True, "2 Running"), (True, tasks), (True, "0 Ready"), (True, tasks),
+               (False, "no\ndenied"), (True, "")]
     monkeypatch.setattr(pm, "_ps", lambda script, **kw: asked.append(script) or answers[len(asked) - 1])
-    assert pm.Runner().restart_fx_tasks() == [("botterter-fx-collect", True, "said")]
-    assert "$_.State -ne 'Disabled'" in asked[0] and "個を止めて、始め直しました" in asked[1]
-    assert "process(es)" not in asked[1]
+    did = [pm.Runner().restart_fx_tasks() for _ in range(3)]
+    assert did == [[("botterter-fx-collect", True, "動いていた 2 個を止めて、始め直しました")],
+                   [("botterter-fx-collect", False, "始め直しましたが、動いていません")],
+                   [("botterter-fx-collect", False, "denied")]]
+    assert "$_.State -ne 'Disabled'" in asked[0] and "Start-ScheduledTask -TaskName 'botterter-fx-collect'" in asked[1]
     runner = FakeRunner()
     runner.restart_fx_tasks = pm.Runner().restart_fx_tasks
     _, post, _, msgs, _, _ = _setup(tmp_path, ["fx"], runner=runner, cfg=RESTART)
