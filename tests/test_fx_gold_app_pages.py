@@ -228,12 +228,12 @@ async def test_only_the_figures_fade_while_the_pc_is_asked(site):
 async def test_nothing_is_replaced_under_a_finger(site):
     """A refresh between a finger's down and up took the button away, and what came in its place was pressed."""
     asked = "performance.getEntriesByName(location.origin + '/api/live').length"
-    async with site.tab(fast=True) as t:
+    async with site.tab() as t:
         await says(t, "稼働中", where=STATE)
-        await asyncio.sleep(0.6)                                        # 6 seconds of the page: it asks again when seen
         site.views.over = {"closed": True}
-        n = await t.js(f"(() => {{ window.was = document.querySelector('.halt'); dispatchEvent(new PointerEvent("
-                       f"'pointerdown')); document.dispatchEvent(new Event('visibilitychange')); return {asked}; }})()")
+        n = await t.js("(() => { const n = Date.now; Date.now = () => n() + 6e3; "           # it asks again when seen
+                       "window.was = document.querySelector('.halt'); dispatchEvent(new PointerEvent('pointerdown')); "
+                       f"document.dispatchEvent(new Event('visibilitychange')); return {asked}; }})()")
         await t.until(f"{asked} > {n}")
         await asyncio.sleep(0.15)
         assert await t.js("window.was.isConnected")
