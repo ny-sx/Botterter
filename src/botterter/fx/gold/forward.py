@@ -98,8 +98,13 @@ def _fmt(v: float) -> str:
     return repr(float(v))
 
 
+def host_template(root: Path | None = None) -> Path:
+    return paths(root).mql5 / "Experts" / "Botterter" / "Gold" / "GoldHost.mq5.tmpl"
+
+
 def build_hash(entries: list[dict], root: Path | None = None) -> str:
-    h = hashlib.sha256((framework_hash(root) + limits_hash(root)).encode())
+    """What a host is made of; a build with another hash replaces it."""
+    h = hashlib.sha256((framework_hash(root) + limits_hash(root)).encode() + host_template(root).read_bytes())
     for e in sorted(entries, key=lambda e: e["magic"]):
         h.update(json.dumps([e["name"], e["version"], e["magic"], e["params"]], sort_keys=True).encode())
     return h.hexdigest()[:12]
@@ -107,7 +112,7 @@ def build_hash(entries: list[dict], root: Path | None = None) -> str:
 
 def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None = None) -> str:
     """entries: {name, version, magic, params, module: Module}. kind: one of HOST_DEFINES."""
-    tmpl = (paths(root).mql5 / "Experts" / "Botterter" / "Gold" / "GoldHost.mq5.tmpl").read_text(encoding="utf-8")
+    tmpl = host_template(root).read_text(encoding="utf-8")
     incs, adds = [], []
     for e in sorted(entries, key=lambda e: e["magic"]):
         m: Module = e["module"]
@@ -287,16 +292,22 @@ def tier_needs(tier: str | None, fw: dict) -> tuple[int, int]:
     return int(fw["min_days"]), int(fw["min_trades"])
 
 
+def next_look(last: int | None, tier: str | None, fw: dict) -> int:
+    """The business day of the next look of a forward version; last: the day of the last one judged; fw: rules_for."""
+    need, every = tier_needs(tier, fw)[0], int(fw["look_every_days"])
+    return need if last is None or last < need else last + every - (last - need) % every
+
+
 def look_due(row: dict, fw: dict) -> int | None:
-    """The number of the look at which a forward version is judged now, None between two looks; fw: rules_for. (human
-    decision 2026-12-25) The first look is due with the business days of its tier, then one every look_every_days:
-    judged every morning, a module without an edge got a new chance each day. row["look"] is the last one judged, so a
-    look that fell on a day without an evaluation is made up for. Not graded yet (grade_passes): the look waits."""
-    over = row["days"] - tier_needs(row.get("tier"), fw)[0]
-    if over < 0 or row.get("unseen_t") is None:
+    """The business day of the look at which a forward version is judged now, None between two looks; fw: rules_for.
+    (human decision 2026-12-25) The first look is due with the business days of its tier, then one every
+    look_every_days: judged every morning, a module without an edge got a new chance each day. row["look_day"] is the
+    last one judged, so a look that fell on a day without an evaluation is made up for, and a version whose tier changes
+    (grade_passes) neither waits longer nor gets an extra look. Not graded yet: the look waits."""
+    tier, days = row.get("tier"), row["days"]
+    if days < next_look(row.get("look_day"), tier, fw) or row.get("unseen_t") is None:
         return None
-    look, last = over // int(fw["look_every_days"]), row.get("look")
-    return look if last is None or look > last else None
+    return days - (days - tier_needs(tier, fw)[0]) % int(fw["look_every_days"])
 
 
 TIERS = ("strong", "standard", "weak")          # the order in which waiting versions enter
@@ -579,15 +590,19 @@ def deals_frame(deals: list[dict]) -> pd.DataFrame:
 
 
 def fetch_deals(bridge, from_day: date, to_day: date, chunk_days: int = 30) -> list[dict]:
-    """Every deal of the forward account with a GOLD-lane magic number, [from_day, to_day] in server days."""
+    """Every deal of the forward account that belongs to a GOLD-lane magic number, [from_day, to_day] in server days.
+    (2026-12-25) A close by hand (phone, web) has the magic 0: it is the module's that opened the position, as in the EA
+    (Framework.mqh, Opener)."""
     out, d = [], from_day
     while d <= to_day:
         e = min(d + timedelta(days=chunk_days - 1), to_day)
         f_s = int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
         t_s = int(datetime(e.year, e.month, e.day, tzinfo=timezone.utc).timestamp()) + 86399
-        out += bridge.deals(f_s, t_s, MAGIC_BASE + 1, MAGIC_MAX)
+        out += bridge.deals(f_s, t_s)
         d = e + timedelta(days=1)
-    return out
+    opener = {x["position_id"]: x["magic"] for x in out if x["entry"] not in OUT_ENTRIES}
+    out = [x if x["magic"] else {**x, "magic": opener.get(x["position_id"], 0)} for x in out]
+    return [x for x in out if MAGIC_BASE < int(x["magic"]) <= MAGIC_MAX]
 
 
 def host_trades(g: dict, prefix: str = "fwd-") -> pd.DataFrame:
@@ -887,11 +902,11 @@ def evaluate_forward(cfg: dict, g: dict, root: Path | None = None, bridge=None, 
         before = last_rows(root)
         full = sum(r["status"] in IN_A_SLOT for r in rows) >= int(g["forward"]["max_modules"])
         for r in rows:
-            r["look"] = before.get((r["name"], r["version"]), {}).get("look")
+            r["look_day"] = before.get((r["name"], r["version"]), {}).get("look_day")
             ev, why = decide(r, g, full)
             due = look_due(r, rules_for(r["slow"], g["forward"]))
             if due is not None:
-                r["look"] = due                     # judged: the next one in look_every_days business days
+                r["look_day"] = due                 # judged: the next one in look_every_days business days
             if ev:
                 reg.forward_event(r["name"], r["version"], ev, {"why": why, **{k: r[k] for k in (
                     "days", "closes", "net", "ret", "e_edge", "e_short", "cost_ratio", "dd_r", "r_trades",
@@ -1062,7 +1077,8 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         tot_today += t_net
         days = len(weekdays(date.fromisoformat(r["entered"]), today_srv))
         gdd = r.get("gate_dd_r")
-        need_days, need_closes = tier_needs(r.get("tier"), rules_for(r["slow"], fw))
+        rules, last = rules_for(r["slow"], fw), before.get(key, {}).get("look_day")
+        need_days, need_closes = tier_needs(r.get("tier"), rules)
         # one line of figures per module since 2026-12-24 (up to 30 modules and more; what is out of its bounds is said
         # with ⚠), and under it what the module does (human request 2026-12-24)
         line = (f"- `{r['name']}`" + (f" v{r['version']}" if names.count(r["name"]) > 1 else "")
@@ -1074,11 +1090,10 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
             line += f"、ほかに強制決済 {len(hand)} 回（集計外、{sum(hand):+,.0f} 円）"
         if r["status"] != "forward":
             line += f"。{STATUS_JA.get(r['status'], r['status'])}"
-        elif days < need_days:
+        elif days < need_days and last is None:
             line += f"。最初の判定まで {days}/{need_days} 営業日・決済 {r['live_closes']}/{need_closes} 回"
         else:
-            last = before.get(key, {}).get("look")
-            left = need_days + (0 if last is None else last + 1) * int(fw["look_every_days"]) - days
+            left = next_look(last, r.get("tier"), rules) - days
             line += (f"。次の判定は{f' {left} 営業日後' if left > 0 else '明朝'}・決済 {r['live_closes']}/{need_closes} 回")
         if r["status"] == "forward":
             ut = r["unseen_t"]

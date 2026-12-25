@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -43,6 +44,7 @@ import numpy as np
 import pandas as pd
 
 from ...child import background_window, fast_cores
+from ...fsutil import read_json, write_json
 from .mql import FRAMEWORK_FILES, Module, framework_hash, module_file_name, render_test_wrapper, set_file_text, \
     test_expert_name
 from .settings import common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
@@ -79,6 +81,8 @@ class CompileError(TesterError):
 REAL_TICKS = 4               # the ini's Model: every tick based on real ticks (1 = 1 minute OHLC, old_years.py)
 NO_SUMMARY = "the framework wrote no summary"   # a failed run without results: not counted (decision 2026-12-21)
 NOT_RUN = "not_run"          # the tester agent never started (memory pressure, 2026-12-20): not counted as a test
+ABORTED = "aborted"          # the PC or the process stopped before the run was recorded (gate.scan_taints)
+STARTED_FILE = "started.json"        # in the run's folder: the record it gets then
 COMPILE_RETRY_S = 30
 RUN_RETRY_S = 60
 TERMINAL_CRASH_S = 30     # 2026-12-24: a tester terminal that ends this soon, without a summary and without one line
@@ -156,15 +160,41 @@ class Launcher:
             proc.wait()
             return "timeout"
 
-    def running(self, terminal: Path) -> bool:
+    def pids(self, terminal: Path) -> list[int]:
+        """The processes of this terminal64.exe (by path: every terminal on this PC has a folder of its own)."""
         target = str(Path(terminal)).replace("/", "\\").lower()
-        ps = ("Get-Process terminal64 -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }")
+        ps = "Get-Process terminal64 -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.Id)`t$($_.Path)\" }"
         try:
             out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
                                  timeout=60).stdout
         except (OSError, subprocess.TimeoutExpired):
-            return False
-        return any(line.strip().lower() == target for line in out.splitlines())
+            return []
+        rows = [line.strip().partition("\t") for line in out.splitlines()]
+        return [int(pid) for pid, _, path in rows if pid.isdigit() and path.strip().lower() == target]
+
+    def running(self, terminal: Path) -> bool:
+        return bool(self.pids(terminal))
+
+    def close(self, terminal: Path, wait_s: float = 60.0) -> int:
+        """End every process of this terminal; how many there were. Only for the tester terminal, by a caller that holds
+        the tester lock and saw it closed before its own start: whatever runs there now is that start's.
+
+        (2026-12-25) It need not be the process we started. MT5 puts in an update at a start: it ends within a second,
+        and its updater opens it again about 9 s later without our config (seen 2026-12-20). After a crash at start the
+        MetaTrader5 package opens one of its own. Nobody closed such a terminal, and an open one holds up the gate, the
+        research tests and the M1 bars."""
+        found = self.pids(terminal)
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGTERM)                 # Windows: TerminateProcess
+            except OSError as e:
+                log.warning("tester terminal %s (pid %s) was not ended: %s", terminal, pid, e)
+        deadline = time.time() + wait_s
+        while found and self.pids(terminal) and time.time() < deadline:
+            time.sleep(1)
+        if found:
+            log.warning("closed the tester terminal that was still open (pid %s)", ", ".join(map(str, found)))
+        return len(found)
 
     def free_mb(self) -> float:
         class MEMORYSTATUSEX(ctypes.Structure):
@@ -554,7 +584,7 @@ class RunSpec:
 @dataclass
 class RunResult:
     spec: RunSpec
-    status: str                       # done | failed | timeout | compile_error | unavailable
+    status: str                       # done | failed | timeout | compile_error | not_run | aborted
     trades: pd.DataFrame = field(default_factory=pd.DataFrame)
     daily: pd.DataFrame = field(default_factory=pd.DataFrame)
     summary: dict = field(default_factory=dict)
@@ -565,12 +595,14 @@ class RunResult:
     report_html: str | None = None
     run_dir: Path | None = None
     real_from: date | None = None     # first day of the broker's real ticks in this run (tester journal)
+    started: float | None = None      # when the tester terminal was started for it
 
     def record(self) -> dict:
         s = self.spec
         return {"run_id": s.run_id, "kind": s.kind, "name": s.module.name, "version": s.module.version,
                 "params_json": s.params, "from_date": s.from_date.isoformat(), "to_date": s.to_date.isoformat(),
-                "research_run": s.research_run, "job_id": s.job_id, "finished": time.time(), "status": self.status,
+                "research_run": s.research_run, "job_id": s.job_id, "started": self.started, "finished": time.time(),
+                "status": self.status,
                 "trades": int(self.stats.get("trades", 0)) if self.stats else None,
                 "net": self.stats.get("net") if self.stats else None,
                 "net_r": self.stats.get("net_r") if self.stats else None, "quality": self.quality,
@@ -582,12 +614,16 @@ class RunResult:
                                           if k not in ("by_month",)}}}
 
 
+LOCK_REFUSED_S = 2.0         # Windows refuses the name of a lock for a moment while its last holder deletes it
+
+
 class TesterLock:
     def __init__(self, p: Path, stale_s: float):
         self.p, self.stale_s, self.held = p, stale_s, False
 
     def acquire(self, wait_s: float = 0.0, poll_s: float = 15.0) -> bool:
         deadline = time.time() + wait_s
+        refused = time.monotonic() + LOCK_REFUSED_S
         self.p.parent.mkdir(parents=True, exist_ok=True)
         while True:
             try:
@@ -603,6 +639,13 @@ class TesterLock:
                         continue
                 except FileNotFoundError:
                     continue
+                except PermissionError:          # being deleted: the next try gets it or says why not
+                    pass
+            except PermissionError:
+                if time.monotonic() > refused:   # not a lock that is being deleted
+                    raise
+                time.sleep(0.02)
+                continue
             if time.time() + poll_s > deadline:
                 return False
             time.sleep(poll_s)
@@ -675,6 +718,7 @@ class Tester:
     def run(self, spec: RunSpec, lock_wait_s: float = 0.0, compile_only: bool = False) -> RunResult:
         if not self.lock.acquire(lock_wait_s):
             raise TesterBusy("another tester job is running (state/fx/gold/tester.lock)")
+        terminal = Path(self.g["tester"]["terminal"])
         try:
             if not compile_only:
                 self._wait_free(600)          # MetaEditor fails silently when memory is short too (2026-12-20)
@@ -684,13 +728,16 @@ class Tester:
                 return RunResult(spec, "compile_error", message="\n".join(e.errors[:20]))
             if compile_only:
                 return RunResult(spec, "compiled", message="0 errors")
-            self._wait_free(600)
-            res = self._execute(spec)
-            if res.status == NOT_RUN:         # the tester agent never started: once more after a pause
-                log.warning("tester run %s did not start (%s); one retry", spec.run_id, res.message)
-                time.sleep(RUN_RETRY_S)
+            for retry in (True, False):
                 self._wait_free(600)
                 res = self._execute(spec)
+                if res.status != NOT_RUN:
+                    break
+                # the tester agent never started: once more after a pause, in which MT5 may have opened itself again
+                # (an update, Launcher.close): that terminal is ours too
+                log.warning("tester run %s did not start (%s)%s", spec.run_id, res.message, "; one retry" * retry)
+                time.sleep(RUN_RETRY_S)
+                self.launcher.close(terminal)
             return res
         finally:
             self.lock.release()
@@ -712,8 +759,11 @@ class Tester:
                                 spec.from_date, spec.to_date, report_rel, spec.symbol, spec.model, spec.deposit),
                        encoding="utf-8")
         t0 = time.time()
+        cut_off = RunResult(spec, ABORTED, started=t0,
+                            message="the PC or the process stopped before the run was recorded")
+        write_json(ini.parent / STARTED_FILE, {**cut_off.record(), "finished": None})
         outcome = self.launcher.run_terminal(Path(g["tester"]["terminal"]), ini, float(g["tester"]["timeout_min"]) * 60)
-        res = RunResult(spec, "done", run_dir=ini.parent)
+        res = RunResult(spec, "done", run_dir=ini.parent, started=t0)
         if outcome == "timeout":
             res.status, res.message = "timeout", f"no result within {g['tester']['timeout_min']} min"
             return res
@@ -856,11 +906,11 @@ _REAL = re.compile(r"\t(?P<sym>[^\t]+?)\s*:\s*real ticks begin from (?P<d>\d{4}\
 REAL_FROM_FILE = "real_ticks_from.txt"
 
 
-def real_ticks_from(term_dir: Path, run_id: str, symbol: str) -> date | None:
+def real_ticks_from(term_dir: Path, run_id: str, symbol: str, cache: Path | None = None) -> date | None:
     """First day of `symbol`'s real ticks in run `run_id`, from the tester agent's journal ("GOLD# : real ticks begin
     from 2026.07.13 00:00:00" after the run's RunId input). None when the journal has no such line."""
     found = None
-    for r in journal_runs(Path(term_dir)):
+    for r in journal_runs(Path(term_dir), cache):
         if r["run_id"] == run_id and symbol in r["real_from"]:
             found = r["real_from"][symbol]
     return datetime.strptime(found, "%Y.%m.%d").date() if found else None
@@ -870,7 +920,7 @@ def run_real_from(g: dict, spec: RunSpec, root: Path | None = None) -> date | No
     """First real-tick day of a run: the journal's line for the run's symbol; for the Dukascopy custom symbol, when
     the journal has no such line, the first day the import put into it (its ticks are all real)."""
     sym = spec.symbol or str(g["symbol"])
-    d = real_ticks_from(terminal_dir(g), spec.run_id, sym)
+    d = real_ticks_from(terminal_dir(g), spec.run_id, sym, journal_cache(root))
     h = g.get("history") or {}
     if d is None and h.get("source") == "dukascopy" and sym == h.get("custom_symbol"):
         from .history import first_imported
@@ -891,40 +941,66 @@ def read_real_from(run_dir: Path) -> date | None:
     return None if s in ("", "none") else date.fromisoformat(s)
 
 
-def journal_runs(term_dir: Path) -> list[dict]:
+def journal_cache(root: Path | None = None) -> Path:
+    return paths(root).state / "journal_cache.json"
+
+
+def journal_runs(term_dir: Path, cache: Path | None = None) -> list[dict]:
     """Every 'testing of ...' line in the tester's journals with the RunId input that follows it and the first day
-    of real ticks per symbol the run reported (real_from: {symbol: 'YYYY.MM.DD'})."""
-    out = []
+    of real ticks per symbol the run reported (real_from: {symbol: 'YYYY.MM.DD'}).
+
+    cache: what each file gave, by its size and time. MT5 keeps every journal (330 MB after six days), and the worker
+    reads them every 15 minutes and after every run: only the files that changed are read (2026-12-25)."""
     logs = list((term_dir / "Tester" / "logs").glob("*.log")) + list(term_dir.glob("Tester/Agent-*/logs/*.log"))
+    how = [x.pattern for x in (_TESTING, _RUNID, _REAL)]            # other patterns read the files again
+    try:
+        old = read_json(cache) if cache else {}
+    except OSError:                                                 # another process is replacing it
+        old = {}
+    before = old.get("files", {}) if old.get("how") == how else {}
+    files = {}
     for p in sorted(logs):
+        was = before.get(str(p)) or {}
         try:
-            lines = read_text_any(p).splitlines()
+            st = p.stat()                                           # before the read: what is added then is read later
+            seen = [st.st_size, st.st_mtime_ns]
+            files[str(p)] = was if was.get("seen") == seen else {"seen": seen, "runs": _file_runs(read_text_any(p))}
         except OSError:
             continue
-        for i, line in enumerate(lines):
-            m = _TESTING.search(line)
-            if not m:
-                continue
-            expert = m.group("expert").replace("/", "\\").split("\\")[-1]
-            run_id, real_from = None, {}
-            for k, nxt in enumerate(lines[i + 1:]):
-                if _TESTING.search(nxt):
-                    break
-                r = _RUNID.search(nxt) if run_id is None and k < 80 else None
-                if r:
-                    run_id = r.group(1)
-                rt = _REAL.search(nxt)
-                if rt:
-                    real_from.setdefault(rt.group("sym").strip(), rt.group("d"))
-            out.append({"file": p.name, "expert": expert, "from": m.group("frm"), "to": m.group("to"),
-                        "run_id": run_id, "real_from": real_from})
+    if cache and files != before:
+        try:
+            write_json(cache, {"how": how, "files": files}, indent=None)
+        except OSError as e:                                        # another process writes it, too
+            log.info("journal cache not written: %r", e)
+    return [{"file": Path(p).name, **r} for p, f in files.items() for r in f["runs"]]
+
+
+def _file_runs(text: str) -> list[dict]:
+    out, lines = [], text.splitlines()
+    for i, line in enumerate(lines):
+        m = _TESTING.search(line)
+        if not m:
+            continue
+        expert = m.group("expert").replace("/", "\\").split("\\")[-1]
+        run_id, real_from = None, {}
+        for k, nxt in enumerate(lines[i + 1:]):
+            if _TESTING.search(nxt):
+                break
+            r = _RUNID.search(nxt) if run_id is None and k < 80 else None
+            if r:
+                run_id = r.group(1)
+            rt = _REAL.search(nxt)
+            if rt:
+                real_from.setdefault(rt.group("sym").strip(), rt.group("d"))
+        out.append({"expert": expert, "from": m.group("frm"), "to": m.group("to"), "run_id": run_id,
+                    "real_from": real_from})
     return out
 
 
-def scan_journal(term_dir: Path, known_run_ids: set[str]) -> list[dict]:
+def scan_journal(term_dir: Path, known_run_ids: set[str], cache: Path | None = None) -> list[dict]:
     """Runs of GoldTest_ experts that botterter did not record (name, version, run_id, from, to)."""
     out, seen = [], set()
-    for r in journal_runs(Path(term_dir)):
+    for r in journal_runs(Path(term_dir), cache):
         m = _EXPERT.search(r["expert"])
         if not m or (r["run_id"] and r["run_id"] in known_run_ids):
             continue

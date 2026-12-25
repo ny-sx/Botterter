@@ -35,12 +35,14 @@ from datetime import date
 from pathlib import Path
 
 from ...config import PROJECT_ROOT
+from ...fsutil import read_json, write_json
 from .gate import (GoldRefused, import_manual, request_gate, research_lock_held, research_session, run_gate_jobs,
                    run_test, scan_taints, today)
 from .mql import LintError, load_module
 from .registry import GoldRegistry
 from .control import KILL_ALL_FILE
 from .settings import common_files, load_gold_settings, paths
+from .tester import Launcher
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
@@ -106,10 +108,8 @@ def probe_text(cfg: dict, g: dict, root: Path | None = None) -> str:
     start, end = date.fromisoformat(str(g["tester"]["history_from"])), today()
     spec = RunSpec("probe", m, m.defaults(), start, end)
     res = Tester(cfg, g, root).run(spec, lock_wait_s=600)
-    rec = res.record()
-    rec["started"] = time.time()
     with GoldRegistry(root=root) as reg:
-        reg.record_run(rec)
+        reg.record_run(res.record())
     if res.status != "done":
         return f"probe {spec.run_id}: {res.status} {res.message}"
     # A day counts only from the broker's first real tick (tester journal): before it MT5 replays ticks generated
@@ -168,6 +168,33 @@ def early_close_step(root: Path | None = None) -> list[str]:
     return [f"FAILED {why}"] if why else []
 
 
+TESTER_OPEN_ALERT_H = 2.0
+
+
+def tester_open_step(g: dict, root: Path | None = None, launcher: Launcher | None = None,
+                     now_s: float | None = None) -> list[str]:
+    """FAILED (the ops service posts it) once the tester terminal has been open for TESTER_OPEN_ALERT_H hours without a
+    test. Every gate job, research test and M1 update waits for it and says so nowhere else (2026-12-25). It is not
+    closed here: a human may be using it."""
+    from .tester import tester_busy
+
+    term, mark = Path(g["tester"]["terminal"]), paths(root).state / "tester_open.json"
+    if tester_busy(g, root):
+        return []
+    if not term.exists() or not (launcher or Launcher()).running(term):
+        mark.unlink(missing_ok=True)
+        return []
+    now = time.time() if now_s is None else now_s
+    since = read_json(mark).get("since")
+    if since is None:
+        write_json(mark, {"since": now})
+    hours = (now - float(since or now)) / 3600
+    if hours < TESTER_OPEN_ALERT_H:
+        return [f"open without a test for {hours:.1f} h: the gate, the tests and the M1 bars wait"]
+    return [f"FAILED テスト用の MT5（{term.parent}）が {hours:.0f} 時間、テストなしで開いたままです。閉じるまで、ゲート・"
+            "研究のテスト・1 分足の更新は待ちます。使っていなければ、PC でその窓を閉じてください"]
+
+
 SCREEN_TIMEOUT_S = 1800
 
 
@@ -213,6 +240,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("live host", lambda: [update_live_host(g, root)]),
                      ("terminals", lambda: ensure_other_terminals(cfg, g)),
                      ("calendar", lambda: calendar_step(cfg)), ("early closes", lambda: early_close_step(root)),
+                     ("tester terminal", lambda: tester_open_step(g, root)),
                      ("taints", lambda: taint_step(g, root)), ("history", lambda: worker_step(cfg, g, root)),
                      ("m1 bars", lambda: [m1_update(cfg, g, root=root)]),
                      ("xm ticks", lambda: keep_xm_ticks(cfg, g, root)),

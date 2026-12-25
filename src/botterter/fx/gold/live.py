@@ -162,23 +162,28 @@ def halts(g: dict) -> list[dict]:
 
 def resume_live(g: dict, who: str = "cli") -> list[str]:
     """Lift the live kill file and every halt: the live hosts measure their start balance, peak and the week / month
-    from now on (the start and peak files are removed, resume_<login>.txt = 0 asks the host to stamp the time)."""
+    from now on (the start and peak files are removed, resume_<login>.txt = 0 asks the host to stamp the time).
+
+    What stops the host goes last (2026-12-25): it looks every 5 s, and one that started again before its baselines were
+    gone kept the old start balance and peak in memory. After a withdrawal it would have halted again at once."""
     d = host_dir(g)
+    d.mkdir(parents=True, exist_ok=True)
     out = []
-    p = live_kill_path(g)
-    if p.exists():
-        p.unlink()
-        out.append("live kill switch off")
     logins = {h["login"] for h in halts(g)} | {s["login"] for s in read_statuses(g, "live") if s.get("login")}
-    for login in sorted(logins - _left_alone(g)):
+    logins = sorted(logins - _left_alone(g))
+    for login in logins:
+        for f in (d / f"host_{login}_start.txt", d / f"peak_{login}.txt"):
+            f.unlink(missing_ok=True)
+        (d / f"resume_{login}.txt").write_text("0\n", encoding="utf-8")
+    for login in logins:
         h = d / f"halt_{login}.txt"
         if h.exists():
             out.append(f"halt of {login} lifted ({h.read_text(encoding='utf-8', errors='replace').strip()})")
             h.unlink()
-        for f in (d / f"host_{login}_start.txt", d / f"peak_{login}.txt"):
-            f.unlink(missing_ok=True)
-        d.mkdir(parents=True, exist_ok=True)
-        (d / f"resume_{login}.txt").write_text("0\n", encoding="utf-8")
+    p = live_kill_path(g)
+    if p.exists():
+        p.unlink()
+        out.append("live kill switch off")
     log.info("gold live resumed by %s: %s", who, out)
     return out or ["nothing was stopped"]
 
@@ -502,6 +507,11 @@ def build_host(g: dict, root: Path | None = None, launcher: Launcher | None = No
         except TesterUnavailable as e:
             return f"FAILED the live host was not compiled (the old build keeps running, tried again every run): {e}"
         new_keys = {(e["name"], e["version"]) for e in entries}
+        # the end of a research run removes the records written meanwhile, and with host_live.json written nothing would
+        # write them again: a module without its live_entered is never judged for the removal (2026-12-25). A rehearsal
+        # has books of its own.
+        if kind == "live" and new_keys != prev_keys and research_lock_held(root):
+            return "a gold research run began while the live host was compiled: it is built and recorded after the run"
         for e in entries:
             if (e["name"], e["version"]) not in prev_keys:
                 reg.forward_event(e["name"], e["version"], "live_entered",
@@ -573,8 +583,10 @@ def check_trials(g: dict, root: Path | None = None, now_s: float | None = None) 
 # ------------------------------------------------------------------ does it still earn its place? (2026-12-24)
 Z80 = 1.2816                     # 80 % of a normal distribution lie within +- this many standard deviations
 PAIR = pd.Timedelta(minutes=2)   # the live and the demo entry of one signal
-# closes by a human or by a limit of one of the two accounts: such a pair says nothing about prices and fills
-NOT_THE_MODULE = ("kill", "halt", "manual_window", "removed", "trial_loss", "account_daily_loss", "account_stop")
+# closes by a human ("other": by hand, the phone) or by a limit of one of the two accounts: such a pair says nothing
+# about prices and fills
+NOT_THE_MODULE = ("kill", "halt", "manual_window", "removed", "trial_loss", "account_daily_loss", "account_stop",
+                  "other", "stop_out")
 
 
 def removal_limit(gate_dd_r: float | None, sd_r: float | None, g: dict) -> float:
