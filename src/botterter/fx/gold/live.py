@@ -180,6 +180,16 @@ def resume_live(g: dict, who: str = "cli") -> list[str]:
     return out or ["nothing was stopped"]
 
 
+def resumed_at(g: dict, login: str | None) -> float:
+    """The server time (s) from which this account's EA counts the week, the month, the peak and the start: the last
+    再開. 0 = never resumed, inf = asked for and not stamped by the EA yet."""
+    try:
+        v = float((host_dir(g) / f"resume_{login}.txt").read_text(encoding="utf-8").strip() or 0)
+    except (OSError, ValueError):
+        return 0.0
+    return v or float("inf")
+
+
 # ------------------------------------------------------------------ restarting the live terminal
 def _ps(cmd: str, timeout_s: float = 60) -> str:
     r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True,

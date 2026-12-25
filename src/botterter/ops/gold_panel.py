@@ -22,7 +22,7 @@ import re
 import threading
 import time
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -82,9 +82,17 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
         cal, cal_at = None, None
     lim = RH.limits(root)[0]
     today = server_date(now, g["server_time"])
+
+    def net(first: date) -> float:
+        if not len(trades):
+            return 0.0
+        t = trades["close_time"]
+        return float(trades.loc[(t >= str(first)) & (t < str(today + timedelta(days=1))), "net"].sum())
+
     return {"now": now, "g": g, "rehearsal": RH.running(root), "status": s, "age_min": L.status_age_min(s, now),
             "limits": lim, "trades": trades,
-            "day_net": float(trades.loc[trades["close_time"].dt.date == today, "net"].sum()) if len(trades) else 0.0,
+            "nets": {"今日": net(today), "今週": net(today - timedelta(days=today.weekday())),
+                     "今月": net(today.replace(day=1))},
             "kill": L.live_kill_path(g).exists(), "kill_all": (common_files(g) / C.KILL_ALL_FILE).exists(),
             "halts": L.halts(g), "control": C.read_control(g), "rows": L.judge_live(g, root, now, trades, status=s),
             "names": {m: nv[0] for m, nv in slots.items()}, "waiting": waiting, "calendar_at": cal_at,
@@ -124,6 +132,16 @@ def room(s: dict, lim: dict) -> dict[str, float]:
     if num(s, "start_balance") > 0:
         out["開始時から"] = eq - num(s, "start_balance") * lim["live_account_stop_pct"] / 100
     return out
+
+
+def counted_from(g: dict, s: dict, now_s: float) -> str:
+    """The rest of the month after a 再開: the EA counts its limits from then on (only the day's goes on), while the
+    results shown beside them are those of the whole week and month."""
+    t = L.resumed_at(g, s.get("login"))
+    if not 0 < t < float("inf"):
+        return ""
+    day = datetime.fromtimestamp(t, timezone.utc).date()
+    return f"{C.jst_text(g, t)} の再開から数えています" if day >= server_date(now_s, g["server_time"]).replace(day=1) else ""
 
 
 def _unread_at_rest(snap: dict) -> bool:
@@ -246,8 +264,11 @@ def panel_text(snap: dict) -> str:
     if s is not None and num(s, "balance") > 0:
         floating = num(s, "equity") - num(s, "balance")
         head += ["", f"残高 **{num(s, 'balance'):,.0f} 円**（含み損益 {floating:+,.0f} 円）",
-                 f"今日 {snap['day_net']:+,.0f} 円・今週 {num(s, 'week_net'):+,.0f} 円・今月 {num(s, 'month_net'):+,.0f} 円",
+                 "・".join(f"{k} {v:+,.0f} 円" for k, v in snap["nets"].items()),
                  "損失の上限まで: " + "・".join(f"{k} {max(v, 0):,.0f} 円" for k, v in room(s, snap["limits"]).items())]
+        counted = counted_from(snap["g"], s, snap["now"])
+        if counted:
+            head.append(f"-# 「今日」のほかの上限は、{counted}")
     mods = _module_lines(snap)
     tail = [""] + _agenda_lines(snap)
     if s is not None:
