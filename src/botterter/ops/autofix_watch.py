@@ -200,6 +200,10 @@ def close_decision(key: str, status: str, user_id: int | str, answer: str | None
     msg = f"☑ 判断項目 `{key}` を「{fixer.decided_text(item)}」で閉じました。"
     if before is not None and before != fixer.decided_text(item):
         msg += f"（前の答え「{before}」から変更）"
+    if "gold" in (item.get("domains") or []):            # nobody carries an answer out until a session at the PC does
+        msg += "\nGOLD の研究は、次の回からこの答えに従います。"
+        if item.get("answer"):
+            msg += "入れ替え・設定・コードの変更など、PC での作業が要るものは、まだ行われていません。"
     return msg
 
 

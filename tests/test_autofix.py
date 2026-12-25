@@ -343,6 +343,20 @@ def test_option_button_records_the_choice_and_lists_it_as_decided(queue):
     assert fixer.load_decisions()["items"]["eq-guidance-backfill"]["answer"] == "2027 年まで待つ"
 
 
+def test_an_answer_for_gold_says_what_has_not_been_done(queue):
+    """Found 2026-12-25: 「(a) be75 に入れ替える」 was answered with 「閉じました」 alone. Nobody carries an answer out
+    but a session at the PC, and the human is away and took it for done."""
+    for key, domain in (("g1", "gold"), ("g2", "gold"), ("g3", "gold"), ("e1", "eq")):
+        fixer.merge_decisions([{"kind": "decision", "key": key, "question": "入れ替えますか？ (a) はい / (b) いいえ"}],
+                              domain, "r1")
+    todo = "PC での作業が要るものは、まだ行われていません"
+    said = af.pick_decision("g1:0", "app:1")
+    assert said.startswith("☑") and "次の回からこの答えに従います" in said and todo in said
+    assert todo not in af.close_decision("g2", "dismissed", 7)            # 不要: there is nothing to do
+    assert todo not in af.close_decision("g3", "resolved", 7)             # settled without an answer: done already
+    assert "GOLD" not in af.pick_decision("e1:0", 7)
+
+
 def test_question_without_options_keeps_resolved_and_free_text(queue):
     fixer.merge_decisions([{"kind": "decision", "key": "k1", "question": "手数料プランを変えますか？"}], "eq", "r1")
     from botterter.ops.discord_bot import decision_buttons
