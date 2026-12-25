@@ -3,8 +3,10 @@ end (TOLD), and the lines of the GOLD worker (fx/gold/cli.py, "step: FAILED ..."
 what it means for the live account and what helps now; it must be true in a rehearsal and in a closed market, too."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from ..agent.report import in_japanese
-from ..fx.gold.control import PHONE
+from ..fx.gold import control as C
 
 AT_PC = "PC での作業が要ります（スマホからはできません）"
 SAFE = "建玉の損切りと利確は XM のサーバーで効いています。"
@@ -29,7 +31,7 @@ TOLD = {
         "✅ GOLD 本番の EA が、新しい版を読み込みました"),
     "live_stale": ("⚠ GOLD 本番の EA の{what}。{why}", "✅ GOLD 本番の EA が戻りました"),
     "live_algo": (
-        f"⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は注文も決済も出せません。{SAFE}オンに戻すには、{AT_PC}。{PHONE}",
+        f"⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は注文も決済も出せません。{SAFE}オンに戻すには、{AT_PC}。{C.PHONE}",
         "✅ GOLD 本番の MT5 の自動売買がオンに戻りました"),
     "live_conn": (
         f"⚠ GOLD 本番の MT5 がサーバーに接続していません。つながるまで、EA は注文も決済も出せません。{SAFE}つながれば自動で続きます。"
@@ -134,3 +136,15 @@ _TERMINALS_JA = {"forward": "デモ（フォワード）用の", "(collector, ca
 def worker_ja(line: str) -> tuple[str, str]:
     """(a FAILED or NOTICE line of the worker in Japanese, the English to show behind it)."""
     return in_japanese(line, _WORKER_JA, _TERMINALS_JA) or (UNKNOWN, line)
+
+
+def day_limit_ja(g: dict, s: dict) -> str:
+    """The live EA closed everything because of the day's loss limit, which ends with the server's day."""
+    start, n = float(s.get("day_start_equity") or 0), C.position_count(s)
+    loss = float(s.get("equity") or 0) - start
+    clock = int(s.get("server_time") or 0) or C.server_now(g)
+    until = datetime.fromtimestamp(C.next_day_utc_s(g, C.utc_of(g, clock)), tz=C.JST)
+    return ("⛔ GOLD 本番: 1 日の損失が上限に達しました" + (f"（{loss:+,.0f} 円、{loss / start:+.1%}）" if start > 0 else "")
+            + f"。EA が建玉をすべて決済{f'しています（残り {n} 件）' if n else 'しました'}。新規は {until.month}/{until.day}"
+            f"（{'月火水木金土日'[until.weekday()]}）{until:%H:%M} まで止めています。"
+            f"この停止は自動で解け{'ます' if n else 'るので、することはありません'}。")

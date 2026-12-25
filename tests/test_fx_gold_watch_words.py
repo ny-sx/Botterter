@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import calendar
 import inspect
 import json
 import os
@@ -388,3 +389,45 @@ def test_the_state_the_app_reads_is_replaced_as_a_whole(root, monkeypatch):
     with pytest.raises(PermissionError):
         w._save()
     assert json.loads(w.state_path.read_text(encoding="utf-8"))["alerted"] == {}
+
+
+# ---------------------------------------------------------------- the day's loss limit
+def _server(*ymdhm: int) -> int:
+    return calendar.timegm((*ymdhm, 0))
+
+
+def _limit_told(g: dict, w: GoldWatch, build: str, clock: int, **kw) -> list[dict]:
+    _status(g, **{"build": build, "server_time": str(clock), "day_start_equity": "100000", "equity": "94880",
+                  "balance": "94880", "day_halted": "1", **kw})
+    asyncio.run(w.tick())
+    return [e for e in _drain(w) if "1 日の損失" in e["text"]]
+
+
+def test_the_days_loss_limit_is_told_once_a_server_day(tmp_path, root):
+    """The EA closes everything and starts again by itself the next day: until 2026-12-25 only the panel said so."""
+    g, w, build = _hosts(tmp_path, root)
+    _fwd_status(g)
+    monday = _server(2026, 12, 28, 15, 0)
+    assert _limit_told(g, w, build, monday, day_halted="0") == []
+    ev, = _limit_told(g, w, build, monday)
+    assert ev["kind"] == "gold_live" and ev["text"] == (
+        "⛔ GOLD 本番: 1 日の損失が上限に達しました（-5,120 円、-5.1%）。EA が建玉をすべて決済しました。新規は 12/29（火）07:00 まで"
+        "止めています。この停止は自動で解けるので、することはありません。")
+    assert _limit_told(g, w, build, monday + 7200) == []
+    again = _watch(root)                                                          # ops starts again
+    again._gold_settings = w._gold_settings
+    assert _limit_told(g, again, build, monday + 7320) == []
+    assert _limit_told(g, w, build, monday + 86400, day_halted="0") == []
+    ev, = _limit_told(g, w, build, _server(2027, 1, 1, 15, 0), positions="2", day_start_equity="0")
+    assert "上限に達しました。EA が建玉をすべて決済しています（残り 2 件）。新規は 1/4（月）07:00 まで" in ev["text"]
+    assert ev["text"].endswith("この停止は自動で解けます。")                          # a position is left: no all-clear
+
+
+def test_the_days_loss_limit_does_not_hide_that_the_account_is_stopped(tmp_path, root):
+    """A halt of the week or 全停止 does not end by itself: that was told, and the day's limit must not say it does."""
+    g, w, build = _hosts(tmp_path, root)
+    _fwd_status(g)
+    monday = _server(2026, 12, 28, 15, 0)
+    for stopped in ({"halt": "week_loss: x"}, {"killed": "1"}):
+        assert _limit_told(g, w, build, monday, **stopped) == []
+    assert len(_limit_told(g, w, build, monday + 600)) == 1                       # 再開 on the same day: the limit holds

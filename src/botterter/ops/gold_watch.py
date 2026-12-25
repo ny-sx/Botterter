@@ -54,7 +54,7 @@ from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
 from ..agent.report import daily_report_path, listed, warnings_ja
 from ..fx.gold.summaries import summary_line
 from .gold_report import SIDE_JA, gate_text, render_child, test_text
-from .gold_watch_ja import AT_PC, HELPS, TOLD, worker_ja
+from .gold_watch_ja import AT_PC, HELPS, TOLD, day_limit_ja, worker_ja
 
 log = logging.getLogger(__name__)
 
@@ -634,6 +634,13 @@ class GoldWatch:
             await self._tell("live_load", load == "failed", "gold_live", detail=detail)
         await self._tell("live_demo", s.get("trade_mode") == "demo" and not self.state["rehearsal"], "gold_live",
                          login=s.get("login"))
+        day = f"{s.get('login')}:{int(s.get('server_time') or 0) // 86400}"
+        # the halt of the day (once a server day; it can come again after a restart of the EA). Not while the account is
+        # stopped: that was told, and it does not end by itself
+        if s.get("day_halted") == "1" and s.get("killed") != "1" and not s.get("halt") and \
+                self.state.get("day_limit") != day:
+            self.state["day_limit"] = day
+            await self.emit(day_limit_ja(g, s), kind="gold_live")
         await self._open_in_window(g, s)
         await self._calendars(g, s)
 
