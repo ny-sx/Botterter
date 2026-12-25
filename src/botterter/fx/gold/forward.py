@@ -811,6 +811,44 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
     return rows
 
 
+# why a version became a candidate or left the demo: (how it was recorded until 2026-12-25, the words since then)
+_WHY = {
+    "drawdown": (r"drawdown (?P<dd>\S+) R beyond (?P<mult>\S+) x the gate's (?P<gate>\S+) R",
+                 "下落 {dd} R が、ゲートの {gate} R の {mult} 倍を超えました"),
+    "below": (r"e\(far below the backtest\) .+", "バックテストを大きく下回っています"),
+    "candidate": (r"(?P<tier>\D*)(?P<days>\d+) days, (?P<closes>\d+) closes, (?P<r>\S+) R, cost (?P<cost>\S+) x the "
+                  r"tester's, drawdown (?P<dd>\S+) R \(gate (?P<gate>\S+) R\), e\(far below\) \S+",
+                  "{tier}{days} 営業日・決済 {closes} 回・{r} R。取引コストはバックテストの {cost} 倍、下落 {dd} R"
+                  "（ゲートでは {gate} R）"),
+    "candidate by e": (r"(?P<days>\d+) days, (?P<closes>\d+) closes, e \S+, e-BH at \S+, cost (?P<cost>\S+) x the "
+                       r"tester's", "{days} 営業日・決済 {closes} 回。取引コストはバックテストの {cost} 倍"),
+    "early": (r"forward net (?P<r>\S+) R <= 0 after (?P<days>\d+) business days \((?P<closes>\d+) closes; .+\)",
+              "{days} 営業日たっても R が 0 以下でした（{r} R、決済 {closes} 回）"),
+    "early, full": (r"every slot is taken, and forward net (?P<r>\S+) R <= 0 after (?P<days>\d+) business days "
+                    r"\((?P<closes>\d+) closes; .+\)",
+                    "枠が満員で、{days} 営業日たっても R が 0 以下でした（{r} R、決済 {closes} 回）"),
+    "late": (r"no live candidacy after (?P<days>\d+) days \((?P<fit>\d+) of (?P<all>\d+) trades fit the live \w+, "
+             r"unseen t (?P<t>\S+)\)",
+             "{days} 日たっても本番候補になりませんでした（本番でも取れる取引 {fit}/{all} 回、強さ t {t}）"),
+    "late, no figures": (r"no live candidacy after (?P<days>\d+) days", "{days} 日たっても本番候補になりませんでした"),
+    "declined": (r"declined by a human on Discord", "見送りと答えました"),
+    "review": (r"(?s)\[independent reviewer \S+\] (?P<titles>.*)", "独立レビューで却下されました: {titles}"),  # agent/review.py
+}
+
+
+def _why(key: str, **figures: str) -> str:
+    text = _WHY[key][1].format(**figures)
+    return text.replace("（ゲートでは +nan R）", "").replace("強さ t n/a", "強さ t は未計算").rstrip(": ")
+
+
+def reason_ja(why: str | None) -> str | None:
+    """A recorded reason in Japanese (the records stay as they were written: in English until 2026-12-25)."""
+    for key, (recorded, _) in _WHY.items():
+        if m := re.fullmatch(recorded, why or ""):
+            return _why(key, **m.groupdict())
+    return why
+
+
 def decide(row: dict, g: dict, full: bool = False) -> tuple[str | None, str]:
     """('alarm' | 'removed' | None, why) for an active version. full: every slot of the host is taken."""
     fw = rules_for(row.get("slow", False), g["forward"])
@@ -818,10 +856,10 @@ def decide(row: dict, g: dict, full: bool = False) -> tuple[str | None, str]:
         return None, ""
     gdd = row.get("gate_dd_r")
     if gdd is not None and gdd < 0 and row["dd_r"] < float(fw["remove_dd_mult"]) * gdd:
-        return "removed", (f"drawdown {row['dd_r']:+.1f} R beyond {fw['remove_dd_mult']:g} x the gate's "
-                           f"{gdd:+.1f} R")
+        return "removed", _why("drawdown", dd=f"{row['dd_r']:+.1f}", mult=f"{fw['remove_dd_mult']:g}",
+                               gate=f"{gdd:+.1f}")
     if row["e_short"] >= float(fw["remove_e_short"]):
-        return "removed", f"e(far below the backtest) {row['e_short']:.1f} >= {fw['remove_e_short']:g}"
+        return "removed", _why("below")
     if row["status"] == "forward":
         # (human decision 2026-12-22) the forward demo confirms the gate, it does not prove the edge again: an
         # e-value on a few months of a ~0.1 R edge almost never reached 20 before max_days (simulated: 13 % for the
@@ -843,27 +881,22 @@ def decide(row: dict, g: dict, full: bool = False) -> tuple[str | None, str]:
         ok_live = row.get("live_closes", 0) >= need_closes and row.get("live_r", 0.0) > 0
         if (look_due(row, fw) is not None and row["unseen_t"] >= float(fw["min_unseen_t"])
                 and row["closes"] >= need_closes and ok_cost and ok_dd and ok_short and ok_net and ok_live):
-            return "alarm", (f"{tier_text(row.get('tier'), row.get('slow', False))}: "
-                             f"{row['days']} days, {row['closes']} closes, {row['r']:+.1f} R, cost "
-                             f"{row['cost_ratio']:.2f} x the tester's, drawdown {row['dd_r']:+.1f} R (gate "
-                             f"{gdd if gdd is not None else float('nan'):+.1f} R), e(far below) {row['e_short']:.1f}")
+            return "alarm", _why(
+                "candidate", tier=f"{tier_text(row.get('tier'), row.get('slow', False))}: ", days=str(row["days"]),
+                closes=str(row["closes"]), r=f"{row['r']:+.1f}", cost=f"{row['cost_ratio']:.2f}",
+                dd=f"{row['dd_r']:+.1f}", gate=f"{gdd if gdd is not None else float('nan'):+.1f}")
         # (human decision 2026-12-23) a version whose own net in R is not positive after early_remove_days business days
         # leaves, so a newer pass gets its slot. Since 2026-12-25 only while every slot is taken: a module as good as
         # its backtest is often negative after 20 days, and with 19 free slots its place helped nobody
         early = int(fw["early_remove_days"])
         if full and early and row["days"] >= early and row.get("r", 0.0) <= 0:
-            return "removed", (f"every slot is taken, and forward net {row.get('r', 0.0):+.1f} R <= 0 after "
-                               f"{row['days']} business days ({row['closes']} closes; early removal after {early})")
+            return "removed", _why("early, full", r=f"{row.get('r', 0.0):+.1f}", days=str(row["days"]),
+                                   closes=str(row["closes"]))
         if row["calendar_days"] >= int(fw["max_days"]):
-            return "removed", (f"no live candidacy after {fw['max_days']} days ({row.get('live_closes', 0)} of "
-                               f"{row.get('r_trades', 0)} trades fit the live account, unseen t "
-                               f"{'n/a' if row.get('unseen_t') is None else format(row['unseen_t'], '.2f')})")
+            t = row.get("unseen_t")
+            return "removed", _why("late", days=str(fw["max_days"]), fit=str(row.get("live_closes", 0)),
+                                   all=str(row.get("r_trades", 0)), t="n/a" if t is None else f"{t:.2f}")
     return None, ""
-
-
-def reason_ja(why: str) -> str:
-    """A recorded reason of `decide` in Japanese; the records from before 2026-12-26 are in English."""
-    return why
 
 
 def forward_state_path(root: Path | None = None) -> Path:
@@ -888,7 +921,7 @@ def evaluate_forward(cfg: dict, g: dict, root: Path | None = None, bridge=None, 
         for (name, version) in {v for v in reg.slots().values()}:
             a = reg.approval(name, version)
             if a is not None and a["decision"] == "decline" and reg.status(name, version) == "declined":
-                reg.forward_event(name, version, "removed", {"reason": "declined by a human on Discord"})
+                reg.forward_event(name, version, "removed", {"reason": _why("declined")})
                 out.append(f"{name} v{version}: removed (declined)")
         entered = [r for r in reg.forward_events() if r["event"] == "entered"]
         if not entered:
@@ -1087,7 +1120,7 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         if r["removed"] or r["status"] not in ACTIVE:
             ts, det = removed_at.get(key, (0.0, {}))
             if now_s - ts <= recent_days * 86400:
-                why = det.get("why") or det.get("reason") or ""
+                why = reason_ja(det.get("why") or det.get("reason"))
                 gone.append(f"- `{r['name']}` v{r['version']}：{STATUS_JA.get(r['status'], r['status'])}"
                             f"（決済 {n} 回、{r['net']:+,.0f} 円、{r['r']:+.1f}R）{('：' + why) if why else ''}")
             continue
