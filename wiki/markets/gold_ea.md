@@ -492,8 +492,8 @@ the 日報 and the reviews (commit 817bc14).
   an update has been waiting for one since 2026-12-20). After a restart the research, the worker and the MT5 terminals
   stand still until someone logs on. Restart by hand on a weekend (GOLD is closed from Saturday ~07:00 to Monday ~08:00
   JST, in summer an hour earlier), and before an absence pause the updates after it.
-- The Claude sign-in of this PC ends on a fixed day (`claude auth status`: `loginExpiresAt`; on 2026-12-25 it said
-  2027-01-03, and the CLI warns that it may be from 2026-12-31). After it every research, reviewer and fixer run fails
+- The Claude sign-in of this PC ends on a fixed day (`claude auth status`: `loginExpiresAt`; the human signed in
+  again on 2026-12-25: 2027-01-22 JST, and the CLI says that it may end up to three days earlier). After it every research, reviewer and fixer run fails
   until a human runs `claude auth login` at the PC: look at it before an absence.
 
 ## Review 2026-12-23 (Opus 5.6) and its fixes
