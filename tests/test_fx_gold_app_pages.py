@@ -310,23 +310,28 @@ async def test_what_was_left_on_the_screen_hours_ago_is_not_the_state_of_now(sit
         await says(t, "つながりません", where=STATE)
 
 
-@pytest.mark.parametrize(("path", "figure"), [("#/results", "通算の損益"), ("#/strategies", "本番で稼働中")])
-async def test_figures_of_hours_ago_are_not_left_standing_when_the_pc_is_gone(site, path, figure):
-    """成績 of yesterday, taken up again while the PC is dead, went on saying 今日 and not a word more."""
+@pytest.mark.parametrize("page", ["results", "report"])
+async def test_what_is_old_stays_to_be_read_and_says_so(site, page):
+    """成績 of yesterday, taken up again while the PC is dead, went on saying 今日 and not a word more. But a 日報 that is
+    being read where the line is bad must not be taken away either."""
+    s = site
+    path, words = ("#/results", "通算の損益") if page == "results" else (f"#/report/{s.world.runs[-1]}", "コメント")
     back = ("(() => { const n = Date.now; Date.now = () => n() + %d * 1000; "
             "document.dispatchEvent(new Event('visibilitychange')); })()")
-    async with site.tab(path, fast=True) as t:
-        await says(t, figure)
-        site.silent, site.go = {"*"}, asyncio.Event()
+    async with s.tab(path, fast=True) as t:
+        text = await says(t, words)
+        s.silent, s.go = {"*"}, asyncio.Event()
         await t.js(back % 20)                                           # a short look elsewhere is not worth a word
         await asyncio.sleep(1.6)
-        assert figure in await t.js(TEXT)
+        assert await t.js(BARS) == "" and await t.js(TEXT) == text
         await t.js(back % (26 * 3600))
-        assert figure not in await says(t, "つながりません", "全停止", "本番を止めるとき")
-        site.silent = set()
-        site.go.set()
-        await t.js(back % 20)
-        await says(t, figure)
+        assert re.search(r"PC につながりません。これは \d+/\d+ \d\d:\d\d の内容です", await says(t, "の内容です", where=BARS))
+        await asyncio.sleep(3.5)                                        # it is tried again: one message, not three
+        assert await t.js("document.getElementById('bars').childElementCount") == 1 and await t.js(TEXT) == text
+        s.silent = set()
+        s.go.set()
+        await t.until(f"{BARS} === ''")                                 # by itself, as soon as the PC is back
+        assert await t.js(TEXT) == text
 
 
 async def test_one_failed_answer_is_not_worth_a_word(site):

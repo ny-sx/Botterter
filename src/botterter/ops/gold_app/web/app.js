@@ -8,7 +8,7 @@ import {report, reports} from "./research.js";
 import {results} from "./results.js";
 import {keepPush, register, settings} from "./settings.js";
 import {strategies, strategy} from "./strategy.js";
-import {card, h, icon, press} from "./ui.js";
+import {card, h, icon, press, say, stamp} from "./ui.js";
 
 const TABS = [["live", "本番"], ["results", "成績"], ["strategies", "戦略"], ["forward", "フォワード"],
   ["backtests", "バックテスト"], ["reports", "研究"]];
@@ -38,6 +38,7 @@ let tab = "live";                                     // the one a page without 
 let depth = -1;
 let held = 0;                                         // a finger or the mouse is down: until when that is respected
 let ahead = true;                                     // the page is opened, not gone back to
+let aged = null;                                      // takes the message away that what stands there is old
 /** Nothing is changed under a finger, or before its click has come: the press would be lost, or hit another button. */
 const touched = () => Date.now() < held;
 
@@ -112,7 +113,7 @@ function renew() {
 }
 
 /** Draw the page of the address. quiet: a refresh of what is on the screen, which keeps its place and says nothing when
- *  it does not work, unless the human asked for it or what stands there is old. */
+ *  it does not work, unless the human asked for it. What is old by then stays (it may be read), with a word on it. */
 async function show({quiet = false, asked = false} = {}) {
   const hash = location.hash.slice(1) || "/live";
   quiet &&= shown === hash;                           // what is not there yet cannot be refreshed
@@ -157,7 +158,13 @@ async function show({quiet = false, asked = false} = {}) {
     } else {
       page = screen === live ? lastLive(e, quiet, () => show({quiet: true, asked: true})) : undefined;
       if (page === undefined) {
-        if (quiet && !asked && !old) return;          // the next refresh tries again
+        if (quiet && !asked) {                        // the next refresh tries again
+          if (old) {
+            aged ??= say("fault", `${e instanceof Unreachable ? "PC につながりません" : "PC の中でエラーが起きています"}。これは ${
+              stamp(shownAt / 1000)} の内容です。`);
+          }
+          return;
+        }
         page = problem(e);
       }
     }
@@ -166,6 +173,8 @@ async function show({quiet = false, asked = false} = {}) {
   if (renew() || mine !== turn) return;               // another page was opened meanwhile
   main.removeAttribute("aria-busy");
   shownAt = Date.now();
+  aged?.();
+  aged = null;
   if (page === null || (quiet && main.querySelector("[data-busy]"))) return;
   document.body.classList.toggle("out", out);
   if (!quiet) page.classList.add("enter");
@@ -211,10 +220,11 @@ document.addEventListener("visibilitychange", () => {
   if (old) main.replaceChildren(old);
   show({quiet: true});
 });
-/** 本番 follows the account while it is looked at. Not while another page is on its way (it would be begun again, and
- *  never come when the PC is slow), nor on the registration page (what was typed there would be gone). */
+/** 本番 follows the account while it is looked at, and a page that is old tries to become new. Not while another page is
+ *  on its way (it would be begun again, and never come when the PC is slow), nor on the registration page (what was
+ *  typed there would be gone). */
 setInterval(() => {
-  if (document.visibilityState === "visible" && shown === "/live" && location.hash === "#/live"
+  if (document.visibilityState === "visible" && (shown === "/live" || aged) && location.hash === `#${shown}`
     && !document.body.classList.contains("out")) show({quiet: true});
 }, POLL_S * 1000);
 for (const [what, ms] of [["pointerdown", 10e3], ["pointerup", 400], ["click", 0], ["pointercancel", 0]]) {
