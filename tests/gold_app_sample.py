@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 import re
 import sys
 import tempfile
@@ -26,6 +25,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
+from botterter.fsutil import replace_atomic
 from botterter.fx.gold import comments
 from botterter.fx.gold import control as C
 from botterter.fx.gold import forward as F
@@ -198,7 +198,7 @@ def write_status(g: dict, now_s: float, balance: float, week: float, month: floa
     p.parent.mkdir(parents=True, exist_ok=True)
     f = p.with_suffix(".tmp")
     f.write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
-    os.replace(f, p)
+    replace_atomic(f, p)                                    # the app may be reading it
 
 
 class ActingEa(threading.Thread):

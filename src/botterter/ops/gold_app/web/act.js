@@ -139,4 +139,3 @@ export const question = (t) => sheet(KIND[t.kind], (close) => h("div", {}, h("h3
   t.text && md(t.text), reply(t, close),
   t.ref.startsWith("module/") && h("a", {class: "big", href: `#/${t.ref}`}, "この戦略を見る"),
   t.kind === "fix" && t.post && h("a", {class: "big", href: `#/inbox/${t.post}`}, "変更の中身を見る")));
-
