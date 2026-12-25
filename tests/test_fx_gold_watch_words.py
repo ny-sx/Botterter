@@ -6,6 +6,7 @@ import ast
 import asyncio
 import inspect
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -13,14 +14,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from gold_helpers import make_root
+from gold_helpers import FakeLauncher, make_root
+from test_fx_gold_live import _fwd_status, _live_cfg, _status
 
 from botterter.agent import report as REP
 from botterter.agent import research as RES
 from botterter.fx.gold import cli
+from botterter.fx.gold import live as L
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import paths
 from botterter.ops import gold_watch_ja as W
+from botterter.ops import pc_state
 from botterter.ops.gold_watch import GoldWatch
 
 NOW = 1_800_000_000.0
@@ -28,8 +32,18 @@ JAPANESE = re.compile("[ぁ-んァ-ヶ一-龠]")
 
 
 @pytest.fixture
-def root(tmp_path):
+def root(tmp_path, monkeypatch):
+    for k in ("BOTTERTER_RESEARCH_CUTOFF_MS", "BOTTERTER_BULK_CUTOFF_MS", "BOTTERTER_GOLD_RUN"):
+        monkeypatch.delenv(k, raising=False)
     return make_root(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def at_the_pc(monkeypatch):
+    """No question to Windows: somebody is logged on, MT5 runs as it should."""
+    monkeypatch.setattr(pc_state, "user_logged_on", lambda: True)
+    monkeypatch.setattr(pc_state, "boot_time", lambda now=None: NOW)
+    monkeypatch.setattr(L, "nonportable_pids", lambda term: [])
 
 
 def _watch(root: Path) -> GoldWatch:
@@ -236,3 +250,141 @@ async def test_a_test_by_hand_says_that_the_phone_cannot_do_it(root, tmp_path):
     text, = [e["text"] for e in _drain(w)]
     assert AT_PC in text and "急ぎません" in text and "本番にもデモにも影響しません" in text
     assert text.endswith("\n詳細（英語）: two tester timeouts (x)") and f"botterter fx gold import {jid}" in text
+
+
+# ---------------------------------------------------------------- a fault and its end
+T0 = 1_798_086_000            # a server clock
+
+
+def _hosts(tmp_path: Path, root: Path) -> tuple[dict, GoldWatch, str]:
+    """(settings, a watch, the id of the live build) with a live and a forward host that were built."""
+    (tmp_path / "FWD").mkdir()
+    _, g = _live_cfg(tmp_path, root)
+    g["forward_bridge"] = "xm_gold_fwd"
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"), force=True)
+    (paths(root).state / "host_fwd.json").write_text(json.dumps({"build_id": "fwd-x", "modules": []}), encoding="utf-8")
+    w = _watch(root)
+    w._gold_settings = lambda: g
+    return g, w, L.live_state(root)["build_id"]
+
+
+FAULTS = [
+    ("fwd_algo", {"terminal_trade_allowed": "0"}, [NOT_LIVE, AT_PC], "自動売買がオンに戻りました"),
+    ("fwd_conn", {"connected": "0"}, [NOT_LIVE, "つながれば自動で続きます"], "サーバーにつながりました"),
+    ("fwd_news", {"news_ok": "0"}, [NOT_LIVE, "読めるようになれば自動で再開します"], "カレンダーを読めるようになりました"),
+    ("fwd_price", {"price_ok": "0"}, [NOT_LIVE, AT_PC, "USDJPY"], "円に換算できるようになりました"),
+    ("fwd_stale", {"ts_utc": "1790000000"}, [NOT_LIVE, AT_PC, "ワーカー"], "また動いています"),
+    ("live_algo", {"ea_trade_allowed": "0"}, [SAFE, AT_PC, "スマホの MT5 アプリ"], "自動売買がオンに戻りました"),
+    ("live_conn", {"connected": "0"}, [SAFE, "つながれば自動で続きます", "「MT5 を再起動」"], "サーバーにつながりました"),
+    ("live_news", {"news_ok": "0"}, [SAFE, "読めるようになれば自動で再開します", "「イベントを登録」"], "カレンダーを読めるように"),
+    ("live_price", {"price_ok": "0"}, [SAFE, AT_PC, "USDJPY"], "円に換算できるようになりました"),
+    ("live_stale", {"ts_utc": "1790000000"}, [SAFE, "「MT5 を再起動」", AT_PC], "本番の EA が戻りました"),
+    ("live_load", {"build": "live-old"}, [SAFE, "前の版のまま動いています", "「MT5 を再起動」", AT_PC], "新しい版を読み込みました")]
+
+
+@pytest.mark.parametrize("key, bad, parts, over", FAULTS, ids=[f[0] for f in FAULTS])
+def test_a_fault_and_its_end_are_told_once_each(tmp_path, root, key, bad, parts, over):
+    """Until 2026-12-25 nobody heard that a fault of the worker or the demo was over, nor what helps from a phone."""
+    g, w, build = _hosts(tmp_path, root)
+    st = json.loads(L.live_state_path(root).read_text(encoding="utf-8"))
+    L.live_state_path(root).write_text(json.dumps({**st, "ts": time.time() - 86400}), encoding="utf-8")   # no grace
+    live, n = key.startswith("live"), [0]
+
+    def told(**kw) -> list[dict]:
+        n[0] += 1
+        _status(g, **{"build": build, "server_time": str(T0 + 120 * n[0]), **(kw if live else {})})
+        _fwd_status(g, **{"server_time": str(T0 + 120 * n[0]), **({} if live else kw)})
+        for since in w.state.get("since", {}):
+            w.state["since"][since] -= 120                             # two minutes between two checks
+        asyncio.run(w.tick())
+        return _drain(w)
+    assert told() == []
+    first = told(**bad) + told(**bad)
+    assert len(first) == 1 and first[0]["kind"] == ("gold_live" if live else "alert") and first[0]["once"]
+    assert all(p in first[0]["text"] for p in parts), first[0]["text"]
+    assert key in w.state["alerted"] and told(**bad) == []
+    end = told()
+    assert len(end) == 1 and end[0]["text"].startswith("✅ GOLD") and over in end[0]["text"]
+    assert end[0]["kind"] == first[0]["kind"] and key not in w.state["alerted"] and told() == []
+
+
+@pytest.mark.parametrize("host", ["live", "fwd"])
+def test_two_starts_without_a_connection_are_no_lost_connection(tmp_path, root, host):
+    """MT5 is not connected for the first seconds after a start; what it wrote before it closed is no first read."""
+    g, w, build = _hosts(tmp_path, root)
+
+    def told(**kw) -> list[str]:
+        _status(g, build=build, **(kw if host == "live" else {}))
+        _fwd_status(g, **(kw if host == "fwd" else {}))
+        for since in w.state.get("since", {}):
+            w.state["since"][since] -= 120
+        asyncio.run(w.tick())
+        return [e["text"] for e in _drain(w)]
+    off = {"connected": "0"}
+    assert told(**off) == [] and len(told(ts_utc="1790000000")) == 1
+    assert [t[0] for t in told(**off)] == ["✅"]                                  # it is back, and just started
+    assert ["接続していません" in t for t in told(**off)] == [True]
+
+
+def test_a_worker_that_stands_still_and_runs_again(root, monkeypatch):
+    w = _watch(root)
+    _worker(root, age_min=90)
+    asyncio.run(w.check_worker())
+    asyncio.run(w.check_worker())
+    text, = [e["text"] for e in _drain(w)]
+    assert "90 分動いていません" in text and "本番の EA は、ワーカーなしでも動きます" in text and AT_PC in text
+    _worker(root)
+    asyncio.run(w.check_worker())
+    asyncio.run(w.check_worker())
+    assert [e["text"] for e in _drain(w)] == ["✅ GOLD の自動処理（ワーカー）が、また動いています"] and w.state["alerted"] == {}
+    monkeypatch.setattr(pc_state, "user_logged_on", lambda: False)               # it runs in the user's session only
+    _worker(root, age_min=90)
+    asyncio.run(w.check_worker())
+    text, = [e["text"] for e in _drain(w)]
+    assert "PC に誰もログオンしていません。ログオンすると、15 分ほどで動き始めます。" + AT_PC in text
+    assert "ワーカーなしでも" not in text                                         # MT5 needs the user's session, too
+
+
+def test_a_broken_status_of_the_worker_does_not_hide_that_it_stands_still(root):
+    w = _watch(root)
+    _worker(root)
+    p = paths(root).worker_status
+    p.write_text('{"ts": 17', encoding="utf-8")
+    asyncio.run(w.check_worker())
+    assert _drain(w) == []                                                       # it is being written
+    os.utime(p, (time.time() - 90 * 60,) * 2)
+    asyncio.run(w.check_worker())
+    assert ["90 分動いていません" in e["text"] for e in _drain(w)] == [True]
+
+
+def test_a_live_terminal_without_portable_and_its_end(tmp_path, root, monkeypatch):
+    g, w, build = _hosts(tmp_path, root)
+    _fwd_status(g)
+
+    def told(pids) -> list[str]:
+        def query(term):
+            if isinstance(pids, Exception):
+                raise pids
+            return pids
+        monkeypatch.setattr(L, "nonportable_pids", query)
+        _status(g, build=build)
+        asyncio.run(w.tick())
+        return [e["text"] for e in _drain(w)]
+    first, = told([22772])
+    assert "/portable" in first and "22772" in first and SAFE in first and "「MT5 を再起動」" in first and AT_PC in first
+    assert told([22772]) == [] and told(OSError("no answer")) == []              # a failed query is not its end
+    assert told([]) == ["✅ GOLD 本番: /portable なしの MT5 は、もう動いていません"] and told([]) == []
+
+
+def test_the_state_the_app_reads_is_replaced_as_a_whole(root, monkeypatch):
+    """The GOLD app reads `alerted` while the watch writes it."""
+    w = _watch(root)
+    w._save()
+
+    def refused(src, dst, **kw):
+        raise PermissionError(13, "in use")
+    monkeypatch.setattr("botterter.fsutil.replace_atomic", refused)
+    w.state["alerted"]["worker"] = 1.0
+    with pytest.raises(PermissionError):
+        w._save()
+    assert json.loads(w.state_path.read_text(encoding="utf-8"))["alerted"] == {}

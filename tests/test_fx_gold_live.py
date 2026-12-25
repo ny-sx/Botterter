@@ -711,7 +711,7 @@ def test_a_long_gate_run_is_not_a_dead_worker(tmp_path, root):
     os.utime(lock, (time.time() - 86400,) * 2)                  # a dead process's lock does not hide it
     w.state["alerted"].clear()
     assert len(look(90)) == 1
-    assert look(5) == [] and len(look(90)) == 1                 # it ran again and died again: told again
+    assert ["また動いています" in t for t in look(5)] == [True] and len(look(90)) == 1        # and it died again
 
 
 def test_the_framework_adopts_a_position_with_its_stop_and_logs_skips_per_module():
@@ -793,7 +793,7 @@ def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root):
     assert sum("本番の EA" in t for t in first) == 1 and sum("フォワード用の EA" in t for t in first) == 1
     assert told(720, price_ok="0") == []
     over = told(840, price_ok="1")
-    assert len(over) == 1 and over[0].startswith("✅ GOLD 本番の EA")
+    assert [t[:14] for t in over] == ["✅ GOLD 本番の EA が"[:14], "✅ GOLD フォワード用の EA"[:14]]
     assert told(960, price_ok="0") == [] and len(told(1080, price_ok="0")) == 2   # a new failure after a recovery
 
 

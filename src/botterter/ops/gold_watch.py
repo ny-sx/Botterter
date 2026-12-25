@@ -43,16 +43,18 @@ import logging
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
+from ..fsutil import write_json
 from .alerts import Incidents, same_text_key
 from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
 from ..agent.report import daily_report_path, listed, warnings_ja
 from ..fx.gold.summaries import summary_line
 from .gold_report import SIDE_JA, gate_text, render_child, test_text
-from .gold_watch_ja import AT_PC, worker_ja
+from .gold_watch_ja import AT_PC, HELPS, TOLD, worker_ja
 
 log = logging.getLogger(__name__)
 
@@ -88,9 +90,9 @@ def ping(url: str) -> str:
         return f"HTTP {e.code} {'not found' if e.code == 404 else ''}".strip()
 
 
-def silence(s: dict | None, now: float) -> tuple[str, bool | None]:
-    """(What keeps the live EA silent, whether anybody is logged on: None = not known). MT5 runs only while somebody is:
-    after a reboot nobody may be; else MT5 or its EA is down."""
+def logged_off(last_s: float, now: float) -> tuple[str, bool | None]:
+    """(That nobody is logged on, "" = somebody is, whether anybody is: None = not known). MT5 and the worker run only
+    while somebody is, and after a reboot nobody may be. last_s: their last sign of life (UTC s)."""
     from .pc_state import boot_time, user_logged_on
 
     try:
@@ -98,12 +100,20 @@ def silence(s: dict | None, now: float) -> tuple[str, bool | None]:
     except Exception:                       # noqa: BLE001 - the alert goes out without the reason
         log.warning("gold watch: the PC's state was not read", exc_info=True)
         logged_on, boot = None, None
-    if logged_on is False:
-        since = ""
-        if boot is not None and boot > float((s or {}).get("ts_utc") or 0):
-            t = datetime.fromtimestamp(boot)
-            since = f"PC が {t.month}/{t.day} {t:%H:%M} に再起動しましたが、"
-        return (f"{since}PC に誰もログオンしていません。ログオンすると、15 分以内に GOLD ワーカーが本番の MT5 を起動します。"
+    if logged_on is not False:
+        return "", logged_on
+    since = ""
+    if boot is not None and boot > last_s:
+        t = datetime.fromtimestamp(boot)
+        since = f"PC が {t.month}/{t.day} {t:%H:%M} に再起動しましたが、"
+    return f"{since}PC に誰もログオンしていません。", False
+
+
+def silence(s: dict | None, now: float) -> tuple[str, bool | None]:
+    """(What keeps the live EA silent, whether anybody is logged on: None = not known)."""
+    nobody, logged_on = logged_off(float((s or {}).get("ts_utc") or 0), now)
+    if nobody:
+        return (f"{nobody}ログオンすると、15 分以内に GOLD ワーカーが本番の MT5 を起動します。"
                 "それまで EA は動きませんが、建玉の損切りと利確は XM のサーバーで効いています（指標前の決済は動きません）。",
                 False)
     return "MT5 が落ちているか、GoldHostLive がチャートから外れています。", logged_on
@@ -112,7 +122,13 @@ def silence(s: dict | None, now: float) -> tuple[str, bool | None]:
 def why_silent(s: dict | None, now: float) -> str:
     """The same for an alert, with what helps."""
     why, logged_on = silence(s, now)
-    return why if logged_on is False else why + "操作パネルの「MT5 を再起動」で戻せます。"
+    return why + (f"{AT_PC}。" if logged_on is False else HELPS["live_stale"])
+
+
+def why_down(key: str, last_s: float) -> str:
+    """The same for the worker and the forward demo."""
+    nobody, _ = logged_off(last_s, time.time())
+    return f"{nobody}ログオンすると、15 分ほどで動き始めます。{AT_PC}。" if nobody else HELPS[key]
 
 
 class GoldWatch:
@@ -145,8 +161,7 @@ class GoldWatch:
         self.state.setdefault("rehearsal", None)
 
     def _save(self) -> None:
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
+        write_json(self.state_path, self.state)         # as a whole: the GOLD app reads `alerted`
 
     async def emit(self, text: str, file: str | None = None, kind: str = "daily", **extra) -> None:
         """extra: more keys of the event, e.g. ref = the page of the GOLD app that a post is about."""
@@ -166,6 +181,14 @@ class GoldWatch:
         """What was told under this key is over: told once, too."""
         if self.state["alerted"].pop(key, None) is not None:
             await self.emit(text, kind=kind, once=True)
+
+    async def _tell(self, key: str, bad: bool, kind: str = "alert", **words) -> None:
+        """A fault and its end in the words of TOLD, once each."""
+        text, over = TOLD[key]
+        if bad:
+            await self._once(key, text.format(**words), kind=kind)
+        else:
+            await self._over(key, over, kind=kind)
 
     def _lasts(self, key: str, bad: bool, seconds: float) -> bool:
         """True while a fault has been there at every check for this long."""
@@ -366,14 +389,16 @@ class GoldWatch:
         p = self.root / "state" / "fx" / "gold" / "worker_status.json"
         try:
             st = json.loads(p.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+        except json.JSONDecodeError:    # it is being written, or the write was cut off
+            st = {"ts": p.stat().st_mtime}
+        except OSError:
             return                      # not installed yet
         # the status is written at the end of a run, and one with gate points takes hours (a false alarm 2026-12-23)
-        age = (time.time() - max(float(st.get("ts", 0)), _max_id(self.db, "gate_jobs", "updated"))) / 60
-        if age <= WORKER_STALE_MIN:
-            self.state["alerted"].pop("worker", None)
-        elif not self._tester_busy():
-            await self._once("worker", f"⚠ GOLD のワーカーが {age:.0f} 分動いていません（タスク botterter-fx-gold-worker）")
+        last = max(float(st.get("ts", 0)), _max_id(self.db, "gate_jobs", "updated"))
+        age = (time.time() - last) / 60
+        stale = age > WORKER_STALE_MIN
+        if not stale or not self._tester_busy():
+            await self._tell("worker", stale, age=age, why=why_down("worker", last) if stale else "")
         await self._worker_failures(float(st.get("ts", 0)), [x for x in st.get("lines", []) if "FAILED" in x])
         run = f":{int(float(st.get('ts', 0)))}"          # each notice of this worker run once; older runs are forgotten
         self.state["alerted"] = {k: v for k, v in self.state["alerted"].items()
@@ -426,31 +451,27 @@ class GoldWatch:
             return                                  # no forward host yet
         from ..fx.gold import live as L
 
-        rows = L.read_statuses(g, "forward")
-        s = rows[0] if rows else None
-        age = L.status_age_min(s)
-        stale = max(float(g["live"]["stale_min"]), 10.0)    # a restart (a new build) takes a few minutes
-        if s is None or age is None or age > stale:
-            what = "状態ファイルがありません" if s is None else f"状態が {age:.0f} 分更新されていません"
-            await self._once("fwd_stale", f"⚠ GOLD フォワード用ホスト EA の{what}。フォワード用の MT5 が落ちているか、"
-                                          "GoldHostFwd がチャートから外れています（フォワードの営業日は数え続けます）。",
-                             kind="alert")
-            return
-        self.state["alerted"].pop("fwd_stale", None)
-        checks = [("fwd_algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1",
-                   "⚠ GOLD フォワード用の MT5 で自動売買（アルゴリズム取引）がオフです: フォワードの EA は発注できません"),
-                  ("fwd_conn", s.get("connected") != "1", "⚠ GOLD フォワード用の MT5 がサーバーに接続していません"),
-                  ("fwd_news", self._news_unread("fwd_news", s),
-                   "⚠ GOLD フォワード用の EA が経済指標カレンダーを読めないため、新規エントリーを止めています"),
-                  ("fwd_price", self._unpriced("fwd_price", s),
-                   "⚠ GOLD フォワード用の EA が、損切りのときの損失額を円に換算できません（ドル円のレートが無い）。ロットを"
-                   "決められないので、新規エントリーを見送っています。フォワード用の MT5 の「気配値表示」に USDJPY を"
-                   "表示してください")]
-        for key, bad, text in checks:
-            if bad:
-                await self._once(key, text, kind="alert")
-            else:
-                self.state["alerted"].pop(key, None)
+        s = next(iter(L.read_statuses(g, "forward")), None)
+        await self._host_answers("fwd", s, max(float(g["live"]["stale_min"]), 10.0), "alert",   # a new build: a restart
+                                 lambda: why_down("fwd_stale", float((s or {}).get("ts_utc") or 0)))
+
+    async def _host_answers(self, host: str, s: dict | None, stale_min: float, kind: str,
+                            why: Callable[[], str]) -> bool:
+        """The faults that the status file of a host EA (live | fwd) shows. False: the EA is silent."""
+        from ..fx.gold.live import status_age_min
+
+        age = status_age_min(s)
+        silent = s is None or age is None or age > stale_min
+        await self._tell(f"{host}_stale", silent, kind, why=why() if silent else "",
+                         what="状態ファイルがありません" if age is None else f"状態が {age:.0f} 分更新されていません")
+        lost = self._lasts(f"{host}_conn", not silent and s.get("connected") != "1", CONN_LOST_S)
+        if silent:
+            return False
+        for what, bad in (("algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1"),
+                          ("conn", lost), ("news", self._news_unread(f"{host}_news", s)),
+                          ("price", self._unpriced(f"{host}_price", s))):
+            await self._tell(f"{host}_{what}", bad, kind)
+        return True
 
     def _trial_text(self) -> str:
         """The live trial in words (live_trial_* of config/fx_gold_risk_limits.yaml), for the promotion question."""
@@ -598,54 +619,21 @@ class GoldWatch:
             bad = await asyncio.to_thread(L.nonportable_pids, term)
         except Exception:                           # noqa: BLE001 - the process query is a check, not a stop
             log.warning("gold watch: the /portable check failed", exc_info=True)
-            bad = []
-        if bad:
-            await self._once("live_portable", f"⚠ GOLD 本番の MT5 が /portable なしで起動されています（pid "
-                                              f"{', '.join(map(str, bad))}）。このままでは本番ホスト EA の更新が"
-                                              "届かないため、GOLD ワーカーは本番ホストを作りません。MT5 を閉じて "
-                                              f"`\"{term / 'terminal64.exe'}\" /portable` で起動し直し、"
-                                              "ログインし直してください（パスワードを保存）。", kind="gold_live")
         else:
-            self.state["alerted"].pop("live_portable", None)
+            await self._tell("live_portable", bool(bad), "gold_live", pids=", ".join(map(str, bad)),
+                             exe=term / "terminal64.exe")
         if not L.live_state_path(self.root).exists():
             return                                  # the live host was never built: nothing to watch yet
         await self._removals(g)
         s = L.live_status(g)
-        age = L.status_age_min(s)
-        stale = float(g["live"]["stale_min"])
-        if s is None or age is None or age > stale:
-            what = "状態ファイルがありません" if s is None or age is None else f"状態が {age:.0f} 分更新されていません"
-            await self._once("live_stale", f"⚠ GOLD 本番の EA の{what}。{why_silent(s, time.time())}", kind="gold_live")
+        if not await self._host_answers("live", s, float(g["live"]["stale_min"]), "gold_live",
+                                        lambda: why_silent(s, time.time())):
             return
-        load, load_text = L.load_state(g, self.root)
-        if load == "failed":
-            await self._once("live_load", f"⚠ GOLD 本番ホスト EA が新しいビルドを読み込んでいません: {load_text}。"
-                                          "本番の MT5 で GoldHostLive をチャートから外して付け直してください"
-                                          "（ナビゲーター > エキスパートアドバイザ > Botterter > Gold）。", kind="gold_live")
-        elif load == "ok":
-            self.state["alerted"].pop("live_load", None)
-        await self._over("live_stale", "✅ GOLD 本番の EA が戻りました", kind="gold_live")
-        checks = [("live_algo", s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1",
-                   "⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は注文も決済も出せません",
-                   "✅ GOLD 本番の MT5 の自動売買がオンに戻りました"),
-                  ("live_conn", self._lasts("live_conn", s.get("connected") != "1", CONN_LOST_S),
-                   "⚠ GOLD 本番の MT5 がサーバーに接続していません", "✅ GOLD 本番の MT5 がサーバーにつながりました"),
-                  ("live_news", self._news_unread("live_news", s),
-                   "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています",
-                   "✅ GOLD 本番の EA がカレンダーを読めるようになりました（新規エントリーも再開）"),
-                  ("live_price", self._unpriced("live_price", s),
-                   "⚠ GOLD 本番の EA が、損切りのときの損失額を円に換算できません（ドル円のレートが無い）。ロットを"
-                   "決められないので、新規エントリーを見送っています。本番の MT5 の「気配値表示」に USDJPY を"
-                   "表示してください",
-                   "✅ GOLD 本番の EA が損失額を円に換算できるようになりました（新規エントリーも再開）"),
-                  ("live_demo", s.get("trade_mode") == "demo" and not self.state["rehearsal"],
-                   f"ℹ GOLD 本番ホスト EA がデモ口座（{s.get('login')}）で動いています",
-                   "ℹ GOLD 本番ホスト EA がリアル口座で動いています")]
-        for key, bad, text, over in checks:
-            if bad:
-                await self._once(key, text, kind="gold_live")
-            else:
-                await self._over(key, over, kind="gold_live")
+        load, detail = L.load_state(g, self.root)
+        if load in ("ok", "failed"):
+            await self._tell("live_load", load == "failed", "gold_live", detail=detail)
+        await self._tell("live_demo", s.get("trade_mode") == "demo" and not self.state["rehearsal"], "gold_live",
+                         login=s.get("login"))
         await self._open_in_window(g, s)
         await self._calendars(g, s)
 
@@ -664,12 +652,7 @@ class GoldWatch:
         except OSError as e:                        # no network: the other side notices by itself
             log.warning("gold watch: the heartbeat was not sent: %r", e)
             return
-        if "not found" in answer:
-            await self._once("heartbeat", "⚠ GOLD 本番の死活監視が働いていません: healthchecks.io に、設定した URL"
-                             "（HEALTHCHECK_URL_GOLD）のチェックがありません。PC が落ちても知らせが届かない状態です。",
-                             kind="gold_live")
-        else:
-            await self._over("heartbeat", "✅ GOLD 本番の死活監視が働くようになりました", kind="gold_live")
+        await self._tell("heartbeat", "not found" in answer, "gold_live")
 
     async def _removals(self, g: dict) -> None:
         """The removal rule (human decision 2026-12-24, 標準), every 2 minutes: the worker, which records it and
@@ -756,7 +739,7 @@ class GoldWatch:
             at_ = lambda t: "なし" if t == float("inf") else C.jst_text(g, C.server_now(g, t)) + " から"   # noqa: E731
             await self._once("live_calendar", "⚠ GOLD 本番の EA と収集側で、次の指標の時間帯が 30 分以上食い違っています\n"
                              f"本番の EA: {at_(ea)}\n収集側: {at_(col)}{'（' + ours['name'] + '）' if ours else ''}\n"
-                             "EA が指標を見落とすと、建玉を持ったまま発表を迎えます。操作パネルの「イベントを登録」で時間帯を足せます。",
+                             "EA が指標を見落とすと、建玉を持ったまま発表を迎えます。「イベントを登録」（アプリか操作パネル）で時間帯を足せます。",
                              kind="gold_live")
         elif not bad:
             await self._over("live_calendar", "✅ GOLD 本番の EA と収集側の指標カレンダーが一致しました", kind="gold_live")

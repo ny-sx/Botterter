@@ -1,15 +1,75 @@
-"""What ops/gold_watch.py tells the human, who may be away with a phone only (2026-12-25), in Japanese: the lines of the
-GOLD worker (fx/gold/cli.py, "step: FAILED ..." / "step: NOTICE ..."). A fault says what it means for the live account and
-what helps now, and that is true in a rehearsal and while the market is closed, too."""
+"""What ops/gold_watch.py tells the human, who may be away with a phone only (2026-12-25), in Japanese: a fault and its
+end (TOLD), and the lines of the GOLD worker (fx/gold/cli.py, "step: FAILED ..." / "step: NOTICE ..."). A fault says
+what it means for the live account and what helps now; it must be true in a rehearsal and in a closed market, too."""
 from __future__ import annotations
 
 from ..agent.report import in_japanese
+from ..fx.gold.control import PHONE
 
 AT_PC = "PC での作業が要ります（スマホからはできません）"
 SAFE = "建玉の損切りと利確は XM のサーバーで効いています。"
 NOT_LIVE = "本番の取引には影響しません。"
 RESTART = "「MT5 を再起動」（アプリか操作パネル）"
 UNKNOWN = "自動処理の一部がうまくいきませんでした。内容は英語の詳細にあります"
+
+_NO_RATE = ("が、損切りのときの損失額を円に換算できません（ドル円のレートが無い）。ロットを決められないので、新規エントリーを見送って"
+            "います。")
+_SHOW_RATE = f"続くときは、{AT_PC}: {{0}}の MT5 の「気配値表示」に USDJPY を表示します。"
+# what GoldWatch keeps under this key while it lasts: (what is told once, what is told when it is over)
+TOLD = {
+    "live_portable": (
+        "⚠ GOLD 本番の MT5 が /portable なしで起動されています（pid {pids}）。作った本番の EA がこの MT5 には届かないので、EA は動いて"
+        f"いないか、古いままです。{SAFE}{RESTART}で起動し直せます。そのあとログインが切れていたら、{AT_PC}: "
+        "`\"{exe}\" /portable` で起動し、ログインします（パスワードを保存）。",
+        "✅ GOLD 本番: /portable なしの MT5 は、もう動いていません"),
+    "live_load": (
+        f"⚠ GOLD 本番の EA が、新しい版をまだ読み込んでいません。前の版のまま動いています。{SAFE}{RESTART}で読み込めます。変わらなければ、"
+        f"{AT_PC}: 本番の MT5 で GoldHostLive をチャートから外して付け直します（ナビゲーター > エキスパートアドバイザ > Botterter > "
+        "Gold）。\n詳細（英語）: {detail}",
+        "✅ GOLD 本番の EA が、新しい版を読み込みました"),
+    "live_stale": ("⚠ GOLD 本番の EA の{what}。{why}", "✅ GOLD 本番の EA が戻りました"),
+    "live_algo": (
+        f"⚠ GOLD 本番の MT5 で自動売買（アルゴリズム取引）がオフです: EA は注文も決済も出せません。{SAFE}オンに戻すには、{AT_PC}。{PHONE}",
+        "✅ GOLD 本番の MT5 の自動売買がオンに戻りました"),
+    "live_conn": (
+        f"⚠ GOLD 本番の MT5 がサーバーに接続していません。つながるまで、EA は注文も決済も出せません。{SAFE}つながれば自動で続きます。"
+        f"長く続くときは、{RESTART}を試してください。",
+        "✅ GOLD 本番の MT5 がサーバーにつながりました"),
+    "live_news": (
+        "⚠ GOLD 本番の EA が経済指標カレンダーを読めないため、新規エントリーを止めています。指標の前の自動決済も、動かないことがあります。"
+        f"{SAFE}読めるようになれば自動で再開します。大事な指標の前は、「イベントを登録」で時間帯を足せます。",
+        "✅ GOLD 本番の EA がカレンダーを読めるようになりました（この理由での新規の停止は終わりです）"),
+    "live_price": (f"⚠ GOLD 本番の EA {_NO_RATE}{SAFE}{_SHOW_RATE.format('本番')}",
+                   "✅ GOLD 本番の EA が損失額を円に換算できるようになりました（この理由での新規の停止は終わりです）"),
+    "live_demo": ("ℹ GOLD 本番ホスト EA がデモ口座（{login}）で動いています", "ℹ GOLD 本番ホスト EA がリアル口座で動いています"),
+    "fwd_stale": (f"⚠ GOLD フォワード用ホスト EA の{{what}}。デモの取引は止まっています（フォワードの営業日は数え続けます）。{NOT_LIVE}{{why}}",
+                  "✅ GOLD フォワード用ホスト EA が、また動いています"),
+    "fwd_algo": (f"⚠ GOLD フォワード用の MT5 で自動売買（アルゴリズム取引）がオフです。デモの EA は発注できません。{NOT_LIVE}"
+                 f"オンに戻すには、{AT_PC}。",
+                 "✅ GOLD フォワード用の MT5 の自動売買がオンに戻りました"),
+    "fwd_conn": (f"⚠ GOLD フォワード用の MT5 がサーバーに接続していません。つながるまで、デモの EA は発注できません。{NOT_LIVE}"
+                 "つながれば自動で続きます。",
+                 "✅ GOLD フォワード用の MT5 がサーバーにつながりました"),
+    "fwd_news": (f"⚠ GOLD フォワード用の EA が経済指標カレンダーを読めないため、新規エントリーを止めています。{NOT_LIVE}"
+                 "読めるようになれば自動で再開します。",
+                 "✅ GOLD フォワード用の EA がカレンダーを読めるようになりました（この理由での新規の停止は終わりです）"),
+    "fwd_price": (f"⚠ GOLD フォワード用の EA {_NO_RATE}{NOT_LIVE}{_SHOW_RATE.format('フォワード用')}",
+                  "✅ GOLD フォワード用の EA が損失額を円に換算できるようになりました（この理由での新規の停止は終わりです）"),
+    "heartbeat": (f"⚠ GOLD 本番の死活監視が働いていません: healthchecks.io に、設定した URL（HEALTHCHECK_URL_GOLD）のチェックが"
+                  f"ありません。PC が落ちても知らせが届かない状態です。{NOT_LIVE}直すには、{AT_PC}。",
+                  "✅ GOLD 本番の死活監視が働くようになりました"),
+    "worker": ("⚠ GOLD の自動処理（ワーカー）が {age:.0f} 分動いていません。ゲート、デモの成績の判定、昇格した版の本番への組み込み、"
+               "落ちた MT5 の起動し直しが止まっています。{why}",
+               "✅ GOLD の自動処理（ワーカー）が、また動いています"),
+}
+# what helps when it stands still although somebody is logged on
+HELPS = {
+    "worker": f"本番の EA は、ワーカーなしでも動きます。直すには、{AT_PC}: タスク botterter-fx-gold-worker を確かめます。",
+    "fwd_stale": f"MT5 が落ちただけなら、ワーカーが次の回に起動し直します。戻らなければ、{AT_PC}: フォワード用の MT5 で、GoldHostFwd を"
+                 "チャートに付け直します。",
+    "live_stale": f"{SAFE}指標前の決済は動きません。{RESTART}で戻せます。MT5 が落ちただけなら、ワーカーも次の回に起動し直します。"
+                  f"戻らなければ、{AT_PC}。",
+}
 
 _DOWN = f"EA は止まっています。{SAFE}{RESTART}で、もう一度試せます。ワーカーも次の回にまた試します。それでも動かなければ、{AT_PC}。"
 _OLD_LIVE = "前の版のまま動き続けます。昇格した版は、直るまで本番に入りません。"
