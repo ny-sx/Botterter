@@ -419,8 +419,10 @@ the 日報 and the reviews (commit 817bc14).
   can be done there (text: `ops/gold_manual.py`; ops posts it at its start and edits it there when it changed).
 - **App** (2026-12-25, human request; `ops/gold_app/`, `gold_app` in `config/settings.yaml`): what the GOLD channels show,
   as the human's own app on their iPhone and PC. Tabs: 本番 (state, open questions, balance, operations, room, positions),
-  成績 (results and trades), フォワード (the demo and what is missing for a live candidacy), バックテスト (research tests and
-  gates), 研究 (日報 and comments); all posts behind the bell. It runs inside ops on `127.0.0.1:8788`; `tailscale serve`
+  成績 (results and trades), 戦略 (every strategy once, by the stage its furthest version has reached; its page says in
+  Japanese what it is about, from `strategies/gold/details_ja.yaml`), フォワード (what the demo has to decide about and what
+  is missing for a live candidacy; live versions run on the demo too, but are listed in 戦略 only), バックテスト (research
+  tests and gates), 研究 (日報 and comments); all posts behind the bell. It runs inside ops on `127.0.0.1:8788`; `tailscale serve`
   gives it an https address for the human's own devices, never the internet. A device is registered with a code from
   Discord's `/gold_app` (10 minutes, admins). Notifications go by Web Push, encrypted for the device. Every event of ops
   goes to Discord first, then to the app (`fan.py`), and the screens use the functions behind the Discord posts, so both

@@ -544,7 +544,7 @@ class GoldWatch:
             out += (f"\n⚠ 本番候補の {who} と取引の {s['share']:.0%} が重なります。本番に上げられるのは、どちらか 1 本だけです"
                     if s["status"] == "candidate" else
                     f"\n⚠ 本番の {who} と取引の {s['share']:.0%} が重なります。本番では 1 本だけにするので、こちらに替えるなら"
-                    "先に本番のほうの「このモジュールを外す」を押してください")
+                    "先に本番のほうを外してください")
         return out
 
     def _gold_settings(self) -> dict | None:

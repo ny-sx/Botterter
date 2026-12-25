@@ -65,7 +65,7 @@ export async function results() {
     h("div", {class: "cols"},
       h("div", {}, card(null, curve("results", {title: "累計の損益", points}) ?? empty("グラフは 2 日目から出ます")),
         card(null, tabs("results", by))),
-      h("div", {}, list("モジュールごと", d.modules.map(module), d.modules.length === 0 && empty("まだありません")),
+      h("div", {}, list("戦略ごと", d.modules.map(module), d.modules.length === 0 && empty("まだありません")),
         list("取引", d.trades.length ? more("trades", d.trades, 12, (xs) => h("div", {}, xs.map((t) => trade(t))))
           : empty("まだありません")),
         small("PF = 利益の合計 ÷ 損失の合計。1 日の区切りは、日本時間の 7 時（夏は 6 時）です。"))));

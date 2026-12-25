@@ -223,7 +223,7 @@ def states(snap: dict) -> list[tuple[str, str]]:
     if fresh and s.get("news_window") == "1":
         out.append(("⏳", f"指標の時間帯なので {C.jst_text(g, num(s, 'next_news_to'))} まで新規を止めています"))
     if fresh and not int(num(s, "modules")):
-        out.append(("ℹ", "本番のモジュールはまだありません"))
+        out.append(("ℹ", "本番で動く戦略は、まだありません"))
     elif fresh and num(s, "balance") <= 0:
         out.append(("ℹ", "入金を待っています"))
     return out
@@ -494,15 +494,14 @@ def decide(g: dict, key: str, promote: bool, who: str, root: Path | None = None)
                 if same:
                     others = "、".join(f"`{s['name']}` v{s['version']}（{s['share']:.0%}）" for s in same)
                     raise GoldRefused(f"昇格していません。本番の {others} と取引が重なっていて、本番では 1 本だけにする決まりです。"
-                                      f"`{name}` に替えるなら、先に本番のほうの「このモジュールを外す」を押してから、もう一度"
-                                      "押してください")
+                                      f"`{name}` に替えるなら、先に本番のほうを外してから、もう一度押してください")
                 # (human decision 2026-12-25) 0.01 lot goes in above 1 % too, so the cap on the open risk does not hold
                 # it: 10 % of the balance with 3 modules in the worst hour of a year, 21 % with 11
                 on = [f"`{n}` v{v}" for n, v in reg.slots().values() if reg.status(n, v) in L.LIVE_STATUSES]
                 if len(on) >= int(g["live"]["max_modules"]):
                     raise GoldRefused(f"昇格していません。本番で同時に動かすのは {g['live']['max_modules']} 本までの決まりです"
-                                      f"（いま {'、'.join(on)}）。`{name}` に替えるなら、先に操作パネルの「モジュールを外す」で"
-                                      "1 本外してから、もう一度押してください")
+                                      f"（いま {'、'.join(on)}）。`{name}` に替えるなら、先に 1 本を本番から外してから、もう一度"
+                                      "押してください")
             reg.approve(name, version, "approve" if promote else "decline", _person(who)[1],
                         load_pinned(name, version, root).sha256)
     except GoldRefused:

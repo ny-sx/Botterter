@@ -149,6 +149,20 @@ def test_each_post_says_what_the_module_does_under_its_name(root):
     assert summary_line("gold_a", root) == "📝 （概要は未記入）"
 
 
+@pytest.mark.parametrize("text, want", [
+    (None, {}), ("gold_a: [", {}), ("- gold_a", {}), ("gold_b: x", {}), ("gold_a:", {}), ("gold_a: ' 一言だけ '", {"why": "一言だけ"}),
+    ("gold_a: {why: ' なぜ ', entry: 2, exit: '', note: x}", {"why": "なぜ", "entry": "2"}),
+    ("gold_a: {weak: 弱点, exit: 決済, entry: 入る, why: なぜ}", {"why": "なぜ", "entry": "入る", "exit": "決済", "weak": "弱点"}),
+])
+def test_the_japanese_explanation_of_a_module(root, text, want):
+    """Written by an AI by hand: what is not there or not as it should be must not stop the page."""
+    from botterter.fx.gold.summaries import written_details
+
+    if text is not None:
+        (root / "strategies" / "gold" / "details_ja.yaml").write_text(text, encoding="utf-8")
+    assert list(written_details("gold_a", root).items()) == list(want.items())
+
+
 @pytest.mark.parametrize("summary, tier, needs", [
     ({"oos_net": 900.0, "oos_r": 9.0, "dsr": 0.7, "positive_folds": 5}, "強い合格", "10 営業日・決済 20 回以上"),
     ({"oos_net": 900.0, "oos_r": 9.0, "dsr": 0.3, "positive_folds": 5}, "標準", "20 営業日・決済 30 回以上"),

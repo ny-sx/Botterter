@@ -129,8 +129,8 @@ function others(d) {
     ["event", "イベントを登録", "その時間は建玉を閉じ、新規も出しません", async () => event()],
     windows.length > 0 && ["undo", "休み・予定を取り消す", `${windows.length} 件`,
       async () => pick("休み・予定を取り消す", "取り消すものを選びます。", windows)],
-    known.length > 0 && ["remove", "モジュールを外す", "選んだモジュールだけ止めます",
-      async () => pick("モジュールを外す", "外すものを選びます。次の画面で、もう一度確かめます。", known)],
+    known.length > 0 && ["remove", "戦略を外す", "選んだ戦略だけ、本番から外します",
+      async () => pick("戦略を外す", "外すものを選びます。次の画面で、もう一度確かめます。", known)],
     ["power", "MT5 を再起動", "EA の応答がないとき", () => act({op: "restart"})]].filter(Boolean));
 }
 
@@ -180,13 +180,13 @@ function positions(d) {
 }
 
 function modules(d) {
-  return list(`本番のモジュール ${d.modules.length} 本`,
+  return list(`本番の戦略 ${d.modules.length} 本`,
     d.modules.map((m) => item(null, line(code(m.name), pnl(m.r, "R", "b")),
       line([`${m.trades} 回（${m.wins} 勝）　`, pnl(m.net)], m.trial && `試用 ${m.trial[0]} / ${m.trial[1]} 回`, "small"),
       m.expected && line(m.expected, null, "small"),
       m.why ? notice("stop", `本番から外れます: ${m.why}`)
         : meter("外す基準まで", m.left_r, m.limit_r, `あと ${num(m.left_r, 1)} R`))),
-    d.modules.length === 0 && empty("本番のモジュールはまだありません"),
+    d.modules.length === 0 && empty("本番で動く戦略は、まだありません"),
     d.waiting.length > 0 && small("組み込み待ち: ", d.waiting.map((w) => [code(w.name), " "])));
 }
 

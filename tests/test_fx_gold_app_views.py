@@ -106,13 +106,64 @@ def test_a_question_can_be_found_by_its_post_also_after_its_answer(world, v, mon
     assert v.question("module/gold_x@v1") is None and v.question(None) is None
 
 
-# ---------------------------------------------------------------- フォワード, バックテスト
-def test_the_forward_tab_has_every_version_on_the_demo_with_its_progress(world, v):
+# ---------------------------------------------------------------- 戦略, フォワード, バックテスト
+def test_the_strategies_tab_has_every_strategy_once_by_how_far_it_came(world, v):
+    d = _json(v.strategies())
+    where = {i["name"]: g["key"] for g in d["groups"] for i in g["items"]}
+    assert d["count"] == len(where) == sum(len(g["items"]) for g in d["groups"]) == len(MODULES) + 1
+    key = {"queued": "next", "failed": "out", "removed": "out"}
+    for name, (stage, *_, text) in MODULES.items():
+        assert where[name] == key.get(stage, stage) or (stage, where[name]) == ("forward", "out"), name  # it may fail
+        i = next(i for g in d["groups"] for i in g["items"] if i["name"] == name)
+        assert i["summary"] == text and i["version"] == world.versions[name] and i["status_ja"]
+    assert where[IDEA] == "test"
+    assert [g["key"] for g in d["groups"]] == [k for k in ("live", "candidate", "forward", "next", "test", "out")
+                                               if k in where.values()]
+    idea = next(i for g in d["groups"] for i in g["items"] if i["name"] == IDEA)
+    assert idea["tests"] == 3 and idea["last"] == {"net": None, "r": None} and idea["demo"] is idea["live"] is None
+    live = d["groups"][0]["items"]
+    shown = {m["name"]: m for m in _json(v.live())["modules"]}
+    assert {i["name"]: i["live"] for i in live} == shown                                # the same figures as 本番
+    assert all(i["demo"]["trades"] > 0 for i in live) and not d["rehearsal"]            # and those of the demo beside them
+    assert [i["live"]["r"] for i in live] == sorted((i["live"]["r"] for i in live), reverse=True)
+
+
+def test_a_strategy_is_listed_with_the_version_that_came_furthest(tmp_path):
+    root = make_root(tmp_path)
+    cfg, g = gold_cfg(tmp_path, root)
+    v = Views(root, lambda: (cfg, g), tmp_path / "autofix", lambda: NOW)
+    with GoldRegistry(root=root) as reg:
+        for i, version in enumerate(("a" * 12, "b" * 12)):
+            reg.record_run({"run_id": f"r{i}", "kind": "test", "name": "gold_two", "version": version, "params_json": {},
+                            "from_date": "2026-03-01", "to_date": "2026-09-01", "started": NOW - 7200 + 3600 * i,
+                            "ended": NOW - 7000 + 3600 * i, "status": "ok", "net": 100.0 * (i + 1), "net_r": i + 1.0,
+                            "result_json": {}})
+        group, = _json(v.strategies())["groups"]
+        item, = group["items"]
+        assert (group["key"], item["version"], item["tests"]) == ("test", "b" * 12, 2)              # the newer one
+        assert item["last"] == {"net": 200.0, "r": 2.0}
+        real = GoldRegistry.status
+        with pytest.MonkeyPatch.context() as m:                         # the older one waits for its gate
+            m.setattr(GoldRegistry, "status",
+                      lambda reg, n, ver: "gate queued" if ver == "a" * 12 else real(reg, n, ver))
+            group, = _json(v.strategies())["groups"]
+            assert (group["key"], group["items"][0]["version"]) == ("next", "a" * 12)
+            m.setattr(GoldRegistry, "status", lambda reg, n, ver: "something new")
+            assert _json(v.strategies())["groups"][0]["key"] == "out"                   # shown in any case
+
+
+def test_a_rehearsal_shows_its_account_beside_the_demo(world, v, monkeypatch):
+    """The figures are those of the rehearsal's account then, and the pages say so."""
+    monkeypatch.setattr("botterter.ops.gold_app.views.RH.running", lambda root: {"modules": []})
+    assert _json(v.strategies())["rehearsal"] and _json(v.module("gold_sample_level"))["rehearsal"]
+
+
+def test_the_forward_tab_has_what_the_demo_decides_about_with_its_progress(world, v):
     d = _json(v.forward())
     where = {i["name"]: g["key"] for g in d["groups"] for i in g["items"]}
     assert d["groups"][0]["key"] == "candidate"                                         # what waits for an answer first
     for name, (stage, *_, text) in MODULES.items():
-        if stage in ("queued", "failed", "removed"):
+        if stage in ("queued", "failed", "removed", "live"):                # live ones run on the demo too: 戦略 has them
             assert name not in where, name
         else:
             assert where.get(name) == stage or stage == "forward", name             # no edge: it may fail its gate
@@ -161,6 +212,24 @@ def test_a_module_with_its_whole_history(world, v):
     assert len(t["trades"]) == d["demo"]["trades"] and t["curve"][-1][2] == pytest.approx(d["demo"]["r"], abs=0.01)
     assert t["trades"][0]["closed"] >= t["trades"][-1]["closed"] and t["trades"][0]["side"] in ("買い", "売り")
     assert d["tests"] and d["timeframe"] == "M15" and d["params"][0]["name"] == "fast"
+
+
+def test_the_page_of_a_strategy_says_in_japanese_what_it_is_about(world, v):
+    d = _json(v.module("gold_sample_trend"))
+    assert list(d["details"]) == ["why", "entry", "exit", "weak"] and d["rationale"] is None
+    assert d["live"] == next(m for m in _json(v.live())["modules"] if m["name"] == "gold_sample_trend")
+    assert d["live"]["left_r"] > 0 and d["demo"] and not d["rehearsal"]
+    assert "weak" not in _json(v.module(IDEA))["details"] and _json(v.module(IDEA))["live"] is None
+
+
+def test_the_english_original_shows_only_while_nothing_is_written_in_japanese(tmp_path):
+    w = build(tmp_path)
+    v, f = Views(**w.views), w.root / "strategies" / "gold" / "details_ja.yaml"
+    f.write_text("gold_sample_trend: 数日の勢いに乗ります\n", encoding="utf-8")
+    d = _json(v.module("gold_sample_trend"))
+    assert d["details"] == {"why": "数日の勢いに乗ります"} and d["rationale"] is None
+    d = _json(v.module("gold_sample_level"))
+    assert d["details"] == {} and d["rationale"]
 
 
 def test_a_failed_and_an_untested_module_and_an_unknown_one(world, v):
@@ -242,5 +311,6 @@ def test_an_empty_lane_gives_empty_screens(tmp_path):
     assert d["f"]["groups"] == [] and d["f"]["evaluated"] is None and d["f"]["curve"] == []
     assert d["b"] == {"count": 0, "tests": [], "gates": []} and d["r"] == {"reports": [], "comments": []}
     assert d["x"]["days"] == [] and d["x"]["trades"] == [] and d["t"] == []
+    assert _json(v.strategies()) == {"count": 0, "rehearsal": False, "groups": []}
     assert v.module("gold_x") is None and v.test(1) is None and v.report("x") is None
     assert C.read_control(g)["windows"] == []                            # nothing was written by looking

@@ -65,7 +65,7 @@ export async function inbox({me, again}) {
 
 /** Where a post leads: its module, test or 日報. */
 function target(ref) {
-  const page = {module: "モジュールの記録", test: "テストの記録", report: "日報"}[(ref ?? "").split("/")[0]];
+  const page = {module: "この戦略", test: "このテスト", report: "この日報"}[(ref ?? "").split("/")[0]];
   return page && [`#/${ref}`, page];
 }
 

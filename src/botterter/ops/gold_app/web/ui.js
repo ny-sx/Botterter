@@ -22,6 +22,7 @@ export const s = (tag, attrs, ...children) => fill(document.createElementNS(SVG,
 const ICONS = {
   live: "M3 12h4l2.5-6.5 5 13 2.5-6.5h4",
   results: "M5 20v-7M12 20V4M19 20V9.5",
+  strategies: "M12 4l8 4.3-8 4.3-8-4.3zM4 12.2l8 4.3 8-4.3M4 16l8 4.3 8-4.3",
   forward: "M4 6.5l7 5.5-7 5.5zM13 6.5l7 5.5-7 5.5z",
   backtests: "M4.6 11.5a7.5 7.5 0 1 1 1.7 5.3M4 7.2v4.3h4.3M12 8v4.3l2.8 1.7",
   reports: "M12 6.6C10.4 5.3 8 4.7 4 4.7v12.9c4 0 6.4.6 8 1.9 1.6-1.3 4-1.9 8-1.9V4.7c-4 0-6.4.6-8 1.9zM12 6.6v12.9",

@@ -31,7 +31,7 @@ KEEP_DAYS = 365
 CATEGORIES = (("live", "本番の警報", True), ("todo", "答えが要るもの", True), ("result", "本番の成績", True),
               ("research", "研究の日報", True), ("gate", "ゲートの結果", True), ("fault", "故障・警告", True),
               ("test", "バックテスト", False), ("forward", "フォワードの状況", False),
-              ("modules", "モジュールの一覧", False))
+              ("modules", "戦略の一覧", False))
 
 
 def _hash(token: str) -> str:

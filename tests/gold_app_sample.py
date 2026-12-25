@@ -61,6 +61,24 @@ MODULES = {
 }
 IDEA = "gold_sample_idea"
 IDEA_JA = "M5：東京の仲値の前後だけ、直前の動きに逆らって入る"
+# name: (why, entry, exit, weak): the pages of the others have the first one's words
+DETAILS = {
+    "gold_sample_trend": (
+        "GOLD は、大口の買い手が注文を何日にも分けて出すため、数日単位の流れが続きます。その流れに、途中の押し目で乗ります。",
+        "次の両方がそろったら買います。売りはこの逆です。\n\n1. 終値が、20 日平均から標準偏差 1 つ分より上にある\n"
+        "2. M15 の足が `slow` 本の移動平均まで下げてから、その上で引ける",
+        "損切りは H1 の ATR（平均の値幅）の 0.75 倍、利確は 4 倍。平日の夜をまたいで、最長 1 日持ちます。`be` が 75 なら、目標まで 75% 進んで"
+        "戻ったときに、入った価格の近くで決済します。",
+        "利益の大半は買いから出ていて、勝つのは 3 回に 1 回ほどです。`gold_sample_pool` と同じ向きで重なることがあります。"),
+    "gold_sample_level": (
+        "切りのよい価格や直近の高値・安値の先には、損切りの注文がたまっています。出来高を伴ってそこを抜けると、値が伸びやすくなります。",
+        "M5 の足の出来高が直近 1 日の中央値の 1.5 倍を超え、節目を抜けて引け、H4 の流れも同じ方向なら、その方向へ入ります。",
+        "損切りは M5 の ATR（平均の値幅）の 1.5 倍、利確は 2 倍。最長 2 時間です。目標まで `be` % 進んで戻ったら、入った価格の近くで決済します。",
+        "普通の出来高での節目抜けは、あまり利益になりません。"),
+    IDEA: ("東京の仲値の前後は、実需の注文で一時的に動きが行き過ぎることがあります。その戻りを取ります。",
+           "日本時間の 9:55 の直前 15 分の動きが ATR の 1 倍を超えたら、逆の方向へ入ります。",
+           "損切りは ATR の 1 倍、最長 `hold` 分で決済します。", ""),
+}
 REPORT = """# GOLD EA の日報（{day}、gold-{run}）
 
 ## コメントへの回答
@@ -260,6 +278,9 @@ def _lane(w: SimpleNamespace, clock: list[float]) -> None:
     today = F.server_date(w.now, w.g["server_time"])
     lines = [f"{n}: \"{m[-1]}\"" for n, m in MODULES.items()] + [f"{IDEA}: \"{IDEA_JA}\""]
     (w.root / "strategies" / "gold" / "summaries_ja.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    parts, first = ("why", "entry", "exit", "weak"), DETAILS["gold_sample_trend"]
+    (w.root / "strategies" / "gold" / "details_ja.yaml").write_text(json.dumps(
+        {n: dict(zip(parts, DETAILS.get(n, first))) for n in (*MODULES, IDEA)}, ensure_ascii=False), encoding="utf-8")
     with GoldRegistry(root=w.root) as reg:
         oldest_first = sorted(enumerate(MODULES.items()), key=lambda x: -x[1][1][3])
         for i, (name, (stage, edge, per_day, ago, what)) in oldest_first:

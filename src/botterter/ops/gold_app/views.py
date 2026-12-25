@@ -27,15 +27,24 @@ from ...fx.gold import rehearse as RH
 from ...fx.gold.mql import LintError, parse_header
 from ...fx.gold.registry import GoldRegistry
 from ...fx.gold.settings import paths
-from ...fx.gold.summaries import FAMILY_JA, summary_line
+from ...fx.gold.summaries import FAMILY_JA, summary_line, written_details
 from ...fx.gold.tester import trade_stats, weekdays
 from .. import gold_live_report as LR
 from .. import gold_panel as P
 from .. import gold_report as GR
 from ..autofix_watch import AutofixStore
 
+# フォワード: what the demo has to show something about. Live versions run on there too, to compare the fills
+# (forward.ACTIVE), but the human looks for them in 戦略 (2026-12-25)
 ON_DEMO = (("candidate", "本番候補（答えを待っています）", ("candidate",)), ("forward", "デモで確認中", ("forward",)),
-           ("live", "本番でも稼働中", ("live", "approved")), ("waiting", "デモの空き待ち", ("waiting",)))
+           ("waiting", "デモの空き待ち", ("waiting",)))
+# 戦略: how far a strategy has come, the furthest first: key, name of the filter, title, statuses (others: the last)
+STAGES = (("live", "本番", "本番で稼働中", ("live", "approved")),
+          ("candidate", "候補", "本番候補（答えを待っています）", ("candidate",)),
+          ("forward", "フォワード", "フォワード（デモで確認中）", ("forward",)),
+          ("next", "待ち", "ゲート・デモの空き待ち", ("waiting", "gate queued", "gate running", "gate manual")),
+          ("test", "テスト", "探索テストだけ", ("not gated",)),
+          ("out", "終了", "不合格・終了", ("gate failed", "removed", "retired", "declined", "tainted")))
 # what P.states says, by its icon: how serious it is
 LEVEL = {"🛑": "stop", "⛔": "stop", "⚠": "fault", "⏸": "hold", "⏳": "hold", "💤": "rest", "ℹ": "info"}
 MAX_TRADES = 300                # in one list
@@ -104,7 +113,7 @@ class Views:
                 "positions": [{**p, "name": snap["names"].get(p["magic"], str(p["magic"])),
                                "time": C.utc_of(g, p["time"])} for p in C.open_positions(s)],
                 "position_count": C.position_count(s), "other_positions": int(P.num(s, "other_positions")),
-                "modules": [self._live_module(r, snap) for r in P.live_rows(snap)],
+                "modules": [self._live_module(r, snap["limits"]) for r in P.live_rows(snap)],
                 "waiting": [{"name": n, "version": v} for n, v in snap["waiting"]],
                 "agenda": [{"kind": "release", "ts": w["ts"], "from": w["from"], "to": w["to"], "name": w["name"]}
                            for w in snap["releases"]],
@@ -124,13 +133,19 @@ class Views:
                 "counted": P.counted_from(snap["g"], s, snap["now"])}
 
     @staticmethod
-    def _live_module(r: dict, snap: dict) -> dict:
+    def _live_module(r: dict, limits: dict) -> dict:
         trial = r["trial"] or {}
         return {"name": r["name"], "version": r["version"], "r": r["r"], "net": r["net"], "trades": r["trades"],
                 "wins": r["wins"], "why": r["why"], "left_r": r["limit_r"] + r["dd_r"], "limit_r": r["limit_r"],
                 "since": r["since"], "expected": LR.expected_text(r) if r["trades"] else None,
-                "trial": [trial["closes"], int(snap["limits"]["live_trial_trades"])]
+                "trial": [trial["closes"], int(limits["live_trial_trades"])]
                 if trial.get("state") == "trial" else None}
+
+    def _on_live(self, g: dict) -> dict[tuple[str, str], dict]:
+        """The versions on the real account, in a rehearsal those on its demo account."""
+        limits, rows = RH.limits(self.root)[0], L.judge_live(g, self.root, self.clock())
+        return {(r["name"], r["version"]): self._live_module(r, limits)
+                for r in P.live_rows({"rows": rows, "control": C.read_control(g)})}
 
     def todo(self) -> list[dict]:
         """What waits for the human's answer: {kind, key, title, text, options, ref}."""
@@ -166,7 +181,7 @@ class Views:
             return found
         return {**self._decision(key, item), "answer": fixer.decided_text(item)}
 
-    # ---- 戦略
+    # ---- 戦略, フォワード, バックテスト
     def _demo_today(self, g: dict) -> dict[int, tuple[int, float]]:
         """magic -> (closes, JPY) on the forward demo since the server's midnight, from the host's own log."""
         t = F.host_trades(g)
@@ -210,14 +225,46 @@ class Views:
             return [{**self._item(reg, c["name"], c["version"], fw, rows, today), "ts": c["ts"]}
                     for c in reg.gate_calls_since(0)]
 
+    def strategies(self) -> dict:
+        """戦略: every strategy once, with its version that has come furthest (its page names the others)."""
+        _, g = self.settings()
+        fw, rows, today, live = g["forward"], F.last_rows(self.root), self._demo_today(g), self._on_live(g)
+        stage = {s: k for k, (_, _, _, of) in enumerate(STAGES) for s in of}
+        found: list[list[dict]] = [[] for _ in STAGES]
+        with GoldRegistry(root=self.root) as reg:
+            seen: dict[str, dict[str, float]] = {}          # name -> version -> when it was last sent or tested
+            tests: dict[str, list[sqlite3.Row]] = {}
+            for c in reg.gate_calls_since(0):
+                seen.setdefault(c["name"], {})[c["version"]] = c["ts"]
+            for r in reg.runs(kind="test"):
+                tests.setdefault(r["name"], []).append(r)
+                at = seen.setdefault(r["name"], {})
+                at[r["version"]] = max(at.get(r["version"], 0.0), _when(r) or 0.0)
+            for name, at in seen.items():
+                k, _, version = min((stage.get(reg.status(name, v), len(STAGES) - 1), -ts, v) for v, ts in at.items())
+                runs = tests.get(name, [])
+                found[k].append({**self._item(reg, name, version, fw, rows, today), "ts": at[version],
+                                 "live": live.get((name, version)), "tests": len(runs),
+                                 "last": {"net": runs[-1]["net"], "r": runs[-1]["net_r"]} if runs else None})
+
+        order = {"live": lambda i: -(i["live"] or {}).get("r", 0.0), "candidate": self._best_first,
+                 "forward": self._best_first}
+        return {"count": len(seen), "rehearsal": bool(RH.running(self.root)),
+                "groups": [{"key": key, "name": name, "title": title,
+                            "items": sorted(items, key=order.get(key, lambda i: -i["ts"]))}
+                           for (key, name, title, _), items in zip(STAGES, found) if items]}
+
+    @staticmethod
+    def _best_first(i: dict) -> tuple:
+        """Of the versions on the demo: the stronger evidence first, then the better result."""
+        return F.TIERS.index(i["tier"] or "standard"), -(i["demo"] or {}).get("r", 0.0)
+
     def forward(self) -> dict:
-        """フォワード: the versions on the demo, their closed trades together, and what each still needs."""
+        """フォワード: the versions the demo decides about, their closed trades together, and what each still needs."""
         _, g = self.settings()
         items, rows = self._gated(g), F.last_rows(self.root)
-
-        def order(i: dict) -> tuple:
-            return F.TIERS.index(i["tier"] or "standard"), -(i["demo"] or {}).get("r", 0.0)
-        groups = [{"key": k, "title": title, "items": sorted((i for i in items if i["status"] in of), key=order)}
+        groups = [{"key": k, "title": title,
+                   "items": sorted((i for i in items if i["status"] in of), key=self._best_first)}
                   for k, title, of in ON_DEMO]
         on = {int(rows[i["name"], i["version"]]["magic"]) for x in groups for i in x["items"] if i["demo"]}
         t = F.host_trades(g)
@@ -277,6 +324,8 @@ class Views:
             magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
             asked = next((c["ts"] for c in calls if c["version"] == version), None)
             approval = reg.approval(name, version)
+        details = written_details(name, self.root)
+        head = self._header(name, version)
         steps = [{"ts": asked, "text": "ゲートに送った"}] if asked else []
         if res:
             steps.append({"ts": res["ts"], "text": "ゲートに" + ("合格" if res["passed"] else "不合格")})
@@ -286,7 +335,9 @@ class Views:
             if e["event"] in EVENT_JA:
                 d = _load(e["detail_json"])
                 steps.append({"ts": e["ts"], "text": EVENT_JA[e["event"]], "why": d.get("why") or d.get("reason")})
-        return {**item, **self._header(name, version), "steps": sorted(steps, key=lambda x: x["ts"]),
+        return {**item, **head, "details": details, "rationale": None if details else head.get("rationale"),
+                "live": self._on_live(g).get((name, version)), "rehearsal": bool(RH.running(self.root)),
+                "steps": sorted(steps, key=lambda x: x["ts"]),
                 "result": self._gate(res) if res else None, "demo_trades": self._demo_trades(g, magic),
                 "tests": [self._test_row(r) for r in sorted(tests, key=lambda r: -r["id"])],
                 "versions": [v for v in dict.fromkeys(reversed(known)) if v != version]}

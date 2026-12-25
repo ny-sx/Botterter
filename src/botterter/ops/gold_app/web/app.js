@@ -1,20 +1,21 @@
 // The frame of the app: which screen is shown, the tabs, the unread number, what is shown when something goes wrong.
 import {howToStop, onDone} from "./act.js";
 import {inbox, post1} from "./inbox.js";
-import {backtests, forward, module, test} from "./lane.js";
+import {backtests, forward, test} from "./lane.js";
 import {lastLive, live} from "./live.js";
 import {api, newer, onUnread, Refused, Unreachable} from "./net.js";
 import {report, reports} from "./research.js";
 import {results} from "./results.js";
 import {keepPush, register, settings} from "./settings.js";
+import {strategies, strategy} from "./strategy.js";
 import {card, h, icon} from "./ui.js";
 
-const TABS = [["live", "本番"], ["results", "成績"], ["forward", "フォワード"], ["backtests", "バックテスト"],
-  ["reports", "研究"]];
+const TABS = [["live", "本番"], ["results", "成績"], ["strategies", "戦略"], ["forward", "フォワード"],
+  ["backtests", "バックテスト"], ["reports", "研究"]];
 const ROUTES = [                                      // address, screen, its tab, its title when it is not the tab's
-  [/^\/live$/, live, "live"], [/^\/results$/, results, "results"], [/^\/forward$/, forward, "forward"],
-  [/^\/backtests$/, backtests, "backtests"], [/^\/reports$/, reports, "reports"],
-  [/^\/module\/([\w@.-]+)$/, module, null, "モジュール"], [/^\/test\/(\d+)$/, test, "backtests", "探索テスト"],
+  [/^\/live$/, live, "live"], [/^\/results$/, results, "results"], [/^\/strategies$/, strategies, "strategies"],
+  [/^\/forward$/, forward, "forward"], [/^\/backtests$/, backtests, "backtests"], [/^\/reports$/, reports, "reports"],
+  [/^\/module\/([\w@.-]+)$/, strategy, null, "戦略"], [/^\/test\/(\d+)$/, test, "backtests", "探索テスト"],
   [/^\/report\/([\w-]+)$/, report, "reports", "日報"], [/^\/inbox$/, inbox, "inbox", "お知らせ"],
   [/^\/inbox\/(\d+)$/, post1, "inbox", "お知らせ"], [/^\/settings$/, settings, "settings", "設定"]];
 const POLL_S = 15;
