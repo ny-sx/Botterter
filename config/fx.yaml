@@ -298,6 +298,10 @@ gold:
     # whichever is less, or its R is negative at the remove_check_from-th close and every remove_check_every closes after.
     # Simulated over a year at 300,000 JPY: 4 % of the modules without an edge are still live after it (55 % with 2 x the
     # gate's drawdown alone); 47 % of the good ones leave by bad luck, and come back only through the gate
+    # (human decision 2026-12-25) remove_wide_max_r (25 R) replaces remove_dd_max_r for a version whose trades vary by
+    # remove_wide_sd_r (1.5 R, standard deviation in its gate run) or more, today only gold_slow_pool (2.1 R): with
+    # 15 R it leaves within a year in 76 % of the cases although it earns as in its test, with 25 R in 30 % (95 %
+    # without an edge). Both keys stand in fx/gold/settings.py until ops runs the code that knows them
     remove_dd_mult: 1.5
     remove_dd_max_r: 15
     remove_check_from: 60

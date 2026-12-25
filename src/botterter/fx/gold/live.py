@@ -26,7 +26,8 @@ Stops:
     (`live_trial_passed`).
   - Here (human decision 2026-12-24, 標準; before: 2 x the gate's drawdown, once a day): `decide_live` on each live
     version's closed live trades, from the first one: its R falls from its best by 1.5 x the gate's largest drawdown
-    (at most 15 R), or is negative at the 60th close and every 20 closes after, or e(far below the backtest) reaches
+    (at most 15 R; since 2026-12-25, human decision, at most 25 R for a version whose trades vary by 1.5 R or more),
+    or is negative at the 60th close and every 20 closes after, or e(far below the backtest) reaches
     remove_e_short, or the version left the forward demo. The ops service checks every 2 min and stops the module on the
     live host at once (`stop_due`, control.py: closed, no new trade); the worker records `live_retired` and the next
     build drops it. Back only through the gate. A human's このモジュールを外す on Discord does the same.
@@ -576,11 +577,17 @@ PAIR = pd.Timedelta(minutes=2)   # the live and the demo entry of one signal
 NOT_THE_MODULE = ("kill", "halt", "manual_window", "removed", "trial_loss", "account_daily_loss", "account_stop")
 
 
-def removal_limit(gate_dd_r: float | None, g: dict) -> float:
-    """How far (R, positive) a version may fall from its best on the live account."""
+def removal_limit(gate_dd_r: float | None, sd_r: float | None, g: dict) -> float:
+    """How far (R, positive) a version may fall from its best on the live account. sd_r: the standard deviation of its
+    trades in the gate run. (human decision 2026-12-25) the cap is wider for one whose trades vary much: gold_slow_pool
+    (2.1 R) fell by 19.5 R in its own gate test, so 15 R would take it out of live although it earns as tested."""
     lv = g["live"]
     cap = float(lv["remove_dd_max_r"])
-    return min(cap, float(lv["remove_dd_mult"]) * -float(gate_dd_r)) if gate_dd_r is not None and gate_dd_r < 0 else cap
+    if gate_dd_r is None or gate_dd_r >= 0:
+        return cap                       # nothing known of its drawdown: the strict cap, whatever its trades do
+    if sd_r is not None and sd_r >= float(lv["remove_wide_sd_r"]):
+        cap = float(lv["remove_wide_max_r"])
+    return min(cap, float(lv["remove_dd_mult"]) * -float(gate_dd_r))
 
 
 def decide_live(row: dict, g: dict) -> str | None:
@@ -660,7 +667,7 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
                    "since": d0.isoformat(), "trades": int(len(tt)), "net": float(tt["net"].sum()) if len(tt) else 0.0,
                    "wins": int((tt["net"] > 0).sum()) if len(tt) else 0, "rs": rs, "r": float(np.sum(rs)),
                    "dd_r": _dd_r(np.asarray(rs)), "gate_dd_r": summ.get("oos_max_dd_r"),
-                   "limit_r": removal_limit(summ.get("oos_max_dd_r"), g), "e_short": _e_short(r_days, avg, sd),
+                   "limit_r": removal_limit(summ.get("oos_max_dd_r"), sd, g), "e_short": _e_short(r_days, avg, sd),
                    "expected_r": avg * len(rs) if avg is not None else None,
                    "band_r": Z80 * sd * len(rs) ** 0.5 if sd else None,
                    "cost_ratio": entry_cost(tt, summ)[1], "demo_pairs": pairs, "demo_gap_r": gap,

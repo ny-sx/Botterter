@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 import yaml
 
-from gold_helpers import ROOT, FakeLauncher
+from gold_helpers import ROOT, FakeLauncher, gold_cfg
 from test_fx_gold_live import _approved, _live_cfg, _live_trades, _status, portable_terminal, root  # noqa: F401
 
 from botterter.fx.gold import control as C
@@ -223,14 +223,34 @@ def _row(rs, gate_dd=-8.0, **kw):
 
 def test_the_fall_from_the_best_has_a_limit_from_the_gate(tmp_path, root):  # noqa: F811
     _, g = _live_cfg(tmp_path, root)
-    assert L.removal_limit(-8.0, g) == 12.0                               # 1.5 x the gate's largest drawdown
-    assert L.removal_limit(-10.0, g) == L.removal_limit(-40.0, g) == 15.0       # at most 15 R
-    assert L.removal_limit(None, g) == L.removal_limit(0.0, g) == 15.0
+    assert L.removal_limit(-8.0, 1.0, g) == 12.0                          # 1.5 x the gate's largest drawdown
+    assert L.removal_limit(-10.0, 1.0, g) == L.removal_limit(-40.0, 1.0, g) == 15.0       # at most 15 R
+    assert L.removal_limit(None, 1.0, g) == L.removal_limit(0.0, 1.0, g) == 15.0
     assert L.decide_live(_row([5.0] + [-1.0] * 11), g) is None            # 11 R below the best
     why = L.decide_live(_row([5.0] + [-1.0] * 12), g)
     assert "12.0R 下がり" in why and "外す基準の 12.0R" in why
     assert L.decide_live(_row([-1.0] * 12), g)                            # from the first trade: below the start too
     assert L.decide_live(_row([5.0] + [-1.0] * 12 + [30.0]), g) == why    # asked later: the same answer
+
+
+def test_a_version_whose_trades_vary_much_may_fall_by_25_r(tmp_path, root):  # noqa: F811
+    """(human decision 2026-12-25) gold_slow_pool: 2.1 R a trade, 19.5 R down in its own gate test."""
+    _, g, _m, magic, start, _ = _live_version(tmp_path, root, oos_max_dd_r=-19.5, sd_r_per_trade=2.1)
+    assert L.removal_limit(-19.5, 2.1, g) == L.removal_limit(-19.5, 1.5, g) == 25.0
+    assert [L.removal_limit(-19.5, sd, g) for sd in (1.49, None, float("nan"))] == [15.0] * 3
+    assert L.removal_limit(-9.0, 2.1, g) == 13.5                          # 1.5 x the gate's drawdown is still a limit
+    assert L.removal_limit(None, 2.1, g) == L.removal_limit(0.0, 2.1, g) == 15.0          # its drawdown is unknown
+    lost = _live_trades(magic, start, 9, 0.0).assign(r=-1.0)              # three trades a day, each a full loss
+    row, = L.judge_live(g, root, trades=lost.head(24), demo=pd.DataFrame())
+    assert (row["dd_r"], row["limit_r"], row["why"]) == (-24.0, 25.0, None)
+    row, = L.judge_live(g, root, trades=lost.head(25), demo=pd.DataFrame())
+    assert "25.0R 下がり、外す基準の 25.0R" in row["why"]
+
+
+def test_the_wider_limit_is_never_below_the_strict_one(tmp_path, root):  # noqa: F811
+    for bad in ({"remove_wide_max_r": 14.0}, {"remove_wide_max_r": 101}, {"remove_wide_sd_r": 0}):
+        with pytest.raises(ValueError, match="remove_wide"):
+            gold_cfg(tmp_path, root, gold={"live": bad})
 
 
 def test_a_loss_after_60_closes_takes_a_module_out(tmp_path, root):  # noqa: F811
@@ -251,9 +271,9 @@ def test_the_older_reasons_still_count(tmp_path, root):  # noqa: F811
     assert L.decide_live(_row([]), g) is None
 
 
-def _live_version(tmp_path, root, days_ago=30):  # noqa: F811
+def _live_version(tmp_path, root, days_ago=30, **summary):  # noqa: F811
     cfg, g = _live_cfg(tmp_path, root)
-    m = _approved(root, summary={"oos_max_dd_r": -6.0})
+    m = _approved(root, summary={"oos_max_dd_r": -6.0, **summary})
     fake = FakeLauncher(root, tmp_path / "common")
     L.update_live_host(g, root, launcher=fake)
     with GoldRegistry(root=root) as reg:

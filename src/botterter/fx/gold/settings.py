@@ -55,7 +55,7 @@ _DEFAULTS: dict[str, Any] = {
                          "weak_min_days": 60, "weak_min_trades": 18, "max_days": 180, "early_remove_days": 0}},
     "live": {"terminal": None, "metaeditor": None, "stale_min": 5, "restart": True, "autostart": True,
              "max_modules": 3, "same_trades_max": 0.5, "remove_dd_mult": 1.5, "remove_dd_max_r": 15.0,
-             "remove_check_from": 60, "remove_check_every": 20},
+             "remove_wide_sd_r": 1.5, "remove_wide_max_r": 25.0, "remove_check_from": 60, "remove_check_every": 20},
 }
 
 # key: (lowest, highest, integer)
@@ -190,6 +190,10 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.live.same_trades_max must be in (0, 1]")
     if not 0 < float(lv["remove_dd_mult"]) <= 10 or not 0 < float(lv["remove_dd_max_r"]) <= 100:
         raise ValueError("gold.live.remove_dd_mult must be in (0, 10] and remove_dd_max_r in (0, 100]")
+    if not 0 < float(lv["remove_wide_sd_r"]) <= 100 or \
+            not float(lv["remove_dd_max_r"]) <= float(lv["remove_wide_max_r"]) <= 100:
+        raise ValueError("gold.live.remove_wide_sd_r must be in (0, 100] and remove_wide_max_r in "
+                         "[remove_dd_max_r, 100]")
     if int(lv["remove_check_from"]) < 1 or int(lv["remove_check_every"]) < 1:
         raise ValueError("gold.live.remove_check_from and remove_check_every must be >= 1")
     if not 0 < float(g["forward"]["fdr_alpha"]) < 1:

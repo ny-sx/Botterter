@@ -371,7 +371,8 @@ the 日報 and the reviews (commit 817bc14).
   and 0-1 %.
 - **Removal** (human decision 2026-12-24, 標準; `live.decide_live`, `gold.live.remove_*`): from the first live close, on
   the host's own trade log. A version leaves when its total R falls from its best by 1.5 × the gate's largest drawdown
-  or by 15 R, whichever is less; when its total R is negative at the 60th close or at every 20th after it; when e(far
+  or by 15 R, whichever is less (25 R instead of 15 for a version whose trades vary by 1.5 R or more in its gate run,
+  see below); when its total R is negative at the 60th close or at every 20th after it; when e(far
   below the backtest) ≥ `gold.forward.remove_e_short`; when it left the forward demo; when its trial failed; when a human
   takes it out. Ops looks every 2 minutes and stops the module on the host at once (control file), the worker records
   it and builds the host without it (its live steps now run before the gate jobs). It comes back only through the gate.
@@ -379,6 +380,12 @@ the 日報 and the reviews (commit 817bc14).
   live after it in 4 % of the cases (55 % with the rule before, 2 × the gate's drawdown), its mean effect on the balance
   is −1.7 % (−4.8 %); 47 % of the good ones leave by bad luck (10 %). The live version keeps running on the forward demo:
   the difference over the same signals is the real account's fills (`demo_gap`).
+  **25 R for wide trades** (human decision 2026-12-25; `remove_wide_sd_r`, `remove_wide_max_r`): today only
+  gold_slow_pool (standard deviation 2.1 R a trade, the other passes 0.9-1.3; 19.5 R down in its own gate test). Its
+  simulated year alone at 300,000 JPY (gate trades 2025-01 .. 2026-09-21, so in-sample): with 15 R it leaves in 76 % of
+  the cases although it earns as tested, with 25 R in 30 %; without an edge in 100 % and 95 %. The price: the worst
+  tenth of the years without an edge loses 12 % of the balance (10 %), and an account halt comes in 20 % of the years as
+  tested (9 %). Table: `../fx_gold/external_review_20261225.md`.
 - **Account halts by the number of live modules** (`HALTS_A_YEAR`, from the year under **Lots**, when all trade as
   backtested): 0.3 a year with 1, 1 with 2, 2 with 3, 5 with 5, 11 with 10. The question 本番に昇格 says so, with the risk
   of one trade at today's balance and the share of trades that go in with 0.01 lot above 1 %. Since 2026-12-25 it also
