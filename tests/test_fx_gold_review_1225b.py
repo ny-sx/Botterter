@@ -22,7 +22,7 @@ from botterter.fx.gold import profile as PF
 from botterter.fx.gold import tester as T
 from botterter.fx.gold.mql import LintError, load_module
 from botterter.fx.gold.registry import GoldRegistry
-from botterter.fx.gold.settings import paths
+from botterter.fx.gold.settings import load_gold_settings, paths
 from botterter.ops import gold_report as GR
 
 from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, module_text, write_agent_journal, write_module
@@ -381,3 +381,20 @@ def test_the_live_records_wait_for_a_research_run_that_begins_during_the_build(t
     assert "1 modules" in L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     with GoldRegistry(root=root) as reg:
         assert reg.status(m.name, m.version) == "live"
+
+
+# ---------------------------------------------------------------- 10. the looks of a version whose tier changes
+@pytest.mark.parametrize("tiers, looks", [
+    ({0: "strong", 35: "weak"}, [10, 20, 30, 40, 50]),                       # was 10, 20, 30 and then only 70
+    ({0: "strong", 33: "standard"}, [10, 20, 30, 40, 50]),                   # was 10, 20, 30, 50
+    ({0: "standard", 33: "strong"}, [20, 30, 40, 50]),                       # was an extra one on day 33
+    ({0: "weak", 33: "strong"}, [33, 40, 50])])                              # a strong one is due since day 10
+def test_a_change_of_the_tier_moves_no_look(tiers, looks):
+    fw, row, seen = load_gold_settings()["forward"], {"unseen_t": 0.0}, []
+    for day in range(1, 56):
+        row |= {"days": day, "tier": tiers.get(day, tiers[0] if day < max(tiers) else tiers[max(tiers)])}
+        due = FW.look_due(row, fw)
+        if due is not None:
+            row["look"] = row["look_day"] = due
+            seen.append(day)
+    assert seen == looks

@@ -38,13 +38,13 @@ def _state_row(root) -> dict:
 # ---------------------------------------------------------------- one look every 10 business days
 def test_a_version_is_judged_when_its_days_are_there_and_then_every_ten():
     fw = G["forward"]
-    assert [FW.look_due({**OK, "days": d}, fw) for d in (19, 20, 29, 30, 41)] == [None, 0, 0, 1, 2]
-    assert [FW.look_due({**OK, "days": d, "look": 0}, fw) for d in (20, 29, 30, 33, 41)] == [None, None, 1, 1, 2]
+    assert [FW.look_due({**OK, "days": d}, fw) for d in (19, 20, 29, 30, 41)] == [None, 20, 20, 30, 40]
+    assert [FW.look_due({**OK, "days": d, "look_day": 20}, fw) for d in (20, 29, 30, 33, 41)] == [None, None, 30, 30, 40]
     assert FW.look_due({**OK, "unseen_t": None}, fw) is None                     # not graded yet: the look waits
     assert FW.decide(OK, G)[0] == "alarm"
-    assert FW.decide({**OK, "days": 25, "look": 0}, G) == (None, "")             # good, but between two looks
-    assert FW.decide({**OK, "days": 33, "look": 0}, G)[0] == "alarm"             # the PC was off on day 30: made up for
-    assert FW.decide({**OK, "tier": "strong", "days": 20, "look": 0}, G)[0] == "alarm"      # strong: from day 10 on
+    assert FW.decide({**OK, "days": 25, "look_day": 20}, G) == (None, "")        # good, but between two looks
+    assert FW.decide({**OK, "days": 33, "look_day": 20}, G)[0] == "alarm"        # the PC was off on day 30: made up for
+    assert FW.decide({**OK, "tier": "strong", "days": 20, "look_day": 10}, G)[0] == "alarm"      # strong: from day 10 on
 
 
 def test_the_daily_evaluation_keeps_the_looks(tmp_path, root, monkeypatch):
@@ -62,13 +62,13 @@ def test_the_daily_evaluation_keeps_the_looks(tmp_path, root, monkeypatch):
         assert row["days"] == days
         return row
 
-    assert "look" in evaluate(19, 1.0) and _state_row(root)["look"] is None and _status(root, m) == ["forward"]
-    assert evaluate(20, 0.1)["look"] == 0 and _status(root, m) == ["forward"]     # the first look: t < 1.5
+    assert evaluate(19, 1.0)["look_day"] is None and _status(root, m) == ["forward"]
+    assert evaluate(20, 0.1)["look_day"] == 20 and _status(root, m) == ["forward"]     # the first look: t < 1.5
     row = evaluate(25, 1.0)
-    assert row["unseen_t"] > 1.5 and row["look"] == 0 and _status(root, m) == ["forward"]
+    assert row["unseen_t"] > 1.5 and row["look_day"] == 20 and _status(root, m) == ["forward"]
     text = FW.forward_status_text(cfg, g, root, bridge=_AcctBridge([]), now_s=_srv_s(date(2026, 10, 6), 1))
     assert "次の判定は 5 営業日後・決済" in text
-    assert evaluate(31, 1.0)["look"] == 1 and _status(root, m) == ["candidate"]   # day 30 was missed
+    assert evaluate(31, 1.0)["look_day"] == 30 and _status(root, m) == ["candidate"]   # day 30 was missed
 
 
 def test_the_status_post_says_when_a_version_is_judged_first(tmp_path, root):
