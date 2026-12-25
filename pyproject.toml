@@ -18,6 +18,7 @@ dependencies = [
     "hyperliquid-python-sdk>=0.24",
     "matplotlib>=3.9",  # charts of the GOLD backtest / gate posts (ops/gold_report.py)
     "cryptography>=42",  # notifications of the GOLD app (ops/gold_app/push.py); ccxt needs it too
+    "certifi",  # the root certificates for them that Windows may not have yet; ccxt needs it too
 ]
 
 [project.optional-dependencies]

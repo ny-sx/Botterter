@@ -2,17 +2,20 @@
 sender's key). The message goes PC -> push service of the browser's maker -> device; the service cannot read it.
 
 The payload is Declarative Web Push (Safari 18.4 on): iOS shows it even when the app's service worker does not run, and
-the service worker shows the same JSON elsewhere. Only `cryptography` is used, no push library."""
+the service worker shows the same JSON elsewhere. `cryptography` does the arithmetic, no push library is used."""
 from __future__ import annotations
 
 import base64
 import json
 import os
 import re
+import ssl
 import struct
 import time
+from functools import cache
 from urllib.parse import urlsplit
 
+import certifi
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
@@ -115,6 +118,15 @@ def payload(title: str, text: str, url: str, badge: int) -> bytes:
     return json.dumps({"web_push": 8030, "notification": note}, ensure_ascii=False).encode()
 
 
+@cache
+def trusted() -> ssl.SSLContext:
+    """The root certificates of Windows and those of certifi. Windows fetches a root only when a program of its own
+    kind needs it, and Python does not make it: Apple's (COMODO ECC) was missing, no message left the PC (2026-12-25)."""
+    ctx = ssl.create_default_context()
+    ctx.load_verify_locations(certifi.where())
+    return ctx
+
+
 async def send(session, sub: dict, message: bytes, vapid: Vapid, urgent: bool, ttl_s: int = 86400,
                timeout_s: float = 15) -> tuple[int, str]:
     """One message to one device: the push service's status and, for a refusal, its words."""
@@ -124,5 +136,6 @@ async def send(session, sub: dict, message: bytes, vapid: Vapid, urgent: bool, t
                             headers={"TTL": str(ttl_s), "Urgency": "high" if urgent else "normal",
                                      "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream",
                                      "Authorization": vapid.authorization(sub["endpoint"])},
-                            timeout=aiohttp.ClientTimeout(total=timeout_s), allow_redirects=False) as r:
+                            timeout=aiohttp.ClientTimeout(total=timeout_s), allow_redirects=False,
+                            ssl=trusted()) as r:
         return r.status, "" if r.status < 300 else (await r.text())[:200]

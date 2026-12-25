@@ -3,8 +3,8 @@
 
     PYTHONPATH=src python tests/gold_app_sample.py <port> [now]
 
-serves the app on it at http://127.0.0.1:<port> until it is stopped; a device registers with the code 1234 5678 (now:
-its days end today, not on 2026-12-16). No figure in here is real."""
+serves the app on it at http://127.0.0.1:<port> until it is stopped; a device registers with the code 1234 5678, once:
+the port's devices are kept in tmp/ (now: its days end today, not on 2026-12-16). No figure in here is real."""
 from __future__ import annotations
 
 import asyncio
@@ -402,9 +402,10 @@ async def preview(port: int, real: bool) -> None:
     tmp, now, say = Path(tempfile.mkdtemp(prefix="gold-app-")), time.time() if real else NOW, asyncio.Queue()
     clock = time.time if real else (lambda: now)
     w = build(tmp, now)
-    app = GoldApp(port, say, Views(**{**w.views, "clock": clock}), tmp / "app.sqlite", clock)
+    kept = Path(__file__).resolve().parents[1] / "tmp" / f"gold_app_{port}.sqlite"
+    app = GoldApp(port, say, Views(**{**w.views, "clock": clock}), kept, clock)
     n = app.notifier
-    for ts, ev in posts(w):
+    for ts, ev in [] if n.store.inbox() else posts(w):
         n.clock = n.throttle.clock = lambda ts=ts: ts
         await n.take(ev)
         n.outbox.get_nowait()                               # it is old: no notification

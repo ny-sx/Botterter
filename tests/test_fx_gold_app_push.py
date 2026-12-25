@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import ssl
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -81,6 +82,14 @@ def test_the_message_is_declarative_plain_and_small_enough():
     assert len(PU.encrypt(raw, **KEYS)) <= 4096                          # Apple takes 4 KB
 
 
+def test_the_push_services_certificates_are_checked_and_known():
+    """Apple's push server hangs on a root that Windows does not bring along: 2026-12-25, the first try on a phone."""
+    ctx = PU.trusted()
+    assert ctx.verify_mode is ssl.CERT_REQUIRED and ctx.check_hostname
+    roots = {v for c in ctx.get_ca_certs() for part in c["subject"] for k, v in part if k == "commonName"}
+    assert "COMODO ECC Certification Authority" in roots
+
+
 async def test_what_is_sent_to_the_push_service():
     calls = []
 
@@ -90,7 +99,7 @@ async def test_what_is_sent_to_the_push_service():
             return Answer(201)
     assert await PU.send(Http(), APPLE, b"{}", PU.Vapid(), True) == (201, "")
     url, kw = calls[0]
-    assert url == APPLE["endpoint"] and kw["allow_redirects"] is False
+    assert url == APPLE["endpoint"] and kw["allow_redirects"] is False and kw["ssl"] is PU.trusted()
     h = kw["headers"]
     assert (h["Content-Encoding"], h["Urgency"], h["TTL"]) == ("aes128gcm", "high", "86400")
     assert h["Authorization"].startswith("vapid t=")
