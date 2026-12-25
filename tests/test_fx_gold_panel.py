@@ -241,6 +241,20 @@ def test_a_rest_in_a_closed_market_is_told_as_taken(tmp_path, root, monkeypatch)
         assert text.startswith("📅") and "この間は建玉を閉じ" not in text and "市場は閉まっています" in text
 
 
+def test_a_rest_says_nothing_of_positions_that_nobody_closes(tmp_path, root):  # noqa: F811
+    """(2026-12-25) 「建玉なし・新規なし」 also stood there while the EA was silent, or could not close."""
+    cfg, g = _live_cfg(tmp_path, root)
+    C.rest(g, time.time() + 3600)
+    line = lambda: _state(_snap(cfg, g, root), "まで休み")                                         # noqa: E731
+    _status(g, ts_utc=str(int(time.time()) - 1200), positions="2")
+    assert "効いているかは分かりません" in line() and "建玉" not in line()
+    for off in ({"connected": "0"}, {"terminal_trade_allowed": "0"}):
+        _status(g, positions="2", server_time=str(C.server_now(g)), **off)
+        assert "建玉 2 件をまだ閉じられません・新規なし" in line()
+    _status(g, server_time=str(C.server_now(g)))
+    assert "建玉なし・新規なし" in line()
+
+
 def test_a_broken_limits_file_holds_up_no_rest(tmp_path, root):  # noqa: F811
     _, g = _live_cfg(tmp_path, root)
     (root / "config" / "fx_gold_risk_limits.yaml").write_text("news_before_min: [", encoding="utf-8")

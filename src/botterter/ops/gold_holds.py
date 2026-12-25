@@ -63,9 +63,13 @@ def stopped(snap: dict) -> bool:
 
 
 def _positions_at_rest(snap: dict, end_utc_s: float) -> str:
-    n = C.position_count(snap["status"]) if snap["fresh"] else 0
+    if not snap["fresh"]:
+        return "EA が応答しないので、効いているかは分かりません"
+    n = C.position_count(snap["status"])
     if not n:
         return "建玉なし・新規なし"
+    if not C.able(snap["status"]):
+        return f"建玉 {n} 件をまだ閉じられません・新規なし"
     if not snap["closed"]:
         return f"建玉 {n} 件を閉じています・新規なし"
     if snap["opens"] is not None and end_utc_s <= snap["opens"]:
