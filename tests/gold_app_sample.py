@@ -259,7 +259,7 @@ def _lane(w: SimpleNamespace, clock: list[float]) -> None:
                    "unseen_t": round(0.4 + 2.2 * edge / 0.3, 2), "cost_ratio": 1.7 if name.endswith("sar") else 1.05,
                    "dd_r": float(np.min(np.append(np.cumsum(r) - np.maximum.accumulate(np.cumsum(r)), 0.0))),
                    "gate_dd_r": s["oos_max_dd_r"], "tier": tier, "slow": False, "removed": False, "skips_shared": 0,
-                   "look": (business - need) // 10 if business >= need else None}
+                   "look_day": need + (business - need) // 10 * 10 if business >= need else None}
             if stage in ("candidate", "live"):
                 clock[0] = w.now - (0.4 if stage == "candidate" else 24 - i) * DAY
                 reg.forward_event(name, v, "alarm", {"why": f"{row['days']} 営業日・決済 {len(mine)} 回"})

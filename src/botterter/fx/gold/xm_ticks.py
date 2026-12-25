@@ -157,10 +157,8 @@ def fetch_month(cfg: dict, g: dict, root: Path | None, first: date, last: date, 
     m = load_module(paths(root).strategies / "_template.mqh", root, allow_template=True)
     spec = RunSpec("probe", m, m.defaults(), first, last + timedelta(days=1), symbol=str(g["symbol"]))
     res = Tester(cfg, g, root, launcher=launcher).run(spec)
-    rec = res.record()
-    rec["started"] = time.time()
     with GoldRegistry(root=root) as reg:
-        reg.record_run(rec)
+        reg.record_run(res.record())
     return f"fetched {first:%Y-%m} through probe {spec.run_id}: {res.status} {res.message}".rstrip()
 
 

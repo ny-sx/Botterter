@@ -98,13 +98,10 @@ def figures(old: pd.DataFrame, cost: float) -> dict:
 def run(tester: Tester, reg: GoldRegistry, m: Module, params: dict, gate_trades: pd.DataFrame,
         job_id: int | None = None) -> tuple[dict | None, str]:
     """(figures, "") or (None, why there are none). TesterBusy and TesterUnavailable go to the caller."""
-    t0 = time.time()
     spec = RunSpec("old", m, params, TEST_FROM, TO, job_id=job_id, model=MODEL_M1_OHLC, deposit=DEPOSIT)
     res = tester.run(spec)
     if res.status not in ("compile_error", NOT_RUN):
-        rec = res.record()
-        rec["started"] = t0
-        reg.record_run(rec)                      # recorded, or the journal scan would taint the version
+        reg.record_run(res.record())             # recorded, or the journal scan would taint the version
     if res.status != "done" or res.mismatch:
         return None, f"{res.status}: {res.mismatch or res.message}"
     return figures(res.trades, cost_share(gate_trades)), ""
@@ -158,7 +155,8 @@ def check_passes(cfg: dict, g: dict, root: Path | None = None, tester: Tester | 
                 tester = tester or Tester(cfg, g, root)
                 fig, why = run(tester, reg, load_pinned(name, version, root), params, seen)
             except TesterBusy as e:
-                return out + [f"wait: {e}"]
+                out.append(f"wait: {e}")
+                break
             except TesterUnavailable as e:
                 fig, why = None, str(e)
             except Exception as e:  # noqa: BLE001 - one version must not stop the others
@@ -172,7 +170,8 @@ def check_passes(cfg: dict, g: dict, root: Path | None = None, tester: Tester | 
                            f"({tries[k]} of {TRIES}): {why}")
                 continue
             if research_lock_held(root):         # its end removes the records written meanwhile: run again after it
-                return out + ["a gold research run began: the old years wait"]
+                out.append("a gold research run began: the old years wait")
+                break
             reg.forward_event(name, version, EVENT, fig)
             out.append(f"{name} v{version}: {line(fig, research=True)}")
             new = True

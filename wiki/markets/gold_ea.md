@@ -71,7 +71,9 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
   history. Live builds only (human decision 2026-12-22): the week (−8 %), the month (−15 %), the balance peak (−20 %)
   and the start balance (80 %, `live_account_stop_pct`) **halt** the live host: `botterter_gold\halt_<login>.txt`,
   every position closed, no entry until a human presses 再開 (Discord) or runs `fx gold resume`; the measurements
-  start again from the resume.
+  start again from the resume. (2026-12-25) A position closed by hand (phone, web) counts in its module's day and
+  trial too: that deal has the magic number 0, so it goes to the module that opened the position (`Opener` in the EA,
+  `fetch_deals` in Python).
 - **Kill switch**: `Common\Files\botterter_gold_kill` (`botterter fx gold kill`) → close everything and stop; live
   builds also read `botterter_gold_kill_live` (`fx gold kill --live`, Discord 本番を全停止: the live account only). Checked every 5 s on ticks and, since 2026-12-20, on a 5 s timer too (a quiet or closed market sends no ticks; found in handoff Step 7-5).
   Discord's `/kill` is Hyperliquid's and never reaches GOLD; `/gold_stop` does (2026-12-24).
@@ -104,7 +106,9 @@ with one more spread per trade; ≥ 4 of 6 windows positive; ≥ 200 out-of-samp
 every other gate trial of the lane (since 2026-12-24; before: of the FAMILY + earlier versions of the file); the holdout
 > 0 with ≥ 50 trades at the point chosen before it; ≥ 95 % real-tick days (else `history`); the trade logs match the
 tester's own figures. A version whose file was run in the tester outside botterter's records (the journal scan) is
-tainted and refused.
+tainted and refused. (2026-12-25) A run that botterter started and that a reboot cut off is no such run: it is recorded
+as `aborted` from the note in its folder (`started.json`) and counts as a test. What the journals gave is kept in
+`state/fx/gold/journal_cache.json`, so only the files that changed are read.
 **Until 2026-12-21 a pass needed all of them. Since then (human decision: weigh the recent past, send more modules to the
 forward demo)** it needs only `gold.gate.required`: the newest 2 walk-forward windows positive in sum (`recent_windows`), still positive with
 one more spread (`recent_costs_stressed`), the holdout positive with ≥ 50 trades (since 2026-12-24 also with fewer:
@@ -213,7 +217,8 @@ answering the question on Discord does not run it, a human runs the command).
 ### Looks, free slots, slow passes, 3 live modules (human decisions 2026-12-25, after the overall review)
 - **A look every 10 business days** (`look_every_days`, `look_due`): a version is judged when it has the business days of its
   tier and then every 10. Before, every morning: a module without an edge got a new chance each day. A look that falls on a
-  day without an evaluation (the PC was off) is made up for; the last one judged is `look` in `forward_state.json`.
+  day without an evaluation (the PC was off) is made up for; the business day of the last one judged is `look_day` in
+  `forward_state.json`, so a version whose tier changes keeps its ten days between two looks.
 - **unseen t ≥ 1.5** (was 1.0).
 - **No early removal while slots are free**: the rule of 2026-12-23 was made for 10 slots; with 11 of 30 taken it only threw
   out good modules after four bad weeks.
@@ -375,7 +380,9 @@ the 日報 and the reviews (commit 817bc14).
   them). If its net in them plus its open trade loses 10 % of the balance (human decision 2026-12-24, was 5 %; without
   its own trial trades), the host closes it and takes no new trade for it at once, and the worker retires it
   (`check_trials`, every cycle, from `trial=` in the status file). A finished trial is recorded once
-  (`live_trial_passed`, posted). Why not a smaller size: on
+  (`live_trial_passed`, posted). (2026-12-25) Its last close is judged like the others: when the trial is over, the host
+  compares its net with the budget at the balance right after that close, from the account's deals (only while they add
+  up to the balance), so a restart gives the same answer. Why not a smaller size: on
   ~100,000 JPY the minimum lot (0.01) already risks ~500-2,500 JPY a trade (median ~1,300-1,500, gate logs of the two
   passes), so 0.25 % (250 JPY) would skip almost every trade; even "1 %" is in fact the minimum lot almost always.
   Bad luck retires good modules too: of the stretches of 30 closes in the year above, 5 % of 300,000 JPY was lost in
@@ -465,6 +472,10 @@ the 日報 and the reviews (commit 817bc14).
 - Ops watches the forward host's status file too (stale > 10 min, algo trading off, disconnected, no calendar, no
   exchange rate).
 - A host that does not compile is a FAILED worker line (posted on the GOLD channel); the old build keeps running.
+- **The tester terminal must be closed between runs** (2026-12-25): an open one holds up the gate, the research tests and
+  the M1 bars. botterter closes every process of it after its own runs and sessions (`Launcher.close`), not only the one
+  it started: MT5 opens itself again after an update, and the MetaTrader5 package opens one after a crash at start. Open
+  for 2 hours without a test = a FAILED worker line, posted; it is not closed then, a human may be using it.
 - Known limit (review 2026-12-25): what a module itself remembers of its open trade is lost when the terminal stops or
   restarts while the position is open. The stop and the target stay at XM and the framework's plan is kept
   (`pos_<login>_<magic>.txt`), but `gold_level_break_vol_be75`, `gold_h1_bb_follow_h` and `gold_slow_pool` (holds up to a
@@ -498,3 +509,41 @@ the 日報 and the reviews (commit 817bc14).
 - Known and left as is: a module without any edge still passes the recent-weighted gate about 1 time in 10 (rough
   simulation), and the six forward modules share the H4 trend filter, so their losses come together. The live trial and
   the account halts are what limits this.
+
+## Review 2026-12-25 (the whole lane, for bugs) and its fixes
+Read: the framework and its hosts, gate, tester driver, forward, live, Discord, the research wrapper, the 12 modules on the
+demo, settings, rules and tests. No error in the order path, the lot sizes, the gate's verdicts or the account's loss
+limits; the demo's 28 closes agree with XM's deal history. Sixteen defects, all fixed (branch `fix/gold-review-1225b`; each
+has a test in `tests/test_fx_gold_review_1225b.py` that failed before its fix). Nothing traded on the real account yet.
+
+| # | what was wrong | since the fix |
+|---:|---|---|
+| 1 | after an update of MT5 or a crash at its start another process of the tester terminal stayed open and held up the gate, the tests and the M1 bars; nothing said so | every process of it is closed; open for 2 h without a test = told |
+| 2 | a position closed by hand did not count in its module's day limit and live trial | it goes to the module that opened it |
+| 3 | a trial whose last close went beyond the budget passed | that close is judged, also after a restart |
+| 4 | a resume lifted the kill switch before the old baselines were gone: after a withdrawal it could halt again at once | the baselines go first |
+| 5 | a tester run cut off by a reboot tainted its version | recorded as `aborted`, counts as a test |
+| 6 | the lint did not look at `#include` / `#define` inside the class: code past the framework would have passed (no module has any) | every `#` but the template's include is refused, and what the compiler may read in another way than the lint (a lone carriage return, invisible characters, a backslash at a line end); also IND_CUSTOM, MessageBox, signal, tester and calendar functions |
+| 7 | `fx gold profile` run by a human took the holdout's 90 days into a report that research reads | cut where research data end, whoever runs it |
+| 8 | the unattended fixer could change `excluded.py`, `cli.py` and `ops/gold_watch.py` | proposals only |
+| 9 | a research run that began while the live host was compiled removed `live_entered` for good: the version was never judged for the removal | the lock is checked again before the records |
+| 10 | a change of the evidence tier moved the next look (day 70 instead of 40) | the day of the last look is kept |
+| 11 | the message of an automatic removal was lost when the control file could not be read | told, and the failure with it |
+| 12 | a change of `GoldHost.mq5.tmpl` alone was never built | the template is part of the build hash |
+| 13 | the worker read all tester journals every 15 minutes (330 MB, 5 s, growing) | only those that changed |
+| 14 | `old_years.md` missed the results before a wait | written before the wait |
+| 15 | a lock that was just being deleted gave an error instead of "busy" (9 of 13,300 under load) | tried again |
+| 16 | the start time of a recorded test was its end | the driver notes it |
+
+**Checked** (the EA on XM's real ticks). (1) Old and new framework with throwaway modules that use every kind of exit,
+2026-07-13 .. 08-28: 607 trades by day, 437 with `OVERNIGHT: yes` (13 held over the daily break) and 275 with ten times the
+lots (the day limit closed 5), all identical. (2) A renamed live build, 08-03 .. 08-07, every trade closed by hand at
+−0.8 %: before, 15 of 40 closes counted and a day of −20,048 JPY as −4,011; now all of them, and the module stops for the
+day. A trial of three closes that ends at −8,435 with a budget of 7,500 was "passed", now "failed", also after a restart of
+the EA. That judgment needs all deals to add up to the balance: they do on XM's server (the forward demo's 59 deals, to the
+yen). (3) The real tester terminal, closed during a session or at its start and opened again by another process: it stayed
+open before, now it is closed and the bars are read. (4) MetaEditor compiles a `#define` in the middle of a line and what
+stands behind a lone carriage return in a comment, so the lint refuses both. (5) Tester, forward, live and rehearsal builds:
+0 errors, 0 warnings.
+**Left as is**: a signal in the same direction on the very bar of a time exit is skipped (about 0.2 % of the trades; a change
+would alter tested modules).

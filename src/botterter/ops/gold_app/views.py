@@ -56,6 +56,11 @@ def _lines(p: Path) -> list[dict]:
         return []
 
 
+def _when(run: sqlite3.Row) -> float | None:
+    """The time of a tester run: one that was cut off has no end, and an older one of these no start either."""
+    return run["finished"] or run["started"]
+
+
 def _seconds(t: pd.Timestamp) -> float:
     """A time of the trade logs (server clock) as seconds of that clock."""
     return (t - pd.Timestamp(0)).total_seconds()
@@ -155,12 +160,11 @@ class Views:
     def _demo(r: dict, fw: dict, today: dict) -> dict:
         """A version on the forward demo: its result, and what it still needs before 本番に昇格 is asked."""
         rules = F.rules_for(r["slow"], fw)
-        need_days, need_closes = F.tier_needs(r.get("tier"), rules)
-        look = r.get("look")
-        due = need_days + (0 if look is None else look + 1) * int(rules["look_every_days"])
+        need_closes, last = F.tier_needs(r.get("tier"), rules)[1], r.get("look_day")
         n, net = today.get(int(r["magic"]), (0, 0.0))
         return {"r": r["r"], "net": r["net"], "trades": r["closes"], "since": r["entered"], "days": r["days"],
-                "due_days": due, "first": look is None, "closes": r["live_closes"], "need_closes": need_closes,
+                "due_days": F.next_look(last, r.get("tier"), rules), "first": last is None,
+                "closes": r["live_closes"], "need_closes": need_closes,
                 "t": r["unseen_t"], "need_t": float(rules["min_unseen_t"]), "dd_r": r["dd_r"],
                 "gate_dd_r": r["gate_dd_r"], "warnings": F.warnings_ja(r, fw), "today": {"trades": n, "net": net}}
 
@@ -188,7 +192,7 @@ class Views:
                     tested.setdefault(r["name"], []).append(r)
             for name, runs in tested.items():
                 last = max(runs, key=lambda r: r["id"])
-                items.append({**self._item(reg, name, last["version"], fw, rows, today), "ts": last["finished"],
+                items.append({**self._item(reg, name, last["version"], fw, rows, today), "ts": _when(last),
                               "tests": len(runs),
                               "last": {"net": last["net"], "r": last["net_r"], "status": last["status"]}})
 
@@ -270,7 +274,7 @@ class Views:
     @staticmethod
     def _test_row(r: sqlite3.Row) -> dict:
         res = _load(r["result_json"])
-        return {"id": r["id"], "version": r["version"], "ts": r["finished"], "from": r["from_date"], "to": r["to_date"],
+        return {"id": r["id"], "version": r["version"], "ts": _when(r), "from": r["from_date"], "to": r["to_date"],
                 "params": GR.params_text(r["params_json"]), "status": r["status"], "trades": r["trades"],
                 "net": r["net"], "r": r["net_r"], "pf": (res.get("stats") or {}).get("pf"), "run": r["research_run"]}
 

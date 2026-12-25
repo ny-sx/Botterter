@@ -58,6 +58,9 @@
 //|    and the calendar in the status file are right while the host  |
 //|    is stopped too, the results also before the first tick after a|
 //|    start (a closed market)                                       |
+//|  - (2026-12-25) a position closed by hand (phone, web: its deal  |
+//|    has the magic 0) counts in its module's day and in its trial; |
+//|    live builds: the last close of a trial is judged as well      |
 //|  - REAL ACCOUNTS ARE REFUSED unless the build defines            |
 //|    BOTTERTER_GOLD_LIVE (only the live host's build does,         |
 //|    fx/gold/live.py, for human-approved modules)                  |
@@ -170,6 +173,7 @@ public:
    // account, from the deal history (a reload recounts them)
    int               trial_closes;
    double            trial_net;       // closed net of the trial's trades (and the open one's entry costs)
+   double            trial_end;       // the balance right after the trial's last close; 0 = not over, or not judged yet
    bool              trial_failed;
 
                      CGoldSlot(void)
@@ -187,6 +191,7 @@ public:
       day_halted = false;
       trial_closes = 0;
       trial_net = 0.0;
+      trial_end = 0.0;
       trial_failed = false;
       ClearTrade();
      }
@@ -379,6 +384,28 @@ private:
         }
      }
 
+   double            DealNet(ulong d)
+     {
+      return HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_COMMISSION) +
+             HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_FEE);
+     }
+
+   // whose trade a closing deal without a magic number is: a close by hand (phone, web) has the magic 0, so it belongs
+   // to the module that opened the position (2026-12-25). Selects another history: read the deals before
+   long              Opener(long position_id)
+     {
+      if(!HistorySelectByPosition(position_id))
+         return 0;
+      int n = HistoryDealsTotal();
+      for(int i = 0; i < n; i++)
+        {
+         ulong d = HistoryDealGetTicket(i);
+         if(d != 0 && HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN)
+            return HistoryDealGetInteger(d, DEAL_MAGIC);
+        }
+      return 0;
+     }
+
    // net of the account's closed trades (buy / sell deals: profit, commission, swap, fee) since `from`, one magic
    // or every magic (-1); deposits and withdrawals are not trades
    double            TradeNet(datetime from, long magic, bool &ok)
@@ -386,7 +413,8 @@ private:
       ok = HistorySelect(from, TimeCurrent() + 86400);
       if(!ok)
          return 0.0;
-      double net = 0.0;
+      double net = 0.0, by_hand[];
+      long position[];
       int n = HistoryDealsTotal();
       for(int i = 0; i < n; i++)
         {
@@ -396,11 +424,22 @@ private:
          long type = HistoryDealGetInteger(d, DEAL_TYPE);
          if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL)
             continue;
-         if(magic >= 0 && HistoryDealGetInteger(d, DEAL_MAGIC) != magic)
-            continue;
-         net += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_COMMISSION) +
-                HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_FEE);
+         long mg = HistoryDealGetInteger(d, DEAL_MAGIC);
+         if(magic < 0 || mg == magic)
+            net += DealNet(d);
+         else
+            if(mg == 0 && HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_IN)
+              {
+               int k = ArraySize(position);
+               ArrayResize(position, k + 1);
+               ArrayResize(by_hand, k + 1);
+               position[k] = HistoryDealGetInteger(d, DEAL_POSITION_ID);
+               by_hand[k] = DealNet(d);
+              }
         }
+      for(int k = 0; k < ArraySize(position); k++)
+         if(Opener(position[k]) == magic)
+            net += by_hand[k];
       return net;
      }
 
@@ -773,9 +812,33 @@ private:
                                  100.0 * (m_month_net + floating) / mo_base, mo_base));
      }
 
+   bool              InTrial(CGoldSlot *s) { return s.trial_closes < BG_LIVE_TRIAL_TRADES; }
+
+   // the trial's loss budget: BG_LIVE_TRIAL_LOSS_PCT of the balance without this module's trial trades: of now while
+   // it lasts, of the trial's end afterwards (0 = that balance is not known yet)
+   double            TrialLimit(CGoldSlot *s)
+     {
+      double balance = InTrial(s) ? AccountInfoDouble(ACCOUNT_BALANCE) : s.trial_end;
+      return (balance > 0.0) ? (balance - s.trial_net) * BG_LIVE_TRIAL_LOSS_PCT / 100.0 : 0.0;
+     }
+
+   // the closed trial trades, with the open one's result, have used up the budget: the module is stopped
+   void              JudgeTrial(CGoldSlot *s, double floating)
+     {
+      double limit = TrialLimit(s);
+      if(!s.trial_failed && limit > 0.0 && s.trial_net + floating <= -limit)
+        {
+         s.trial_failed = true;
+         PrintFormat("botterter gold: LIVE TRIAL FAILED %s v%s: %.0f in its first %d closes (limit -%.0f): the module "
+                     "is stopped and retired", s.name, s.version, s.trial_net + floating, s.trial_closes, limit);
+        }
+     }
+
    // the live trial (human decision 2026-12-22): each module's first BG_LIVE_TRIAL_TRADES closes on this account,
    // recounted from the deal history every BG_GUARD_S (so a reload or a restart keeps it). The deals are in time
-   // order; the trial's net stops at its last close
+   // order; the trial's net stops at its last close. (2026-12-25) That close is judged here, with the balance the
+   // deals up to it add up to: a loss beyond the budget at the last close passed before. Only while all deals add up
+   // to the account's balance: right after a start, or a deal, the history can lack some
    void              TrialLoad(datetime now)
      {
       if(now - m_trial_checked < BG_GUARD_S && m_trial_checked != 0)
@@ -784,36 +847,58 @@ private:
       if(!HistorySelect(0, now + 86400))
          return;
       int n = HistoryDealsTotal();
+      long owner[], position[];           // owner: the magic number, -1 = not a trade (a deposit, a withdrawal)
+      double money[], total = 0.0;
+      bool closing[];
+      ArrayResize(owner, n);
+      ArrayResize(position, n);
+      ArrayResize(money, n);
+      ArrayResize(closing, n);
+      for(int i = 0; i < n; i++)
+        {
+         owner[i] = -1;
+         position[i] = 0;
+         money[i] = 0.0;
+         closing[i] = false;
+         ulong d = HistoryDealGetTicket(i);
+         if(d == 0)
+            continue;
+         long type = HistoryDealGetInteger(d, DEAL_TYPE);
+         if(type != DEAL_TYPE_CREDIT)      // credit is no part of the balance
+            money[i] = DealNet(d);
+         total += money[i];
+         if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL)
+            continue;
+         owner[i] = HistoryDealGetInteger(d, DEAL_MAGIC);
+         position[i] = HistoryDealGetInteger(d, DEAL_POSITION_ID);
+         long entry = HistoryDealGetInteger(d, DEAL_ENTRY);
+         closing[i] = (entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY || entry == DEAL_ENTRY_INOUT);
+        }
+      bool complete = MathAbs(total - AccountInfoDouble(ACCOUNT_BALANCE)) < 1.0;
+      for(int i = 0; i < n; i++)
+         if(owner[i] == 0 && closing[i])
+            owner[i] = Opener(position[i]);
       for(int k = 0; k < ArraySize(m_slots); k++)
         {
          CGoldSlot *s = m_slots[k];
          int closes = 0;
-         double net = 0.0;
+         double net = 0.0, balance = 0.0;
          for(int i = 0; i < n && closes < BG_LIVE_TRIAL_TRADES; i++)
            {
-            ulong d = HistoryDealGetTicket(i);
-            if(d == 0 || HistoryDealGetInteger(d, DEAL_MAGIC) != s.magic)
+            balance += money[i];
+            if(owner[i] != s.magic)
                continue;
-            long type = HistoryDealGetInteger(d, DEAL_TYPE);
-            if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL)
-               continue;
-            net += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_COMMISSION) +
-                   HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_FEE);
-            long entry = HistoryDealGetInteger(d, DEAL_ENTRY);
-            if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY || entry == DEAL_ENTRY_INOUT)
+            net += money[i];
+            if(closing[i])
                closes++;
            }
          s.trial_closes = closes;
          s.trial_net = net;
+         if(InTrial(s) || !complete)
+            continue;
+         s.trial_end = balance;
+         JudgeTrial(s, 0.0);
         }
-     }
-
-   bool              InTrial(CGoldSlot *s) { return s.trial_closes < BG_LIVE_TRIAL_TRADES; }
-
-   // the trial's loss budget: BG_LIVE_TRIAL_LOSS_PCT of the balance without this module's trial trades
-   double            TrialLimit(CGoldSlot *s)
-     {
-      return (AccountInfoDouble(ACCOUNT_BALANCE) - s.trial_net) * BG_LIVE_TRIAL_LOSS_PCT / 100.0;
      }
 
    // every tick: a module in its trial whose closed trial net plus its open trade lost the budget is stopped (its
@@ -835,16 +920,9 @@ private:
          double floating = 0.0;
          if(s.pos_ticket != 0 && PositionSelectByTicket(s.pos_ticket))
             floating = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
-         double limit = TrialLimit(s);
-         if(limit > 0.0 && s.trial_net + floating <= -limit)
-           {
-            s.trial_failed = true;
-            PrintFormat("botterter gold: LIVE TRIAL FAILED %s v%s: %.0f in its first %d closes (limit -%.0f): the "
-                        "module is stopped and retired", s.name, s.version, s.trial_net + floating, s.trial_closes,
-                        limit);
-            if(s.pos_ticket != 0)
-               Close(s, "trial_loss");
-           }
+         JudgeTrial(s, floating);
+         if(s.trial_failed && s.pos_ticket != 0)
+            Close(s, "trial_loss");
         }
      }
 
@@ -912,7 +990,7 @@ private:
       for(int k = 0; k < ArraySize(m_slots); k++)
         {
          CGoldSlot *s = m_slots[k];
-         string st = s.trial_failed ? "failed" : (InTrial(s) ? "trial" : "passed");
+         string st = s.trial_failed ? "failed" : (s.trial_end > 0.0 ? "passed" : "trial");
          out += (k > 0 ? ";" : "") + IntegerToString(s.magic) + ":" + IntegerToString(s.trial_closes) + ":" +
                 D(s.trial_net, 2) + ":" + D(TrialLimit(s), 2) + ":" + st;
         }

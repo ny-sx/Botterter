@@ -72,6 +72,7 @@ export const serverDay = (iso) => `${SERVER_DAY.format(Date.parse(iso))}（${SER
 export const isoDay = (iso) => iso ? iso.replaceAll("-", "/").replace(/\/0/g, "/") : "—";
 
 export function ago(ts, now = Date.now() / 1000) {
+  if (none(ts)) return "—";
   const m = Math.max(0, Math.round((now - ts) / 60));
   if (now - ts < -90) return `${stamp(ts)}`;
   return m < 1 ? "たった今" : m < 60 ? `${m} 分前` : m < 48 * 60 ? `${Math.floor(m / 60)} 時間前` : `${Math.floor(m / 1440)} 日前`;

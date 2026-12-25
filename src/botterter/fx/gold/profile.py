@@ -1,19 +1,22 @@
 """`botterter fx gold profile` -> reports/fx_gold/profile.md: what GOLD does by hour, session and around US releases.
 
 Shared material for the GOLD research run and the human's comments (human decision 2026-12-20). From XM's GOLD#
-M1 (fx_gold_m1; Dukascopy XAUUSD from fx_duka only without it; research sessions see both up to the GOLD holdout),
-XM's recorded quotes (fx_quotes, the Standard account: KIWAMI's spreads are tighter) and MT5's calendar
-(fx_calendar). Hours are XM's server clock.
+M1 (fx_gold_m1; Dukascopy XAUUSD from fx_duka only without it), XM's recorded quotes (fx_quotes, the Standard account:
+KIWAMI's spreads are tighter) and MT5's calendar (fx_calendar). Hours are XM's server clock.
+Research reads the report, so every table ends where a research session's data end (screen.visible_end_ms), whoever runs
+the command (2026-12-25: a human's run on the operating PC took in the holdout's days).
 """
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from ..servertime import utc_to_server_ms
+from .screen import visible_end_ms
 from .settings import paths
 
 log = logging.getLogger(__name__)
@@ -22,15 +25,15 @@ XM_POINT = 0.01                   # GOLD#: 2 digits
 SESSIONS_UTC = {"asia": (0, 7), "london": (7, 13), "new_york": (13, 21)}
 
 
-def load_m1(con, years: float) -> pd.DataFrame:
-    """GOLD M1 as ts, o/h/l/c (bid) and a (ask close); attrs["source"] names where it came from.
+def load_m1(con, years: float, end_ms: int) -> pd.DataFrame:
+    """GOLD M1 before end_ms as ts, o/h/l/c (bid) and a (ask close); attrs["source"] names where it came from.
 
     XM's own GOLD# bars (fx_gold_m1, the tester's prices and spreads) come first; Dukascopy XAUUSD (fx_duka) only when
     they are missing (auto-fix 2026-12-21: the profile read fx_duka alone, which this PC never got, so the report said
     "no data" next to ~900k GOLD# bars)."""
-    d = _load_xm_m1(con, years)
+    d = _load_xm_m1(con, years, end_ms)
     if d.empty:
-        d = _load_duka_m1(con, years)
+        d = _load_duka_m1(con, years, end_ms)
     return d
 
 
@@ -42,24 +45,26 @@ def _since(con, sql: str, args: list, years: float) -> int | None:
     return None if end is None else int(end) - int(years * 365 * 86_400_000)
 
 
-def _load_xm_m1(con, years: float) -> pd.DataFrame:
-    start = _since(con, "select max(ts) from fx_gold_m1", [], years)
+def _load_xm_m1(con, years: float, end_ms: int) -> pd.DataFrame:
+    start = _since(con, "select max(ts) from fx_gold_m1 where ts < ?", [end_ms], years)
     if start is None:
         return pd.DataFrame()
-    d = con.execute("select ts, open o, high h, low l, close c, spread from fx_gold_m1 where ts >= ? order by ts",
-                    [start]).df()
+    d = con.execute("select ts, open o, high h, low l, close c, spread from fx_gold_m1 where ts >= ? and ts < ? "
+                    "order by ts", [start, end_ms]).df()
     d["a"] = d["c"] + d["spread"] * XM_POINT            # MT5 bars keep the spread in points
     d = d.drop(columns="spread").drop_duplicates("ts", keep="last").reset_index(drop=True)
     d.attrs["source"] = "xm"
     return d
 
 
-def _load_duka_m1(con, years: float) -> pd.DataFrame:
-    start = _since(con, "select max(ts) from fx_duka where tf = 'M1' and symbol = ?", [DUKA_SYMBOL], years)
+def _load_duka_m1(con, years: float, end_ms: int) -> pd.DataFrame:
+    start = _since(con, "select max(ts) from fx_duka where tf = 'M1' and symbol = ? and ts < ?", [DUKA_SYMBOL, end_ms],
+                   years)
     if start is None:
         return pd.DataFrame()
     d = con.execute("select ts, bid_open o, bid_high h, bid_low l, bid_close c, ask_close a from fx_duka "
-                    "where tf = 'M1' and symbol = ? and ts >= ? order by ts", [DUKA_SYMBOL, start]).df()
+                    "where tf = 'M1' and symbol = ? and ts >= ? and ts < ? order by ts",
+                    [DUKA_SYMBOL, start, end_ms]).df()
     d = d.drop_duplicates("ts", keep="last").reset_index(drop=True)
     d.attrs["source"] = "duka"
     return d
@@ -141,10 +146,10 @@ def release_table(m1: pd.DataFrame, cal: pd.DataFrame | None) -> pd.DataFrame:
     return g[g["n"] >= 5].sort_values("post15", ascending=False).head(15)
 
 
-def xm_spreads(con, rule: str, symbol: str) -> pd.DataFrame:
+def xm_spreads(con, rule: str, symbol: str, end_ms: int) -> pd.DataFrame:
     try:
-        d = con.execute("select ts, bid, ask, exchange from fx_quotes where symbol = ? and ask > bid",
-                        [symbol]).df()
+        d = con.execute("select ts, bid, ask, exchange from fx_quotes where symbol = ? and ask > bid and ts < ?",
+                        [symbol, end_ms]).df()
     except Exception:  # noqa: BLE001 - no quotes collected here
         return pd.DataFrame()
     if d.empty:
@@ -170,12 +175,14 @@ def build(cfg: dict, g: dict, years: float = 3.0, root: Path | None = None, hist
 
     h = hist or FxHistory.load(cfg)
     rule = g.get("server_time") or cfg["server_time"]
-    m1 = load_m1(h.con, years)
+    end = visible_end_ms(g, datetime.now(timezone.utc).date())
+    m1 = load_m1(h.con, years, end)
+    hidden = f"研究に見せない新しい部分（{pd.Timestamp(end, unit='ms'):%Y-%m-%d} 以降）は、どの表にも入れない。"
     if m1.attrs.get("source") == "duka":
-        src = (f"Dukascopy {DUKA_SYMBOL} M1、直近 {years:g} 年（研究セッションでは新しい部分を除く）。時刻は XM のサーバー時刻。"
+        src = (f"Dukascopy {DUKA_SYMBOL} M1、{years:g} 年分。{hidden}時刻は XM のサーバー時刻。"
                "スプレッドは Dukascopy（ECN）の値で、XM の値は下の表（Standard 口座の記録。KIWAMI はさらに狭い）。")
     else:
-        src = (f"XM の GOLD# M1（fx_gold_m1、テスターと同じ価格）、直近 {years:g} 年（研究セッションでは新しい部分を除く）。"
+        src = (f"XM の GOLD# M1（fx_gold_m1、テスターと同じ価格）、{years:g} 年分。{hidden}"
                "時刻は XM のサーバー時刻。価格は bid、スプレッドは MT5 の足が持つ値（ポイント × 0.01 ドル）。")
     lines = ["# GOLD プロファイル", "", src, ""]
     if m1.empty:
@@ -194,7 +201,7 @@ def build(cfg: dict, g: dict, years: float = 3.0, root: Path | None = None, hist
             _md(release_table(m1, h.calendar()))
     from ..symbols import canonical
 
-    xs = xm_spreads(h.con, cfg["server_time"], canonical(str(g["symbol"])))     # the lake keeps canonical names (GOLD# -> GOLD)
+    xs = xm_spreads(h.con, cfg["server_time"], canonical(str(g["symbol"])), end)     # canonical names (GOLD# -> GOLD)
     lines += ["", f"## XM の記録したスプレッド（{g['symbol']}、時間帯ごとの中央値）", ""] + _md(xs)
     out = paths(root).reports / "profile.md"
     out.parent.mkdir(parents=True, exist_ok=True)

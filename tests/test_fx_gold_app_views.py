@@ -122,6 +122,23 @@ def test_one_backtest_and_one_that_ended_without_a_result(world, v):
     assert d["stats"] is None and d["curve"] == [] and d["failed"] and v.test(10 ** 6) is None
 
 
+def test_a_backtest_that_was_cut_off(tmp_path):
+    """The PC stopped while it ran: recorded without an end, an older one also without a start."""
+    root = make_root(tmp_path)
+    cfg, g = gold_cfg(tmp_path, root)
+    v = Views(root, lambda: (cfg, g), tmp_path / "autofix", lambda: NOW)
+    with GoldRegistry(root=root) as reg:
+        ids = [reg.record_run({"run_id": f"cut-{i}", "kind": "test", "name": "gold_cut", "version": "c" * 12,
+                               "params_json": {}, "from_date": "2026-03-01", "to_date": "2026-09-01", "started": began,
+                               "status": "aborted", "result_json": {"message": "the PC or the process stopped before "
+                                                                               "the run was recorded"}})
+               for i, began in enumerate((NOW, None))]
+    pages = [_json(v.test(i)) for i in ids]
+    assert [d["ts"] for d in pages] == [NOW, None] and pages[0]["failed"].startswith("中断: ")
+    item, = _json(v.modules())["groups"][0]["items"]
+    assert item["tests"] == 2 and item["last"]["status"] == "aborted" and item["ts"] is None
+
+
 # ---------------------------------------------------------------- 研究
 def test_the_reports_with_their_comments(world, v):
     d = _json(v.reports())
