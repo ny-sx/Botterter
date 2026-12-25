@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from gold_helpers import FakeLauncher, make_root
 from test_fx_gold_live import _fwd_status, _live_cfg, _status
@@ -325,6 +326,9 @@ def test_two_starts_without_a_connection_are_no_lost_connection(tmp_path, root, 
     assert told(**off) == [] and len(told(ts_utc="1790000000")) == 1
     assert [t[0] for t in told(**off)] == ["✅"]                                  # it is back, and just started
     assert ["接続していません" in t for t in told(**off)] == [True]
+    assert len(told(ts_utc="1790000000")) == 1                                    # and a start while that was told:
+    assert ["つながりました" in t for t in told(**off)] == [False]                  # it is still not connected
+    assert ["つながりました" in t for t in told()] == [True]
 
 
 def test_a_worker_that_stands_still_and_runs_again(root, monkeypatch):
@@ -431,3 +435,61 @@ def test_the_days_loss_limit_does_not_hide_that_the_account_is_stopped(tmp_path,
     for stopped in ({"halt": "week_loss: x"}, {"killed": "1"}):
         assert _limit_told(g, w, build, monday, **stopped) == []
     assert len(_limit_told(g, w, build, monday + 600)) == 1                       # 再開 on the same day: the limit holds
+
+
+# ---------------------------------------------------------------- a broken settings file
+@pytest.fixture
+def configured(tmp_path, root) -> dict:
+    """The settings of a PC with a live account whose EA runs; config/fx.yaml is there."""
+    cfg, g = _live_cfg(tmp_path, root)
+    cfg["bridges"] = {"xm_demo": {"terminal": str(tmp_path / "STD" / "terminal64.exe"), "port": 2001}}
+    (root / "config" / "fx.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"), force=True)
+    _status(g, build=L.live_state(root)["build_id"])
+    return g
+
+
+def _tick(w: GoldWatch) -> list[str]:
+    for since in w.state.get("since", {}):
+        w.state["since"][since] -= 120
+    asyncio.run(w.tick())
+    return [e["text"] for e in _drain(w)]
+
+
+def test_a_broken_settings_file_does_not_end_the_watch(root, configured):
+    """2026-12-25: a typo in config/fx.yaml switched off every check of the live account without a word."""
+    w, p = _watch(root), root / "config" / "fx.yaml"
+    good = p.read_text(encoding="utf-8")
+    assert _tick(w) == [] and w._gold_settings()["live"]["terminal"] == configured["live"]["terminal"]
+    p.write_text("gold: [", encoding="utf-8")
+    assert _tick(w) == []                                                        # it may be written just now
+    text, = _tick(w)
+    assert text.startswith("⚠ GOLD の設定ファイル config/fx.yaml を読めません。本番の EA には影響しません。")
+    assert "監視と「本番を全停止」は、最後に読めた設定で続けます" in text and AT_PC in text and "詳細（英語）: ParserError" in text
+    w = _watch(root)                                                             # also when ops starts now
+    _status(configured, ts_utc="1790000000")
+    text, = _tick(w)
+    assert "本番の EA の状態が" in text and _tick(w) == []
+    assert not [k for k, inc in w.failures.by_key.items() if inc.start]          # no check fails for the same reason
+    p.write_text(good, encoding="utf-8")
+    assert _tick(w) == ["✅ GOLD の設定ファイルを読めるようになりました"] and _tick(w) == []
+
+
+def test_a_broken_settings_file_without_an_earlier_one_says_that_nothing_is_watched(root):
+    w, p = _watch(root), root / "config" / "fx.yaml"
+    assert _tick(w) + _tick(w) == []                                             # a PC without FX
+    p.write_text("gold: [", encoding="utf-8")
+    text, = _tick(w) + _tick(w)
+    assert "監視と「本番を全停止」も、直るまで動きません" in text and "スマホの MT5 アプリ" in text
+
+
+def test_a_broken_limits_file_is_told_and_the_watch_goes_on(root, configured):
+    w, p = _watch(root), root / "config" / "fx_gold_risk_limits.yaml"
+    assert _tick(w) == []
+    p.write_text("risk_per_trade_pct: 1.0", encoding="utf-8")
+    text, = _tick(w) + _tick(w)
+    assert "config/fx_gold_risk_limits.yaml を読めません" in text and "監視と「本番を全停止」は続けます" in text
+    assert not [k for k, inc in w.failures.by_key.items() if inc.start]
+    _status(configured, ts_utc="1790000000")
+    text, = _tick(w)
+    assert "本番の EA の状態が" in text

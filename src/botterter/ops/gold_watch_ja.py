@@ -4,9 +4,13 @@ what it means for the live account and what helps now; it must be true in a rehe
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 from ..agent.report import in_japanese
 from ..fx.gold import control as C
+from ..fx.gold.settings import LIMITS_FILE, load_gold_limits, load_gold_settings
+from ..fx.settings import SETTINGS_FILE
+from .alerts import clean_text
 
 AT_PC = "PC での作業が要ります（スマホからはできません）"
 SAFE = "建玉の損切りと利確は XM のサーバーで効いています。"
@@ -57,6 +61,9 @@ TOLD = {
                  "✅ GOLD フォワード用の EA がカレンダーを読めるようになりました（この理由での新規の停止は終わりです）"),
     "fwd_price": (f"⚠ GOLD フォワード用の EA {_NO_RATE}{NOT_LIVE}{_SHOW_RATE.format('フォワード用')}",
                   "✅ GOLD フォワード用の EA が損失額を円に換算できるようになりました（この理由での新規の停止は終わりです）"),
+    "settings": ("⚠ GOLD の設定ファイル config/{file} を読めません。本番の EA には影響しません。監視と「本番を全停止」{go_on}"
+                 f"ほかの操作と自動処理は、直るまで動かないことがあります。直すには、{AT_PC}。\n詳細（英語）: {{detail}}",
+                 "✅ GOLD の設定ファイルを読めるようになりました"),
     "heartbeat": (f"⚠ GOLD 本番の死活監視が働いていません: healthchecks.io に、設定した URL（HEALTHCHECK_URL_GOLD）のチェックが"
                   f"ありません。PC が落ちても知らせが届かない状態です。{NOT_LIVE}直すには、{AT_PC}。",
                   "✅ GOLD 本番の死活監視が働くようになりました"),
@@ -148,3 +155,21 @@ def day_limit_ja(g: dict, s: dict) -> str:
             + f"。EA が建玉をすべて決済{f'しています（残り {n} 件）' if n else 'しました'}。新規は {until.month}/{until.day}"
             f"（{'月火水木金土日'[until.weekday()]}）{until:%H:%M} まで止めています。"
             f"この停止は自動で解け{'ます' if n else 'るので、することはありません'}。")
+
+
+def broken_settings(root: Path) -> dict[str, str] | None:
+    """The settings file that cannot be read now, in the words of TOLD["settings"]; None: all can. No file, and none
+    that was ever read, is a PC without FX."""
+    from .gold_panel import kept_settings
+
+    for file, load in ((SETTINGS_FILE, load_gold_settings), (LIMITS_FILE, load_gold_limits)):
+        try:
+            load(root=root)
+        except Exception as e:              # noqa: BLE001 - whatever is wrong in it
+            kept = kept_settings(root) is not None
+            if file == SETTINGS_FILE and not kept and isinstance(e, FileNotFoundError):
+                return None
+            return {"file": file, "detail": clean_text(f"{type(e).__name__}: {e}"),
+                    "go_on": "は続けます。" if file == LIMITS_FILE else "は、最後に読めた設定で続けます。" if kept else
+                    f"も、直るまで動きません。{C.PHONE}"}
+    return None

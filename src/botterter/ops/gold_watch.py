@@ -54,7 +54,7 @@ from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
 from ..agent.report import daily_report_path, listed, warnings_ja
 from ..fx.gold.summaries import summary_line
 from .gold_report import SIDE_JA, gate_text, render_child, test_text
-from .gold_watch_ja import AT_PC, HELPS, TOLD, day_limit_ja, worker_ja
+from .gold_watch_ja import AT_PC, HELPS, TOLD, broken_settings, day_limit_ja, worker_ja
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +133,7 @@ def why_down(key: str, last_s: float) -> str:
 
 class GoldWatch:
     heartbeat_url: str | None = None        # HEALTHCHECK_URL_GOLD, given by run_ops: the secrets are read there
+    broken: dict | None = None              # the settings file that cannot be read now (check_settings)
 
     def __init__(self, settings: Settings, events: asyncio.Queue, root: Path = PROJECT_ROOT):
         self.s = settings
@@ -191,12 +192,12 @@ class GoldWatch:
             await self._over(key, over, kind=kind)
 
     def _lasts(self, key: str, bad: bool, seconds: float) -> bool:
-        """True while a fault has been there at every check for this long."""
+        """True while a fault has been there at every check for this long; one that was told holds until it is over."""
         since = self.state.setdefault("since", {})
         if not bad:
             since.pop(key, None)
             return False
-        return time.time() - since.setdefault(key, time.time()) >= seconds
+        return key in self.state["alerted"] or time.time() - since.setdefault(key, time.time()) >= seconds
 
     def _news_unread(self, key: str, s: dict) -> bool:
         return self._confirmed(key, s, s.get("news_ok") != "1")
@@ -579,12 +580,24 @@ class GoldWatch:
         return out
 
     def _gold_settings(self) -> dict | None:
-        try:
-            from ..fx.gold.settings import load_gold_settings
+        """The GOLD settings; while their file cannot be read the last ones (2026-12-25: a typo switched off every check
+        of the live account). None: there are none, as on a PC without FX."""
+        from ..fx.gold.settings import load_gold_settings
+        from .gold_panel import keep_settings, kept_settings
 
-            return load_gold_settings(root=self.root)
-        except Exception:                   # no fx config on this PC: the live checks are off
-            return None
+        try:
+            g = load_gold_settings(root=self.root)
+        except Exception:                   # noqa: BLE001 - check_settings tells it
+            return kept_settings(self.root)
+        keep_settings(g, self.root)
+        return g
+
+    async def check_settings(self) -> None:
+        """A settings file that cannot be read, and its end. Seen in two checks: a merge writes the files anew."""
+        was, self.broken = self.broken, broken_settings(self.root)
+        if self.broken and not was:
+            log.error("gold watch: config/%s cannot be read: %s", self.broken["file"], self.broken["detail"])
+        await self._tell("settings", self._lasts("settings", self.broken is not None, CONN_LOST_S), **self.broken or {})
 
     async def check_live(self) -> None:
         """The live account (2026-12-22): halts, the live kill switch, the live host's status file."""
@@ -731,7 +744,7 @@ class GoldWatch:
         from ..fx.settings import load_fx_settings
 
         now = time.time()
-        if C.quiet(g, s, now) or s.get("news_ok") != "1" \
+        if self.broken or C.quiet(g, s, now) or s.get("news_ok") != "1" \
                 or s.get("limits") != RH.limits(self.root)[1]:
             return                                          # no ticks, told by live_news, or built with other limits
         cal, at = await asyncio.to_thread(R.load, load_fx_settings(self.root))
@@ -754,7 +767,7 @@ class GoldWatch:
     async def check_live_report(self) -> None:
         """The real account's results after a server day, a week and a month (ops/gold_live_report.py)."""
         g = self._gold_settings()
-        if g is None or not (g.get("live") or {}).get("terminal"):
+        if g is None or not (g.get("live") or {}).get("terminal") or self.broken:       # made when it can be read
             return
         from ..fx.settings import load_fx_settings
         from . import gold_live_report as LR
@@ -770,9 +783,10 @@ class GoldWatch:
             await self.emit(post["text"], file=made.get("md"), image=made.get("png"), kind="gold_result")
 
     async def tick(self) -> None:
-        for fn in (self.check_agent_runs, self.check_agent_skips, self.check_gate, self.check_manual,
-                   self.check_forward, self.check_taints, self.check_tests, self.check_worker, self.check_rehearsal,
-                   self.check_live, self.check_live_report, self.check_heartbeat, self.check_forward_host):
+        for fn in (self.check_settings, self.check_agent_runs, self.check_agent_skips, self.check_gate,
+                   self.check_manual, self.check_forward, self.check_taints, self.check_tests, self.check_worker,
+                   self.check_rehearsal, self.check_live, self.check_live_report, self.check_heartbeat,
+                   self.check_forward_host):
             try:
                 await fn()
                 await self.failures.ok(fn.__name__)
