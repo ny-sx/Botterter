@@ -303,7 +303,7 @@ def test_the_restart_runs_in_the_users_task_and_waits_for_the_ea(tmp_path, root)
     assert "ログオン" in P.restart(g, "x", root, lambda: (True, ""), **quick_)               # nobody is logged on
     assert "install_gold_restart_task.ps1" in P.restart(g, "x", root, lambda: (False, "no such task"), **quick_)
     script = (ROOT / "scripts" / "install_gold_restart_task.ps1").read_text(encoding="utf-8")
-    assert P.RESTART_TASK in script and "restart-live" in script
+    assert GF.RESTART_TASK in script and "restart-live" in script
 
 
 # ---------------------------------------------------------------- what a human types

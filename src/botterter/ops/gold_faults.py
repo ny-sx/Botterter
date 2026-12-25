@@ -1,21 +1,26 @@
 """What is wrong with the machines of the GOLD lane and what helps, for a human who has only the phone (human decision
-2026-12-25): why the live EA does not answer and what that means for the positions, whether 「MT5 を再起動」 helps, and
-how the demo's EA and the worker are doing, which no screen shows by itself.
+2026-12-25): why the live EA does not answer and what that means for the positions, how the demo's EA and the worker are
+doing, which no screen shows by itself, and MT5 を再起動.
 
-What holds trading is gold_panel.states; the alerts are those of gold_watch.py.
-"""
+What holds trading is gold_holds.states; the alerts are those of gold_watch.py. The terminal lives in the user's
+session, the ops service does not: a restart starts the on-demand task botterter-gold-live-restart
+(scripts/install_gold_restart_task.ps1, `botterter fx gold restart-live`)."""
 from __future__ import annotations
 
 import json
-import logging
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from ..fx.gold import control as C
 from ..fx.gold import live as L
 from ..fx.gold.settings import paths
+from .gold_holds import num
 from .gold_watch import silence
 
-log = logging.getLogger(__name__)
+RESTART_TASK = "botterter-gold-live-restart"
+RESTART_WAIT_S = 240             # closing the terminal may take 90 s, three starts 100 s
+LOADED_WAIT_S = 90
 DEMO, WORKER = "デモの EA", "自動処理"
 NEEDS_PC = "PC での作業が要ります（スマホからはできません）。"
 # the watch's key of a fault that lasts (gold_watch.json "alerted") -> what it means; the first one counts
@@ -69,3 +74,41 @@ def lanes(root: Path | None = None) -> list[dict]:
     if (p.state / "host_fwd.json").exists():
         out.insert(0, lane(DEMO, True, next((text for k, text in DEMO_JA.items() if k in (told or ())), None)))
     return out
+
+
+def start_restart_task() -> tuple[bool, str]:
+    from .post_merge import _ps
+
+    return _ps(f"$ErrorActionPreference='Stop'; Start-ScheduledTask -TaskName '{RESTART_TASK}'", timeout=60)
+
+
+def restart(g: dict, who: str, root: Path | None = None, starter: Callable[[], tuple[bool, str]] = start_restart_task,
+            clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> str:
+    """Close and start the live MT5 in the user's session, then wait until the EA writes its status again."""
+    asked = clock()
+
+    def end(ok: bool, text: str) -> str:
+        C.log_op("restart", "MT5 を再起動", who, root, ok)
+        return text
+    ok, out = starter()
+    if not ok:
+        return end(False, f"⚠ MT5 を再起動できませんでした。タスク `{RESTART_TASK}` を起動できません（PC で "
+                          f"`scripts\\install_gold_restart_task.ps1` を実行すると登録されます）。\n{out[-300:]}")
+    while True:
+        res = L.read_restart(root)
+        if res and res.get("done") and float(res.get("started") or 0) >= asked - 5:
+            break
+        if clock() - asked > RESTART_WAIT_S:
+            return end(False, "⚠ MT5 の再起動が終わりません。PC にログオンしていないと動きません（再起動のあとはログオンが必要です）。"
+                              + C.PHONE)
+        sleep(2.0)
+    if not res.get("ok"):
+        return end(False, f"⚠ MT5 を再起動できませんでした: {res.get('text', '')[:300]}\n{C.PHONE}")
+    t0 = clock()
+    while clock() - t0 <= LOADED_WAIT_S:
+        s = L.live_status(g)
+        if s is not None and num(s, "ts_utc") >= float(res["finished"]) - 5 and s.get("connected") == "1":
+            return end(True, f"🔄 本番の MT5 を再起動しました。EA は動いています（建玉 {C.position_count(s)} 件）。")
+        sleep(2.0)
+    return end(False, "⚠ MT5 は起動しましたが、本番の EA からまだ応答がありません。数分待っても戻らなければ、ログインと "
+                      f"GoldHostLive のチャートを確認してください。{C.PHONE}")
