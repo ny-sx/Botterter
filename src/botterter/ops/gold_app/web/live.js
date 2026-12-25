@@ -14,8 +14,9 @@ export async function live({quiet, me, again}) {
   const state = api("live");
   const late = state.then(() => new Promise((done) => { setTimeout(done, 3000, null); }));
   const [d, todo] = await Promise.all([state, Promise.race([api("todo").catch(noQuestions), late])]);
-  localStorage.setItem(KEPT, JSON.stringify({d, todo}));
-  return page(d, todo, {quiet, again, setup: setup(me)});
+  const all = page(d, todo, {quiet, again, setup: setup(me)});
+  localStorage.setItem(KEPT, JSON.stringify({d, todo}));                // only what can be shown is worth keeping
+  return all;
 }
 
 /** The questions are not the state: when only they do not come, the page stands and says so (null). Of a PC that is not

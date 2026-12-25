@@ -334,6 +334,33 @@ async def test_what_is_old_stays_to_be_read_and_says_so(site, page):
         assert await t.js(TEXT) == text
 
 
+async def test_an_old_page_that_was_left_does_not_speak_on_the_next_one(site):
+    """Its question ran into the time limit when another page stood there: that one was called old."""
+    s = site
+    async with s.tab("#/results", fast=True) as t:
+        await says(t, "通算の損益")
+        s.silent, s.go = {"/api/results"}, asyncio.Event()
+        await t.js("(() => { const n = Date.now; Date.now = () => n() + 3600e3; "
+                   "document.dispatchEvent(new Event('visibilitychange')); window.said = ''; "
+                   "new MutationObserver(() => { window.said += document.getElementById('bars').innerText; })"
+                   ".observe(document.getElementById('bars'), {childList: true}); location.hash = '#/strategies'; })()")
+        await says(t, "本番で稼働中")
+        await asyncio.sleep(2.6)                                        # 26 seconds of the page; its limit is 20
+        assert await t.js("window.said") == ""
+
+
+async def test_an_answer_that_cannot_be_shown_does_not_take_the_place_of_the_last_state(site):
+    """As between two versions of the app: what was seen last was gone, and 新規を止める with it."""
+    s = site
+    async with s.tab() as t:
+        await says(t, "稼働中", where=STATE)
+        await now(t, s, rests=None)
+        for _ in range(2):
+            await says(t, "今の状態を読めません", "下は 12/16 22:50 の状態です", where=STATE)
+            assert await t.js(f"Boolean({button('新規を止める')})")
+            await t.open(f"{s.url}/")                                   # after a new start, too
+
+
 async def test_one_failed_answer_is_not_worth_a_word(site):
     """An iPhone that wakes up has no line for a moment."""
     async with site.tab(fast=True) as t:

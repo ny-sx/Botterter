@@ -159,7 +159,7 @@ async function show({quiet = false, asked = false} = {}) {
       page = screen === live ? lastLive(e, quiet, () => show({quiet: true, asked: true})) : undefined;
       if (page === undefined) {
         if (quiet && !asked) {                        // the next refresh tries again
-          if (old) {
+          if (old && mine === turn) {
             aged ??= say("fault", `${e instanceof Unreachable ? "PC につながりません" : "PC の中でエラーが起きています"}。これは ${
               stamp(shownAt / 1000)} の内容です。`);
           }
