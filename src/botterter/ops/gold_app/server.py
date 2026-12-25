@@ -17,6 +17,7 @@ import math
 import numbers
 import re
 import secrets
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from functools import partial
@@ -25,7 +26,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from ..alerts import explain
+from ..alerts import clean_text, explain
 from .actions import MAX_IMAGES, Actions, Refused, checked_pin, digits
 from .notify import Notifier
 from .push import valid_subscription
@@ -88,6 +89,13 @@ def device_name(text: object) -> str:
 class GoldApp:
     def __init__(self, port: int, say: asyncio.Queue, views: Views | None = None, path: Path | None = None,
                  clock: Callable[[], float] = time.time):
+def broken(method: str, e: Exception) -> str:
+    """What the page says after an error in here. To a press, 全停止 above all, never that the human should wait."""
+    said = "PC の中でエラーが起きました。1 分ほど待って、もう一度開いてください。" if method == "GET" else \
+        "PC の中でエラーが起きたので、効いていません。もう一度押してください。"
+    return f"{said}詳細: {clean_text(explain(e), 100)}"
+
+
         """say: the Discord bot's queue; views and path (the store) are given by tests and the preview only."""
         self.port, self.views, self.clock = port, views or Views(), clock
         self.notifier = Notifier(say, path, clock)
@@ -138,24 +146,31 @@ class GoldApp:
             device = self._admit(request)
             res = await handler(request)
             if device is not None:
-                res.headers["X-Unread"] = str(self.notifier.store.unread(device))
-                res.headers["X-Version"] = self.version
-                if self.clock() - device["seen"] > SEEN_S:
-                    self.notifier.store.seen(device["id"], self.clock())
-                    self._set_cookie(res, request.cookies[COOKIE])
+                self._add_news(res, device, request.cookies[COOKIE])
         except Refused as e:
             res = reply({"error": e.text}, e.status)
         except web.HTTPException as e:
             res = reply({"error": f"見つからないか、受け付けられません（HTTP {e.status}）"}, e.status)
         except Exception as e:                  # noqa: BLE001 - the page says what is wrong, ops goes on
             log.exception("gold app: %s %s", request.method, request.path)
-            res = reply({"error": f"PC の中でエラーが起きました: {explain(e)}"}, 500)
+            res = reply({"error": broken(request.method, e)}, 500)
         res.headers.update(HEADERS)
         return res
 
     def _admit(self, request: web.Request) -> dict | None:
         """The registered device behind a request for data (None: a request that anybody may make)."""
         host = request.headers.get("X-Forwarded-Host") or request.host
+    def _add_news(self, res: web.StreamResponse, device: dict, token: str) -> None:
+        """What a device hears with every answer. A press that worked stays one when this fails."""
+        try:
+            res.headers["X-Version"] = self.version
+            res.headers["X-Unread"] = str(self.notifier.store.unread(device))
+            if self.clock() - device["seen"] > SEEN_S:
+                self.notifier.store.seen(device["id"], self.clock())
+                self._set_cookie(res, token)
+        except sqlite3.Error:
+            log.exception("gold app: an answer went out without the number of unread posts")
+
         if not HOST_OK.fullmatch(host.rsplit(":", 1)[0]) or "Tailscale-Funnel-Request" in request.headers:
             raise Refused(403, "この住所からは使えません")
         if request.method != "GET" and urlsplit(request.headers.get("Origin", "")).netloc.lower() != host.lower():

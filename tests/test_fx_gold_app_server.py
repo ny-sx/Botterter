@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
 from types import SimpleNamespace
 
 import aiohttp
@@ -148,6 +149,29 @@ async def test_a_question_comes_with_the_evidence_of_its_post(site):
     ids = [site.store.add("todo", f"✅ the whole question {k}", f"{k}/k", now_s=NOW) for k in ("fix", "decision")]
     fix, decision = (await site.call("GET", "/api/todo", token=site.token)).json
     assert (fix["text"], fix["post"]) == ("the whole question fix", ids[0])
+async def test_a_press_that_failed_is_not_answered_with_wait_a_minute(site, monkeypatch):
+    """全停止 above all: it did not work, and pressing again helps. What the PC says about it comes last, and short."""
+    def broken():
+        raise ValueError("config/fx.yaml: " + "mapping values are not allowed here " * 20)
+    monkeypatch.setattr(site.app.actions, "to_stop", broken)
+    r = await site.call("POST", "/api/act", {"op": "kill"}, site.token)
+    said, _, detail = r.json["error"].partition("詳細: ")
+    assert r.status == 500 and said == "PC の中でエラーが起きたので、効いていません。もう一度押してください。"
+    assert detail.startswith("ValueError: config/fx.yaml") and len(detail) <= 100
+    r = await site.call("GET", "/api/results", token=site.token)
+    assert r.json["error"] == ("PC の中でエラーが起きました。1 分ほど待って、もう一度開いてください。"
+                               "詳細: RuntimeError: the log is locked")
+
+
+async def test_a_press_that_worked_is_not_reported_as_failed(site, monkeypatch):
+    """The number of unread posts goes with each answer. Without it (the file is locked) the answer still arrives."""
+    def locked(device):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(site.store, "unread", locked)
+    r = await site.call("POST", "/api/device", {"name": "新しい"}, site.token)
+    assert (r.status, r.json) == (200, {"ok": True}) and "X-Unread" not in r.headers
+
+
     # the post of a decision repeats the options, which are the buttons under it
     assert (decision["text"], decision["post"]) == ("short", ids[1])
 
