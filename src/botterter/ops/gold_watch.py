@@ -564,9 +564,9 @@ class GoldWatch:
         from ..fx.gold import live as L
         from .gold_panel import halt_ja
 
-        # a kill or a resume on Discord was answered there: not told again
+        # a kill or a resume on Discord or in the app was answered there: not told again
         last = [o for o in C.read_ops(self.root, since_s=time.time() - 900) if o["op"] in (C.KILL, C.RESUME)][-1:]
-        told = {o["op"] for o in last if str(o["who"]).startswith("discord")}
+        told = {o["op"] for o in last if str(o["who"]).startswith(("discord", "app"))}
         seen = self.state["halts_seen"]
         now_h = {h["login"]: h["reason"] for h in L.halts(g)}
         for login, reason in now_h.items():

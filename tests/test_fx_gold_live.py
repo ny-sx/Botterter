@@ -9,6 +9,7 @@ import os
 import sys
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -83,6 +84,20 @@ def _status(g, login="123", whole=False, **kw):
         os.replace(f, p)
 
 
+def test_a_status_file_that_is_being_replaced_is_read_again(tmp_path, root, monkeypatch):
+    _, g = _live_cfg(tmp_path, root)
+    _status(g)
+    real, refused = Path.read_text, []
+
+    def read_text(p, *a, **kw):
+        if p.name.startswith("status_") and len(refused) < 2:
+            refused.append(p)
+            raise PermissionError(13, "in use")
+        return real(p, *a, **kw)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert L.live_status(g)["login"] == "123" and len(refused) == 2
+
+
 # ---------------------------------------------------------------- the live build
 def test_the_live_host_is_built_after_an_approval_and_entered_once(tmp_path, root):
     cfg, g = gold_cfg(tmp_path, root)
@@ -128,8 +143,8 @@ def test_a_new_module_waits_until_the_live_host_is_flat_but_a_removal_does_not(t
     with GoldRegistry(root=root) as reg:
         assert reg.status(b.name, b.version) == "live"
     _status(g, positions="1")
-    assert L.retire_by_human(a.name, a.version, 7, root) == "retired"
-    assert L.retire_by_human(a.name, a.version, 7, root) == "already retired"
+    assert L.retire_by_human(a.name, a.version, 7, "x", root) == "retired"
+    assert L.retire_by_human(a.name, a.version, 7, "x", root) == "already retired"
     out = L.update_live_host(g, root, launcher=fl)
     assert "1 modules" in out, out
     with GoldRegistry(root=root) as reg:

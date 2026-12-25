@@ -119,7 +119,8 @@ class AutofixStore:
         return [k for k, v in self.load()["pins"].items() if v.get("status") == "pending"]
 
 
-def merge(fix_id: str, user_id: int, store: AutofixStore | None = None) -> str:
+def merge(fix_id: str, user_id: int | str, store: AutofixStore | None = None) -> str:
+    """user_id here and below: a Discord user's id, or app:<device id> of the GOLD app."""
     store = store or AutofixStore()
     with STORE_LOCK:
         pin = dict(store.load()["pins"].get(fix_id) or {})
@@ -136,8 +137,8 @@ def merge(fix_id: str, user_id: int, store: AutofixStore | None = None) -> str:
     bad = fixer.policy_violations(files)
     if bad or sorted(files) != sorted(pin["files"]):
         return f"マージを中止しました: 変更ファイルが投稿時と違うか、人間所有のファイルを含みます（{bad or files}）"
-    r = _git(["merge", "--no-ff", "--no-edit", "-m", f"auto-fix {fix_id} (merged on Discord by {user_id})",
-              pin["sha"]], timeout=300)
+    by = f"on Discord by {user_id}" if isinstance(user_id, int) else f"in the GOLD app by {user_id}"
+    r = _git(["merge", "--no-ff", "--no-edit", "-m", f"auto-fix {fix_id} (merged {by})", pin["sha"]], timeout=300)
     if r.returncode != 0:
         _git(["merge", "--abort"])
         return (f"マージできませんでした（main と衝突、または未コミットの変更があります）。main は元のままです。\n"
@@ -154,7 +155,7 @@ def merge(fix_id: str, user_id: int, store: AutofixStore | None = None) -> str:
     return f"✅ 自動修正 `{fix_id}` を main にマージしました（`{head}`）。{tail}"
 
 
-def discard(fix_id: str, user_id: int, store: AutofixStore | None = None) -> str:
+def discard(fix_id: str, user_id: int | str, store: AutofixStore | None = None) -> str:
     store = store or AutofixStore()
     with store.transaction() as d:
         pin = d["pins"].get(fix_id)
@@ -166,7 +167,7 @@ def discard(fix_id: str, user_id: int, store: AutofixStore | None = None) -> str
     return f"🗑 自動修正 `{fix_id}` を破棄しました（次の修正エージェントは同じ修正をしません）。"
 
 
-def close_decision(key: str, status: str, user_id: int, answer: str | None = None) -> str:
+def close_decision(key: str, status: str, user_id: int | str, answer: str | None = None) -> str:
     """Close a queue item. `answer` is the chosen option ("(a) ...") or the human's own words (その他); research
     runs and the fixer read it from reports/decisions.md (2026-12-20). A second click changes the answer."""
     dec = fixer.load_decisions()
@@ -189,7 +190,7 @@ def close_decision(key: str, status: str, user_id: int, answer: str | None = Non
     return msg
 
 
-def pick_decision(key_idx: str, user_id: int) -> str:
+def pick_decision(key_idx: str, user_id: int | str) -> str:
     """An option button: custom_id decpick:<key>:<index into the item's options>."""
     key, _, idx = key_idx.rpartition(":")
     item = fixer.load_decisions()["items"].get(key)

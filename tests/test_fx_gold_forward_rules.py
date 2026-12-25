@@ -165,7 +165,7 @@ def test_a_fourth_module_is_not_promoted(tmp_path, root, monkeypatch):
     assert "昇格していません" in text and "3 本まで" in text and "モジュールを外す" in text
     assert all(f"`{m.name}`" in text for m in ms)
     assert _status(root, *ms) == ["live", "approved", "approved", "candidate"]
-    assert L.retire_by_human(ms[0].name, ms[0].version, 42, root) == "retired"
+    assert L.retire_by_human(ms[0].name, ms[0].version, 42, "x", root) == "retired"
     assert "✅" in _press(root, monkeypatch, g, "goldcand", ms[3]) and _status(root, ms[3]) == ["approved"]
 
 
@@ -176,7 +176,7 @@ def test_a_full_live_account_does_not_stop_a_pass_over(tmp_path, root, monkeypat
     with pytest.raises(P.GoldRefused, match="1 本まで"):
         with monkeypatch.context() as mp:
             mp.setattr("botterter.fx.gold.settings.PROJECT_ROOT", root)
-            P.decide(g, f"{ms[1].name}@{ms[1].version}", True, 42, root)
+            P.decide(g, f"{ms[1].name}@{ms[1].version}", True, "discord:42", root)
     assert "⏭" in _press(root, monkeypatch, g, "goldskip", ms[1]) and _status(root, ms[1]) == ["declined"]
 
 
