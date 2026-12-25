@@ -26,7 +26,17 @@ def make_root(tmp: Path) -> Path:
     (root / "strategies" / "gold").mkdir(parents=True)
     shutil.copy(ROOT / "strategies" / "gold" / "_template.mqh", root / "strategies" / "gold")
     (root / "research").mkdir()
+    write_ideas(root, 0)
     return root
+
+
+def write_ideas(root: Path, n: int) -> None:
+    """The project's list of hypotheses with n GOLD ideas (and lines that are none)."""
+    (root / "wiki").mkdir(exist_ok=True)
+    (root / "wiki" / "hypotheses.md").write_text(
+        "# Screened hypotheses\n\n- fx: 2026-12-21 | not gold\nthe `- gold:` lines are the GOLD ideas\n" +
+        "".join(f"- gold: 2026-12-24 | idea {i} | dropped\n" for i in range(n)) + "- eq: 2026-12-20 | not gold\n",
+        encoding="utf-8")
 
 
 def module_text(name: str = "gold_ema_cross", slow_grid=(50, 100), body_extra: str = "") -> str:

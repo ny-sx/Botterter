@@ -10,8 +10,8 @@ import pandas as pd
 import pytest
 import yaml
 
-from gold_helpers import (ROOT, FakeLauncher, gold_cfg, make_root, module_text, synthetic_trades, write_module,
-                          write_outputs)
+from gold_helpers import (ROOT, FakeLauncher, gold_cfg, make_root, module_text, synthetic_trades, write_ideas,
+                          write_module, write_outputs)
 
 from botterter.fx.gold import gate as G
 from botterter.fx.gold import tester as T
@@ -476,6 +476,9 @@ def test_more_trials_raise_the_dsr_bar(root, tmp_path):
     _ok, _c, s0 = G.evaluate(rs, m.grid(), g, 0, F, TO)
     _ok, _c, s1 = G.evaluate(rs, m.grid(), g, 405, F, TO)
     assert s1["dsr"] < s0["dsr"] and s1["n_eff"] == 2 + 400 + 5
+    _ok, c2, s2 = G.evaluate(rs, m.grid(), g, 5, F, TO, n_ideas=400)          # an idea weighs as much as a gate trial
+    assert (s2["dsr"], s2["n_eff"], s2["n_ideas"], s2["n_prior_lane"]) == (s1["dsr"], s1["n_eff"], 400, 5)
+    assert "N=407 = grid 2 + the other gate trials of the GOLD lane 5 + its research ideas 400" in c2["deflated_sharpe"][1]
 
 
 # ---------------------------------------------------------------- the worker
@@ -493,11 +496,14 @@ def _gate_setup(tmp_path, root, launcher_kw=None, gold=None, edge=0.25):
 
 def test_a_gate_job_runs_every_point_and_records_one_result(tmp_path, root):
     cfg, g, tst, fl, m, jid = _gate_setup(tmp_path, root)
+    write_ideas(root, 3)
     out = G.run_gate_jobs(cfg, g, root, tester=tst)
     assert "done" in out[0], out
     with GoldRegistry(root=root) as reg:
         r = reg.gate_result(m.name, m.version)
         assert r is not None and r["passed"] == 1, json.loads(r["checks_json"])
+        s = json.loads(r["summary_json"])
+        assert (s["n_ideas"], s["n_prior_lane"], s["n_eff"]) == (3, 0, 2 + 3)        # what research tried counts too
         assert reg.status(m.name, m.version) == "waiting"
         assert len(reg.runs(kind="gate", job_id=jid)) == 2
     rep = root / r["report"]

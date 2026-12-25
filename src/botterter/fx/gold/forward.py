@@ -61,7 +61,7 @@ import pandas as pd
 from ...discovery.estats import batch_evidence, e_bh, self_scaled_e
 from ..servertime import utc_to_server_ms
 from .excluded import excluded_positions, without
-from .gate import GoldRefused, evaluate, job_results, research_lock_held, research_session
+from .gate import GoldRefused, evaluate, job_results, research_ideas, research_lock_held, research_session
 from .mql import FRAMEWORK_FILES, Module, framework_hash, load_pinned
 from .registry import GoldRegistry
 from .settings import MAGIC_BASE, MAGIC_MAX, common_files, limits_hash, load_gold_limits, paths, render_limits_mqh
@@ -164,6 +164,7 @@ def _gate_summary(reg: GoldRegistry, name: str, version: str) -> dict:
 GRADED = "regraded"                              # forward_events: does not change a version's status
 GRADE_KEYS = ("dsr", "n_eff", "unseen")          # what a grading replaces in, or adds to, the gate's summary
 LIVE_RULE = "min_lot"                            # what live_risk calls taken; another name = graded again
+TRIALS = "gates+ideas"                           # what the DSR counts as tried; another name = graded again
 
 
 def live_risk(trades: pd.DataFrame, balance: float, lim: dict) -> pd.DataFrame:
@@ -200,13 +201,15 @@ def unseen_t(unseen: dict | None, n: int, r: float, sd_r: float | None) -> float
 
 
 def grade_passes(g: dict, root: Path | None = None) -> list[str]:
-    """Worker step, once per gate pass: its recorded tester logs go through the gate's evaluation again with the trials
-    of the whole lane counted (its evidence tier follows), and its holdout trades that the live account would take are
-    added up for unseen_t. A `regraded` record; gate_results stays as it was and no tester runs. The holdout's figures
-    stay in state/ (research runs read reports/ and the wiki).
+    """Worker step, once per gate pass: its recorded tester logs go through the gate's evaluation again with what the
+    whole lane has tried counted (its evidence tier follows): the gate's grid points and, since 2026-12-25 (human
+    decision), the research ideas. Its holdout trades that the live account would take are added up for unseen_t. A
+    `regraded` record; gate_results stays as it was and no tester runs. The holdout's figures stay in state/ (research
+    runs read reports/ and the wiki).
 
-    When the live account begins to take other trades (LIVE_RULE), they are added up once more. The DSR and the tier of
-    the first grading stay then: the trials the lane has run since say nothing about this version."""
+    When something else counts as tried (TRIALS) or the live account begins to take other trades (LIVE_RULE), a version
+    is graded once more. For LIVE_RULE alone the DSR and the tier stay: what the lane has tried since says nothing
+    about this version."""
     if research_lock_held(root):
         return ["a gold research run is going on: the grading waits"]
     out: list[str] = []
@@ -216,7 +219,9 @@ def grade_passes(g: dict, root: Path | None = None) -> list[str]:
             name, version = r["name"], r["version"]
             before = next((json.loads(e["detail_json"] or "{}") for e in reversed(reg.forward_events(name, version))
                            if e["event"] == GRADED), {})
-            if reg.status(name, version) not in (*ACTIVE, "waiting") or before.get("live_rule") == LIVE_RULE:
+            counted = before.get("trials") == TRIALS
+            if reg.status(name, version) not in (*ACTIVE, "waiting") or \
+                    (counted and before.get("live_rule") == LIVE_RULE):
                 continue
             try:
                 old = json.loads(r["summary_json"] or "{}")
@@ -226,8 +231,8 @@ def grade_passes(g: dict, root: Path | None = None) -> list[str]:
                 results = job_results(reg.job(int(r["job_id"])), m, gg, tester)
                 from_d, to_d = (date.fromisoformat(x) for x in old["window"])
                 h_start = date.fromisoformat(old["holdout_start"])
-                _ok, _checks, new = evaluate(results, m.grid(), gg,
-                                             reg.lane_trials(name, version), from_d, to_d, h_start)
+                _ok, _checks, new = evaluate(results, m.grid(), gg, reg.lane_trials(name, version), from_d, to_d,
+                                             h_start, n_ideas=research_ideas(reg, root))
                 if new.get("params") != old["params"]:
                     raise ValueError(f"the logs now choose {new.get('params')}, the gate chose {old['params']}")
                 t = results[new["chosen"]].trades
@@ -236,10 +241,11 @@ def grade_passes(g: dict, root: Path | None = None) -> list[str]:
                 log.exception("gold grading of %s v%s failed", name, version)
                 out.append(f"FAILED {name} v{version}: not graded: {e!r}")
                 continue
-            d = {"dsr": new["dsr"], "n_eff": new["n_eff"],
-                 "was": {"dsr": old.get("dsr"), "n_eff": old.get("n_eff"), "tier": evidence_tier(old, g["forward"])},
-                 **{k: before[k] for k in ("dsr", "n_eff", "was") if k in before},
-                 "unseen": {"n": n, "r": net_r}, "live_rule": LIVE_RULE}
+            was = {**old, **before}                  # the evidence until now: the gate's, or the last grading's
+            dsr = {k: before[k] for k in ("dsr", "n_eff", "n_ideas", "was")} if counted else {
+                **{k: new[k] for k in ("dsr", "n_eff", "n_ideas")},
+                "was": {"dsr": was.get("dsr"), "n_eff": was.get("n_eff"), "tier": evidence_tier(was, g["forward"])}}
+            d = {**dsr, "unseen": {"n": n, "r": net_r}, "live_rule": LIVE_RULE, "trials": TRIALS}
             d["tier"] = evidence_tier({**old, **d}, g["forward"])
             reg.forward_event(name, version, GRADED, d)
             out.append(f"{name} v{version}: {d['was']['tier']} -> {d['tier']} (DSR {d['dsr']:.2f}, N {d['n_eff']})")

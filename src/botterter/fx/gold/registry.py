@@ -139,11 +139,18 @@ class GoldRegistry:
         return self._all("select * from gate_calls where ts >= ? order by id", (ts,))
 
     def lane_trials(self, name: str, version: str) -> int:
-        """Grid points of every other gate call of the lane, whatever its family (the DSR's N, with the version's own
-        grid; human decision 2026-12-24, before: the same family only). Families are labels the research run picks,
-        so counting one of them made the first module of a new family look as if nothing had been tried before."""
+        """Grid points of every other gate call of the lane, whatever its family (in the DSR's N with the version's own
+        grid and gate.research_ideas; human decision 2026-12-24, before: the same family only). Families are labels the
+        research run picks, so counting one of them made the first module of a new family look as if nothing had been
+        tried before."""
         return int(self._one("select coalesce(sum(grid), 0) from gate_calls where not (name = ? and version = ?)",
                              (name, version))[0])
+
+    def ideas_counted(self) -> int:
+        """The most research ideas a gate result or a grading has counted so far (gate.research_ideas)."""
+        rows = self._all("select summary_json from gate_results union all "
+                         "select detail_json from forward_events where event = 'regraded'")
+        return max((int(json.loads(r[0] or "{}").get("n_ideas") or 0) for r in rows), default=0)
 
     def jobs(self, status: str | tuple | None = None) -> list[sqlite3.Row]:
         if status is None:

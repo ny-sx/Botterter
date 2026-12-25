@@ -380,7 +380,8 @@ gold:
     # (human decision 2026-12-23) evidence tiers: how strong the gate's own evidence is sets how long the forward runs.
     # strong = walk-forward out of sample > 0 in JPY and R, DSR >= strong_min_dsr and >= strong_min_folds windows positive;
     # weak = out of sample <= 0 in JPY or R, or DSR < weak_max_dsr; the rest: min_days / min_trades above. Waiting versions
-    # enter the host strongest first
+    # enter the host strongest first. The DSR counts what the whole lane has tried: the gate's grid points and (human
+    # decision 2026-12-25) every research idea, a line `- gold:` each in wiki/hypotheses.md
     strong_min_dsr: 0.5
     strong_min_folds: 4
     strong_min_days: 10

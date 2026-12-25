@@ -1,6 +1,6 @@
 """The evidence behind a live candidate (human decision 2026-12-24): every gate trial of the lane counts in the deflated
-Sharpe, the forward modules are graded again from their recorded gate logs, and a candidacy needs the trades no research
-run saw to be strong enough together, on the trades the live account can take."""
+Sharpe, since 2026-12-25 every research idea too, the forward modules are graded again from their recorded gate logs, and
+a candidacy needs the trades no research run saw to be strong enough together, on the trades the live account can take."""
 from __future__ import annotations
 
 import json
@@ -16,7 +16,7 @@ from botterter.fx.gold.mql import load_module, pin_module
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import load_gold_limits, load_gold_settings
 from botterter.ops.gold_watch import _evidence_text
-from gold_helpers import gold_cfg, make_root, synthetic_trades, write_module
+from gold_helpers import gold_cfg, make_root, synthetic_trades, write_ideas, write_module
 from test_fx_gold_lane import FakeBridge, _enter, _forward_data, _fwd_cfg, _passed, _srv_s
 
 F, TO, H = date(2025, 1, 1), date(2026, 12, 24), date(2026, 9, 25)
@@ -47,6 +47,24 @@ def test_the_trials_of_every_family_count(root):
         assert reg.lane_trials("gold_a", "a1") == 10          # its own grid is added by the gate, not counted twice
         assert reg.lane_trials("gold_b", "b1") == 6
         assert reg.lane_trials("gold_new", "") == 14
+
+
+def test_every_idea_counts_and_the_number_never_falls(root):
+    """Research writes the list: a shorter one must not make the evidence of its modules look better."""
+    with GoldRegistry(root=root) as reg:
+        assert G.research_ideas(reg, root) == 0
+        write_ideas(root, 7)
+        assert G.research_ideas(reg, root) == 7                                          # only the lines `- gold:`
+        reg.forward_event("gold_a", "a1", FW.GRADED, {"dsr": 0.4, "n_ideas": 7})
+        write_ideas(root, 3)
+        assert G.research_ideas(reg, root) == 7
+        reg.record_gate_result(1, "gold_b", "b1", "gold_trend", False, {}, {"n_ideas": 9}, "r.md")
+        assert G.research_ideas(reg, root) == 9
+        write_ideas(root, 12)
+        assert G.research_ideas(reg, root) == 12
+        (root / "wiki" / "hypotheses.md").unlink()
+        with pytest.raises(FileNotFoundError):                                # no list = no grading, not "no ideas"
+            G.research_ideas(reg, root)
 
 
 def test_unseen_t_adds_the_holdout_and_the_forward():
@@ -95,10 +113,13 @@ def _gated(root, monkeypatch, name="gold_graded", other_trials=0, risk=1000.0):
 def test_a_pass_is_graded_once_with_the_lanes_trials_and_its_status_stays(root, monkeypatch):
     g, m, s, results = _gated(root, monkeypatch, other_trials=400)
     _enter(root, m, 1.0)
+    write_ideas(root, 300)
     out = FW.grade_passes(g, root)
     assert len(out) == 1 and "FAILED" not in out[0], out
     d, = _graded(root, m)
-    assert d["n_eff"] == len(m.grid()) + 400 and d["dsr"] < s["dsr"] and d["was"]["dsr"] == pytest.approx(s["dsr"])
+    assert d["n_eff"] == len(m.grid()) + 400 + 300 and d["n_ideas"] == 300
+    assert d["dsr"] < s["dsr"] and d["was"]["dsr"] == pytest.approx(s["dsr"])
+    write_ideas(root, 900)                                    # what research tries later says nothing about this version
     h = results[s["chosen"]].trades
     h = h[h["close_time"] >= pd.Timestamp(H)]
     assert d["unseen"] == {"n": len(h), "r": pytest.approx(h["r"].sum())}
@@ -112,7 +133,9 @@ def test_a_pass_is_graded_once_with_the_lanes_trials_and_its_status_stays(root, 
 def test_a_new_live_rule_counts_the_holdout_once_more_and_keeps_the_first_grading(root, monkeypatch):
     g, m, s, results = _gated(root, monkeypatch, other_trials=400, risk=4000.0)          # 0.01 lot: above 1 %
     _enter(root, m, 1.0)
-    first = {"dsr": 0.61, "n_eff": 60, "was": {"dsr": 0.9, "n_eff": 3, "tier": "strong"}, "tier": "strong"}
+    first = {"dsr": 0.61, "n_eff": 460, "n_ideas": 400, "trials": FW.TRIALS, "tier": "strong",
+             "was": {"dsr": 0.9, "n_eff": 3, "tier": "strong"}}
+    write_ideas(root, 500)
     with GoldRegistry(root=root) as reg:                      # graded while live refused what was too large for it
         reg.forward_event(m.name, m.version, FW.GRADED, {**first, "unseen": {"n": 0, "r": 0.0}})
     out = FW.grade_passes(g, root)
@@ -122,6 +145,27 @@ def test_a_new_live_rule_counts_the_holdout_once_more_and_keeps_the_first_gradin
     h = h[h["close_time"] >= pd.Timestamp(H)]
     assert d["unseen"] == {"n": len(h), "r": pytest.approx(h["r"].sum())} and len(h) > 0
     assert {k: d[k] for k in first} == first                  # the lane's later trials do not count against it
+    assert FW.grade_passes(g, root) == [] and len(_graded(root, m)) == 2
+
+
+def test_a_version_graded_before_the_ideas_counted_is_graded_once_more(root, monkeypatch):
+    """(human decision 2026-12-25) what was tried in Python counts as well; the modules already on the forward too."""
+    g, m, s, results = _gated(root, monkeypatch, other_trials=40)
+    _enter(root, m, 1.0)
+    h = results[s["chosen"]].trades
+    h = h[h["close_time"] >= pd.Timestamp(H)]
+    first = {"dsr": 0.61, "n_eff": 60, "was": {"dsr": 0.9, "n_eff": 3, "tier": "strong"}, "tier": "strong",
+             "unseen": {"n": len(h), "r": float(h["r"].sum())}, "live_rule": FW.LIVE_RULE}
+    with GoldRegistry(root=root) as reg:
+        reg.forward_event(m.name, m.version, FW.GRADED, first)
+    write_ideas(root, 355)
+    out = FW.grade_passes(g, root)
+    assert len(out) == 1 and out[0].startswith(f"{m.name} v{m.version}: strong -> "), out
+    d = _graded(root, m)[-1]
+    assert d["n_eff"] == len(m.grid()) + 40 + 355 and d["n_ideas"] == 355
+    assert d["was"] == {"dsr": 0.61, "n_eff": 60, "tier": "strong"}                      # what held until now
+    assert d["unseen"] == {"n": len(h), "r": pytest.approx(h["r"].sum())} and _status(root, m) == "forward"
+    write_ideas(root, 700)
     assert FW.grade_passes(g, root) == [] and len(_graded(root, m)) == 2
 
 
