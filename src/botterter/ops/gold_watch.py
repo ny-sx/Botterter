@@ -219,7 +219,7 @@ class GoldWatch:
                 r = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            from ..agent.report import daily_report_path
+            from ..agent.report import daily_report_path, warnings_ja
 
             report = daily_report_path(r["started"], self.root / "reports" / "fx_gold" / "daily")
             sent = ", ".join(f"`{s['name']}` v{s.get('version', '?')}" for s in r.get("strategies", [])) or "なし"
@@ -228,8 +228,9 @@ class GoldWatch:
             await self.emit(f"📓 GOLD の研究 `{r['run_id']}` 完了（{mins:.1f}分）\n探索テスト {tests} 回、ゲート依頼: {sent}\n"
                             "この投稿に返信すると、その内容は次の GOLD 研究が読んで答えます。",
                             file=str(report) if report.exists() else None, run_id=r["run_id"])
-            for w in r.get("warnings", []):
-                await self.emit(f"⚠ GOLD research {r['run_id']}: {w}", run_id=r["run_id"])
+            if r.get("warnings"):               # one post: each of them rang the phone (2026-12-25)
+                await self.emit("\n".join([f"⚠ GOLD の研究 `{r['run_id']}` の警告（{len(r['warnings'])} 件）",
+                                           *warnings_ja(r["warnings"])]), run_id=r["run_id"])
             from ..agent.strategy_status import status_path
 
             try:
