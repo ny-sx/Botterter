@@ -140,8 +140,8 @@ async function show({quiet = false, asked = false} = {}) {
     return screen({args: match.slice(1), me, quiet, again: async () => { me = null; await show({quiet: true,
       asked: true}); }});
   };
-  try {                                               // once more before it says that something is wrong: a phone has no
-    page = await load().catch(async (e) => {          // line in the first moment after it wakes up
+  try {                                               // once more before it says that something is wrong: a phone that
+    page = await load().catch(async (e) => {          // wakes up has no line in the first moment
       if (!(screen === live || old) || e.status === 401 || Date.now() - since > RETRY_MS) throw e;
       await new Promise((done) => { setTimeout(done, RETRY_MS); });
       return load();

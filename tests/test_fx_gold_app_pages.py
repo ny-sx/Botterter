@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import chrome
 import pytest
 from aiohttp import web
-from gold_app_sample import NOW, build, posts
+from gold_app_sample import NOW, build, posts, write_status
 
 from botterter.ops.gold_app import server as S
 from botterter.ops.gold_app.server import GoldApp
@@ -275,8 +275,8 @@ async def test_the_click_may_come_a_moment_after_the_finger_has_left(site):
         await says(t, "つないでいます", where=STATE)
         await t.js("(() => { const e = window.pressed = document.querySelector('.halt'); const touch = (kind) => "
                    "e.dispatchEvent(new PointerEvent(kind, {bubbles: true})); touch('pointerdown'); "
-                   "setTimeout(() => { touch('pointerup'); setTimeout(() => { window.there = e.isConnected; e.click(); }"
-                   ", 250); }, 600); })()")
+                   "setTimeout(() => { touch('pointerup'); setTimeout(() => { window.there = e.isConnected; e.click(); "
+                   "}, 250); }, 600); })()")
         s.silent = set()
         s.go.set()
         await says(t, "済みました", where=BARS)
@@ -467,15 +467,22 @@ async def test_a_button_can_be_read_under_the_mouse(site, scheme):
 
 # ---------------------------------------------------------------- 全停止
 @pytest.mark.parametrize("device", ["iphone", "small", "pc"])
-async def test_全停止_is_on_the_first_screen_whatever_holds(site, device):
-    """It stood below the state, the notices and the questions, half under the tabs on the days it is needed."""
-    s = site
-    account = Shown(**s.world.views).live()["account"]
+async def test_全停止_is_on_the_first_screen_whatever_holds(site, device, monkeypatch):
+    """It stood below the state, the notices and the questions, half under the tabs on the days it is needed. The words
+    are those of the PC: made-up ones were shorter."""
+    s, w = site, site.world
+    monkeypatch.setattr("botterter.ops.gold_watch_ja.logged_off", lambda last, now: ("", True))
+    write_status(w.g, w.now, *w.account, w.positions, ts_utc=int(NOW - 14 * 60))
+    d = Shown(**w.views).live()
+    silent = {k: d[k] for k in ("states", "age_min", "why", "restart")}
+    write_status(w.g, w.now, *w.account, w.positions)
+    assert "14 分応答がありません" in silent["states"][0]["text"] and silent["restart"]
+    account = Shown(**w.views).live()["account"]
     near = {**account, "room": [{**r, "left": 0.05 * r["whole"]} for r in account["room"]]}
     async with s.tab(device=device) as t:
         await says(t, "稼働中")
-        for over in ({}, {"closed": True, "rehearsal": True}, QUIET_EA, {"account": near, "rehearsal": True},
-                     {**QUIET_EA, "account": near, "rehearsal": True}):
+        for over in ({}, {"closed": True, "rehearsal": True}, silent, {"account": near, "rehearsal": True},
+                     {**silent, "account": near, "rehearsal": True}):
             await now(t, s, **over, position_count=len(over) + 1)
             await says(t, f"建玉 {len(over) + 1} 件")
             top, bottom, low = await t.js(

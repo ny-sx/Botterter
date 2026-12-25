@@ -185,6 +185,10 @@ a.mod { color: inherit; font-weight: 600; text-decoration: underline; text-under
 .state.calm .small, .state.calm .asof { margin: 0; padding-left: 18px; }
 .state-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
 .state-foot.apart { margin-top: 24px; }          /* 全停止 does not stand beside another large button */
+@media (max-height: 620px) {                      /* a low screen: the reason comes after 全停止, or the tabs hide it */
+  .state { display: flex; flex-direction: column; }
+  .state > p:not(.light) { order: 1; }
+}
 .halt { flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 18px;
   border-radius: 99px; background: var(--danger); color: var(--on-danger); font-weight: 600;
   transition: transform .12s; }
