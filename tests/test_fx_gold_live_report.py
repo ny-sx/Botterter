@@ -67,7 +67,8 @@ def _run(live, d, h=0, m=1, status_ago=20, tick=None, **status):
     """One check at this server time, with a status file written status_ago seconds before; the records are kept."""
     now = _clock(live, d, h, m)
     clock = LR._server_s(d) + h * 3600 + m * 60 - status_ago if tick is None else tick
-    _status(live.g, ts_utc=str(int(now - status_ago)), server_time=str(clock), **status)
+    build = (L.live_state(live.root) or {"build_id": "rehearse-1"})["build_id"]            # the newest one is loaded
+    _status(live.g, ts_utc=str(int(now - status_ago)), server_time=str(clock), **{"build": build, **status})
     posts, rows, _ = LR.make(live.cfg, live.g, live.root, live.state, now)
     LR.write_days(rows, live.root)
     return posts

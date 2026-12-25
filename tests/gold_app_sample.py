@@ -268,6 +268,7 @@ def build(tmp: Path, now_s: float = NOW) -> SimpleNamespace:
         clock[0] = now_s
         _live(world)
         _papers(world, clock)
+        _watched(world)
     world.views = {"root": root, "settings": lambda: (cfg, g), "autofix": root / "autofix", "clock": lambda: now_s}
     return world
 
@@ -377,6 +378,14 @@ def _live(w: SimpleNamespace) -> None:
     w.account = (START + float(t["net"].sum()), net(today - timedelta(days=today.weekday())), net(today.replace(day=1)))
     w.positions = [(w.magic[names[0]], "buy", 0.01, 4212.35, 4205.10, 4226.80, 1240.0)]
     write_status(g, w.now, *w.account, w.positions)
+
+
+def _watched(w: SimpleNamespace) -> None:
+    """The demo's EA and the worker run, and the watch found nothing wrong with them."""
+    st = w.root / "state"
+    for p, x in ((st / "gold_watch.json", {"alerted": {}}), (st / "fx" / "gold" / "host_fwd.json", {}),
+                 (st / "fx" / "gold" / "worker_status.json", {})):
+        p.write_text(json.dumps(x), encoding="utf-8")
 
 
 def _papers(w: SimpleNamespace, clock: list[float]) -> None:

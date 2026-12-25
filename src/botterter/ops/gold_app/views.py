@@ -29,6 +29,7 @@ from ...fx.gold.registry import GoldRegistry
 from ...fx.gold.settings import paths
 from ...fx.gold.summaries import FAMILY_JA, summary_line, written_details
 from ...fx.gold.tester import trade_stats, weekdays
+from .. import gold_faults as GF
 from .. import gold_live_report as LR
 from .. import gold_panel as P
 from .. import gold_report as GR
@@ -109,6 +110,8 @@ class Views:
         s, now_srv = snap["status"], C.server_now(g, snap["now"])
         return {"now": snap["now"], "rehearsal": bool(snap["rehearsal"]), "age_min": snap["age_min"],
                 "states": [{"level": LEVEL[i], "text": t} for i, t in P.states(snap)],
+                "stopped": P.stopped(snap), "closed": snap["closed"], "opens": snap["opens"], "why": GF.why(snap),
+                "restart": GF.restart_helps(snap), "lanes": GF.lanes(self.root),
                 "account": self._account(snap) if s is not None and P.num(s, "balance") > 0 else None,
                 "positions": [{**p, "name": snap["names"].get(p["magic"], str(p["magic"])),
                                "time": C.utc_of(g, p["time"])} for p in C.open_positions(s)],
@@ -271,6 +274,7 @@ class Views:
         t = t[t["magic"].astype("int64").isin(on)] if len(t) else t
         late = t[t["close_time"] >= pd.Timestamp(F.server_date(self.clock(), g["server_time"]))] if len(t) else t
         return {"groups": [x for x in groups if x["items"]], "evaluated": self._evaluated(),
+                "host": next((x for x in GF.lanes(self.root) if x["name"] == GF.DEMO), None),
                 "slots": [sum(i["status"] in F.IN_A_SLOT for i in items), int(g["forward"]["max_modules"])],
                 "rules": F.rules_ja(g), "curve": _by_day(t) if len(t) else [], "modules": len(on),
                 "net": LR.money(t), "r": LR.r_sum(t), "trades": len(t),

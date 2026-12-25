@@ -39,6 +39,7 @@ from ..fx.gold.gate import GoldRefused
 from ..fx.gold.mql import load_pinned
 from ..fx.gold.registry import GoldRegistry
 from ..fx.gold.settings import common_files, load_gold_settings
+from . import gold_faults
 from .alerts import is_transient
 
 log = logging.getLogger(__name__)
@@ -152,6 +153,10 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
     age = L.status_age_min(s, now)
     fresh = age is not None and age <= float(g["live"]["stale_min"])
     closed = fresh and s.get("connected") == "1" and C.closed(g, s, lim, now)
+    try:
+        load = L.load_state(g, root, now)[0]
+    except (OSError, ValueError):           # the worker is writing the build's record just now
+        load = "none"
 
     def net(first: date) -> float:
         if not len(trades):
@@ -160,7 +165,8 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
         return float(trades.loc[(t >= str(first)) & (t < str(today + timedelta(days=1))), "net"].sum())
 
     return {"now": now, "g": g, "rehearsal": RH.running(root), "status": s, "age_min": age, "fresh": fresh,
-            "closed": closed, "opens": C.opens(lim, now) if closed else None, "limits": lim, "trades": trades,
+            "closed": closed, "opens": C.opens(lim, now) if closed else None, "load": load, "limits": lim,
+            "trades": trades,
             "nets": {"今日": net(today), "今週": net(today - timedelta(days=today.weekday())),
                      "今月": net(today.replace(day=1))},
             "kill": L.live_kill_path(g).exists(), "kill_all": (common_files(g) / C.KILL_ALL_FILE).exists(),
@@ -228,6 +234,14 @@ def counted_from(g: dict, s: dict, now_s: float) -> str:
     return f"{C.jst_text(g, t)} の再開から数えています" if day >= server_date(now_s, g["server_time"]).replace(day=1) else ""
 
 
+def day_stop(g: dict, s: dict | None) -> float | None:
+    """Until when (UTC s) the day's loss limit keeps the EA from trading: the server's next day, by the EA's own clock,
+    which stands still in a closed market (Framework.mqh NewDay). None: it does not."""
+    if s is None or s.get("day_halted") != "1":
+        return None
+    return C.next_day_utc_s(g, C.utc_of(g, num(s, "server_time")))
+
+
 def _unread_at_rest(snap: dict) -> bool:
     """The EA reads the calendar at a tick: one started in a closed market says news_ok=0 until the market opens, and
     that is no fault (2026-12-25, a new build at the weekend)."""
@@ -267,9 +281,14 @@ def states(snap: dict) -> list[tuple[str, str]]:
         out.append(("⚠", f"**本番の EA から {age:.0f} 分応答がありません**。下の数字はそのときのものです"))
     else:
         if s.get("connected") != "1":
-            out.append(("⚠", "**MT5 が XM のサーバーにつながっていません**"))
+            out.append(("⚠", "**MT5 が XM のサーバーにつながっていません**。つながるまで、EA は新規も決済もできません。建玉の"
+                             "損切りと利確は XM のサーバーで効いています"))
         if s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1":
-            out.append(("⚠", "**MT5 の自動売買がオフです**（EA は注文も決済も出せません）"))
+            out.append(("⚠", "**MT5 の自動売買がオフです**。EA は注文も決済も出せず、「全停止」でも建玉を閉じられません。閉じるときは"
+                             "スマホの MT5 アプリを使ってください（損切りと利確は XM のサーバーで効いています）"))
+        if snap["load"] == "failed":
+            out.append(("⚠", "**新しいビルドをまだ読み込んでいません**。前のビルドのまま動いています（建玉も見ています）。"
+                             "「MT5 を再起動」で読み込みます"))
         if int(s.get("control") or 0) < ctl["id"]:
             out.append(("⚠", "いちばん新しい操作が、まだ EA に届いていません"))
         if s.get("trade_mode") == "demo" and not snap["rehearsal"]:
@@ -281,8 +300,12 @@ def states(snap: dict) -> list[tuple[str, str]]:
                        else ("⚠", "指標カレンダーを読めないので、新規を止めています"))
         if s.get("price_ok") == "0":
             out.append(("⚠", "損失額を円に換算できない（ドル円のレートが無い）ので、新規を見送っています"))
-        if s.get("day_halted") == "1":
-            out.append(("⏸", "今日の損失が上限に達したので、翌営業日まで新規を止めています"))
+        until, n = day_stop(g, s), C.position_count(s)
+        if until is not None:
+            out.append(("⏸", "**1 日の損失の上限に達しました**。EA が建玉をすべて閉じ、"
+                             + (f"新規を {C.jst_day_text(until)} まで止めています" if until > now
+                                else "新規を止めています。市場が開くと、新規も再開します")
+                             + (f"（まだ閉じられていない建玉が {n} 件あります）" if n else "")))
     resting = C.running(ctl, now_srv)
     if resting:                             # rests that touch each other are one
         end, what = C.chain_end(ctl["windows"], now_srv), "、".join(w["name"] or "時刻指定" for w in resting)
@@ -290,8 +313,10 @@ def states(snap: dict) -> list[tuple[str, str]]:
     if ctl["pause"]:
         closing = stopped(snap) or resting or fresh and "1" in (s.get("day_halted"), s.get("news_window"))
         out.append(("⏸", "**新規だけ停止中**" + ("" if closing else "（いまの建玉は続けます）")))
-    if fresh and s.get("news_window") == "1":
-        out.append(("⏳", f"指標の時間帯なので {C.jst_text(g, num(s, 'next_news_to'))} まで新規を止めています"))
+    if fresh and s.get("news_window") == "1":                   # the EA names the next end, the windows may overlap
+        end = max(C.utc_of(g, num(s, "next_news_to")), C.chain_end(snap["releases"], now) or 0)
+        out.append(("⏳", f"指標の時間帯なので、{C.jst_text(g, C.server_now(g, end))} まで休みます"
+                         f"（{_positions_at_rest(snap, end)}）"))
     if fresh and not int(num(s, "modules")):
         out.append(("ℹ", "本番で動く戦略は、まだありません"))
     elif fresh and num(s, "balance") <= 0:
@@ -360,14 +385,21 @@ def window_text(g: dict, w: dict) -> str:
 
 
 def health(snap: dict) -> dict[str, str]:
-    """What the live EA says of MT5, in words: OK, NG or 開場待ち."""
+    """What the live EA says of MT5, in words: OK, NG or 開場待ち; 不明 while it says nothing."""
     s = snap["status"]
     ok = {"接続": s.get("connected") == "1", "自動売買": s.get("terminal_trade_allowed") == "1"
           and s.get("ea_trade_allowed") == "1", "カレンダー": s.get("news_ok") == "1", "円換算": s.get("price_ok") != "0"}
-    words = {k: "OK" if v else "NG" for k, v in ok.items()}
-    if _unread_at_rest(snap):
+    words = {k: "不明" if not snap["fresh"] else "OK" if v else "NG" for k, v in ok.items()}
+    if snap["fresh"] and _unread_at_rest(snap):
         words["カレンダー"] = "開場待ち"
     return words
+
+
+def _calm(snap: dict) -> str:
+    if not snap["closed"]:
+        return "**稼働中**（新規エントリーあり）"
+    when = "" if snap["opens"] is None else f"{C.jst_day_text(snap['opens'])} に"
+    return f"**稼働中**（いま市場は閉まっています。{when}開くと、自動で取引を続けます）"
 
 
 def panel_text(snap: dict) -> str:
@@ -375,7 +407,10 @@ def panel_text(snap: dict) -> str:
     head = [f"{st[0][0] if st else '🟢'} **GOLD 本番の操作パネル**（更新 <t:{int(snap['now'])}:R>）"]
     if snap["rehearsal"]:
         head.append("🧪 **リハーサル中**（デモ口座。本番と同じコードで動き、本物の記録には残りません）")
-    head += [f"{i} {t}" for i, t in st] or ["**稼働中**（新規エントリーあり）"]
+    head += [f"{i} {t}" for i, t in st] or [_calm(snap)]
+    why = gold_faults.why(snap)
+    if why:
+        head.append(why)
     if s is not None and num(s, "balance") > 0:
         floating = num(s, "equity") - num(s, "balance")
         head += ["", f"残高 **{num(s, 'balance'):,.0f} 円**（含み損益 {floating:+,.0f} 円）",
@@ -444,7 +479,9 @@ def held(g: dict, now_s: float | None = None) -> list[str]:
 
 def still_held(g: dict, *lifted: str) -> str:
     """What goes on holding the account when these of `held` are lifted, as the end of a text; "" = it trades."""
-    left = [x for x in held(g) if x not in lifted]
+    left, until = [x for x in held(g) if x not in lifted], day_stop(g, L.live_status(g))
+    if until is not None and until > time.time():
+        left.append(f"1 日の損失の上限（{C.jst_day_text(until)} まで）")
     return f"ただし、まだ取引しません。残っている停止: {'、'.join(left)}。" if left else ""
 
 
@@ -457,7 +494,8 @@ def resume_question(g: dict) -> str | None:
         f"・{x}{'（フォワードのデモも動き出します）' if x == STOPPED_ALL else ''}" for x in what)
     if L.live_kill_path(g).exists() or L.halts(g):
         text += "\n損失の上限（週・月・最高値・開始時）は、再開した時点から数え直します。"
-    return text
+    left = still_held(g, *what)
+    return f"{text}\n{left}" if left else text
 
 
 def resume(g: dict, who: str, root: Path | None = None) -> str:
@@ -476,7 +514,7 @@ def resume(g: dict, who: str, root: Path | None = None) -> str:
     if e.ok and ctl["id"] > int(num(e.status, "control")):
         e = C.wait_effect(g, C.CANCEL, ctl["id"], asked=asked)
     C.log_op(C.RESUME, "再開（解除: " + "、".join(re.split("[:（]", x)[0] for x in what) + "）", who, root, e.ok)
-    return _answer("▶ GOLD 本番を再開しました。", "解除しましたが、本番の EA がまだ再開していません。", e)
+    return _answer("▶ GOLD 本番を再開しました。" + still_held(g), "解除しましたが、本番の EA がまだ再開していません。", e)
 
 
 def pause(g: dict, on: bool, who: str, root: Path | None = None) -> str:

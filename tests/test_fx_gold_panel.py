@@ -22,6 +22,7 @@ from botterter.fx.gold import live as L
 from botterter.fx.gold import releases as R
 from botterter.fx.gold.gate import GoldRefused
 from botterter.fx.gold.registry import GoldRegistry
+from botterter.ops import gold_faults as GF
 from botterter.fx.gold.settings import load_gold_limits
 from botterter.ops import gold_panel as P
 
@@ -82,6 +83,8 @@ class LiveEa(threading.Thread):
 def quick(monkeypatch):
     monkeypatch.setattr(C, "POLL_S", 0.02)
     monkeypatch.setattr(C, "in_hours", lambda limits, now: True)        # also when the tests run at the weekend
+    monkeypatch.setattr("botterter.ops.pc_state.user_logged_on", lambda: True)
+    monkeypatch.setattr("botterter.ops.pc_state.boot_time", lambda now_s=None: None)
     monkeypatch.setattr(P, "settings", lambda: (_ for _ in ()).throw(AssertionError("the test must give the settings")))
 
 
@@ -473,6 +476,149 @@ def test_the_buttons(tmp_path, root, monkeypatch):  # noqa: F811
         assert "できませんでした" in _press(g, "goldcancel", values=[f"{w['from']}-{w['to']}"])[1][1]
         assert "/gold" in _press(g, "goldrest", values=["-"])[0][1]                       # an old panel's empty choice
         assert _press(g, "goldevent")[0][0] == "modal"
+
+
+def _state(snap, *words):
+    """The one state that has all these words."""
+    text, = [t for _, t in P.states(snap) if all(w in t for w in words)]
+    return text
+
+
+def test_what_the_ea_cannot_do_is_told_with_what_it_means(tmp_path, root):  # noqa: F811
+    """(2026-12-25) Not connected and 自動売買 off were named, not that a stop closes nothing then."""
+    cfg, g = _live_cfg(tmp_path, root)
+    _status(g, connected="0", positions="1")
+    text = _state(_snap(cfg, g, root), "つながっていません")
+    assert "つながるまで" in text and "新規も決済もできません" in text and "損切りと利確は XM のサーバーで効いています" in text
+    for off in ("terminal_trade_allowed", "ea_trade_allowed"):
+        _status(g, **{off: "0"})
+        text = _state(_snap(cfg, g, root), "自動売買がオフ")
+        assert "「全停止」でも建玉を閉じられません" in text and "スマホの MT5 アプリ" in text and "XM のサーバー" in text
+
+
+def test_a_silent_ea_is_explained_and_its_old_words_are_not_shown(tmp_path, root, monkeypatch):  # noqa: F811
+    cfg, g = _live_cfg(tmp_path, root)
+    now = time.time()
+    _status(g, ts_utc=str(int(now) - 1200), news_ok="0")
+    snap = _snap(cfg, g, root)
+    assert set(P.health(snap).values()) == {"不明"} and "**NG**" not in P.panel_text(snap)
+    why = GF.why(snap)
+    assert "MT5 が落ちているか" in why and "損切りと利確は XM のサーバーで効いています" in why and "「MT5 を再起動」" in why
+    assert GF.restart_helps(snap) and why in P.panel_text(snap)
+    monkeypatch.setattr("botterter.ops.pc_state.user_logged_on", lambda: None)              # Windows does not say
+    assert GF.restart_helps(snap)
+    monkeypatch.setattr("botterter.ops.pc_state.user_logged_on", lambda: False)
+    monkeypatch.setattr("botterter.ops.pc_state.boot_time", lambda now_s=None: now - 600)
+    why = GF.why(snap)
+    assert "誰もログオンしていません" in why and "再起動しました" in why and "スマホからはできません" in why
+    assert "「MT5 を再起動」" not in why and why.count("XM のサーバー") == 1 and not GF.restart_helps(snap)
+    _status(g)
+    snap = _snap(cfg, g, root)
+    assert GF.why(snap) is None and not GF.restart_helps(snap) and set(P.health(snap).values()) == {"OK"}
+
+
+def test_without_a_status_file_the_phone_can_start_mt5_once_it_is_set_up(tmp_path, root):  # noqa: F811
+    cfg, g = _live_cfg(tmp_path, root)
+    snap = _snap(cfg, g, root)
+    assert snap["status"] is None and GF.restart_helps(snap) and "XM のサーバー" in GF.why(snap)
+    g["live"]["terminal"] = None                                       # nothing there yet
+    snap = _snap(cfg, g, root)
+    assert not GF.restart_helps(snap) and GF.why(snap) is None and "動いていません" in P.states(snap)[0][1]
+
+
+def test_a_build_that_was_not_loaded_is_a_fault_that_a_restart_mends(tmp_path, root, monkeypatch):  # noqa: F811
+    cfg, g, *_ = _live_version(tmp_path, root)
+    want, late = L.live_state(root)["build_id"], time.time() + 3 * 3600
+    _status(g, ts_utc=str(int(late)), build=want)
+    assert not any("ビルド" in t for _, t in P.states(_snap(cfg, g, root, late)))
+    _status(g, ts_utc=str(int(late)), build="live-old")
+    snap = _snap(cfg, g, root, late)
+    assert "「MT5 を再起動」" in _state(snap, "新しいビルドをまだ読み込んでいません") and GF.restart_helps(snap)
+    assert dict((t, i) for i, t in P.states(snap))[_state(snap, "新しいビルド")] == "⚠"
+    _status(g, ts_utc=str(int(late) - 1200), build="live-old")                     # silent: that is said instead
+    assert not any("ビルド" in t for _, t in P.states(_snap(cfg, g, root, late)))
+    _status(g, ts_utc=str(int(late)), build="live-old")
+    L.live_state_path(root).write_text('{"build_id": "li', encoding="utf-8")       # being written just now
+    assert not any("ビルド" in t for _, t in P.states(_snap(cfg, g, root, late)))
+
+
+def test_the_days_loss_limit_says_what_happened_and_until_when(tmp_path, root):  # noqa: F811
+    """Framework.mqh: at -5 % on the day it closes everything; the first tick of the server's next day lifts it."""
+    cfg, g = _live_cfg(tmp_path, root)
+    g["server_time"] = "eet"
+    at = datetime(2026, 12, 18, 19, tzinfo=timezone.utc).timestamp()                      # a Friday, 21:00 there
+    kw = {"ts_utc": str(int(at)), "server_time": str(C.server_now(g, at)), "day_halted": "1"}
+    _status(g, **kw)
+    text = _state(_snap(cfg, g, root, at), "1 日の損失")
+    assert "建玉をすべて閉じ" in text and "12/21（月）07:00 まで" in text and "まだ閉じられていない" not in text
+    _status(g, positions="1", **kw)
+    assert "まだ閉じられていない建玉が 1 件あります" in _state(_snap(cfg, g, root, at), "1 日の損失")
+    sunday = at + 2 * 86400 + 4 * 3600                                                     # Monday 08:00 in Japan
+    _status(g, **{**kw, "ts_utc": str(int(sunday))})                                    # its clock stands still
+    text = _state(_snap(cfg, g, root, sunday), "1 日の損失")
+    assert "市場が開くと、新規も再開します" in text and "まで" not in text
+
+
+def test_the_days_loss_limit_is_named_after_an_operation_too(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    with LiveEa(g, day_halted="1"):
+        P.pause(g, True, "discord:42", root)
+        until = C.jst_day_text(C.next_day_utc_s(g))
+        for text in (P.pause(g, False, "discord:42", root), P.cancel(g, _added(g), "discord:42", root)):
+            assert f"ただし、まだ取引しません。残っている停止: 1 日の損失の上限（{until} まで）。" in text
+        L.kill_live(g, True)
+        assert f"1 日の損失の上限（{until} まで）" in P.resume_question(g)
+        assert "残っている停止: 1 日の損失の上限" in P.resume(g, "discord:42", root)
+
+
+def _added(g):
+    w, = C.add_window(g, time.time() + 3600, time.time() + 7200, "x")["windows"]
+    return f"{w['from']}-{w['to']}"
+
+
+def test_a_release_window_says_that_positions_are_closed(tmp_path, root):  # noqa: F811
+    cfg, g = _live_cfg(tmp_path, root)
+    now = C.server_now(g)
+    snap = lambda: {**_snap(cfg, g, root), "releases": []}                                       # noqa: E731
+    kw = {"server_time": str(now), "news_window": "1", "next_news_to": str(now + 1800)}
+    _status(g, **kw)
+    assert f"{C.jst_text(g, now + 1800)} まで休みます（建玉なし・新規なし）" in _state(snap(), "指標の時間帯")
+    _status(g, positions="2", **kw)
+    assert "建玉 2 件を閉じています・新規なし" in _state(snap(), "指標の時間帯")
+    t = time.time()                                                         # two releases whose windows overlap
+    ahead = [{"from": t - 60, "to": t + 1800}, {"from": t + 600, "to": t + 5400}]
+    assert f"{C.jst_text(g, C.server_now(g, t + 5400))} まで休みます" in _state(
+        {**snap(), "releases": ahead}, "指標の時間帯")
+
+
+def test_the_lanes_that_nobody_looks_at_are_told_as_the_watch_sees_them(tmp_path, root):  # noqa: F811
+    st = root / "state"
+    demo, worker = "デモの EA", "自動処理"
+    word = lambda: {x["name"]: x["word"] for x in GF.lanes(root)}                                 # noqa: E731
+    text = lambda: {x["name"]: x["text"] for x in GF.lanes(root)}                                 # noqa: E731
+    assert word() == {worker: "不明"} and text()[worker]                                       # nothing there yet
+    (st / "fx" / "gold").mkdir(parents=True, exist_ok=True)
+    (st / "fx" / "gold" / "host_fwd.json").write_text("{}", encoding="utf-8")
+    (st / "fx" / "gold" / "worker_status.json").write_text("{}", encoding="utf-8")
+    for broken in (None, "{", "[]", '{"alerted": 3}'):
+        if broken is not None:
+            (st / "gold_watch.json").write_text(broken, encoding="utf-8")
+        assert word() == {demo: "不明", worker: "不明"} and all(text().values()), broken
+
+    def alerted(*keys):
+        (st / "gold_watch.json").write_text(json.dumps({"alerted": {k: 1.0 for k in keys}}), encoding="utf-8")
+    alerted("live_conn", "worker_notice:x")                                                # neither is their fault
+    assert word() == {demo: "OK", worker: "OK"} and set(text().values()) == {""}
+    for key, words in (("fwd_stale", "応答がありません"), ("fwd_algo", "自動売買がオフ"), ("fwd_conn", "つながっていません"),
+                       ("fwd_news", "カレンダー"), ("fwd_price", "円に換算できない")):
+        alerted(key)
+        assert word() == {demo: "NG", worker: "OK"} and words in text()[demo], key
+    alerted("fwd_news", "fwd_stale")                                   # what a silent EA said before is not known now
+    assert "カレンダー" not in text()[demo] and "応答がありません" in text()[demo]
+    alerted("worker_failed:gate", "worker_failed:report")
+    assert word() == {demo: "OK", worker: "NG"} and "一部が失敗しています（2 件）" in text()[worker]
+    alerted("worker", "worker_failed:gate")
+    assert "動いていません" in text()[worker] and "本番の EA は動き続けます" in text()[worker]
 
 
 def test_the_panel_says_that_no_stop_can_be_priced(tmp_path, root):  # noqa: F811
