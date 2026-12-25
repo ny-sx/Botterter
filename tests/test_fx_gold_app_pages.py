@@ -610,13 +610,16 @@ async def test_an_answer_that_was_cut_off_is_no_app_that_stands_still(site):
 
 
 # ---------------------------------------------------------------- a finger does what was meant
-async def _twice(t: chrome.Tab, x: float, y: float) -> str:
+async def _twice(t: chrome.Tab, x: float, y: float, page: bool = False) -> str:
     """A double tap: a finger, and the page's own clock for the second tap, 160 ms later (the way to the browser takes
-    its time on a busy PC). What the second one hit."""
-    await t.js(f"addEventListener('click', () => setTimeout(() => {{ const e = document.elementFromPoint({x}, {y}); "
-               "window.hit = e?.closest('button')?.innerText ?? ''; e?.dispatchEvent(new MouseEvent('click', "
-               f"{{bubbles: true, cancelable: true, detail: 2, clientX: {x}, clientY: {y}}})); }}, 160), "
-               "{once: true, capture: true}); delete window.hit")
+    its time on a busy PC); page: as soon as the first one has brought another page. What the second one hit."""
+    second = (f"() => {{ const e = document.elementFromPoint({x}, {y}); "
+              "window.hit = e?.closest('button')?.innerText ?? ''; e?.dispatchEvent(new MouseEvent('click', "
+              f"{{bubbles: true, cancelable: true, detail: 2, clientX: {x}, clientY: {y}}})); }}")
+    await t.js("delete window.hit; " + (
+        f"new MutationObserver((_, o) => {{ o.disconnect(); setTimeout({second}, 40); }})"
+        ".observe(document.getElementById('main'), {childList: true})" if page else
+        f"addEventListener('click', () => setTimeout({second}, 160), {{once: true, capture: true}})"))
     await t.tap(x, y)
     await t.until("window.hit !== undefined")
     await asyncio.sleep(0.2)
@@ -676,6 +679,30 @@ async def test_a_double_tap_that_closes_something_presses_nothing_under_it(site,
         await t.tap(x, y)                                               # meant for it: it stops
         await t.until("Boolean(document.querySelector('.bar'))")
     assert ops(s) == ["pause", "kill"]
+
+
+async def test_a_double_tap_on_a_question_in_お知らせ_does_not_answer_it(site):
+    """「対応しない」 of its page came up where the post had stood: the question was closed."""
+    s, n = site, site.app.notifier
+    for ts, ev in posts(s.world):
+        n.clock = n.throttle.clock = lambda ts=ts: ts
+        await n.take(ev)
+    asked = next(x["id"] for x in n.store.inbox() if "gold-sample-question" in (x["ref"] or ""))
+    async with s.tab(f"#/inbox/{asked}") as t:
+        await says(t, "対応しない")
+        await asyncio.sleep(0.4)                                        # it has come up
+        x, y = await t.place(button("対応しない"))
+        await t.js("location.hash = '#/inbox'")
+        await says(t, "すべて")
+        await asyncio.sleep(0.4)
+        await t.js(f"document.querySelector('#main a[href=\"#/inbox/{asked}\"]').style.cssText = "
+                   f"'position: fixed; z-index: 1; left: 0; right: 0; top: {y - 20}px; height: 40px'")
+        assert "対応しない" in await _twice(t, x, y, page=True)
+        assert s.sent == [] and await t.js("location.hash") == f"#/inbox/{asked}"
+        await asyncio.sleep(0.5)
+        await t.tap(x, y)                                               # meant for it
+        await says(t, "済みました", where=BARS)
+    assert s.sent == [{"op": "answer", "key": "gold-sample-question", "option": "drop"}]
 
 
 async def test_only_a_row_that_leads_on_has_an_arrow(site):

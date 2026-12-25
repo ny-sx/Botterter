@@ -8,7 +8,7 @@ import {report, reports} from "./research.js";
 import {results} from "./results.js";
 import {keepPush, register, settings} from "./settings.js";
 import {strategies, strategy} from "./strategy.js";
-import {card, h, icon, press, say, stamp} from "./ui.js";
+import {card, h, icon, press, say, stamp, uncover} from "./ui.js";
 
 const TABS = [["live", "本番"], ["results", "成績"], ["strategies", "戦略"], ["forward", "フォワード"],
   ["backtests", "バックテスト"], ["reports", "研究"]];
@@ -179,6 +179,7 @@ async function show({quiet = false, asked = false} = {}) {
   document.body.classList.toggle("out", out);
   if (!quiet) page.classList.add("enter");
   main.replaceChildren(page);
+  if (!quiet && shown) uncover("#main *");            // 戻る and the tabs may be pressed quickly
   if (!begun && (!quiet || shown !== hash)) scrollTo(0, ahead && shown !== hash ? 0 : places.get(hash) ?? 0);
   ahead = false;
   shown = hash;

@@ -225,19 +225,23 @@ export function progress(name, have, need, text) {
 
 // ---------------------------------------------------------------- over the page
 const SETTLE_MS = 450;
-let tap = {x: 0, y: 0};                               // where the last click was
-let bared = -SETTLE_MS;                               // since when what lay under a sheet or a message can be reached
+const AGAIN_MS = 2000;
+let tap = {x: 0, y: 0, at: -AGAIN_MS};                // the last click
+let bared = {at: -SETTLE_MS, what: "*"};              // when something else came under the finger
+/** Something else lies under the finger from now on. what: the part of it that takes no second tap. */
+export const uncover = (what = "*") => { bared = {at: performance.now(), what}; };
 const away = (box) => {
-  bared = performance.now();
+  uncover();
   box.remove();
 };
-/** The second tap of a double tap that closed something is not meant for what lay under it: the cross of a long sheet
- *  stands over 全停止, which asks no question (2026-12-26, in the sample). */
+/** The second tap of a double tap is not meant for what came under the finger by the first: the cross of a long sheet
+ *  stands over 全停止, a question in お知らせ where its page has 対応しない; neither asks (2026-12-26, in the sample). */
 addEventListener("click", (e) => {
   if (!e.detail) return;                              // a key, not a finger
-  const far = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
-  tap = {x: e.clientX, y: e.clientY};
-  if (performance.now() - bared < SETTLE_MS && far < 40) {
+  const now = performance.now();
+  const again = now - tap.at < AGAIN_MS && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 40;
+  tap = {x: e.clientX, y: e.clientY, at: now};
+  if (again && now - bared.at < SETTLE_MS && e.target.closest?.(bared.what)) {
     e.preventDefault();
     e.stopImmediatePropagation();
   }
