@@ -1,6 +1,6 @@
 // 設定 (this device's notifications, the PIN, the registered devices, how things work) and the registration of a new
 // device.
-import {howToStop} from "./act.js";
+import {act, howToStop} from "./act.js";
 import {inline} from "./md.js";
 import {api, post} from "./net.js";
 import {ago, card, chip, fold, h, notice, press, say, sheet, small} from "./ui.js";
@@ -158,6 +158,10 @@ function devicesCard(devices, again) {
     small("端末を足すには、その端末でこのアプリの住所を開き、Discord の /gold_app が出すコードを入れます。"));
 }
 
+const opsCard = () => card("アプリの更新", h("div", {class: "row middle"}, h("p", {}, "PC の ops を再起動"),
+  h("button", {class: "pill", type: "button", onclick: press(() => act({op: "restart_ops"}))}, "再起動")),
+small("アプリを直したあと、新しい画面に切り替えるときに使います。1 分ほどで戻ります。EA の取引は止まりません。"));
+
 const HELP = [
   ["画面の見かた", ["**本番**: 今の状態、答えを待っている質問、残高、操作のボタン、損失の上限までの余裕、建玉。見ている間は 15 秒ごとに新しくなります。",
     "**成績**: 本番の日・週・月の損益と、取引の一覧です。",
@@ -168,7 +172,7 @@ const HELP = [
     "**お知らせ**（右上のベル）: Discord の GOLD チャンネルに届くものが、全部ここにも届きます。1 年分残ります。",
     "いま開いているタブをもう一度押すと、新しい内容を読み込みます。"]],
   ["操作の決まり", ["**確認なし**: 全停止、新規を止める、決済して休む、イベントの登録、判断待ちへの回答。",
-    "**確認 1 回**: 戦略を外す、見送る、Discard、MT5 の再起動。",
+    "**確認 1 回**: 戦略を外す、見送る、Discard、MT5 の再起動、ops の再起動。",
     "**確認と暗証番号**: 再開、新規の再開、休み・予定の取り消し、本番に昇格、Merge。",
     "結果は、画面と Discord の両方に出ます。発注と決済をするのは、今までどおり EA だけです。"]],
   ["R とは", ["1 回の取引で「負けたら失う額」を 1 とした単位です。+2 R なら、賭けた額の 2 倍の利益です。口座の大きさが違っても比べられます。"]],
@@ -180,7 +184,7 @@ const HELP = [
 export async function settings({me, again}) {
   const devices = await api("devices");
   return h("div", {class: "cols"},
-    h("div", {}, pushCard(me, again), pinCard(me, again), devicesCard(devices, again)),
+    h("div", {}, pushCard(me, again), pinCard(me, again), devicesCard(devices, again), opsCard()),
     h("div", {}, card("使い方", fold("help:stop", "本番を止めるとき", howToStop, false),
       HELP.map(([title, lines]) => fold(`help:${title}`, title, () => h("ul", {},
         lines.map((l) => h("li", {}, inline(l))))))),

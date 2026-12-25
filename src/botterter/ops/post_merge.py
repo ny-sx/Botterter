@@ -17,6 +17,9 @@ Before, the merge reply only said which services to restart and the human pushed
   window (eq_runtime). ops goes last, after the other restarts and the push trigger.
 What is pending lives in the pin store (secrets/runtime, which the research agent cannot write), so it survives the
 ops restart. Settings: agent.autofix.post_merge {push, restart} (default on).
+
+The human can also ask for the restart of ops from the GOLD app (human request 2026-12-25: a change reaches the app
+while they are away from the PC): `ask_ops_restart`, the same quiet minute and the same messages.
 """
 from __future__ import annotations
 
@@ -31,8 +34,13 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from ..child import NO_WINDOW
 from ..config import PROJECT_ROOT
+
+if TYPE_CHECKING:
+    from .autofix_watch import AutofixStore
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +121,45 @@ def quiet_reason(now: float, eq_busy: Callable[[float], bool] | None = None) -> 
     except Exception:  # noqa: BLE001
         log.exception("equity window check failed")
     return None
+
+
+# ---------------------------------------------------------------------------- asked for by the human (GOLD app)
+# what run_ops, cmd_ops and discord_bot need at the start; most of it is imported inside functions
+STARTS = ("import botterter.cli, botterter.ops.discord_bot, botterter.ops.live, botterter.ops.gold_app\n"
+          "import botterter.ops.live_monitor, botterter.ops.venue_watch, botterter.ops.events, botterter.ops.fastlane\n"
+          "import botterter.ops.eq_runtime, botterter.ops.equity_watch, botterter.ops.fx_watch\n"
+          "import botterter.ops.gold_watch, botterter.ops.autofix_watch, botterter.ops.gold_app.fan\n"
+          "from botterter.config import load_settings\nload_settings()\n")
+
+
+def start_error() -> str | None:
+    """Why the code on the disk would not start (None: it loads), tried in a process of its own. Nobody may be at the
+    PC to repair an ops that does not come back."""
+    try:
+        r = subprocess.run([sys.executable, "-c", STARTS], cwd=PROJECT_ROOT, capture_output=True, timeout=120,
+                           creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"{type(e).__name__}: {e}"
+    said = r.stderr.decode("utf-8", "replace").strip()
+    return None if r.returncode == 0 else (said.splitlines() or [f"exit code {r.returncode}"])[-1][:300]
+
+
+def ask_ops_restart(store: AutofixStore, now: float | None = None) -> str:
+    """The restart of ops for the human: queued for PostMerge, which does it at the next quiet minute."""
+    why = start_error()
+    if why:
+        return f"再起動しません。PC にある新しいコードを読み込めず、アプリも Discord も戻らなくなるためです: {why}"
+    now = time.time() if now is None else now
+    with store.transaction() as d:
+        r = d.setdefault("post_merge", {}).setdefault("restart", {}).setdefault("ops", {"fixes": [], "since": now})
+        r.update(asked=True, domain="gold")
+    wait = "1〜2 分で始めます" if quiet_reason(now) is None else "ほかの処理を避けて、20 分以内に始めます"
+    return f"🔄 ops の再起動を受け付けました。{wait}。終わったら、お知らせと Discord に出ます。"
+
+
+def _for(r: dict) -> str:
+    """What a restart of ops is for."""
+    return "、".join([f"自動修正 {', '.join(r['fixes'])}"] * bool(r["fixes"]) + ["アプリからの操作"] * bool(r.get("asked")))
 
 
 # ------------------------------------------------------------------------------------------------ OS actions
@@ -272,7 +319,7 @@ class PostMerge:
             if not r:
                 return
             if r["at"] < self.started:
-                text = f"✅ ops を再起動しました（自動修正 {', '.join(r['fixes'])} を反映）。"
+                text = f"✅ ops を再起動しました（{_for(r)}）。新しいコードで動いています。"
             elif self.clock() - r["at"] > 600:
                 text = "⚠ ops の自動再起動が終わりませんでした。手動で `nssm restart botterter-ops` を実行してください。"
             else:
@@ -375,18 +422,18 @@ class PostMerge:
             r = self._take(d, "ops")
             if under:
                 d["post_merge"]["ops_restarting"] = {"at": self.clock(), "fixes": r["fixes"],
-                                                     "domain": r.get("domain", "hl")}
-        dom, fixes = r.get("domain", "hl"), ", ".join(r["fixes"])
+                                                     "asked": bool(r.get("asked")), "domain": r.get("domain", "hl")}
+        dom, what = r.get("domain", "hl"), _for(r)
         if not under:
             return await self.emit(dom, f"⚠ ops は NSSM サービスとして動いていないため自動では再起動しません。"
-                                        f"手動で再起動してください（自動修正 {fixes}）。")
-        await self.emit(dom, f"♻ ops を再起動します（自動修正 {fixes}）。1 分ほどで戻ります。")
+                                        f"手動で再起動してください（{what}）。")
+        await self.emit(dom, f"♻ ops を再起動します（{what}）。1 分ほどで戻ります。")
         for _ in range(30):                                       # let the Discord client send the messages
             if self.drained is None or self.drained():
                 break
             await asyncio.sleep(1)
         await asyncio.sleep(5)
-        log.warning("ops restarting for auto-fix %s", fixes)
+        log.warning("ops restarting: %s", what)
         self.on_ops_restart()
 
 
