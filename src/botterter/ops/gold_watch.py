@@ -86,8 +86,9 @@ def ping(url: str) -> str:
         return f"HTTP {e.code} {'not found' if e.code == 404 else ''}".strip()
 
 
-def why_silent(s: dict | None, now: float) -> str:
-    """What keeps the live EA silent, and what helps: nobody is logged on after a reboot, or MT5 / its EA is down."""
+def silence(s: dict | None, now: float) -> tuple[str, bool | None]:
+    """(What keeps the live EA silent, whether anybody is logged on: None = not known). MT5 runs only while somebody is:
+    after a reboot nobody may be; else MT5 or its EA is down."""
     from .pc_state import boot_time, user_logged_on
 
     try:
@@ -101,8 +102,15 @@ def why_silent(s: dict | None, now: float) -> str:
             t = datetime.fromtimestamp(boot)
             since = f"PC が {t.month}/{t.day} {t:%H:%M} に再起動しましたが、"
         return (f"{since}PC に誰もログオンしていません。ログオンすると、15 分以内に GOLD ワーカーが本番の MT5 を起動します。"
-                "それまで EA は動きませんが、建玉の損切りと利確は XM のサーバーで効いています（指標前の決済は動きません）。")
-    return "MT5 が落ちているか、GoldHostLive がチャートから外れています。操作パネルの「MT5 を再起動」で戻せます。"
+                "それまで EA は動きませんが、建玉の損切りと利確は XM のサーバーで効いています（指標前の決済は動きません）。",
+                False)
+    return "MT5 が落ちているか、GoldHostLive がチャートから外れています。", logged_on
+
+
+def why_silent(s: dict | None, now: float) -> str:
+    """The same for an alert, with what helps."""
+    why, logged_on = silence(s, now)
+    return why if logged_on is False else why + "操作パネルの「MT5 を再起動」で戻せます。"
 
 
 class GoldWatch:

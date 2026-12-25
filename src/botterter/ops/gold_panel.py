@@ -28,6 +28,8 @@ from typing import Any, Callable
 
 import discord
 
+from ..config import PROJECT_ROOT
+from ..fsutil import replace_atomic
 from ..fx.gold import control as C
 from ..fx.gold import live as L
 from ..fx.gold import rehearse as RH
@@ -51,6 +53,9 @@ STOP_JA = {"peak_dd": "残高の最高値からの下落が上限を超えまし
            "month_loss": "今月の損失が上限を超えました", "account_stop": "残高が開始時からの下限を割りました"}
 _DECIDING = threading.Lock()       # one decision at a time: two presses must not both pass the same check
 _READ: list[dict] = []             # the last GOLD settings that could be read
+KEPT_FILE = "gold_settings.json"   # the same, kept in secrets/runtime by ops
+_COUNTING = threading.Lock()
+_AT_WORK = [0]                     # operations that are being done now
 
 
 def settings() -> tuple[dict, dict]:
@@ -61,16 +66,45 @@ def settings() -> tuple[dict, dict]:
     return cfg, _READ[0]
 
 
+def _kept(root: Path | None) -> Path:
+    return (root or PROJECT_ROOT) / "secrets" / "runtime" / KEPT_FILE
+
+
+def keep_settings(g: dict, root: Path | None = None) -> None:
+    """Kept by ops for the day it starts with a broken settings file: without them the account could not be stopped
+    from the phone and its watch would be silent (2026-12-25). Only for stopping and watching, never for a decision."""
+    p, text = _kept(root), json.dumps(g, ensure_ascii=False, sort_keys=True, default=str)
+    try:
+        if p.exists() and p.read_text(encoding="utf-8") == text:
+            return
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        replace_atomic(tmp, p)
+    except OSError:                         # the settings themselves are fine: tried again at the next check
+        log.warning("gold panel: the settings were not kept", exc_info=True)
+
+
+def kept_settings(root: Path | None = None) -> dict | None:
+    """The last GOLD settings that ops could read, also those of an earlier start; None: there are none."""
+    try:
+        g = json.loads(_kept(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return g if isinstance(g, dict) else None
+
+
 def settings_to_stop() -> dict:
     """The GOLD settings for 本番を全停止, which must work while a settings file is broken (a typo): then the last ones
     that could be read."""
     try:
         return settings()[1]
     except Exception:                       # noqa: BLE001
-        if not _READ:
+        last = _READ[0] if _READ else kept_settings()
+        if last is None:
             raise
         log.exception("gold panel: the settings cannot be read, the account is stopped with the last ones")
-        return _READ[0]
+        return last
 
 
 def _person(who: str) -> tuple[str, str]:
@@ -578,8 +612,15 @@ def parse_event(when: str, minutes: str, now_s: float | None = None) -> tuple[fl
     return t.timestamp() - 60 * n[0], t.timestamp() + 60 * n[-1]
 
 
+def busy() -> bool:
+    """An operation is being done now: ops is not restarted in the middle of one (post_merge.py)."""
+    return _AT_WORK[0] > 0
+
+
 def attempt(fn: Callable[..., str], *args) -> str:
     """An operation's answer; what went wrong becomes one too (also in the GOLD app, gold_app/actions.py)."""
+    with _COUNTING:
+        _AT_WORK[0] += 1
     try:
         return fn(*args)
     except C.ControlBusy:
@@ -589,6 +630,9 @@ def attempt(fn: Callable[..., str], *args) -> str:
     except Exception as e:  # noqa: BLE001 - the human must hear that it did not work
         log.exception("gold operation %s failed", getattr(fn, "__name__", fn))
         return f"⚠ 失敗しました（{type(e).__name__}: {e}）。{C.PHONE}"
+    finally:
+        with _COUNTING:
+            _AT_WORK[0] -= 1
 
 
 # ------------------------------------------------------------------ Discord: the buttons

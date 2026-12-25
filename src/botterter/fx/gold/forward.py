@@ -861,6 +861,11 @@ def decide(row: dict, g: dict, full: bool = False) -> tuple[str | None, str]:
     return None, ""
 
 
+def reason_ja(why: str) -> str:
+    """A recorded reason of `decide` in Japanese; the records from before 2026-12-26 are in English."""
+    return why
+
+
 def forward_state_path(root: Path | None = None) -> Path:
     return paths(root).state / "forward_state.json"
 

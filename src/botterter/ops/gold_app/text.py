@@ -12,10 +12,17 @@ _FIRST = re.compile(rf"^([ \t>#*・-]*){_PICTURE}[ \t　]*", re.M)
 _CELL = {"✅": "✓", "☑": "✓", "✔": "✓", "❌": "✗", "✖": "✗", "⭕": "○"}      # what is said by the sign alone
 _MARK = re.compile("([✅☑✔❌✖⭕])\uFE0F?")
 _REST = re.compile(rf"{_PICTURE}[ \t　]*|[\uFE0E\uFE0F\u20E3]")
+REHEARSAL = "🧪 リハーサル: "        # in front of what is told about the live account while a rehearsal runs
 
 
 class Exact(str):
     """A text that is shown as it is: the diff that is about to be merged."""
+
+
+def sign(text: str) -> str:
+    """The picture a post begins with, which says how serious it is ("": none), also behind 「リハーサル: 」."""
+    m = re.match(_PICTURE, text.removeprefix(REHEARSAL))
+    return m[0].rstrip("\uFE0E\uFE0F\u200D\u20E3") if m else ""
 
 
 def words(text: str) -> str:
