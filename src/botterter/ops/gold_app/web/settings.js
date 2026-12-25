@@ -71,21 +71,21 @@ function pushCard(me, again) {
     await post("device/test", {});
     setTimeout(() => said.isConnected && again(), 14000);              // if it failed, the reason is shown then
   };
-  const prefs = {...me.prefs};
   return card("通知",
     h("div", {class: "row middle"}, h("p", {}, "この端末への通知"),
       me.push ? h("button", {class: "pill", type: "button", onclick: act(unsubscribe, "")}, "オフにする")
         : h("button", {class: "pill strong", type: "button", onclick: act(on, "")}, "オンにする")),
     me.push_error && notice("fault", `最後の通知を送れませんでした: ${me.push_error}`),
     me.push && [h("fieldset", {}, h("legend", {}, "知らせる種類"), me.categories.map((c) => h("label", {class: "switch"},
-      h("span", {}, c.name), h("input", {type: "checkbox", role: "switch", checked: prefs[c.key] === true,
+      h("span", {}, c.name), h("input", {type: "checkbox", role: "switch", checked: me.prefs[c.key] === true,
         onchange: async (e) => {
-        prefs[c.key] = e.target.checked;
+        const on = e.target.checked;
         try {
-          await post("device", {prefs});
+          await post("device", {prefs: {[c.key]: on}});                // this one only: the page may be an old one
+          me.prefs[c.key] = on;
           said.textContent = "保存しました";
         } catch (err) {
-          e.target.checked = prefs[c.key] = !prefs[c.key];
+          e.target.checked = !on;
           said.textContent = err.message;
         }
       }})))),
@@ -155,7 +155,9 @@ function devicesCard(devices, again) {
       d.push_error && notice("fault", `通知を送れていません: ${d.push_error}`)),
     h("button", {class: "pill", type: "button", onclick: () => removeDevice(d, again)}, "解除"));
   return card("登録した端末", devices.map(row),
-    small("端末を足すには、その端末でこのアプリの住所を開き、Discord の /gold_app が出すコードを入れます。"));
+    small("端末を足すには、その端末の Tailscale をオンにして、ブラウザで ", h("code", {}, location.origin),
+      " を開き、Discord の ", h("code", {}, "/gold_app"), " が出すコードを入れます。"),
+    small("覚えのない端末があれば、「解除」を押してください。"));
 }
 
 const opsCard = () => card("アプリの更新", h("div", {class: "row middle"}, h("p", {}, "PC の ops を再起動"),
@@ -163,7 +165,7 @@ const opsCard = () => card("アプリの更新", h("div", {class: "row middle"},
 small("アプリを直したあと、新しい画面に切り替えるときに使います。1 分ほどで戻ります。EA の取引は止まりません。"));
 
 const HELP = [
-  ["画面の見かた", ["**本番**: 今の状態、答えを待っている質問、残高、操作のボタン、損失の上限までの余裕、建玉。見ている間は 15 秒ごとに新しくなります。",
+  ["画面の見かた", ["**本番**: いちばん上に、今の状態と赤い「全停止」。その下に、答えを待っている質問、残高、操作のボタン、損失の上限までの余裕、建玉。見ている間は 15 秒ごとに新しくなります。",
     "**成績**: 本番の日・週・月の損益と、取引の一覧です。",
     "**戦略**: 全部の戦略を、本番・候補・フォワード・待ち・テスト・終了の段階に分けて並べます。押すと、ねらいと入る条件、これまでの成績が見られます。Discord やお知らせでは「モジュール」と書かれることがあります。",
     "**フォワード**: デモ口座で確かめている戦略の成績と、本番候補になるまでの進み具合です。本番に上げた戦略は「戦略」にあります。",
@@ -177,7 +179,8 @@ const HELP = [
     "結果は、画面と Discord の両方に出ます。発注と決済をするのは、今までどおり EA だけです。"]],
   ["R とは", ["1 回の取引で「負けたら失う額」を 1 とした単位です。+2 R なら、賭けた額の 2 倍の利益です。口座の大きさが違っても比べられます。"]],
   ["つながらないとき", ["iPhone の Tailscale アプリを開き、オンになっているか見ます。ほかの VPN を使っている間は、Tailscale は使えません。",
-    "「アプリが動いていません」と出たら、PC の ops サービスが止まっているか、再起動中です。通知は、Tailscale がオフでも届きます。"]],
+    "「アプリが動いていません」と出たら、PC の ops サービスが止まっているか、再起動中です。その間も EA は取引を続けます。",
+    "通知は、Tailscale がオフでも届きます。"]],
   ["端末をなくしたとき", ["ほかの端末のこの画面で「解除」を押すか、Discord で `/gold_app` を `remove_all: True` で実行します。その場で見られなくなります。"]],
 ];
 
@@ -224,5 +227,6 @@ export function register({again}) {
     : form);
   return h("div", {class: "read"}, h("section", {class: "group top"}, h("h2", {class: "title"}, "端末の登録")),
     h("div", {class: "card"}, box),
-    small("登録した端末にだけ、GOLD EA の状態と成績を表示します。"));
+    small("登録した端末にだけ、GOLD EA の状態と成績を表示します。"),
+    h("div", {class: "card"}, fold("stop-ways", "本番を止めるとき", howToStop)));
 }

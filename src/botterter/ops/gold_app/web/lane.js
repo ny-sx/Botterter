@@ -15,6 +15,7 @@ export async function forward() {
   const d = await api("forward");
   if (!d.groups.length) return card(null, empty("デモで確認中の戦略は、まだありません"));
   return h("div", {},
+    d.host?.word === "NG" && notice("fault", h("b", {}, "デモの EA: "), d.host.text),
     h("section", {class: "group top"}, h("p", {class: "label"}, "デモの損益（確認中の戦略の合計）"), heroPnl(d.net),
       h("p", {class: "small"}, pnl(d.r, "R"), `　決済 ${num(d.trades)} 回`,
         d.today.trades > 0 && ["　今日 ", pnl(d.today.net)])),

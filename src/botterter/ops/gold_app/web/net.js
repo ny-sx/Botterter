@@ -5,6 +5,7 @@ export class Unreachable extends Error {
   constructor(reached) {
     super(reached ? "PC にはつながりましたが、アプリが動いていません。再起動中なら、1 分ほどで戻ります。"
       : "PC につながりません。この端末の Tailscale がオンか、確かめてください。オンなら、PC か回線が止まっています。");
+    this.reached = reached;
   }
 }
 

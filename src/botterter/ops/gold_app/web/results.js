@@ -1,6 +1,6 @@
 // 成績: the real account's results (the rehearsal's while one runs) by day, week and month, and its trades.
 import {columns, curve} from "./charts.js";
-import {code} from "./md.js";
+import {code, named} from "./md.js";
 import {api} from "./net.js";
 import {card, clock, empty, h, heroPnl, isoDay, item, line, list, more, notice, num, percent, pnl, serverDay, small,
   stamp, tabs, tiles, yen} from "./ui.js";
@@ -40,7 +40,8 @@ function grouped(days, by) {
 export async function results() {
   const d = await api("results");
   if (!d.days.length) {
-    return card(null, empty("本番の取引は、まだありません。最初の決済のあと、ここに日・週・月の成績が出ます。"));
+    return card(null, empty(`${d.rehearsal ? "リハーサル" : "本番"}の取引は、まだありません。`
+      + "最初の決済のあと、ここに日・週・月の成績が出ます。"));
   }
   const trades = sum(d.days, "trades");
   const loss = -sum(d.days, "loss");
@@ -52,7 +53,7 @@ export async function results() {
     title: `${x.name}ごとの損益`, items: grouped(d.days, x).slice(-x.keep), head: x.name})]]));
   const now = Object.entries({今日: "day", 今週: "week", 今月: "month"}).map(([name, k]) =>
     [name, pnl(sum(d.days.filter((x) => SPANS[k].of(x.day) === SPANS[k].of(d.today)), "net"))]);
-  const module = (m) => item(null, line(code(m.name), pnl(m.net, "円", "b")),
+  const module = (m) => item(null, line(named(m), pnl(m.net, "円", "b")),
     line(`${m.trades} 回（${m.wins} 勝）`, pnl(m.r, "R"), "small"), m.expected && line(m.expected, null, "small"));
   return h("div", {},
     d.rehearsal && notice("info", h("b", {}, "リハーサル"), "　2 つ目のデモ口座の成績です。"),
@@ -61,7 +62,7 @@ export async function results() {
       h("div", {class: "card"}, tiles([...now, ["取引", `${num(trades)} 回`],
         ["勝率", trades ? percent(sum(d.days, "wins") / trades) : "—"],
         ["PF", loss ? num(sum(d.days, "gain") / loss, 2) : "—"]])),
-      Math.abs(other) >= 1 && small("このほかに、入出金などが ", yen(other), " あります。")),
+      Math.abs(other) >= 1 && small("このほかの入出金: ", yen(other))),
     h("div", {class: "cols"},
       h("div", {}, card(null, curve("results", {title: "累計の損益", points}) ?? empty("グラフは 2 日目から出ます")),
         card(null, tabs("results", by))),

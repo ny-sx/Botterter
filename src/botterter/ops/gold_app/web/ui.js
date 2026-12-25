@@ -224,10 +224,22 @@ export function progress(name, have, need, text) {
 }
 
 // ---------------------------------------------------------------- over the page
-/** A sheet: from below on a phone, in the middle on a PC. body(close) gives its content. */
+const SETTLE_MS = 450;
+/** A sheet: from below on a phone, in the middle on a PC. body(close) gives its content. The second tap of a double tap
+ *  on what opened it is no answer (it closed all positions on 2026-12-25, in the sample). */
 export function sheet(title, body) {
+  const since = performance.now();
+  let from = null;                                    // where the finger or the mouse went down
   const box = h("dialog", {class: "sheet", "aria-label": title, onclose: () => box.remove(),
-    onclick: (e) => { if (e.target === box) box.close(); }});          // beside it
+    onpointerdown: (e) => { from = e.target; },
+    onclick: (e) => {                                 // beside it; what was typed is not lost by that
+      if (e.target !== box || from !== box) return;
+      if (box.querySelector("input, textarea")) document.activeElement?.blur();
+      else box.close();
+    }});
+  box.addEventListener("click", (e) => {
+    if (performance.now() - since < SETTLE_MS) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
   box.append(h("div", {class: "sheet-in"},
     h("header", {}, h("h2", {}, title), h("button", {class: "round", type: "button", "aria-label": "閉じる",
       onclick: () => box.close()}, icon("cross"))), body(() => box.close()), h("p", {class: "wrong", role: "alert"})));
@@ -237,20 +249,36 @@ export function sheet(title, body) {
 }
 
 const GLYPH = {good: "check", fault: "alert", stop: "alert", info: "alert"};
+/** It goes after a while in which it could be read: a sheet lies over it, a phone sleeps. */
+function fade(box) {
+  let left = Math.min(12000, 3000 + 100 * box.textContent.length);
+  const tick = setInterval(() => {
+    if (document.visibilityState === "visible" && !document.querySelector("dialog[open]")) left -= 500;
+    if (left > 0 && box.isConnected) return;
+    clearInterval(tick);
+    box.remove();
+  }, 500);
+}
+
 /** A message above the tabs, on whatever page. level "wait": it stays until end(level, text); a good one goes after a
- *  while, any other when it is closed. text: a string or an element. */
+ *  while, any other when it is closed. text: a string or an element. end() takes it away. */
 export function say(level, text) {
   const box = h("div", {class: "bar"});
   const end = (l, t) => {
+    if (!l) {
+      box.remove();
+      return;
+    }
     const off = h("button", {type: "button", "aria-label": "閉じる", onclick: () => box.remove()}, icon("cross"));
     box.className = `bar ${l}`;
     box.replaceChildren(l === "wait" ? h("i", {class: "spin", "aria-hidden": "true"}) : icon(GLYPH[l]), h("div", {}, t),
       l === "wait" ? "" : off);
-    if (l === "good") setTimeout(() => box.remove(), Math.min(12000, 3000 + 100 * box.textContent.length));
+    if (l === "good") fade(box);
   };
   end(level, text);
   const all = document.getElementById("bars");
   all.append(box);
-  while (all.children.length > 3) all.firstChild.remove();
+  const over = [...all.children].filter((b) => b !== box && !b.classList.contains("wait"));
+  for (const b of over.slice(0, Math.max(0, all.children.length - 3))) b.remove();
   return end;
 }

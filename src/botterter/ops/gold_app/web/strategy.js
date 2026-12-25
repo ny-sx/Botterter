@@ -1,11 +1,12 @@
 // 戦略: every strategy by how far it has come, and the page of one: what it is about, and all of its results.
 import {columns, curve} from "./charts.js";
 import {PASSED, stats, testRow, verdict} from "./lane.js";
+import {toGo} from "./live.js";
 import {inline, md} from "./md.js";
 import {api} from "./net.js";
 import {trade} from "./results.js";
-import {card, chip, empty, fold, h, heroPnl, icon, isoDay, item, line, list, meter, more, notice, num, pnl, progress,
-  small, stamp, table} from "./ui.js";
+import {card, chip, empty, fold, h, heroPnl, icon, isoDay, item, line, list, more, notice, num, pnl, progress, small,
+  stamp, table} from "./ui.js";
 
 const TIER = {strong: "good", standard: "", weak: "low"};
 const LONG = {test: 4, out: 4};                       // how many of the many that need no look any more
@@ -34,7 +35,7 @@ export async function strategies() {
 }
 
 function group(g, rehearsal, keep = Infinity) {
-  const rows = (xs) => h("div", {}, xs.map((m) => entry(m, g.key)));
+  const rows = (xs) => h("div", {}, xs.map((m) => entry(m, g.key, rehearsal)));
   return h("section", {class: "group"}, h("h2", {}, `${g.title} ${g.items.length} 本`),
     h("div", {class: "card list"}, more(`stage:${g.key}`, g.items, keep, rows)),
     g.key === "live" && small("本番に上げたあとも、約定の差を見るために、デモでも動かし続けます。"),
@@ -44,8 +45,8 @@ function group(g, rehearsal, keep = Infinity) {
 const date = (ts) => stamp(ts || null).split(" ")[0];
 /** What counts at a stage: the figure beside the name, and the lines under it as [left, right]. */
 const FIGURES = {
-  live: (m) => [m.live ? pnl(m.live.r, "R", "b") : chip("組み込み待ち"),
-    m.live && [`本番 ${m.live.trades} 回（${m.live.wins} 勝）`, pnl(m.live.net)],
+  live: (m, rehearsal) => [m.live ? pnl(m.live.r, "R", "b") : chip("組み込み待ち"),
+    m.live && [`${rehearsal ? "リハーサル" : "本番"} ${m.live.trades} 回（${m.live.wins} 勝）`, pnl(m.live.net)],
     m.demo && [`デモ ${m.demo.trades} 回`, pnl(m.demo.r, "R")]],
   forward: (m) => [m.demo ? pnl(m.demo.r, "R", "b") : chip("これから"),
     m.demo && [`${PASSED[m.tier] ?? "合格"}　デモ ${m.demo.trades} 回`, pnl(m.demo.net)],
@@ -58,8 +59,8 @@ const FIGURES = {
 };
 FIGURES.candidate = FIGURES.forward;
 
-function entry(m, key) {
-  const [main, ...lines] = FIGURES[key](m);
+function entry(m, key, rehearsal) {
+  const [main, ...lines] = FIGURES[key](m, rehearsal);
   return item(`#/module/${m.name}@${m.version}`, line(h("b", {}, m.name), main),
     m.summary && h("p", {class: "small clamp"}, m.summary),
     lines.filter(Boolean).map(([left, right]) => line(left, right, "small")));
@@ -105,8 +106,7 @@ function liveCard(x, rehearsal) {
     h("p", {class: "small"}, pnl(x.net), `　${x.trades} 回（${x.wins} 勝）　${isoDay(x.since)} から`),
     x.expected && small(x.expected),
     x.trial && progress("試用期間", x.trial[0], x.trial[1], `${x.trial[0]} / ${x.trial[1]} 回`),
-    x.why ? notice("stop", `本番から外れます: ${x.why}`)
-      : meter("外す基準まで", x.left_r, x.limit_r, `あと ${num(x.left_r, 1)} R`));
+    x.why ? notice("stop", `${rehearsal ? "リハーサル" : "本番"}から外れます: ${x.why}`) : toGo(x));
 }
 
 function demoCard(id, d) {

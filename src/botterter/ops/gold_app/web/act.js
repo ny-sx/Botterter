@@ -5,11 +5,14 @@
 // whatever page the human is by then.
 import {inline, md} from "./md.js";
 import {api, post, Refused, Unreachable} from "./net.js";
-import {fold, h, icon, press, say, sheet} from "./ui.js";
+import {fold, h, icon, press, say, sheet, small} from "./ui.js";
 
-const PATIENCE_MS = 6 * 60e3;                         // MT5 needs 2 to 4 minutes to start again
-const WAITING = {restart: "MT5 を再起動しています（2〜4 分）", restart_ops: "新しいコードを確かめています", merge: "マージしています", discard: "記録しています",
-  answer: "記録しています", promote: "記録しています", skip: "記録しています"};
+const LATE_MS = 5000;                                 // 全停止 without an answer: the other ways to stop are shown
+const PATIENCE_MS = 6 * 60e3;                         // of silence; MT5 needs 2 to 4 minutes to start again
+const STOP_PATIENCE_MS = 90e3;                        // the EA has closed everything within a minute
+const WAITING = {kill: "停止の指示を出しました。全部決済されるのを待っています", restart: "MT5 を再起動しています（2〜4 分）",
+  restart_ops: "新しいコードを確かめています", merge: "マージしています", discard: "記録しています", answer: "記録しています",
+  promote: "記録しています", skip: "記録しています"};
 const sleep = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
 let refresh = () => {};
@@ -26,26 +29,72 @@ export async function act(d, begun = () => {}) {
   }
 }
 
-export function howToStop() {
-  return h("ol", {}, h("li", {}, "Discord で ", h("code", {}, "/gold_stop"), " を実行します。確認なしで、すぐ全部決済して止まります。"),
-    h("li", {}, "Discord も返事をしないとき（PC か回線が落ちているとき）は、スマホの MT5 アプリの「トレード」で、建玉の行を左にスワイプして"
-      + "閉じます。損切りと利確は XM のサーバーにあるので、PC が落ちても残っています。"));
+/** The ways to stop the account, in the order that works. e: why the app could not (none: the help, with its own way).
+ *  Without ops there is no Discord bot either, but the EA goes on: it may open positions after a close by hand. */
+export function howToStop(e) {
+  const way = (...text) => h("li", {}, text);
+  return h("div", {},
+    e?.reached && h("p", {}, "アプリの本体が止まっています。Discord の係も同じ本体なので、返事をしません。その間も、EA は取引を続けます。"),
+    h("ol", {},
+      !e && way("登録した端末のアプリで、「本番」のいちばん上にある赤い「全停止」を押します。確認なしで、すぐ全部決済して止まります。"),
+      !e?.reached && way("Discord で ", h("code", {}, "/gold_stop"), " を実行します。これも確認なしで、すぐ止まります。"),
+      way(e?.reached ? "" : "どちらも返事をしないとき（PC か回線が落ちているとき）は、",
+        "スマホの MT5 アプリで、EA が取引している口座（リハーサル中は 2 つ目のデモ口座）を開き、「トレード」で建玉の行を左にスワイプして閉じます。"),
+      way("閉じたあとも、EA が動いていれば、新しい建玉が出ることがあります。ときどき見て、出たらまた閉じます。アプリが戻ったら、すぐ「全停止」を押します。")),
+    small("損切りと利確は XM のサーバーにあるので、PC が落ちていても効きます。"));
 }
 
+let ways = null;                                      // the sheet below, while it is open
+/** 全停止 is not sure to have worked: why, and what else stops the account. It stays while the press is sent again. */
+function otherWays(why, e) {
+  if (!ways?.isConnected) {
+    ways = sheet("止められたか分かりません", () => h("div", {}, h("p", {role: "status"}),
+      h("button", {class: "big danger", type: "button", onclick: press(stopAll)}, icon("stop"), "もう一度、全停止を送る"),
+      h("h3", {}, "ほかの止め方"), h("div", {class: "ways"})));
+  }
+  ways.querySelector("[role=status]").textContent = why;
+  ways.querySelector(".ways").replaceChildren(howToStop(e));
+}
+
+let last = 0;                                         // the last press of 全停止 speaks for those before it
 /** 本番を全停止: one press, no question. When the PC does not answer, the human must learn at once what else stops it. */
 export async function stopAll() {
+  const mine = ++last;
+  const end = say("wait", "全停止を送っています");
+  if (ways?.isConnected) ways.querySelector("[role=status]").textContent = "もう一度、送っています。";
+  const late = setTimeout(() => otherWays("PC から、まだ返事がありません。送り続けています。待つ間に、ほかの方法でも止められます。", {}), LATE_MS);
   try {
-    await act({op: "kill"});
+    const {id} = await post("act", {op: "kill"});
+    clearTimeout(late);
+    ways?.close();
+    follow("kill", id, end);
+    refresh();                                        // the page says so before the EA does
   } catch (e) {
-    if (!(e instanceof Unreachable)) throw e;
-    sheet("止められたか分かりません", () => h("div", {}, h("p", {}, e.message), howToStop()));
+    clearTimeout(late);
+    if (e.status === 401) {                           // not registered any more: that page has the ways, too
+      ways?.close();
+      end("fault", e.message);
+      refresh();
+    } else if (mine !== last) end();
+    else {
+      end("fault", "全停止が届いたか分かりません。");
+      otherWays(e instanceof Unreachable ? e.message : `PC の中でエラーが起きました: ${e.message}`, e);
+    }
   }
 }
 
-async function follow(op, id) {
-  const end = say("wait", WAITING[op] ?? "EA の返事を待っています（1 分まで）");
-  const until = Date.now() + PATIENCE_MS;
+const followed = new Set();
+/** Wait for the outcome of an operation. end: the message that is on the screen already. */
+async function follow(op, id, end = say("wait", "")) {
+  if (followed.has(id)) {                             // a second press of what is being done already
+    end();
+    return;
+  }
+  followed.add(id);
+  end("wait", WAITING[op] ?? "EA の返事を待っています（1 分まで）");
+  let left = op === "kill" ? STOP_PATIENCE_MS : PATIENCE_MS;
   for (;;) {
+    const from = Date.now();
     await sleep(800);
     try {
       const r = await api(`act/${id}`);
@@ -54,10 +103,13 @@ async function follow(op, id) {
         break;
       }
     } catch (e) {                                     // out of reach for a moment: it goes on at the PC
-      if (e instanceof Refused || Date.now() > until) {
-        end("fault", e.message);
-        break;
-      }
+      left -= Math.min(Date.now() - from, 21e3);      // a phone that slept meanwhile did not wait
+      if (e instanceof Unreachable && left > 0) continue;
+      const known = op === "kill" ? "停止の指示は PC に届いていますが、全部決済されたかは、まだ分かりません。" : "";
+      const text = `${known}${e.message}${e instanceof Refused ? "" : "結果は、つながったあとに「お知らせ」で確かめてください。"}`;
+      end("fault", text);
+      if (known) otherWays(text, e);
+      break;
     }
   }
   refresh();
@@ -102,9 +154,12 @@ function ask(d, q, begun) {
 
 // ---------------------------------------------------------------- the questions that wait for an answer
 const own = (t, begun) => () => sheet("ほかの答えを書く", (close) => {
-  const box = h("textarea", {rows: "4", maxlength: "1000", required: true, "aria-label": "答え"});
+  const kept = `gold.answer:${t.key}`;                // what was typed is there again after a detour
+  const box = h("textarea", {rows: "4", maxlength: "1000", required: true, "aria-label": "答え",
+    value: localStorage.getItem(kept) ?? "", oninput: () => localStorage.setItem(kept, box.value)});
   const send = async () => {
     await act({op: "answer", key: t.key, text: box.value}, begun);
+    localStorage.removeItem(kept);
     close();
   };
   return h("form", {onsubmit: (e) => { e.preventDefault(); press(send)({currentTarget: e.submitter}); }},
