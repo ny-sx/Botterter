@@ -64,15 +64,25 @@ def test_the_ops_monitor_runs_the_backup_once_a_day_and_alerts_on_failures(monke
 
     calls = []
     results = [{"failed": []}, {"failed": ["x.sqlite: locked"]}]
-    monkeypatch.setattr(backup, "backup_state", lambda: calls.append(1) or results[len(calls) - 1])
+
+    def backup_state():
+        calls.append(1)
+        if len(calls) > 2:
+            raise RuntimeError("disk gone")
+        return results[len(calls) - 1]
+    monkeypatch.setattr(backup, "backup_state", backup_state)
     events: asyncio.Queue = asyncio.Queue()
     m = SimpleNamespace(state={"alerted": {}}, events=events)
     m.emit = lambda kind, text, **kw: events.put({"kind": kind, "text": text, **kw})
-    m.alert_once = lambda key, text, every_s=1800: app.Monitor.alert_once(m, key, text, every_s)
     asyncio.run(app.Monitor.check_backup(m))
     asyncio.run(app.Monitor.check_backup(m))                                  # same day: nothing
     assert calls == [1] and events.empty()
     m.state["backup_ts"] = 0
     asyncio.run(app.Monitor.check_backup(m))
-    ev = events.get_nowait()
-    assert ev["kind"] == "alert" and "x.sqlite: locked" in ev["text"]
+    hl, gold = events.get_nowait(), events.get_nowait()                        # the HL channels are not read now
+    assert "domain" not in hl and gold["domain"] == "gold" and hl["text"] == gold["text"] and events.empty()
+    assert gold["kind"] == "alert" and gold["once"] and "x.sqlite: locked" in gold["text"]
+    assert "EA・建玉には影響しません" in gold["text"] and "明日また自動で試します" in gold["text"]
+    m.state["backup_ts"] = 0                                                  # the next day, a little earlier
+    asyncio.run(app.Monitor.check_backup(m))
+    assert "RuntimeError: disk gone" in events.get_nowait()["text"] and events.get_nowait()["domain"] == "gold"

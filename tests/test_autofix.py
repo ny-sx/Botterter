@@ -13,8 +13,9 @@ import pytest
 
 from botterter.agent import fixer, integrity, research
 from botterter.config import Settings
+from botterter.ops import alerts, post_merge
 from botterter.ops import autofix_watch as af
-from botterter.ops import post_merge
+from botterter.ops.alerts import Incident
 from botterter.ops.discord_bot import route
 from test_post_merge import blocks
 
@@ -208,6 +209,37 @@ def test_what_went_wrong_is_shown_whole(repo, tmp_path, monkeypatch):
     assert "マージできませんでした" in said and "src/a.py" in blocks(said)[0]
     assert "main は元のままで" in said and "PC での作業が要ります（スマホからはできません）" in said
     assert (repo / "src" / "a.py").read_text() == "x = 3\n"
+
+
+def test_a_fault_of_the_watch_is_told_where_the_human_looks(repo, tmp_path, monkeypatch):
+    """Found 2026-12-25: it went to the HL channels alone, which nobody reads now; and one of the step after a merge
+    (push, restarts) was only in the log. What the fixer recorded still goes out."""
+    class Down(post_merge.PostMerge):
+        async def step(self):
+            raise OSError("disk full")
+
+    async def one_round(_):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(post_merge, "PostMerge", Down)
+    monkeypatch.setattr(alerts, "Incident", lambda *a, **kw: Incident(*a, **{**kw, "hard_grace_s": 0}))
+    monkeypatch.setattr(fixer, "PROPOSALS", tmp_path / "proposals.jsonl")
+    monkeypatch.setattr(fixer, "open_decisions", lambda: {})
+    fixer.PROPOSALS.write_text(json.dumps({"id": "gold-6", "domain": "gold", "status": "error"}) + "\n")
+    store = af.AutofixStore(tmp_path / "pins")
+    store.dir.mkdir()
+    events: asyncio.Queue = asyncio.Queue()
+
+    async def go():
+        watch = af.AutofixWatch(None, events, store=store)
+        monkeypatch.setattr(af.asyncio, "sleep", one_round)
+        with pytest.raises(asyncio.CancelledError):
+            await watch.run()
+        return [events.get_nowait() for _ in range(events.qsize())]
+    post, hl, gold = asyncio.run(go())
+    assert "gold-6" in post["text"] and store.load()["proposals_seen"] == 1
+    assert "domain" not in hl and gold["domain"] == "gold" and hl["text"] == gold["text"]
+    assert gold["kind"] == "alert" and gold["once"] and "disk full" in gold["text"]
+    assert "本番の EA と建玉には影響しません" in gold["text"]
 
 
 def test_ops_does_not_restart_in_the_middle_of_a_merge(repo, tmp_path, monkeypatch):

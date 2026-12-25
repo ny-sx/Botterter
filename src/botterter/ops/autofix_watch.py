@@ -253,11 +253,16 @@ class AutofixWatch:
             return await self._emit(domain, "alert", text, once=True)
         await self._emit(domain, "autofix", text)
 
+    async def _emit_each(self, domains: tuple[str, ...], kind: str, text: str, **extra) -> None:
+        for domain in domains:
+            await self._emit(domain, kind, text, **extra)
+
     async def check(self) -> None:
+        failed = None
         try:
             await self.post.step()               # push / restarts after merges (before new posts: ops may exit)
-        except Exception:
-            log.exception("post-merge step failed")
+        except Exception as e:                   # noqa: BLE001 - the new posts still go out, then run() tells it
+            failed = e
         # under the lock throughout (events.put on the unbounded queue never waits, git diff is synchronous)
         with self.store.transaction() as d:
             recs = fixer._read_jsonl(fixer.PROPOSALS)
@@ -280,6 +285,8 @@ class AutofixWatch:
                 await self._emit(dom, "decision", text, key=k)
                 posted.add(k)
             d["decisions_posted"] = sorted(posted)
+        if failed:
+            raise failed
 
     async def _post_proposal(self, rec: dict, d: dict) -> None:
         dom, fid = rec.get("domain", "hl"), rec["id"]
@@ -325,8 +332,10 @@ class AutofixWatch:
     async def run(self) -> None:
         from .alerts import Incident
 
-        incident = Incident(lambda text: self._emit("hl", "alert", text, once=True), "日報の懸念の自動修正の監視",
-                            "Merge ボタンや判断待ちの投稿、マージ後の push が遅れます", hard_grace_s=600)
+        # GOLD as well: nobody reads the HL channels while HL is stopped (2026-12-25)
+        incident = Incident(lambda text: self._emit_each(("hl", "gold"), "alert", text, once=True),
+                            "自動修正と判断待ちの処理", "自動修正と質問の投稿、マージのあとの push と再起動が止まります。"
+                            "本番の EA と建玉には影響しません", hard_grace_s=600)
         while True:
             try:
                 await self.check()
