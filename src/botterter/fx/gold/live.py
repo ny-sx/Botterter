@@ -162,23 +162,28 @@ def halts(g: dict) -> list[dict]:
 
 def resume_live(g: dict, who: str = "cli") -> list[str]:
     """Lift the live kill file and every halt: the live hosts measure their start balance, peak and the week / month
-    from now on (the start and peak files are removed, resume_<login>.txt = 0 asks the host to stamp the time)."""
+    from now on (the start and peak files are removed, resume_<login>.txt = 0 asks the host to stamp the time).
+
+    What stops the host goes last (2026-12-25): it looks every 5 s, and one that started again before its baselines were
+    gone kept the old start balance and peak in memory. After a withdrawal it would have halted again at once."""
     d = host_dir(g)
+    d.mkdir(parents=True, exist_ok=True)
     out = []
-    p = live_kill_path(g)
-    if p.exists():
-        p.unlink()
-        out.append("live kill switch off")
     logins = {h["login"] for h in halts(g)} | {s["login"] for s in read_statuses(g, "live") if s.get("login")}
-    for login in sorted(logins - _left_alone(g)):
+    logins = sorted(logins - _left_alone(g))
+    for login in logins:
+        for f in (d / f"host_{login}_start.txt", d / f"peak_{login}.txt"):
+            f.unlink(missing_ok=True)
+        (d / f"resume_{login}.txt").write_text("0\n", encoding="utf-8")
+    for login in logins:
         h = d / f"halt_{login}.txt"
         if h.exists():
             out.append(f"halt of {login} lifted ({h.read_text(encoding='utf-8', errors='replace').strip()})")
             h.unlink()
-        for f in (d / f"host_{login}_start.txt", d / f"peak_{login}.txt"):
-            f.unlink(missing_ok=True)
-        d.mkdir(parents=True, exist_ok=True)
-        (d / f"resume_{login}.txt").write_text("0\n", encoding="utf-8")
+    p = live_kill_path(g)
+    if p.exists():
+        p.unlink()
+        out.append("live kill switch off")
     log.info("gold live resumed by %s: %s", who, out)
     return out or ["nothing was stopped"]
 

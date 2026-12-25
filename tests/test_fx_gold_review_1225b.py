@@ -235,3 +235,30 @@ def test_the_ea_judges_the_last_close_of_the_trial():
     assert "s.trial_end = balance;\n         JudgeTrial(s, 0.0);" in trial
     assert "MathAbs(total - AccountInfoDouble(ACCOUNT_BALANCE)) < 1.0" in trial       # never on an incomplete history
     assert 's.trial_failed ? "failed" : (s.trial_end > 0.0 ? "passed" : "trial")' in text
+
+
+# ---------------------------------------------------------------- 4. the order of a resume
+def test_a_resumed_host_never_sees_the_old_baselines(tmp_path, root, monkeypatch):
+    """The EA looks every 5 s: here after every single file operation of the resume."""
+    _, g = gold_cfg(tmp_path, root)
+    d = L.host_dir(g)
+    d.mkdir(parents=True)
+    files = {f: d / f"{f}_555.txt" for f in ("halt", "peak", "resume")} | {"start": d / "host_555_start.txt"}
+    L.kill_live(g, True)
+    files["halt"].write_text("week_loss: -8100 this week\t2026.12.22 10:00:00\n", encoding="utf-8")
+    files["start"].write_text("300000", encoding="utf-8")
+    files["peak"].write_text("310000", encoding="utf-8")
+    seen = []
+
+    def look(op):
+        def then(self, *a, **kw):
+            res = op(self, *a, **kw)
+            if not seen and not L.live_kill_path(g).exists() and not files["halt"].exists():
+                seen.append({f: files[f].read_text(encoding="utf-8").strip() for f in files if files[f].exists()})
+            return res
+        return then
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "unlink", look(Path.unlink))
+        mp.setattr(Path, "write_text", look(Path.write_text))
+        assert len(L.resume_live(g)) == 2
+    assert seen == [{"resume": "0"}]
