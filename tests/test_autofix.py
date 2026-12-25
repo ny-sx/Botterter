@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import re
 import subprocess
 import sys
 
@@ -164,7 +165,7 @@ def test_merge_pinned_commit(repo, tmp_path):
     assert (repo / "src" / "a.py").read_text() == "x = 2\n"
     assert store.load()["pins"]["hl-1"]["status"] == "merged"
     assert json.loads(fixer.OUTCOMES.read_text().splitlines()[-1])["status"] == "merged"
-    assert "既に" in af.merge("hl-1", 7, store)
+    assert "既にマージ済みです" in af.merge("hl-1", 7, store) and "既にマージ済みです" in af.discard("hl-1", 7, store)
 
 
 def _posted(repo, tmp_path, monkeypatch, rec, rel=None) -> tuple[af.AutofixStore, dict]:
@@ -197,6 +198,7 @@ def test_what_went_wrong_is_shown_whole(repo, tmp_path, monkeypatch):
     _, ev = _posted(repo, tmp_path, monkeypatch, {"id": "gold-3", "domain": "gold", "status": "tests_failed",
                                                   "tests": {"passed": False, "tail": "FAILED tests/test_x.py::y"}})
     assert blocks(ev["text"]) == ["FAILED tests/test_x.py::y"]
+    assert "結果: テストに通りませんでした。" in ev["text"] and "tests_failed" not in ev["text"]
     base, sha = _branch(repo, "gold-4", "src/a.py", "x = 2\n")
     (repo / "src" / "a.py").write_text("x = 3\n")                         # an edit in the main checkout
     store = af.AutofixStore(tmp_path / "pins")
@@ -204,6 +206,8 @@ def test_what_went_wrong_is_shown_whole(repo, tmp_path, monkeypatch):
                                     "status": "pending"}}})
     said = af.merge("gold-4", 7, store)
     assert "マージできませんでした" in said and "src/a.py" in blocks(said)[0]
+    assert "main は元のままで" in said and "PC での作業が要ります（スマホからはできません）" in said
+    assert (repo / "src" / "a.py").read_text() == "x = 3\n"
 
 
 def test_ops_does_not_restart_in_the_middle_of_a_merge(repo, tmp_path, monkeypatch):
@@ -274,6 +278,9 @@ def test_only_a_passing_fix_leaves_a_branch(repo, tmp_path, monkeypatch, change,
     rec = fixer.run_fixer(Settings({"agent": {"autofix": {"enabled": True}}}, repo), "gold", "1", REPORT,
                           claude_cmd=cmd)
     assert rec["status"] == status, rec["warnings"]
+    assert all(re.search("[ぁ-ん]", w) for w in rec["warnings"]), rec["warnings"]     # they are posted as they are
+    assert bool(rec["warnings"]) == (status in ("rejected_policy", "error"))
+    assert status in ("no_change", "proposed", *af.RESULT_JA)
     assert _git(repo, "branch", "--list", "autofix/*") == ("autofix/gold-1" if status == "proposed" else "")
     assert not list((tmp_path / "wt").iterdir())
 

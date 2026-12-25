@@ -40,6 +40,8 @@ log = logging.getLogger(__name__)
 
 DOMAIN_TAG = {"hl": None, "eq": "moomoo", "fx": "mt5", "gold": "gold"}
 DOMAIN_JA = {"hl": "HL", "eq": "株", "fx": "FX", "gold": "GOLD"}
+RESULT_JA = {"tests_failed": "テストに通りませんでした", "rejected_policy": "触れてはいけないファイルを変えていました",
+             "error": "途中でエラーになりました"}
 LOCK = PROJECT_ROOT / "state" / "agent.lock"
 LOCK_MAX_AGE_H = 6
 STORE_LOCK = threading.RLock()            # the Merge / Discard buttons run in threads, the watch in the event loop
@@ -120,6 +122,12 @@ class AutofixStore:
         return [k for k, v in self.load()["pins"].items() if v.get("status") == "pending"]
 
 
+def _settled(fix_id: str, pin: dict) -> str:
+    """Why there is nothing left to merge or to discard."""
+    done = {"merged": "マージ", "discarded": "破棄"}.get(pin.get("status"))
+    return f"自動修正 `{fix_id}` は" + (f"既に{done}済みです。" if done else "見つかりません。")
+
+
 def merge(fix_id: str, user_id: int | str, store: AutofixStore | None = None) -> str:
     """user_id here and below: a Discord user's id, or app:<device id> of the GOLD app."""
     with MERGING:
@@ -129,25 +137,25 @@ def merge(fix_id: str, user_id: int | str, store: AutofixStore | None = None) ->
 def _merge(fix_id: str, user_id: int | str, store: AutofixStore) -> str:
     with STORE_LOCK:
         pin = dict(store.load()["pins"].get(fix_id) or {})
-    if not pin:
-        return f"自動修正 {fix_id} は見つかりません"
     if pin.get("status") != "pending":
-        return f"自動修正 {fix_id} は既に {pin.get('status')} です"
+        return _settled(fix_id, pin)
     if _lock_held():
         return "研究エージェントの実行中です。終わってから（通常 10〜90 分）もう一度押してください。"
     r = _git(["diff", "--name-only", f"{pin['base']}..{pin['sha']}"])
     files = [x for x in _out(r).splitlines() if x] if r.returncode == 0 else None
     if files is None:
-        return f"コミット {pin['sha'][:12]} を読めません: {_out(r)[:300]}"
+        return f"マージしていません。コミット {pin['sha'][:12]} を読めないためです。{post_merge.fenced(_out(r)[:300])}"
     bad = fixer.policy_violations(files)
     if bad or sorted(files) != sorted(pin["files"]):
-        return f"マージを中止しました: 変更ファイルが投稿時と違うか、人間所有のファイルを含みます（{bad or files}）"
+        return (f"マージを中止しました。変えるファイルが投稿したときと違うか、自動修正が触れてはいけないファイルを含みます: "
+                f"{', '.join(bad or files)}")
     by = f"on Discord by {user_id}" if isinstance(user_id, int) else f"in the GOLD app by {user_id}"
     r = _git(["merge", "--no-ff", "--no-edit", "-m", f"auto-fix {fix_id} (merged {by})", pin["sha"]], timeout=300)
     if r.returncode != 0:
         _git(["merge", "--abort"])
-        return (f"マージできませんでした（main と衝突、または未コミットの変更があります）。main は元のままです。"
-                f"{post_merge.fenced(_out(r)[:800])}")
+        return ("マージできませんでした。main の新しい変更とぶつかるか、PC にコミットしていない変更があるためです。"
+                "main は元のままで、動いているものに影響はありません。あとでもう一度押しても同じなら、"
+                f"{post_merge.AT_PC}。{post_merge.fenced(_out(r)[:800])}")
     head = _out(_git(["rev-parse", "--short", "HEAD"]))
     _git(["branch", "-D", f"autofix/{fix_id}"])
     # what keeps old code: path rules, plus the modules this (ops) process has imported
@@ -163,9 +171,9 @@ def _merge(fix_id: str, user_id: int | str, store: AutofixStore) -> str:
 def discard(fix_id: str, user_id: int | str, store: AutofixStore | None = None) -> str:
     store = store or AutofixStore()
     with store.transaction() as d:
-        pin = d["pins"].get(fix_id)
-        if pin is None or pin.get("status") != "pending":
-            return f"自動修正 {fix_id} は保留中ではありません"
+        pin = d["pins"].get(fix_id) or {}
+        if pin.get("status") != "pending":
+            return _settled(fix_id, pin)
         pin.update(status="discarded", discarded_by=user_id, discarded_at=time.time())
     _git(["branch", "-D", f"autofix/{fix_id}"])
     _append_outcome({"type": "fix", "id": fix_id, "status": "discarded", "user": user_id})
@@ -236,7 +244,10 @@ class AutofixWatch:
         await self.events.put(ev)
 
     async def _emit_post(self, domain: str, text: str) -> None:
-        await self._emit(domain, "autofix", text)       # no key: no buttons, the channel the Merge click was in
+        """No key: no buttons, the channel the Merge click was in. In the GOLD app what failed is a fault."""
+        if domain == "gold" and text.startswith("⚠"):
+            return await self._emit(domain, "alert", text, once=True)
+        await self._emit(domain, "autofix", text)
 
     async def check(self) -> None:
         try:
@@ -274,12 +285,12 @@ class AutofixWatch:
         lines = [f"🔧 {label} の日報の懸念の自動修正 `{fid}`"]
         lines += [f"・{'直した' if i.get('fixed') else '未対応'}: **{i.get('title', '')}** — {i.get('summary', '')}"
                   for i in bugs]
-        lines += [f"・提案のみ（人間所有のコード）: **{i.get('title', '')}** — {i.get('summary', '')}" for i in prot]
+        lines += [f"・提案だけ（自動では直さないコード）: **{i.get('title', '')}** — {i.get('summary', '')}" for i in prot]
         lines += [f"⚠ {w}" for w in rec.get("warnings", [])]
         status = rec.get("status")
         if status != "proposed":
-            if status in ("tests_failed", "rejected_policy", "error"):
-                lines.append(f"結果: **{status}**（マージ候補なし）"
+            if status in RESULT_JA:
+                lines.append(f"結果: {RESULT_JA[status]}。マージの候補はなく、今のコードは変わっていません。"
                              + post_merge.fenced((rec.get("tests", {}).get("tail") or "")[-800:]))
             if len(lines) > 1:
                 await self._emit(dom, "daily" if dom != "hl" else "alert", "\n".join(lines))
@@ -289,7 +300,8 @@ class AutofixWatch:
         files = [x for x in _out(r).splitlines() if x] if r.returncode == 0 else []
         bad = fixer.policy_violations(files)
         if r.returncode != 0 or bad or not files:
-            lines.append(f"結果: **検証失敗**（{bad or _out(r)[:200] or '変更なし'}）。マージ候補にしません。")
+            why = ", ".join(bad) or (_out(r)[:200] if r.returncode else "変更なし")
+            lines.append(f"結果: 投稿の前の確かめに通りませんでした（{why}）。マージの候補はなく、今のコードは変わっていません。")
             return await self._emit(dom, "alert" if dom == "hl" else "daily", "\n".join(lines))
         diff = _out(_git(["diff", f"{rec['base']}..{rec['sha']}"], timeout=300))
         stat = _out(_git(["diff", "--stat", f"{rec['base']}..{rec['sha']}"]))

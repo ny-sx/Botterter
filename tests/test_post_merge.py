@@ -10,8 +10,11 @@ import subprocess
 
 from botterter.ops import autofix_watch as af
 from botterter.ops import post_merge as pm
+from botterter.ops.gold_app.fan import describe
 
 ON = {"push": True, "restart": True}
+RESTART = {"push": False, "restart": True}
+PC = "PC での作業が要ります（スマホからはできません）"
 
 
 def _t(minute: int) -> float:
@@ -96,7 +99,8 @@ def test_quiet_window():
 
 def test_enqueue_text_and_config(tmp_path):
     *_, tail = _setup(tmp_path, ["collector", "ops"])
-    assert "push" in tail and "collector" in tail and "静かな時間" in tail
+    assert tail.startswith("GitHub への push と、「データ収集（collector）」「ops」の再起動は自動で行い")
+    assert "静かな時間" in tail
     (tmp_path / "b").mkdir()
     (tmp_path / "c").mkdir()
     *_, tail = _setup(tmp_path / "b", ["signals"], cfg={"push": False, "restart": False})
@@ -130,14 +134,14 @@ def test_push_old_result_ignored_then_timeout(tmp_path, monkeypatch):
     assert not msgs                                                      # an earlier push is not this one
     clock.t += pm.PUSH_TIMEOUT_S + 1
     _run(post, monkeypatch)
-    assert "届きません" in msgs[-1][1]
+    assert "届きません" in msgs[-1][1] and "急ぎません" in msgs[-1][1] and PC in msgs[-1][1]
 
 
 def test_push_task_missing(tmp_path, monkeypatch):
     store, post, _, msgs, _, _ = _setup(tmp_path, [], runner=FakeRunner(push_ok=False))
     _run(post, monkeypatch)
     assert "install_autofix_push_task" in msgs[-1][1] and "push" not in store.load()["post_merge"]
-    assert blocks(msgs[-1][1]) == ["task not found"]
+    assert blocks(msgs[-1][1]) == ["task not found"] and "急ぎません" in msgs[-1][1] and PC in msgs[-1][1]
 
 
 def test_a_refused_push_shows_what_git_said(tmp_path, monkeypatch):
@@ -147,6 +151,7 @@ def test_a_refused_push_shows_what_git_said(tmp_path, monkeypatch):
                                                     "out": "! [rejected] main\n```\nhint: fetch first"}))
     _run(post, monkeypatch)
     assert blocks(msgs[-1][1]) == ["! [rejected] main\n'''\nhint: fetch first"]      # a fence of its own ends no block
+    assert "急ぎません" in msgs[-1][1] and PC in msgs[-1][1]
     assert pm.fenced(" \n") == ""                                         # nothing said: no empty box
 
 
@@ -189,8 +194,19 @@ def test_ops_not_under_service_is_not_exited(tmp_path, monkeypatch):
     store, post, _, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=30, runner=FakeRunner(under=False),
                                                 cfg={"push": False, "restart": True})
     _run(post, monkeypatch)
-    assert not restarted and "手動で再起動" in msgs[-1][1]
-    assert "ops_restarting" not in store.load()["post_merge"]
+    assert not restarted and msgs[-1][1].startswith("⚠ ops を再起動しません（自動修正 hl-1）")
+    assert "Windows のサービス" in msgs[-1][1] and "今までどおり使えます" in msgs[-1][1] and PC in msgs[-1][1]
+    assert not store.load()["post_merge"]
+
+
+def test_a_restart_of_ops_that_did_not_happen_is_told(tmp_path, monkeypatch):
+    store, post, clock, msgs, _, _ = _setup(tmp_path, ["ops"], minute=30, cfg=RESTART)
+    _run(post, monkeypatch)
+    assert "1 分ほど、アプリと Discord の操作が使えません" in msgs[-1][1] and "EA と建玉には影響しません" in msgs[-1][1]
+    clock.t += 601                                                        # still this process
+    _run(post, monkeypatch)
+    assert "⚠ ops の再起動が終わりませんでした（自動修正 hl-1）" in msgs[-1][1] and "「再起動」" in msgs[-1][1]
+    assert f"{PC}: `nssm restart botterter-ops`" in msgs[-1][1] and not store.load()["post_merge"]
 
 
 def test_service_failure_reported(tmp_path, monkeypatch):
@@ -198,7 +214,32 @@ def test_service_failure_reported(tmp_path, monkeypatch):
                                         cfg={"push": False, "restart": True})
     _run(post, monkeypatch)
     assert "失敗" in msgs[-1][1] and "nssm restart botterter-collector" in msgs[-1][1]
-    assert blocks(msgs[-1][1]) == ["Access denied"]
+    assert blocks(msgs[-1][1]) == ["Access denied"] and PC in msgs[-1][1]
+    assert "GOLD の EA と建玉には影響しません" in msgs[-1][1]
+
+
+def test_a_failed_fx_task_is_not_called_restarted(tmp_path, monkeypatch):
+    class Runner(FakeRunner):
+        def restart_fx_tasks(self):
+            return [("botterter-fx-collect", True, "ok"), ("botterter-fx-engine", False, "ERROR: no")]
+    _, post, _, msgs, _, _ = _setup(tmp_path, ["fx"], runner=Runner(), cfg=RESTART)
+    _run(post, monkeypatch)
+    assert "再起動しました" not in msgs[-1][1] and PC in msgs[-1][1]
+    assert "・botterter-fx-engine: 失敗 ERROR: no" in msgs[-1][1]
+
+
+def test_what_failed_after_a_merge_is_a_fault_in_the_gold_app():
+    """It was one of 研究の日報 there, between the reports."""
+    async def go(domain, text):
+        events: asyncio.Queue = asyncio.Queue()
+        watch = af.AutofixWatch.__new__(af.AutofixWatch)
+        watch.events = events
+        await watch._emit_post(domain, text)
+        return events.get_nowait()
+    failed, done = asyncio.run(go("gold", "⚠ x")), asyncio.run(go("gold", "♻ x"))
+    assert (failed["kind"], describe(failed)["category"], failed["once"]) == ("alert", "fault", True)
+    assert (done["kind"], describe(done)["category"]) == ("autofix", "research")
+    assert asyncio.run(go("hl", "⚠ x"))["kind"] == "autofix"               # the channel the Merge click was in
 
 
 def test_push_main_to_local_remote(tmp_path, monkeypatch):
@@ -332,9 +373,6 @@ def test_the_start_is_tried_with_the_gold_settings_as_well(tmp_path, monkeypatch
 
 
 # ------------------------------------------------------------- in the middle of an operation (2026-12-25, review)
-RESTART = {"push": False, "restart": True}
-
-
 def test_ops_waits_for_an_operation_on_the_gold_account(tmp_path, monkeypatch):
     """Cut off in the middle, 「MT5 を再起動」 leaves the terminal closed, and nobody hears how a stop ended."""
     store, post, clock, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=26, cfg=RESTART)

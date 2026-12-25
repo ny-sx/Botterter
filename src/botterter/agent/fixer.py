@@ -391,12 +391,12 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
         _code, timed_out, _data = _run_claude_in(cmd, prompt, float(cfg.get("timeout_minutes", 45)) * 60, run_dir,
                                                wt, env)
         if timed_out:
-            rec["warnings"].append("fixer timed out")
+            rec["warnings"].append("修正エージェントが時間切れで止まりました")
         try:
             res = json.loads((wt / RESULT_FILE).read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError) as e:
             res = {"items": []}
-            rec["warnings"].append(f"fixer wrote no valid {RESULT_FILE}: {e}")
+            rec["warnings"].append(f"修正エージェントの結果を読めませんでした（{RESULT_FILE}）: {e}")
         rec["items"] = [i for i in res.get("items", []) if isinstance(i, dict)]
         rec["new_decisions"] = merge_decisions([i for i in rec["items"] if i.get("kind") == "decision"], domain,
                                                run_id, closed=closed_decisions())
@@ -412,7 +412,7 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
         bad = policy_violations(files)
         if bad:
             rec["status"] = "rejected_policy"
-            rec["warnings"].append(f"fix touched human-owned files {bad}: branch discarded")
+            rec["warnings"].append(f"自動修正が触れてはいけないファイルを変えたため、破棄しました: {', '.join(bad)}")
             return rec
         ok, tail = run_tests(wt, float(cfg.get("test_timeout_minutes", 25)) * 60)
         rec["tests"] = {"passed": ok, "tail": tail}
@@ -423,7 +423,7 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
     except Exception as e:
         log.exception("autofix failed")
         rec["status"] = "error"
-        rec["warnings"].append(f"autofix error: {type(e).__name__}: {e}")
+        rec["warnings"].append(f"自動修正の処理がエラーで止まりました: {type(e).__name__}: {e}")
         return rec
     finally:
         rec["finished"] = time.time()
@@ -431,12 +431,12 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
         # (found 2026-12-19: a concurrent session's edits were restored away), not the fixer's
         kept = _keep_overwritten(snap, run_dir / "overwritten")
         if kept:
-            rec["warnings"].append(f"main checkout changed during the fixer; copies kept in {run_dir / 'overwritten'}"
-                                   f" before restoring: {kept}")
+            rec["warnings"].append("修正エージェントの実行中に main のファイルが変わったため、元に戻しました。"
+                                   f"戻す前の内容は {run_dir / 'overwritten'} にあります: {', '.join(kept)}")
         ir = snap.verify_and_restore()
         if ir.violated:
-            rec["warnings"].append(f"fixer changed the main checkout (restored {ir.restored}, "
-                                   f"quarantined {ir.quarantined})")
+            rec["warnings"].append(f"実行中に変わった main のファイルを元に戻しました（戻した: {ir.restored}、"
+                                   f"隔離した: {ir.quarantined}）")
         if wt is not None:
             _remove_worktree(wt)            # first: git does not delete a branch that is checked out
             if rec["status"] != "proposed":  # only passing branches stay; after an error (-d) also one with commits

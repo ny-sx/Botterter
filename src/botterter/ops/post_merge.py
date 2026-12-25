@@ -71,6 +71,10 @@ def fx_task_command(execute: str, arguments: str) -> str | None:
 
 
 AT_PC = "PC での作業が要ります（スマホからはできません）"
+NOT_PUSHED = ("マージは済んでいて、PC の動作には影響しません。GitHub の控えが古いままになるだけなので、急ぎません。"
+              f"控えの更新には {AT_PC}: `git push origin main`。")
+HARMLESS = "GOLD の EA と建玉には影響しません。"
+OPS_AGAIN = f"もう一度試すときは、アプリの「設定」にある ops の「再起動」を押してください。それでもだめなら、{AT_PC}"
 LABEL = {"collector": "データ収集（collector）", "signals": "シグナル（signals）", "ops": "ops", "fx": "FX 常駐タスク"}
 
 
@@ -163,20 +167,24 @@ def start_error() -> str | None:
     return None if r.returncode == 0 else (said.splitlines() or [f"exit code {r.returncode}"])[-1][:300]
 
 
-def _runs_on(why: str) -> str:
-    """After 「再起動しません」, for someone who may be away from the PC."""
-    return ("新しいコードか設定を読み込めず、アプリも Discord も戻らなくなるおそれがあるためです。\n"
+def _runs_on(why: str, detail: str = "") -> str:
+    """Behind 「再起動しません」, for someone who may be away from the PC."""
+    return (f"{why}、アプリも Discord も戻らなくなるおそれがあるためです。\n"
             "いまの ops が、前のコードのまま動き続けます。アプリ・Discord・警報は今までどおり使えます。"
-            "本番の EA と建玉にも影響しません。\n"
-            f"もう一度試すときは、アプリの「設定」にある ops の「再起動」を押してください。それでもだめなら、{AT_PC}。"
-            f"直る前に PC が再起動すると、アプリと Discord は止まるおそれがあります。\n詳細: {why}")
+            f"本番の EA と建玉にも影響しません。\n{OPS_AGAIN}。"
+            "直る前に PC が再起動すると、アプリと Discord は止まるおそれがあります。"
+            + (f"\n詳細: {detail}" if detail else ""))
+
+
+NOT_LOADED = "新しいコードか設定を読み込めず"
+NO_SERVICE = "ops が Windows のサービスとして動いていることを確かめられず"
 
 
 def ask_ops_restart(store: AutofixStore, now: float | None = None) -> str:
     """The restart of ops for the human: queued for PostMerge, which does it at the next quiet minute."""
     why = start_error()
     if why:
-        return f"再起動しません。{_runs_on(why)}"
+        return f"再起動しません。{_runs_on(NOT_LOADED, why)}"
     now = time.time() if now is None else now
     with store.transaction() as d:
         r = d.setdefault("post_merge", {}).setdefault("restart", {}).setdefault("ops", {"fixes": [], "since": now})
@@ -308,15 +316,15 @@ def enqueue(d: dict, fix_id: str, domain: str, hints: list[str], cfg: dict, now:
         p = pm.get("push") or {"fixes": []}
         p.update(fixes=sorted(set(p["fixes"]) | {fix_id}), domain=domain, requested=now, triggered=None)
         pm["push"] = p
-        parts.append("GitHub への push")
+        parts.append("GitHub への push ")
     if hints and cfg["restart"]:
         rs = pm.setdefault("restart", {})
         for h in hints:
             r = rs.get(h) or {"fixes": [], "since": now}
             r.update(fixes=sorted(set(r["fixes"]) | {fix_id}), domain=domain)
             rs[h] = r
-        parts.append("再起動（" + ", ".join(LABEL[h] for h in hints) + "）")
-    said = "・".join(parts) + "は自動で行い、終わったら結果を知らせます。" if parts else ""
+        parts.append("".join(f"「{LABEL[h]}」" for h in hints) + "の再起動")
+    said = "と、".join(parts) + "は自動で行い、終わったら結果を知らせます。" if parts else ""
     if not hints:
         said += "次の実行から反映されます（再起動不要）。"
     elif not cfg["restart"]:
@@ -369,7 +377,8 @@ class PostMerge:
             if r["at"] < self.started:
                 text = f"✅ ops を再起動しました（{_for(r)}）。新しいコードで動いています。"
             elif self.clock() - r["at"] > 600:
-                text = "⚠ ops の自動再起動が終わりませんでした。手動で `nssm restart botterter-ops` を実行してください。"
+                text = (f"⚠ ops の再起動が終わりませんでした（{_for(r)}）。前のコードのまま動いています。{OPS_AGAIN}: "
+                        f"`nssm restart {SERVICES['ops']}`。")
             else:
                 return
             pm.pop("ops_restarting")
@@ -396,19 +405,19 @@ class PostMerge:
                 else:
                     d["post_merge"].pop("push")
             if not ok:
-                await self.emit(p["domain"], f"⚠ 自動修正 {fixes} の push を始められませんでした（タスク `{PUSH_TASK}` が"
-                                             f"未登録? scripts/install_autofix_push_task.ps1）。手動で "
-                                             f"`git push origin main` してください。{fenced(out[-500:])}")
+                await self.emit(p["domain"], f"⚠ GitHub への push を始められませんでした（自動修正 {fixes}）。{NOT_PUSHED}"
+                                             f"タスク `{PUSH_TASK}` がなければ、`scripts/install_autofix_push_task.ps1` で"
+                                             f"登録します。{fenced(out[-500:])}")
             return
         if res and res.get("done") and res.get("started", 0) >= p["triggered"] - 5:
             if res.get("ok"):
                 text = f"⬆ main を GitHub に push しました（`{res.get('head', '?')}`、自動修正 {fixes}）。"
             else:
-                text = (f"⚠ push に失敗しました（自動修正 {fixes}）。origin に main にないコミットがある場合は手動で取り込んで"
-                        f"から push してください。{fenced(str(res.get('out', ''))[-800:])}")
+                text = (f"⚠ GitHub への push に失敗しました（自動修正 {fixes}）。{NOT_PUSHED}GitHub にだけあるコミットが"
+                        f"あれば、先に取り込みます。{fenced(str(res.get('out', ''))[-800:])}")
         elif now - p["triggered"] > PUSH_TIMEOUT_S:
-            text = (f"⚠ push の結果が {PUSH_TIMEOUT_S // 60} 分たっても届きません（タスク `{PUSH_TASK}` はユーザーの"
-                    f"ログオン中だけ動きます）。手動で `git push origin main` してください（自動修正 {fixes}）。")
+            text = (f"⚠ GitHub への push の結果が {PUSH_TIMEOUT_S // 60} 分たっても届きません（自動修正 {fixes}）。"
+                    f"PC にだれもログオンしていない間は動かない処理です。{NOT_PUSHED}")
         else:
             return
         with self.store.transaction() as d:
@@ -465,14 +474,14 @@ class PostMerge:
                 if not res:
                     text = f"FX 常駐タスクは登録されていません（自動修正 {fixes}、再起動なし）。"
                 else:
-                    text = (("♻ " if all(ok for _, ok, _ in res) else "⚠ ") + f"FX 常駐タスクを再起動しました"
-                            f"（自動修正 {fixes}）:\n" + "\n".join(f"・{n}: {'OK' if ok else '失敗'} {m[-200:]}"
-                                                                 for n, ok, m in res))
+                    text = (f"♻ FX 常駐タスクを再起動しました（自動修正 {fixes}）。" if all(ok for _, ok, _ in res) else
+                            f"⚠ FX 常駐タスクの再起動に失敗しました（自動修正 {fixes}）。{HARMLESS}{AT_PC}。")
+                    text += "".join(f"\n・{n}: {'OK' if ok else '失敗'} {m[-200:]}" for n, ok, m in res)
             else:
                 ok, out = await asyncio.to_thread(self.runner.restart_service, SERVICES[key])
-                text = (f"♻ {SERVICES[key]} を再起動しました（自動修正 {fixes}）。" if ok else
-                        f"⚠ {SERVICES[key]} の再起動に失敗しました（自動修正 {fixes}）。手動で "
-                        f"`nssm restart {SERVICES[key]}` を実行してください。{fenced(out[-600:])}")
+                text = (f"♻ {LABEL[key]}を再起動しました（自動修正 {fixes}）。" if ok else
+                        f"⚠ {LABEL[key]}の再起動に失敗しました（自動修正 {fixes}）。{HARMLESS}{AT_PC}: "
+                        f"`nssm restart {SERVICES[key]}`。{fenced(out[-600:])}")
             await self.emit(r.get("domain", "hl"), text)
 
     async def _restart_ops(self) -> None:
@@ -486,13 +495,12 @@ class PostMerge:
                 d["post_merge"]["ops_restarting"] = {"at": self.clock(), "fixes": r["fixes"],
                                                      "asked": bool(r.get("asked")), "domain": r.get("domain", "hl")}
         dom, what = r.get("domain", "hl"), _for(r)
-        if not under:
-            return await self.emit(dom, f"⚠ ops は NSSM サービスとして動いていないため自動では再起動しません。"
-                                        f"手動で再起動してください（{what}）。")
-        if why:
-            log.warning("ops not restarted, the new code does not load: %s", why)
-            return await self.emit(dom, f"⚠ ops を再起動しません（{what}）。{_runs_on(why)}")
-        await self.emit(dom, f"♻ ops を再起動します（{what}）。1 分ほどで戻ります。")
+        if why or not under:
+            log.warning("ops not restarted: %s", why or "not under the service")
+            said = _runs_on(NOT_LOADED, why) if why else _runs_on(NO_SERVICE)
+            return await self.emit(dom, f"⚠ ops を再起動しません（{what}）。{said}")
+        await self.emit(dom, f"♻ ops を再起動します（{what}）。1 分ほど、アプリと Discord の操作が使えません。"
+                             "本番の EA と建玉には影響しません。")
         while True:
             held = self._held()                                   # one begun since: its answer has to go out as well
             for _ in range(30):                                   # let the Discord client send the messages
