@@ -316,7 +316,7 @@ def test_the_promotion_question_names_the_versions_with_the_same_trades(tmp_path
     assert any("（magic 78001" in e["text"] for e in evs)             # an old record without the tier is posted too
     ask = {e["strategy"].split("@")[0]: e["text"] for e in evs if e["kind"] == "gold_candidate"}
     assert "本番の `gold_old_aa`" in ask["gold_old_be"] and "100%" in ask["gold_old_be"]
-    assert "このモジュールを外す" in ask["gold_old_be"]
+    assert "先に本番のほうを外して" in ask["gold_old_be"]
     assert "本番候補の `gold_old_be`" in ask["gold_old_aa"]
 
 

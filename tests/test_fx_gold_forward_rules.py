@@ -162,7 +162,7 @@ def test_a_fourth_module_is_not_promoted(tmp_path, root, monkeypatch):
         assert "✅" in _press(root, monkeypatch, g, "goldcand", m)
     _event(root, ms[0], "live_entered")                                            # live and approved ones count
     text = _press(root, monkeypatch, g, "goldcand", ms[3])
-    assert "昇格していません" in text and "3 本まで" in text and "モジュールを外す" in text
+    assert "昇格していません" in text and "3 本まで" in text and "先に 1 本を本番から外して" in text
     assert all(f"`{m.name}`" in text for m in ms)
     assert _status(root, *ms) == ["live", "approved", "approved", "candidate"]
     assert L.retire_by_human(ms[0].name, ms[0].version, 42, "x", root) == "retired"
@@ -189,7 +189,7 @@ def test_the_question_says_how_many_may_be_live(tmp_path, root, monkeypatch):
         for m in ms[:3]:
             reg.approve(m.name, m.version, "approve", 42, m.sha256)
     text = w._live_fit_text(ms[3].name, ms[3].version)
-    assert "上限の 3 本に達しています" in text and "モジュールを外す" in text and "回ほど起きる" not in text
+    assert "上限の 3 本に達しています" in text and "先に 1 本を本番から外して" in text and "回ほど起きる" not in text
 
 
 # ---------------------------------------------------------------- settings
