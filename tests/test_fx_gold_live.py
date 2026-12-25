@@ -760,7 +760,13 @@ def test_the_watch_alerts_on_an_unread_calendar_only_when_it_lasts(tmp_path, roo
     assert alerts(t0 + 400360, "0") == 1                                    # a new failure after a recovery
 
 
-def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root):
+@pytest.fixture
+def open_market(monkeypatch):
+    """Also when the tests run at the weekend: a fault is not confirmed while gold does not trade."""
+    monkeypatch.setattr("botterter.fx.gold.control.in_hours", lambda limits, now: True)
+
+
+def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root, open_market):
     """Rehearsal 2026-12-25: without the USDJPY rate no lot size can be computed, and every signal is skipped. One read
     is normal (the terminal loads the rate after its start); a build from before that day has no price_ok line."""
     from botterter.ops.gold_watch import GoldWatch
@@ -797,7 +803,7 @@ def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root):
     assert told(960, price_ok="0") == [] and len(told(1080, price_ok="0")) == 2   # a new failure after a recovery
 
 
-def test_the_live_calendar_alert_also_needs_a_second_read(tmp_path, root):
+def test_the_live_calendar_alert_also_needs_a_second_read(tmp_path, root, open_market):
     from botterter.ops.gold_watch import GoldWatch
 
     cfg, g = _live_cfg(tmp_path, root)

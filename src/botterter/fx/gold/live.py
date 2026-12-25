@@ -152,7 +152,8 @@ def kill_live(g: dict, on: bool, who: str = "cli") -> Path:
     p = live_kill_path(g)
     if on:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(f"botterter gold live kill by {who} {time.strftime('%Y-%m-%d %H:%M:%S')}\n", encoding="utf-8")
+        if not p.exists():                   # its time is since when the EA stands still (ops/gold_holds.py stopped_at)
+            p.write_text(f"botterter gold live kill by {who} {time.strftime('%Y-%m-%d %H:%M:%S')}\n", encoding="utf-8")
     else:
         p.unlink(missing_ok=True)
     return p
@@ -170,6 +171,11 @@ def halts(g: dict) -> list[dict]:
         except OSError:
             reason = "?"
         out.append({"login": p.stem.split("_", 1)[1], "reason": reason, "file": str(p)})
+    for s in read_statuses(g, "live"):       # (2026-12-26) one whose file could not be written, or was deleted by hand:
+        login = s.get("login")               # the EA keeps it until a 再開 (Framework.mqh CheckKill)
+        if s.get("killed") == "1" and s.get("halt") and login not in alone | {h["login"] for h in out} and \
+                resumed_at(g, login) < float(s.get("server_time") or 0):
+            out.append({"login": login, "reason": s["halt"], "file": None})
     return out
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -88,6 +89,25 @@ def quick(monkeypatch):
     monkeypatch.setattr("botterter.ops.pc_state.user_logged_on", lambda: True)
     monkeypatch.setattr("botterter.ops.pc_state.boot_time", lambda now_s=None: None)
     monkeypatch.setattr(P, "settings", lambda: (_ for _ in ()).throw(AssertionError("the test must give the settings")))
+
+
+@pytest.fixture
+def at(monkeypatch):
+    """at(2026, 12, 29, 7): it is that time (UTC) on this PC, in the real hours of the market. The EA does at once what
+    it is asked for."""
+    def stand(*utc) -> float:
+        t = datetime(*utc, tzinfo=timezone.utc).timestamp()
+        monkeypatch.setattr(time, "time", lambda: t)
+        return t
+    monkeypatch.setattr(C, "in_hours", IN_HOURS)
+    monkeypatch.setattr(C, "wait_effect", lambda *a, **k: C.Effect(True, "本番の EA が 1 秒で反映しました（建玉 0 件）。"))
+    return stand
+
+
+def _ea(g, t, **kw):
+    """The EA's status file of that time; the server's clock runs."""
+    g["server_time"] = "eet"
+    _status(g, **{"ts_utc": str(int(t)), "server_time": str(C.server_now(g, t)), **kw})
 
 
 def _snap(cfg, g, root, now=None):  # noqa: F811
@@ -200,10 +220,10 @@ def test_an_operation_says_what_still_holds_the_account(tmp_path, root):  # noqa
         assert text.startswith("▶") and "再開しました" not in text
         assert "ただし、まだ取引しません。残っている停止: 全停止、休み: " in text
         (L.common_files(g) / C.KILL_ALL_FILE).write_text("x", encoding="utf-8")
-        assert "PC 側の全体停止" in P.still_held(g) and "フォワードのデモも動き出します" not in P.still_held(g)
+        assert "PC 側の全体停止" in P.still_held(g, root) and "フォワードのデモも動き出します" not in P.still_held(g, root)
         assert "フォワードのデモも動き出します" in P.resume_question(g)
         P.resume(g, "discord:42", root)
-        assert P.still_held(g) == "" and "ただし" not in P.pause(g, False, "discord:42", root)
+        assert P.still_held(g, root) == "" and "ただし" not in P.pause(g, False, "discord:42", root)
         text = P.rest(g, "1h", "discord:42", root)
         assert "時刻になると自動で再開します" in text and "残っている" not in text
 
@@ -373,6 +393,11 @@ def test_the_restart_runs_in_the_users_task_and_waits_for_the_ea(tmp_path, root)
     _status(g, ts_utc=str(int(time.time()) + 60), connected="0")
     text = ended("live terminal restarted")
     assert "つながっていません" in text and "応答がありません" not in text
+    for off in ("terminal_trade_allowed", "ea_trade_allowed"):                 # (2026-12-26) 「EA は動いています」
+        _status(g, ts_utc=str(int(time.time()) + 60), positions="1", **{off: "0"})
+        text = ended("live terminal restarted")
+        assert text.startswith("⚠") and "自動売買がオフです" in text and "EA は動いています" not in text
+        assert "PC での作業" in text and "スマホの MT5 アプリ" in text and C.read_ops(root)[-1]["ok"] is False
     t[0] = time.time() + 3600
     text = P.restart(g, "x", root, lambda: (True, ""), **quick_)                                        # no answer
     assert "終わりません" in text and again in text and "ログオン" in text
@@ -402,6 +427,8 @@ def test_what_went_wrong_is_told_in_japanese_first():
     text = P.attempt(broken)
     assert text.startswith("⚠ 失敗しました。") and text.endswith("\n詳細（英語）: ValueError: line 3")
     assert text.index("スマホの MT5 アプリ") < text.index("詳細")
+    text = P.attempt(broken, account=False)                                     # an answer, a merge: no position in it
+    assert "スマホの MT5 アプリ" not in text and "もう一度押してください。" in text
 
 
 # ---------------------------------------------------------------- what a human types
@@ -443,6 +470,7 @@ def test_the_halt_reasons_are_told_in_japanese(tmp_path, root):  # noqa: F811
     assert "今月の損失が上限を超えました（-15,100 円、-15.1%）" == P.halt_ja(g, "month_loss: -15100 this month (-15.1% of 100000)")
     assert "開始時 100,000 円の 80% 未満" in P.halt_ja(g, "account_stop: equity 79999 < 80% of the start balance 100000")
     assert P.halt_ja(g, "something else") == "something else"
+    assert P.halt_ja(g, "halted before this start (halt file)") == "MT5 を起動し直す前からの停止です"
 
 
 def test_the_panel_shows_what_holds_trading(tmp_path, root):  # noqa: F811
@@ -697,6 +725,83 @@ def test_the_days_loss_limit_says_what_happened_and_until_when(tmp_path, root): 
     assert "市場が開くと、新規も再開します" in text and "まで" not in text
 
 
+def test_a_stop_ends_the_day_of_the_loss_limit(tmp_path, root, at):  # noqa: F811
+    """(2026-12-26) The EA begins no new day while it is stopped, so day_halted=1 stays: two days later 再開 said that the
+    day's loss limit still holds, and the EA traded at the next tick."""
+    cfg, g = _live_cfg(tmp_path, root)
+    for press, holds in (((2026, 12, 29, 7), True), ((2026, 12, 29, 22, 20), False), ((2026, 12, 31, 3), False)):
+        stopped = at(2026, 12, 29, 6)                                           # Tuesday 15:00 in Japan
+        os.utime(L.kill_live(g, True), (stopped, stopped))
+        now = at(*press)
+        _ea(g, now, day_halted="1", killed="1")
+        assert any("1 日の損失" in t for _, t in P.states(_snap(cfg, g, root))) == holds, press
+        said = P.resume_question(g, root), P.resume(g, "app:1", root)
+        limit = "残っている停止: 1 日の損失の上限（12/30（水）07:00 まで）。"
+        assert all((limit in x) == ("まだ取引しません" in x) == holds for x in said), said
+
+
+def test_the_room_of_a_day_that_is_over_is_whole_again(tmp_path, root, at):  # noqa: F811
+    """(2026-12-26) 「損失の上限が近づいています（今日 …）」 stood there the whole weekend, and for days of a 全停止."""
+    cfg, g = _live_cfg(tmp_path, root)
+    money = {"balance": "97500", "equity": "97500", "day_start_equity": "102000"}
+    left = lambda: P.room(_snap(cfg, g, root)["status"], LIM)["今日"]                                # noqa: E731
+    _ea(g, at(2026, 12, 18, 7), **money)                                        # Friday 16:00 in Japan
+    assert left() == pytest.approx(600)
+    friday = str(C.server_now(g, at(2026, 12, 18, 21, 54)))
+    _ea(g, at(2026, 12, 19, 3), **money, server_time=friday)
+    assert left() == pytest.approx(4875)                                        # Saturday
+    _ea(g, at(2026, 12, 20, 22, 20), **money)
+    assert left() == pytest.approx(4875)                                        # Monday 07:20: only currencies quote
+    stopped = at(2026, 12, 29, 6)
+    os.utime(L.kill_live(g, True), (stopped, stopped))
+    for utc, room in (((2026, 12, 29, 7), 600), ((2026, 12, 31, 3), 4875)):
+        _ea(g, at(*utc), **money, killed="1")
+        assert left() == pytest.approx(room), utc
+
+
+def test_a_rest_shorter_than_the_days_loss_limit_promises_no_start(tmp_path, root, at):  # noqa: F811
+    """(2026-12-26) 「時刻になると自動で再開します」, while the limit held the account until the next day."""
+    _, g = _live_cfg(tmp_path, root)
+    _ea(g, at(2026, 12, 29, 7), day_halted="1")
+    text = P.rest(g, "1h", "app:1", root)
+    assert "ただし、休みのあとも、まだ取引しません。残っている停止: 1 日の損失の上限（12/30（水）07:00 まで）。" in text
+    assert "自動で再開" not in text
+    text = P.rest(g, "day", "app:1", root)                                      # it ends with the limit
+    assert "残っている" not in text and "時刻になると自動で再開します（早めるときは「休みを終える」。Discord では「再開」）" in text
+
+
+def test_a_position_left_open_under_a_stop_is_told_with_it(tmp_path, root):  # noqa: F811
+    """(2026-12-26) XM refused a close: 「全停止中」 stood there as if everything were closed."""
+    cfg, g = _live_cfg(tmp_path, root)
+    one = {"killed": "1", "positions": "1", "pos": "78001:buy:0.01:2650:2643:2664:120:1"}
+    L.kill_live(g, True)
+    (L.common_files(g) / C.KILL_ALL_FILE).write_text("x", encoding="utf-8")
+    (L.host_dir(g) / "halt_123.txt").parent.mkdir(parents=True, exist_ok=True)
+    (L.host_dir(g) / "halt_123.txt").write_text("week_loss: x\t2026.12.24 13:31:00\n", encoding="utf-8")
+    now = C.server_now(g)
+    for closed, kw, words in ((False, {}, "建玉 1 件を閉じています"), (True, {}, "建玉 1 件は市場が開いたら閉じます"),
+                              (False, {"ea_trade_allowed": "0"}, "建玉 1 件をまだ閉じられません"),
+                              (False, {"positions": "0", "pos": ""}, None)):
+        _status(g, server_time=str(now), **{**one, **kw})
+        snap = {**_snap(cfg, g, root), "closed": closed}
+        for stop in ("**全停止中**", "**自動停止中**", "PC 側の全体停止"):
+            text = _state(snap, stop)
+            assert words in text if words else "建玉" not in text, (stop, text)
+    _status(g, server_time=str(now), ts_utc=str(int(time.time()) - 1200), **one)
+    assert "建玉" not in _state(_snap(cfg, g, root), "**全停止中**")                # what a silent EA last said is old
+
+
+def test_an_automatic_stop_without_its_file_can_be_resumed(tmp_path, root, at):  # noqa: F811
+    """(2026-12-26) 稼働中 stood there, and 「再開するものはありません」."""
+    cfg, g = _live_cfg(tmp_path, root)
+    _ea(g, at(2026, 12, 29, 7), killed="1", halt="week_loss: -8100 this week (-8.1% of 100000)")
+    snap = _snap(cfg, g, root)
+    assert P.stopped(snap) and "今週の損失が上限を超えました（-8,100 円、-8.1%）" in _state(snap, "自動停止中")
+    assert "・自動停止: 今週の損失" in P.resume_question(g, root) and "数え直します" in P.resume_question(g, root)
+    assert P.resume(g, "app:1", root).startswith("▶ GOLD 本番を再開しました")
+    assert (L.host_dir(g) / "resume_123.txt").read_text(encoding="utf-8") == "0\n" and P.held(g) == []
+
+
 def test_the_days_loss_limit_is_named_after_an_operation_too(tmp_path, root):  # noqa: F811
     _, g = _live_cfg(tmp_path, root)
     with LiveEa(g, day_halted="1"):
@@ -776,7 +881,7 @@ def test_a_release_window_says_that_positions_are_closed(tmp_path, root):  # noq
 
 def test_the_lanes_that_nobody_looks_at_are_told_as_the_watch_sees_them(tmp_path, root):  # noqa: F811
     st = root / "state"
-    demo, worker = "デモの EA", "自動処理"
+    demo, worker = "フォワードの EA", "自動処理"
     word = lambda: {x["name"]: x["word"] for x in GF.lanes(root)}                                 # noqa: E731
     text = lambda: {x["name"]: x["text"] for x in GF.lanes(root)}                                 # noqa: E731
     assert word() == {worker: "不明"} and text()[worker]                                       # nothing there yet
@@ -827,6 +932,25 @@ def test_a_calendar_not_read_yet_in_a_closed_market_is_no_fault(tmp_path, root):
                                        "カレンダー 開場待ち")) != fault
     _status(g, server_time=str(now - 1000))
     assert "カレンダー OK" in P.panel_text(_snap(cfg, g, root))
+
+
+def test_a_calendar_from_before_the_weekend_is_no_fault_until_gold_trades(tmp_path, root, at):  # noqa: F811
+    """(2026-12-26) On a Monday the server's clock runs again with the currencies, an hour before gold; the EA reads the
+    calendar at gold's first tick, and what it read on Friday is too old by then."""
+    cfg, g = _live_cfg(tmp_path, root)
+    for utc, fault in (((2026, 12, 27, 22, 6), False), ((2026, 12, 27, 23, 4), False), ((2026, 12, 27, 23, 6), True)):
+        _ea(g, at(*utc), news_ok="0")
+        text = P.panel_text(_snap(cfg, g, root))
+        assert ("カレンダー **NG**" in text) == fault == ("カレンダー 開場待ち" not in text), utc
+
+
+def test_what_leaves_a_rehearsal_does_not_leave_the_real_account(tmp_path, root):  # noqa: F811
+    cfg, g, m, magic, _, _ = _live_version(tmp_path, root)
+    C.stop_module(g, magic, m.name, m.version, "人間が アプリ で外しました")
+    _status(g)
+    snap = _snap(cfg, g, root)
+    assert "**本番から外します**" in P.panel_text(snap)
+    assert "**リハーサルから外します**" in P.panel_text({**snap, "rehearsal": {"modules": 1}})
 
 
 def test_every_gold_button_reaches_its_operation(tmp_path, root, monkeypatch):  # noqa: F811

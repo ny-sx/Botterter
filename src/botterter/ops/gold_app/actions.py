@@ -145,14 +145,14 @@ class Actions:
                 start, end, what = _event(d)
                 return Plan(lambda: P.event(g, start, end, what, who, root))
             case "resume":
-                question = P.resume_question(g)
+                question = P.resume_question(g, root)
                 if question is None:
-                    raise Refused(409, P.nothing_to_lift(g))
+                    raise Refused(409, P.nothing_to_lift(g, root))
                 return Plan(lambda: P.resume(g, who, root), question, "再開する", pin=True)
             case "unpause":
                 if not C.read_control(g)["pause"]:
-                    raise Refused(409, "新規だけの停止は、入っていません。" + P.still_held(g))
-                left = P.still_held(g, P.PAUSED)
+                    raise Refused(409, "新規だけの停止は、入っていません。" + P.still_held(g, root))
+                left = P.still_held(g, root, P.PAUSED)
                 return Plan(lambda: P.pause(g, False, who, root),
                             f"新規の停止を解除します。{left}" if left else "新規エントリーを再開します。",
                             "解除する" if left else "再開する", pin=True)
@@ -160,7 +160,7 @@ class Actions:
                 w = next((w for w in C.read_control(g)["windows"] if f"{w['from']}-{w['to']}" == key), None)
                 if w is None:
                     raise Refused(409, "その予定は、もうありません。")
-                on, left = w["from"] <= C.server_now(g), P.still_held(g, P.RESTING + P.window_text(g, w))
+                on, left = w["from"] <= C.server_now(g), P.still_held(g, root, P.RESTING + P.window_text(g, w))
                 if left:
                     then = ("いまの休みが終わります。" if on else "この時間の休みがなくなります。") + left
                 elif on:
@@ -173,8 +173,10 @@ class Actions:
             case "remove":
                 return Plan(lambda: P.remove(g, key, who, root), P.remove_question(key, root), "外す", ends=True)
             case "restart":
+                early = ("いまは 1 日の損失の上限で止まっています。起動し直すと、EA が今日の損失を数え直すので、今日のうちに取引を"
+                         "再開することがあります。" if P.day_limit_until(g, root) else "")
                 return Plan(lambda: P.restart(g, who, root), "本番の MT5 を閉じて、起動し直します。終わるまで 2〜4 分かかり、"
-                            "その間 EA は動きません。損切りと利確は XM のサーバーに残ります。", "再起動する")
+                            f"その間 EA は動きません。損切りと利確は XM のサーバーに残ります。{early}", "再起動する")
             case "restart_ops":                             # after a merge, away from the PC (human request 2026-12-25)
                 store = af.AutofixStore(self.views.autofix)
                 return Plan(lambda: post_merge.ask_ops_restart(store, eq_busy=self.eq_busy),
@@ -230,7 +232,7 @@ class Actions:
         return {"id": job["id"]}
 
     async def _work(self, job: dict, plan: Plan, device: dict) -> None:
-        text = await asyncio.to_thread(P.attempt, plan.work)
+        text = await asyncio.to_thread(P.attempt, plan.work, account=plan.account and not plan.ref)
         ok = text.startswith(WORKED)
         if plan.account and not plan.ref and RH.running(self.views.root):     # ref: 昇格 / 見送る, in the real books
             text = REHEARSAL + text

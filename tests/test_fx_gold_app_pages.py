@@ -10,6 +10,7 @@ import contextlib
 import re
 import shutil
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import chrome
@@ -45,13 +46,20 @@ class Shown(Views):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.over: dict = {}
-        self.rehearsal, self.host = False, None
+        self.rehearsal, self.host, self.why = False, None, None         # why: a version has to leave the account
 
     def live(self) -> dict:
         return {**super().live(), **self.over}
 
     def strategies(self) -> dict:
         return {**super().strategies(), "rehearsal": self.rehearsal}
+
+    def results(self) -> dict:
+        return {**super().results(), "rehearsal": self.rehearsal}
+
+    def module(self, key: str) -> dict | None:
+        d = super().module(key)
+        return {**d, "rehearsal": self.rehearsal, "live": d["live"] and {**d["live"], "why": self.why}}
 
     def forward(self) -> dict:
         d = super().forward()
@@ -74,9 +82,10 @@ def world(tmp_path_factory):
 @pytest.fixture
 async def site(world, browser, tmp_path):
     """The app at s.url, with one registered iPhone. Its faults: paths in s.broken answer with an error, those in
-    s.silent not before s.go is set, s.down = as Tailscale answers while ops is off, s.files = other contents of a
-    file. s.sent: the presses; each is answered with s.question[op], or with a receipt whose outcome is s.outcome."""
-    s = SimpleNamespace(world=world, broken=set(), silent=set(), down=False, files={}, sent=[], question={},
+    s.silent not before s.go is set, those in s.down as Tailscale does while ops is off, those in s.cut with half of
+    their answer ("*": all of them); s.files = other contents of a file. s.sent: the presses; each is answered with
+    s.question[op], or with a receipt whose outcome is s.outcome."""
+    s = SimpleNamespace(world=world, broken=set(), silent=set(), down=set(), cut=set(), files={}, sent=[], question={},
                         go=asyncio.Event(), outcome={"done": True, "ok": True, "text": "済みました。"},
                         views=Shown(**world.views))
 
@@ -85,13 +94,14 @@ async def site(world, browser, tmp_path):
         path, api = request.path, request.path.startswith("/api/")
         if path in s.files:
             return web.Response(text=s.files[path], content_type="text/javascript")
-        if api and s.down:
+        if path in s.down or (api and "*" in s.down):
             return web.Response(text="<html>502</html>", status=502, content_type="text/html")
         if path in s.silent or (api and "*" in s.silent):
             await s.go.wait()
         if path in s.broken:
             return web.json_response({"error": S.broken(request.method, KeyError("見本の故障"))}, status=500)
-        return await handler(request)
+        answer = await handler(request)
+        return web.Response(text=answer.text[:-3], content_type="application/json") if path in s.cut else answer
 
     async def press(device, d):
         s.sent.append(d)
@@ -189,13 +199,41 @@ async def test_an_error_in_the_pc_leaves_the_last_state_and_every_way_to_stop(si
         await says(t, "稼働中", where=STATE)
         site.broken = {"/api/live"}
         said = await says(t, "今の状態を読めません", "とは違うことがあります", where=STATE)
-        assert "稼働中" not in said and "全停止" in said
+        assert "稼働中" not in said and "「全停止」は使えます。ほかの操作は、効かないことがあります" in said
         assert "新規を止める" in await t.js(TEXT) and "残高（12/16 22:50）" in await t.js(TEXT)
         await tap(t, "全停止")
         await says(t, "済みました", where=BARS)
         site.broken = set()
         await says(t, "稼働中", where=STATE)                             # and by itself, once it can be read again
     assert ops(site) == ["kill"]
+
+
+async def test_only_the_figures_fade_while_the_pc_is_asked(site):
+    async with site.tab() as t:
+        await says(t, "稼働中", where=STATE)
+        site.silent = {"/api/me"}
+        await t.open(f"{site.url}/")
+        await says(t, "つないでいます", "全停止", where=STATE)
+        seen = "(x) => getComputedStyle(document.querySelector(x)).opacity"
+        await t.until(f"({seen})('.group.top') === '0.5'")
+        assert await t.js(f"['.state', '.operations'].map({seen})") == ["1", "1"]
+
+
+async def test_nothing_is_replaced_under_a_finger(site):
+    """A refresh between a finger's down and up took the button away, and what came in its place was pressed."""
+    asked = "performance.getEntriesByName(location.origin + '/api/live').length"
+    async with site.tab(fast=True) as t:
+        await says(t, "稼働中", where=STATE)
+        await asyncio.sleep(0.6)                                        # 6 seconds of the page: it asks again when seen
+        site.views.over = {"closed": True}
+        n = await t.js(f"(() => {{ window.was = document.querySelector('.halt'); dispatchEvent(new PointerEvent("
+                       f"'pointerdown')); document.dispatchEvent(new Event('visibilitychange')); return {asked}; }})()")
+        await t.until(f"{asked} > {n}")
+        await asyncio.sleep(0.15)
+        assert await t.js("window.was.isConnected")
+        await t.js("dispatchEvent(new PointerEvent('pointerup'))")
+        await says(t, "市場は閉まっています", where=STATE)
+        assert not await t.js("window.was.isConnected")
 
 
 async def test_one_failed_answer_is_not_worth_a_word(site):
@@ -237,6 +275,9 @@ async def test_a_pc_that_went_silent_says_so_on_every_page(site):
         await t.js("document.getElementById('code').value = '1234'")
         await asyncio.sleep(2)                                          # one refresh of 本番 is due in it
         assert await t.js("document.getElementById('code').value") == "1234"
+        await t.js("document.querySelector('summary').click()")         # a device that was lost: the app comes first
+        said = await says(t, "登録した端末のアプリで", "赤い「全停止」を押します", "/gold_stop")
+        assert said.index("赤い「全停止」") < said.index("/gold_stop")
 
 
 async def test_the_state_says_what_holds_and_what_helps(site):
@@ -282,6 +323,9 @@ async def test_全停止_is_on_the_first_screen_whatever_holds(site, device):
                 "(() => { const [a, b] = ['.halt', '#tabs'].map((x) => document.querySelector(x)"
                 ".getBoundingClientRect()); return [a.top, a.bottom, b.top]; })()")
             assert 0 < top and (device == "pc" or bottom < low - 12), over
+            if "states" not in over:                                    # a near limit does not hold the account
+                assert "稼働中" in await t.js(STATE) and ("account" in over) == (
+                    "損失の上限が近づいています" in await t.js(STATE)), over
             assert await t.js(f"document.elementFromPoint(...{list(await t.place('document.querySelector(`.halt`)'))})"
                               ".closest('.halt') !== null")
             if over.get("restart"):                                     # not beside another large button
@@ -330,15 +374,41 @@ async def test_a_全停止_that_failed_never_looks_like_one_that_worked(site):
         s.broken = {"/api/act"}
         await tap(t, "全停止")
         await says(t, "見本の故障", "/gold_stop", where=f"{SHEET}.innerText")
-        s.broken, s.down = set(), True
-        await tap(t, "もう一度、全停止を送る")                              # ops is off, and the bot of Discord with it
-        said = await says(t, "返事をしません", "EA は取引を続けます", "スマホの MT5 アプリ", where=f"{SHEET}.innerText")
-        assert "/gold_stop" not in said and "リハーサル中は 2 つ目のデモ口座" in said
-        s.down = False
+        s.broken, s.down = set(), {"*"}
+        await tap(t, "もう一度、全停止を送る")                              # ops is off, and mostly Discord's bot with it
+        said = await says(t, "EA は取引を続けます", "スマホの MT5 アプリ", "も 1 回試します", where=f"{SHEET}.innerText")
+        assert said.index("スマホの MT5 アプリ") < said.index("/gold_stop") and "リハーサル中は 2 つ目のデモ口座" in said
+        s.down = set()
         await tap(t, "もう一度、全停止を送る")
         await says(t, "済みました", where=BARS)
         assert not await t.js("document.querySelector('dialog[open]')")
     assert ops(s) == ["kill"]
+
+
+async def test_a_全停止_whose_outcome_nobody_knows_names_the_other_ways(site):
+    """It arrived at the PC, but was everything closed? The sheet comes when the answer cannot be read, and when there
+    is none for a minute and a half."""
+    s = site
+    async with s.tab(fast=True) as t:
+        await says(t, "稼働中")
+        s.broken, s.down = {"/api/act/1"}, {"/api/act/2"}
+        await tap(t, "全停止")
+        await says(t, "停止の指示は PC に届いています", "見本の故障", "/gold_stop", "MT5 アプリ", where=f"{SHEET}.innerText")
+        await tap(t, "もう一度、全停止を送る")
+        await t.until("!document.querySelector('dialog[open]')")
+        await t.until(f"{SHEET}?.innerText.includes('停止の指示は PC に届いています')", 20)        # other answers: 36 s
+    assert ops(s) == ["kill", "kill"]
+
+
+async def test_an_answer_that_was_cut_off_is_no_app_that_stands_still(site):
+    """A mobile line: half of an answer came. It said that the app does not run, and named Discord last."""
+    site.cut = {"/api/act"}
+    async with site.tab() as t:
+        await says(t, "稼働中")
+        await tap(t, "全停止")
+        said = await says(t, "PC につながりません", where=f"{SHEET}.innerText")
+        assert "アプリが動いていません" not in said and said.index("/gold_stop") < said.index("スマホの MT5 アプリ")
+    assert ops(site) == ["kill"]
 
 
 # ---------------------------------------------------------------- a finger does what was meant
@@ -366,12 +436,76 @@ async def test_a_double_tap_on_休む_chooses_nothing(site):
     assert site.sent == [{"op": "rest", "key": "4h"}]
 
 
-async def test_a_rest_that_ends_before_the_market_opens_cannot_be_chosen(site):
-    site.views.over = {"closed": True, "opens": time.time() + 2 * 3600, "next_day": time.time() + 9 * 3600}
+async def test_only_a_row_that_leads_on_has_an_arrow(site):
+    """「›」 stood behind the rows that close every position at once."""
+    icons = f"[...{SHEET}.querySelectorAll('.choice')].map((e) => e.querySelectorAll('svg').length)"
     async with site.tab() as t:
         await tap(t, "休む")
-        assert "「新規を止める」か「全停止」" in await says(t, "市場は閉まっています", "市場が開く前に終わります", where=f"{SHEET}.innerText")
-        assert await t.js(f"[...{SHEET}.querySelectorAll('.choice')].map((e) => e.disabled)") == [True, False, False]
+        await says(t, "4 時間", where=f"{SHEET}.innerText")
+        assert await t.js(icons) == [1, 1, 1]
+        await t.js(f"{SHEET}.close()")
+        await tap(t, "その他")
+        await says(t, "MT5 を再起動", where=f"{SHEET}.innerText")
+        assert set(await t.js(icons)) == {2}
+
+
+async def test_a_rest_that_ends_before_the_market_opens_cannot_be_chosen(site):
+    """In a closed market; opens None: a holiday, nobody knows when it opens."""
+    other = "「新規を止める」か「全停止」"
+    async with site.tab() as t:
+        await says(t, "稼働中")
+        for opens, paused, off, words, never in (
+                (2, False, [True, False, False], ("に開きます", "開いたらすぐに建玉を全部閉じ", "自動で再開", other), "選べません"),
+                (30, False, [True] * 3, ("に開きます", "どの休みも、開く前に終わるので、いまは選べません", other), "自動で再開"),
+                (None, True, [False] * 3, ("までに開いたら、すぐに建玉を全部閉じ", "休みのあとも「新規を再開」を押すまで"), "に開きます")):
+            at = time.time()
+            await now(t, site, closed=True, paused=paused, next_day=at + 9 * 3600, opens=opens and at + opens * 3600,
+                      position_count=(opens or 0) + 2)
+            await says(t, f"建玉 {(opens or 0) + 2} 件")
+            await tap(t, "休む")
+            said = await says(t, "市場は閉まっています", *words, where=f"{SHEET}.innerText")
+            assert never not in said, said
+            assert await t.js(f"[...{SHEET}.querySelectorAll('.choice')].map((e) => e.disabled)") == off
+            await t.js(f"{SHEET}.close()")
+
+
+async def test_the_rest_does_not_promise_a_start_that_the_loss_limit_of_the_day_forbids(site):
+    async with site.tab() as t:
+        await says(t, "稼働中")
+        await tap(t, "休む")
+        await says(t, "そのあとは、自動で再開します", where=f"{SHEET}.innerText")
+        await t.js(f"{SHEET}.close()")
+        await now(t, site, day_until=time.time() + 5 * 3600, position_count=3)
+        await says(t, "建玉 3 件")
+        await tap(t, "休む")
+        said = await says(t, "1 日の損失の上限で止まっているので、休みが先に終わっても、", " までは取引しません", where=f"{SHEET}.innerText")
+        assert "自動で再開" not in said
+
+
+async def _event_at(t, hours: float) -> str:
+    """The time of an event, so many hours from now: in Japan's time, whatever the clock of this PC is."""
+    iso = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(time.time() + (9 + hours) * 3600))
+    await t.js(f"(() => {{ const e = document.getElementById('event-when'); e.value = {iso!r}; "
+               "e.dispatchEvent(new Event('input')); })()")
+    return iso
+
+
+async def test_an_event_in_a_closed_market_closes_nothing_before_it_opens(site):
+    """「登録すると、すぐに建玉を全部閉じます」 stood there on a Saturday (2026-12-26)."""
+    async with site.tab() as t:
+        await says(t, "稼働中")
+        for opens, cases in ((3, ((1, "は、市場が閉まっています。建玉はそのまま残ります"), (3, "市場が開いたら、すぐに建玉を全部閉じます"),
+                                  (0.25, "は、市場が閉まっています。建玉はそのまま残ります"), (8, "は、建玉なし・新規なしになります"))),
+                             (None, ((0.25, "この間に市場が開いたら、すぐに建玉を全部閉じます"), (8, "は、建玉なし・新規なしになります")))):
+            await now(t, site, closed=True, opens=opens and time.time() + opens * 3600, position_count=(opens or 0) + 2)
+            await says(t, f"建玉 {(opens or 0) + 2} 件")
+            await tap(t, "その他")
+            await tap(t, "イベントを登録")
+            await t.until("Boolean(document.getElementById('event-when'))")
+            for hours, words in cases:
+                await _event_at(t, hours)
+                assert "登録すると" not in await says(t, words, where=f"{SHEET}.innerText"), hours
+            await t.js("document.querySelectorAll('dialog').forEach((d) => d.close())")
 
 
 async def test_the_return_key_registers_no_event_and_the_button_says_what_it_does(site):
@@ -385,18 +519,12 @@ async def test_the_return_key_registers_no_event_and_the_button_says_what_it_doe
         await asyncio.sleep(0.6)
         assert site.sent == [] and await t.js("document.getElementById('event-when').value") == ""
 
-        async def at(hours):
-            """In Japan's time, whatever the clock of this PC is."""
-            iso = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(time.time() + (9 + hours) * 3600))
-            await t.js(f"(() => {{ const e = document.getElementById('event-when'); e.value = {iso!r}; "
-                       "e.dispatchEvent(new Event('input')); })()")
-            return iso
-        await at(-3)
+        await _event_at(t, -3)
         await says(t, "もう過ぎています", where=f"{SHEET}.innerText")
         assert await t.js(f"{button('登録する')}.disabled")
-        await at(0.25)
+        await _event_at(t, 0.25)
         await says(t, "登録すると、すぐに建玉を全部閉じます", where=f"{SHEET}.innerText")
-        iso = await at(30)
+        iso = await _event_at(t, 30)
         assert "すぐに" not in await says(t, "は、建玉なし・新規なしになります", where=f"{SHEET}.innerText")
         await tap(t, "登録する")
         await says(t, "済みました", where=BARS)
@@ -471,7 +599,13 @@ async def test_a_switch_of_the_notifications_stays_as_it_was_set(site):
     first, second, *_ = before
     boxes = "[...document.querySelectorAll('input[role=switch]')]"
     async with site.tab("#/settings") as t:
-        await says(t, "Tailscale をオンにして", site.url)                  # how another device gets in
+        said = await says(t, "Tailscale をオンにして", "tailscale serve status")      # on the PC: not the phone's address
+        assert site.url not in said
+        site.app.address = lambda: "https://pc.made-up.ts.net"
+        await t.js("location.hash = '#/strategies'")
+        await says(t, "すべて")
+        await t.js("location.hash = '#/settings'")
+        assert "tailscale serve" not in await says(t, "ブラウザで https://pc.made-up.ts.net を開き")
         await t.js(f"{boxes}[0].click()")
         await says(t, "保存しました")
         await t.js("location.hash = '#/strategies'")
@@ -486,25 +620,54 @@ async def test_a_switch_of_the_notifications_stays_as_it_was_set(site):
 
 async def test_a_rehearsal_is_never_called_the_real_account(site):
     s = site
-    s.views.rehearsal, s.views.over = True, {"rehearsal": True}
+    s.views.rehearsal, s.views.over, s.views.why = True, {"rehearsal": True}, "見本の理由"
+    key = f"gold_sample_trend@{s.world.versions['gold_sample_trend']}"
     async with s.tab() as t:
         await says(t, "リハーサルの戦略 2 本", "本物のお金は動いていません")
-        await t.js("location.hash = '#/strategies'")
-        said = await says(t, "リハーサル中は、2 つ目のデモ口座でも")
-        assert re.search(r"リハーサル \d+ 回（\d+ 勝）", said) and not re.search(r"本番 \d+ 回", said)
+        await tap(t, "その他")
+        await says(t, "選んだ戦略だけ、リハーサルから外します", where=f"{SHEET}.innerText")
+        await t.js(f"{SHEET}.close()")
+        for page, words in (("results", ("2 つ目のデモ口座の成績です",)), ("strategies", ("リハーサル中は、2 つ目のデモ口座でも",)),
+                            (f"module/{key}", ("リハーサルの成績", "リハーサルから外れます: 見本の理由"))):
+            await t.js(f"location.hash = '#/{page}'")
+            said = await says(t, *words)
+            assert not re.search(r"本番 \d+ 回|本番の成績|本番から外れます", said), page
+            assert page != "strategies" or re.search(r"リハーサル \d+ 回（\d+ 勝）", said)
+        s.broken = {"/api/live"}
+        await t.js("location.hash = '#/live'")
+        await says(t, "今の状態を読めません", "リハーサル中（2 つ目のデモ口座）", where=STATE)
+
+
+async def test_the_trial_shows_the_fall_in_r_when_that_is_nearer(site):
+    """(2026-12-26) Half of the money of the trial was left, and one more loss would have taken the version out."""
+    s = site
+    one = Shown(**s.world.views).live()["modules"][0]
+    trial = {**one, "trial": [7, 30], "trial_limit": 30000.0, "limit_r": 7.5, "why": None}
+    meters = "[...document.querySelectorAll('.meter')].map((e) => e.innerText).filter((x) => /試用の|外す/.test(x)).join()"
+    async with s.tab() as t:
+        await says(t, "稼働中")
+        for left_r, left, shown in ((0.5, 15300.0, True), (4.0, 15200.0, False), (4.0, 25000.0, False),
+                                    (0.5, 900.0, False)):
+            await now(t, s, modules=[{**trial, "left_r": left_r, "trial_left": left}])
+            said = await says(t, f"あと {left:,.0f} 円", where=meters)
+            assert ("外す基準まで" in said, "あと 0.5 R" in said) == (shown, shown), said
 
 
 async def test_the_live_page_shows_what_the_pc_says_of_the_parts_and_of_the_removal(site):
     """The figures come out of the made-up lane itself: a slip in a field's name shows an empty bar and no error."""
     s = site
     async with s.tab() as t:
-        said = await says(t, "試用の損失の枠", "外す基準まで", "デモの EA OK", "自動処理 OK")
+        said = await says(t, "試用の損失の枠", "外す基準まで", "フォワードの EA OK", "自動処理 OK")
         assert "あと 32,310 円" in said and "試用 12 / 30 回" in said
         await t.js("[...document.querySelectorAll('summary')].find((e) => e.innerText.includes('外れる決まり')).click()")
         await says(t, *(x.split("。")[0] for x in s.views.live()["removal"]))
-        await now(t, s, lanes=[{"name": "デモの EA", "word": "NG", "text": "応答がありません。"},
+        await now(t, s, lanes=[{"name": "フォワードの EA", "word": "NG", "text": "応答がありません。"},
                                {"name": "自動処理", "word": "不明", "text": "見張りの記録を読めません。"}])
-        await says(t, "デモの EA NG", "自動処理 不明", "デモの EA: 応答がありません。", "自動処理: 見張りの記録を読めません。")
+        await says(t, "フォワードの EA NG", "自動処理 不明", "フォワードの EA: 応答がありません。",
+                   "自動処理: 見張りの記録を読めません。")
+        dots = await t.js("[...document.querySelectorAll('.lights span')].slice(-2).map((e) => "
+                          "e.querySelector('.dot').className)")
+        assert dots == ["dot fault", "dot rest"]                        # not known is neither good nor a fault
 
 
 async def test_two_versions_of_a_name_can_be_told_apart(site):
@@ -522,41 +685,79 @@ async def test_two_versions_of_a_name_can_be_told_apart(site):
 
 async def test_the_forward_page_says_when_the_demo_does_not_trade(site):
     async with site.tab("#/forward") as t:
-        assert "デモの EA" not in await says(t, "デモの損益")
-        site.views.host = {"name": "デモの EA", "word": "NG", "text": "応答がありません。デモでの取引が止まっています。"}
+        assert "フォワードの EA" not in await says(t, "デモの損益")
+        site.views.host = {"name": "フォワードの EA", "word": "NG", "text": "応答がありません。フォワードの取引が止まっています。"}
         await t.js("location.hash = '#/live'")
         await says(t, "稼働中")
         await t.js("location.hash = '#/forward'")
-        await says(t, "デモの EA: ", "デモでの取引が止まっています")
+        await says(t, "フォワードの EA: ", "フォワードの取引が止まっています")
 
 
 # ---------------------------------------------------------------- the pages change with a merge
+VERSION = "document.querySelector('meta[name=version]').content"
+
+
+async def _kept(t, s) -> str:
+    """The page out of the set that the service worker keeps; its version."""
+    await says(t, "稼働中")
+    await t.until("navigator.serviceWorker.ready.then(() => Boolean(navigator.serviceWorker.controller))")
+    await t.open(f"{s.url}/")
+    await says(t, "稼働中")
+    return await t.js(VERSION)
+
+
+def _changed(folder: Path, monkeypatch) -> None:
+    """Other pages from the next start of ops on."""
+    shutil.copytree(S.WEB, folder)
+    md = folder / "md.js"
+    md.write_text(md.read_text(encoding="utf-8") + "\nexport const NEW = 1;\n", encoding="utf-8")
+    monkeypatch.setattr(S, "WEB", folder)
+
+
 async def test_an_open_page_becomes_the_new_one_whole_and_not_under_a_sheet(site, tmp_path, monkeypatch):
     s = site
-    version = "document.querySelector('meta[name=version]').content"
     async with s.tab(fast=True) as t:
-        await says(t, "稼働中")
-        await t.until("navigator.serviceWorker.ready.then(() => Boolean(navigator.serviceWorker.controller))")
-        await t.open(f"{s.url}/")                                       # from now on out of the kept set
-        await says(t, "稼働中")
-        old = await t.js(version)
-        shutil.copytree(S.WEB, tmp_path / "web")
-        md = tmp_path / "web" / "md.js"
-        md.write_text(md.read_text(encoding="utf-8") + "\nexport const NEW = 1;\n", encoding="utf-8")
-        monkeypatch.setattr(S, "WEB", tmp_path / "web")
+        old = await _kept(t, s)
+        _changed(tmp_path / "web", monkeypatch)
+        s.outcome = {"done": False, "ok": None, "text": ""}
+        await tap(t, "新規を止める")
+        await says(t, "EA の返事を待っています", where=BARS)
         await tap(t, "その他")
         await s.restart()
-        await t.until("caches.keys().then((k) => k.length === 1 && k[0])")
-        await asyncio.sleep(3)
-        assert await t.js(version) == old and await t.js("document.querySelectorAll('dialog[open]').length") == 1
+        await t.until(f"caches.keys().then((k) => k.length === 1 && !k[0].endsWith({old!r}))")     # it is on the phone
+        await asyncio.sleep(2)
+        assert await t.js(VERSION) == old and await t.js("document.querySelectorAll('dialog[open]').length") == 1
         await t.js(f"{SHEET}.close()")
-        await t.until(f"{version} !== {old!r}", 15)
+        await asyncio.sleep(2)
+        assert await t.js(VERSION) == old                               # nor while an answer is awaited
+        s.outcome = {"done": True, "ok": True, "text": "済みました。"}
+        await t.until(f"{VERSION} !== {old!r}", 15)
         await says(t, "稼働中")
         assert await t.js("import('/md.js').then((m) => m.NEW)") == 1
+
+
+async def test_a_new_version_waits_for_the_end_of_a_comment(site, tmp_path, monkeypatch):
+    s = site
+    text = "document.querySelector('form textarea')"
+    async with s.tab() as t:
+        old = await _kept(t, s)
+        _changed(tmp_path / "web", monkeypatch)
+        await t.js("location.hash = '#/reports'")
+        await t.until(f"Boolean({text})")
+        await t.js(f"{text}.focus()")
+        await t.type("見本の")
+        await s.restart()
+        await t.js("navigator.serviceWorker.getRegistration().then((r) => r.update()).then(() => 1)")
+        await t.until(f"caches.keys().then((k) => k.length === 1 && !k[0].endsWith({old!r}))")
+        await asyncio.sleep(0.5)
+        assert await t.js(VERSION) == old and await t.js(f"{text}.value") == "見本の"
+        await t.js(f"{text}.value = ''; {text}.dispatchEvent(new Event('input')); location.hash = '#/live'")
+        await t.until(f"{VERSION} !== {old!r}")
+        await says(t, "稼働中")
 
 
 async def test_a_page_that_does_not_load_says_how_to_stop(site):
     """A part that does not fit the others left the screen empty."""
     site.files = {"/charts.js": "export const curve = ;"}
     async with site.tab(fast=True) as t:
-        await says(t, "画面を読み込めません", "/gold_stop", "MT5 アプリ")
+        await says(t, "画面を読み込めません", "/gold_stop", "MT5 アプリ", "2 つ目のデモ口座", "新しい建玉が出たら")

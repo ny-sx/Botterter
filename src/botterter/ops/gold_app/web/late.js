@@ -9,6 +9,7 @@ setTimeout(() => {
   const card = make("section", "card", "");
   card.append(make("p", "title", "画面を読み込めません"),
     make("p", "", "EA は、アプリとは別に動いています。本番を止めるときは、Discord で /gold_stop を実行します。"),
-    make("p", "", "Discord も返事をしないときは、スマホの MT5 アプリの「トレード」で、建玉の行を左にスワイプして閉じます。"), again);
+    make("p", "", "Discord も返事をしないときは、スマホの MT5 アプリで、EA が取引している口座（リハーサル中は 2 つ目のデモ口座）を開き、"
+      + "「トレード」で建玉の行を左にスワイプして閉じます。閉じたあとも、ときどき見て、新しい建玉が出たらまた閉じます。"), again);
   blank.replaceWith(card);
 }, 15000);

@@ -43,8 +43,9 @@ from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
 from .gold_faults import details_ja, restart, why
 from .gold_holds import (  # noqa: F401 - what holds the account; others take them from here
-    PAUSED, RESTING, STOPPED_ALL, UNREAD, after_rest, halt_ja, held, nothing_to_lift, num, remaining, resume_question,
-    states, still_held, stopped, unread_at_rest, window_text)
+    PAUSED, RESTING, STOPPED_ALL, UNREAD, after_rest, day_end, day_limit_until, day_stop, halt_ja, held,
+    limits_now, nothing_to_lift, num, remaining, resume_question, states, still_held, stopped, stopped_at,
+    unread_at_rest, window_text)
 
 log = logging.getLogger(__name__)
 EVERY_S = 120                    # how often the panel is looked at
@@ -112,18 +113,9 @@ def _person(who: str) -> tuple[str, str]:
     return ("アプリ", who) if who.startswith("app:") else ("Discord", who.removeprefix("discord:"))
 
 
-def _limits(root: Path | None) -> dict | None:
-    """For what a rest in a closed market says: a limits file that cannot be read must not hold up the rest itself."""
-    try:
-        return RH.limits(root)[0]
-    except Exception:                       # noqa: BLE001
-        log.warning("gold panel: the limits were not read", exc_info=True)
-        return None
-
-
 def market_closed(g: dict, root: Path | None = None) -> bool:
     s = L.live_status(g)
-    return s is not None and C.closed(g, s, _limits(root), time.time())
+    return s is not None and C.closed(g, s, limits_now(root), time.time())
 
 
 # ------------------------------------------------------------------ what the panel shows
@@ -161,6 +153,8 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
         log.warning("gold panel: the calendar was not read", exc_info=True)
         cal, cal_at = None, None
     lim = RH.limits(root)[0]
+    if s is not None and (not C.in_hours(lim, now) or now >= day_end(g, s, lim)):
+        s = {**s, "day_start_equity": s.get("equity")}      # gold's next tick begins a day, whose limit counts anew
     today = server_date(now, g["server_time"])
     age = L.status_age_min(s, now)
     fresh = age is not None and age <= float(g["live"]["stale_min"])
@@ -256,10 +250,10 @@ def trial_ja(r: dict, trial_n: int) -> str:
     return f"試用の損失の枠まで あと {max(r['trial_left'], 0):,.0f} 円（{trial['closes']}/{trial_n} 回）"
 
 
-def module_line(r: dict, trial_n: int) -> str:
+def module_line(r: dict, trial_n: int, where: str = "本番") -> str:
     text = f"・{name_ja(r['name'], r.get('tag'))} 通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）"
     if r["why"]:
-        return text + f" → **本番から外します**: {r['why']}"
+        return text + f" → **{where}から外します**: {r['why']}"
     return "、".join(filter(None, [text, trial_ja(r, trial_n), f"外す基準まで {r['limit_r'] + r['dd_now']:.1f}R"]))
 
 
@@ -271,7 +265,8 @@ def live_rows(snap: dict) -> list[dict]:
 
 
 def _module_lines(snap: dict) -> list[str]:
-    out = [module_line(r, int(snap["limits"]["live_trial_trades"])) for r in live_rows(snap)]
+    trial_n, where = int(snap["limits"]["live_trial_trades"]), "リハーサル" if snap["rehearsal"] else "本番"
+    out = [module_line(r, trial_n, where) for r in live_rows(snap)]
     out += [f"・{name_ja(nv[0], snap['tags'][nv])} 昇格済み、組み込み待ち" for nv in snap["waiting"]]
     return out
 
@@ -370,7 +365,7 @@ def kill(g: dict, who: str, asked: float | None = None, root: Path | None = None
     asked = time.time() if asked is None else asked
     if not L.live_kill_path(g).exists():
         L.kill_live(g, True, who)
-    e = C.wait_effect(g, C.KILL, asked=asked)
+    e = C.wait_effect(g, C.KILL, asked=asked, limits=limits_now(root))
     C.log_op(C.KILL, "本番を全停止", who, root, e.ok)
     return _answer("🛑 GOLD 本番を全停止しました。新規も止まっています。戻すときは「再開」を押してください。",
                    "停止の指示は出しましたが、まだ効いていません。", e)
@@ -379,7 +374,8 @@ def kill(g: dict, who: str, asked: float | None = None, root: Path | None = None
 def resume(g: dict, who: str, root: Path | None = None) -> str:
     asked, what = time.time(), held(g)
     if not what:
-        return nothing_to_lift(g)
+        return nothing_to_lift(g, root)
+    day = day_limit_until(g, root) or 0.0       # asked before: with the stop files goes the day it was stopped on
     now, ctl = C.server_now(g), C.read_control(g)
     if ctl["pause"]:
         ctl = C.set_pause(g, False)
@@ -392,7 +388,7 @@ def resume(g: dict, who: str, root: Path | None = None) -> str:
     if e.ok and ctl["id"] > int(num(e.status, "control")):
         e = C.wait_effect(g, C.CANCEL, ctl["id"], asked=asked)
     C.log_op(C.RESUME, "再開（解除: " + "、".join(re.split("[:（]", x)[0] for x in what) + "）", who, root, e.ok)
-    return _answer("▶ GOLD 本番を再開しました。" + still_held(g), "解除しましたが、本番の EA がまだ再開していません。", e)
+    return _answer("▶ GOLD 本番を再開しました。" + still_held(g, root, day=day), "解除しましたが、本番の EA がまだ再開していません。", e)
 
 
 def pause(g: dict, on: bool, who: str, root: Path | None = None) -> str:
@@ -400,29 +396,31 @@ def pause(g: dict, on: bool, who: str, root: Path | None = None) -> str:
     e = C.wait_effect(g, op, C.set_pause(g, on)["id"], asked=asked)
     C.log_op(op, "新規だけ停止" if on else "新規の停止を解除", who, root, e.ok)
     if on:
-        beside = remaining(g, PAUSED)
+        beside = remaining(g, root, PAUSED)
         return _answer("⏸ GOLD 本番の新規エントリーを止めました。" + (
             f"ほかの停止も続いています: {'、'.join(beside)}。" if beside else
             "いまの建玉は、損切り・利確・EA の判断で決済されます。"), "新規停止の指示は出しましたが、まだ効いていません。", e)
-    left = still_held(g)
+    left = still_held(g, root)
     return _answer(f"▶ GOLD 本番の新規の停止を解除しました。{left}" if left else "▶ GOLD 本番の新規エントリーを再開しました。",
                    "解除しましたが、まだ効いていません。", e)
 
 
-def _rest_effect(g: dict, st: dict, asked: float, root: Path | None) -> tuple[C.Effect, str]:
-    """(did the EA take the rest that has just begun, when it is over with all that touch it)"""
+def _rest_effect(g: dict, st: dict, asked: float, root: Path | None) -> tuple[C.Effect, float]:
+    """(did the EA take the rest that has just begun, when (UTC s) it is over with all that touch it)"""
     end = C.utc_of(g, C.chain_end(st["windows"], C.server_now(g, asked)))
-    return C.wait_effect(g, C.REST, st["id"], asked=asked, limits=_limits(root), until=end), C.jst_day_text(end)
+    return C.wait_effect(g, C.REST, st["id"], asked=asked, limits=limits_now(root), until=end), end
 
 
 def rest(g: dict, value: str, who: str, root: Path | None = None) -> str:
     label, seconds = REST[value]
     asked = time.time()
     end = C.next_day_utc_s(g) if seconds is None else asked + seconds
-    e, until = _rest_effect(g, C.rest(g, end), asked, root)
+    e, over = _rest_effect(g, C.rest(g, end), asked, root)
+    until = C.jst_day_text(over)
     C.log_op(C.REST, f"決済して {C.jst_text(g, C.server_now(g, end))} まで休み（{label}）", who, root, e.ok)
     done = "💤 GOLD 本番の休みを受け付けました。" if e.waits else f"💤 GOLD 本番の建玉を閉じ、{until} まで休みます。"
-    after = after_rest(g) or ("" if e.waits else "時刻になると自動で再開します（早めるときは「再開」）。")
+    after = after_rest(g, over, root) or ("" if e.waits else
+                                          "時刻になると自動で再開します（早めるときは「休みを終える」。Discord では「再開」）。")
     return _answer(done + after, f"{until} まで休む指示は出しましたが、まだ終わっていません。", e)
 
 
@@ -435,7 +433,7 @@ def event(g: dict, start_utc_s: float, end_utc_s: float, name: str, who: str, ro
     text = window_text(g, {"from": a, "to": b, "name": name})
     C.log_op(C.EVENT, f"イベントを登録: {text}", who, root, e.ok)
     then = ("" if e.waits else "この間は市場が閉まっているので、建玉はそのまま残ります。"
-            if C.shut(_limits(root), start_utc_s, end_utc_s) else "この間は建玉を閉じ、新規も出しません。")
+            if C.shut(limits_now(root), start_utc_s, end_utc_s) else "この間は建玉を閉じ、新規も出しません。")
     return _answer(f"📅 GOLD 本番に登録しました: {text}。{then}",
                    f"登録しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
@@ -447,7 +445,7 @@ def cancel(g: dict, value: str, who: str, root: Path | None = None) -> str:
     asked = time.time()
     e = C.wait_effect(g, C.CANCEL, C.cancel_window(g, a, b)["id"], asked=asked)
     C.log_op(C.CANCEL, f"予定を取り消し: {text}", who, root, e.ok)
-    return _answer(f"🗑 取り消しました: {text}。{still_held(g)}",
+    return _answer(f"🗑 取り消しました: {text}。{still_held(g, root)}",
                    f"取り消しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
@@ -484,8 +482,8 @@ def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
     if fault is not None:
         C.log_op(C.STOP, f"`{name}` を外す", who, root, False)
         return (f"⚠ {which}を外す記録はしましたが、すぐには止められませんでした。次の GOLD ワーカー（15 分ごと、ゲート中は"
-                f"その後）で外れます。急ぐときは「本番を全停止」を押してください。{details_ja(str(fault))}")
-    e = C.wait_effect(g, C.STOP, control_id, magic, asked=asked)
+                f"その後）で外れます。急ぐときは「全停止」（Discord では「本番を全停止」）を押してください。{details_ja(str(fault))}")
+    e = C.wait_effect(g, C.STOP, control_id, magic, asked=asked, limits=limits_now(root))
     C.log_op(C.STOP, f"`{name}` を外す", who, root, e.ok)
     return _answer(f"⏹ GOLD {which}を{where}から外しました。建玉は閉じ、新規も出しません。{then}",
                    f"{which}を外す指示は出しましたが、まだ効いていません。", e)
@@ -570,8 +568,9 @@ def busy() -> bool:
     return _AT_WORK[0] > 0
 
 
-def attempt(fn: Callable[..., str], *args) -> str:
-    """An operation's answer; what went wrong becomes one too (also in the GOLD app, gold_app/actions.py)."""
+def attempt(fn: Callable[..., str], *args, account: bool = True) -> str:
+    """An operation's answer; what went wrong becomes one too (also in the GOLD app, gold_app/actions.py). account: it
+    is about the live account, whose positions can be closed by phone as well."""
     with _COUNTING:
         _AT_WORK[0] += 1
     try:
@@ -582,7 +581,8 @@ def attempt(fn: Callable[..., str], *args) -> str:
         return f"できませんでした: {e}"
     except Exception as e:  # noqa: BLE001 - the human must hear that it did not work
         log.exception("gold operation %s failed", getattr(fn, "__name__", fn))
-        return f"⚠ 失敗しました。{C.PHONE}{details_ja(f'{type(e).__name__}: {e}')}"
+        help_ = C.PHONE if account else "もう一度押してください。"
+        return f"⚠ 失敗しました。{help_}{details_ja(f'{type(e).__name__}: {e}')}"
     finally:
         with _COUNTING:
             _AT_WORK[0] -= 1

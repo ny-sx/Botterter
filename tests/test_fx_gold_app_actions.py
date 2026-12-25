@@ -98,7 +98,7 @@ async def test_every_button_of_the_pages_has_its_operation(site):
             site.app.actions.plan(op, {"key": "1h"}, "app:1")
         except A.Refused as e:
             assert "この操作はありません" not in e.text, op
-    assert set(re.findall(r'\brow\("(\w+)", "', WEB)) == set(P.REST)
+    assert set(re.findall(r'\["(\w+)", "[^"]+", (?:now \+|d\.next_day)', WEB)) == set(P.REST)
 
 
 # ---------------------------------------------------------------- stop and start again
@@ -379,12 +379,25 @@ async def test_what_the_app_does_not_know_does_nothing(site):
     assert C.read_ops(s.root) == [] and not _said(s)
 
 
+async def test_a_restart_of_mt5_says_that_it_can_end_the_stop_of_the_day(site, monkeypatch):
+    """(2026-12-26, Framework.mqh Init) The EA measures the day anew when it starts: after the day's loss limit it may
+    trade again on the same day."""
+    q, _ = await _confirmed(site, "restart")
+    assert "起動し直します" in q["question"] and "損失の上限" not in q["question"]
+    monkeypatch.setattr(P, "day_limit_until", lambda g, root: time.time() + 3600)
+    q, r = await _confirmed(site, "restart")
+    assert "いまは 1 日の損失の上限で止まっています" in q["question"] and "今日のうちに取引を再開することがあります" in q["question"]
+    assert (await site.end(r))["ok"]
+
+
 async def test_ops_is_restarted_after_one_question(site):
     s = site
+    asked_at = []
+    s.app.actions.eq_busy = lambda ts: bool(asked_at.append(ts))                 # US stocks: their hours count, too
     q, r = await _confirmed(s, "restart_ops")
     assert "EA と建玉には影響しません" in q["question"] and not q["pin"]
     r = await s.end(r)
-    assert r["ok"] and "受け付けました" in r["text"]
+    assert r["ok"] and "受け付けました" in r["text"] and asked_at
     asked = af.AutofixStore(s.app.views.autofix).load()["post_merge"]["restart"]["ops"]
     assert asked["asked"] and asked["domain"] == "gold"
     (kind, text), = _said(s)

@@ -181,7 +181,7 @@ def module_text(r: dict, t: pd.DataFrame, label: str, trial_n: int) -> str:
     mine = t[t["magic"].astype("int64") == r["magic"]] if len(t) else t
     name = P.name_ja(r["name"], r.get("tag"))
     if not r["trades"]:
-        return f"・{name} 本番ではまだ決済なし"
+        return f"・{name} まだ決済なし"
     now = [f"{label} {r_sum(mine):+.1f} R（{len(mine)} 回、{yen(money(mine))}）"] if len(mine) else []
     out = [f"・{name} " + "｜".join([*now, f"通算 {r['r']:+.1f} R（{r['trades']} 回）: {expected_text(r)}"])]
     if r["why"]:
@@ -194,16 +194,16 @@ def module_text(r: dict, t: pd.DataFrame, label: str, trial_n: int) -> str:
 def removal_ja(g: dict, lim: dict, rehearsal: bool = False) -> list[str]:
     """When a version is taken off the live account (live.decide_live, the EA's trial), with the numbers in force."""
     lv = g["live"]
-    return [
+    out = [
         f"最初の {lim['live_trial_trades']} 回の決済は試用です。その損失（含み損も数えます）が残高の {lim['live_trial_loss_pct']:g}% に"
         "達したら、EA がすぐに止めます。",
         f"通算の R が最高点から、ゲートのテストでの最大の下落の {lv['remove_dd_mult']:g} 倍まで下がったら外します。多くても "
         f"{lv['remove_dd_max_r']:g}R、1 回ごとの差が大きい版は {lv['remove_wide_max_r']:g}R です。",
         f"決済 {lv['remove_check_from']} 回目と、その後 {lv['remove_check_every']} 回ごとに、通算がマイナスなら外します。",
-        f"バックテストどおりなら {g['forward']['remove_e_short']:g} 回に 1 回も起きないほど悪い成績なら外します。",
-        "フォワードのデモから外れたら、本番からも外します。",
-        "いまはリハーサル中なので、外れるのはリハーサルの中だけで、本物の記録は変わりません。" if rehearsal else
-        "外した版を本番に戻すには、ゲートからやり直しです。"]
+        f"バックテストどおりなら {g['forward']['remove_e_short']:g} 回に 1 回も起きないほど悪い成績なら外します。"]
+    if rehearsal:                       # its books are a copy: what the forward demo throws out stays in them
+        return [*out, "いまはリハーサル中なので、外れるのはリハーサルの中だけで、本物の記録は変わりません。"]
+    return [*out, "フォワードのデモから外れたら、本番からも外します。", "外した版を本番に戻すには、ゲートからやり直しです。"]
 
 
 def gone_modules(rows: list[dict], t: pd.DataFrame) -> list[str]:
@@ -297,7 +297,7 @@ def daily_text(snap: dict, rows: list[dict], skips: pd.DataFrame, ops: list[dict
         out += ["", "**取引**"] + _cut([trade_line(g, x) for x in t.itertuples()])
     mods = [module_text(r, t, "この日" if a == b else "この期間", int(lim["live_trial_trades"])) for r in snap["rows"]]
     if mods or gone_modules(snap["rows"], t):
-        out += ["", "**モジュール**（通算は本番に出てから）"] + _cut(mods) + gone_modules(snap["rows"], t)
+        out += ["", "**モジュール**（通算は、この口座で動き始めてから）"] + _cut(mods) + gone_modules(snap["rows"], t)
     tail = [quality_text(snap["rows"])]
     if len(skips):
         tail.append(f"見送り {len(skips)} 回: {counts_text(skips['reason'], SKIP_JA)}")
@@ -343,7 +343,7 @@ def period_text(kind: str, a: date, b: date, snap: dict, days: list[dict], prefi
         out.append("日ごと: " + "・".join(f"{WEEKDAY_JA[_day(d['day']).weekday()]} {d['net']:+,.0f}" for d in mine) + " 円")
     mods = [module_text(r, t, "今週" if week else "今月", int(snap["limits"]["live_trial_trades"])) for r in snap["rows"]]
     if mods or gone_modules(snap["rows"], t):
-        out += ["", "**モジュール**（通算は本番に出てから）"] + _cut(mods, 12) + gone_modules(snap["rows"], t)
+        out += ["", "**モジュール**（通算は、この口座で動き始めてから）"] + _cut(mods, 12) + gone_modules(snap["rows"], t)
     return "\n".join([*out, "", *filter(None, [quality_text(snap["rows"])]), "-# 表とすべての取引は、添付のファイルにあります"])
 
 

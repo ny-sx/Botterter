@@ -21,15 +21,15 @@ from .gold_watch import silence
 RESTART_TASK = "botterter-gold-live-restart"
 RESTART_WAIT_S = 240             # closing the terminal may take 90 s, three starts 100 s
 LOADED_WAIT_S = 90
-DEMO, WORKER = "デモの EA", "自動処理"
+DEMO, WORKER = "フォワードの EA", "自動処理"      # not デモの EA: in a rehearsal the live one trades on a demo account, too
 NEEDS_PC = "PC での作業が要ります（スマホからはできません）。"
 AGAIN = "もう一度「MT5 を再起動」を押してください。"
 # the watch's key of a fault that lasts (gold_watch.json "alerted") -> what it means; the first one counts
-DEMO_JA = {"fwd_stale": "応答がありません。デモでの取引が止まっています（本番とは別の MT5 です）。",
-           "fwd_conn": "MT5 が XM のサーバーにつながっていません。デモでの取引が止まっています。",
-           "fwd_algo": "MT5 の自動売買がオフです。デモで注文を出せません。",
-           "fwd_news": "指標カレンダーを読めないので、デモの新規を止めています。",
-           "fwd_price": "損失額を円に換算できないので、デモの新規を見送っています。"}
+DEMO_JA = {"fwd_stale": "応答がありません。フォワードの取引が止まっています（本番とは別の MT5 です）。",
+           "fwd_conn": "MT5 が XM のサーバーにつながっていません。フォワードの取引が止まっています。",
+           "fwd_algo": "MT5 の自動売買がオフです。フォワードの注文を出せません。",
+           "fwd_news": "指標カレンダーを読めないので、フォワードの新規を止めています。",
+           "fwd_price": "損失額を円に換算できないので、フォワードの新規を見送っています。"}
 
 
 def _silent(snap: dict) -> bool:
@@ -123,9 +123,12 @@ def restart(g: dict, who: str, root: Path | None = None, starter: Callable[[], t
         s = L.live_status(g)
         if s is not None and num(s, "ts_utc") < float(res["finished"]) - 5:
             s = None                        # from before the restart
-        if s is not None and s.get("connected") == "1":
+        if s is not None and C.able(s):
             return end(True, f"🔄 本番の MT5 を再起動しました。EA は動いています（建玉 {C.position_count(s)} 件）。")
         sleep(2.0)
+    if s is not None and s.get("connected") == "1":
+        return end(False, f"⚠ MT5 と EA は起動しましたが、自動売買がオフです。EA は注文も決済も出せません（建玉 {C.position_count(s)} 件）。"
+                          f"オンに戻すには、{NEEDS_PC}{C.AT_XM}{C.PHONE}")
     if s is not None:
         return end(False, "⚠ MT5 と EA は起動しましたが、XM のサーバーにまだつながっていません。つながるまで、EA は新規も決済も"
                           f"できません。{C.AT_XM}{C.PHONE}")

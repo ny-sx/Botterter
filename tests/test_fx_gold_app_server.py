@@ -113,7 +113,7 @@ async def test_a_device_is_registered_with_one_code_of_discord(site):
     assert (await site.call("POST", "/api/pin", {"pin": "194728"}, c.value)).status == 200
     for text in (said[0], *_said(site)):
         assert "「登録した端末」で解除するか" in text and "`/gold_app` を `remove_all: True` で実行" in text
-    assert site.app.address() is None                                    # opened on this PC: no address for a phone
+    assert site.app.address() is me["address"] is None                   # opened on this PC: no address for a phone
     assert (await site.call("POST", "/api/register", {**body, "code": code})).status == 403              # once
     code = site.app.new_code()
     site.now += S.CODE_S + 1

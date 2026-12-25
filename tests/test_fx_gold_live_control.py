@@ -9,6 +9,7 @@ import json
 import os
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -169,6 +170,36 @@ def test_a_whole_window_can_lie_in_a_closed_market():
     assert not C.shut(lim, at(2026, 12, 25, 6), at(2026, 12, 25, 7))                        # when it opens is not known
 
 
+@pytest.mark.parametrize("now, day, end", [
+    (_utc(2026, 12, 29, 13, 0), "2026-12-29", _utc(2026, 12, 29, 22)),           # Tuesday 22:00 in Japan
+    (_utc(2026, 12, 29, 21, 59), "2026-12-29", _utc(2026, 12, 29, 22)),
+    (_utc(2026, 12, 29, 22, 20), "2026-12-29", _utc(2026, 12, 29, 22)),          # Wednesday 07:20: no gold yet
+    (_utc(2026, 12, 29, 23, 5), "2026-12-30", _utc(2026, 12, 30, 22)),           # gold's first tick
+    (_utc(2026, 12, 18, 21, 54), "2026-12-18", _utc(2026, 12, 20, 22)),          # Friday: until Monday 07:00
+    (_utc(2026, 12, 20, 22, 30), "2026-12-18", _utc(2026, 12, 20, 22)),          # and still that Friday on Monday 07:30
+    (_utc(2026, 7, 2, 21, 30), "2026-07-02", _utc(2026, 7, 2, 21)),              # summer time: 06:00 in Japan
+    (_utc(2027, 3, 16, 21, 30), "2027-03-16", _utc(2027, 3, 16, 22)),            # summer time in the US, not in the EU
+    (_utc(2027, 3, 16, 22, 3), "2027-03-16", _utc(2027, 3, 16, 22)),
+    (_utc(2027, 3, 16, 22, 5), "2027-03-17", _utc(2027, 3, 17, 22)),
+])
+def test_the_ea_begins_its_day_with_golds_first_tick(tmp_path, root, now, day, end):
+    """(2026-12-26, Framework.mqh NewDay) The currencies quote an hour before gold and move the server's clock past
+    midnight: a second alert of the day's loss limit, with an end that was a day too late."""
+    _, g = _live_cfg(tmp_path, root)
+    g["server_time"] = "eet"
+    lim, clock = load_gold_limits(ROOT), C.server_now(g, now)
+    assert str(pd.Timestamp(C.gold_day(g, lim, clock) * 86400, unit="s").date()) == day
+    assert C.day_end_utc_s(g, lim, clock) == end
+    assert C.gold_day(g, None, clock) == clock // 86400                          # limits that cannot be read: midnight
+    assert C.day_end_utc_s(g, lim, 0) < now                                      # an EA before its first quote
+
+
+def test_since_when_the_market_is_open():
+    lim, first = load_gold_limits(ROOT), _utc(2026, 12, 29, 23, 5)
+    assert C.opened(lim, first) == C.opened(lim, _utc(2026, 12, 30, 21, 50)) == first
+    assert C.opened(lim, first - 1) == C.opened(None, first) == 0.0
+
+
 def test_a_long_silence_is_told_in_minutes(tmp_path):
     g = {"server_time": "ny_close"}
     s = {"ts_utc": "1000", "positions": "0"}
@@ -308,6 +339,52 @@ def test_a_rest_the_ea_cannot_carry_out_is_not_done_in_a_closed_market_either(tm
     _, g = _live_cfg(tmp_path, root)
     e = _asleep(g, **status)(CLOSED + 86400)
     assert not e.ok and not e.waits and why in e.text
+
+
+def test_in_the_hour_before_the_opening_nothing_can_be_closed_either(tmp_path, root, monkeypatch):
+    """(2026-12-26) 07:30 in Japan: the server's clock runs, gold does not trade. 全停止 and 外す said that the close does
+    not go through, and to close by phone, which cannot work either."""
+    _, g = _live_cfg(tmp_path, root)
+    g["server_time"] = "eet"
+    now, lim = _utc(2026, 12, 29, 22, 30), load_gold_limits(ROOT)
+    _status(g, ts_utc=str(int(now)), server_time=str(C.server_now(g, now)), killed="1", control="10", positions="1",
+            pos="78003:buy:0.01:1:1:1:1:1")
+    ask = lambda op, **kw: C.wait_effect(g, op, 10, asked=now, wait_s=0, clock=lambda: now, **kw)      # noqa: E731
+    for op, kw in ((C.KILL, {}), (C.STOP, {"magic": 78003})):
+        e = ask(op, limits=lim, **kw)
+        assert not e.ok and e.text == "市場が閉まっているので、建玉 1 件をまだ決済できません。開いたら EA が決済します。"
+    assert "出し直しています" in ask(C.KILL).text                                  # the hours are not known
+    monkeypatch.setattr(time, "time", lambda: now)
+    assert "市場が閉まっている" in C.why_open(g, L.live_status(g), lim)
+
+
+def test_a_halt_whose_file_is_missing_is_still_one(tmp_path, root):
+    """(2026-12-26, Framework.mqh Halt) The EA stands still although it could not write that file; 稼働中 stood there,
+    and 再開 had nothing to resume."""
+    _, g = _live_cfg(tmp_path, root)
+    now, week = int(time.time()), "week_loss: -8100 this week (-8.1% of 100000)"
+    _status(g, killed="1", halt=week)
+    assert L.halts(g) == [{"login": "123", "reason": week, "file": None}] and week in L.status_text(g, root)
+    L.resume_live(g)
+    assert L.halts(g) == []                                             # asked for: the EA takes it up within seconds
+    (L.host_dir(g) / "resume_123.txt").write_text(f"{now - 60}\n", encoding="utf-8")       # that was an earlier 再開
+    assert len(L.halts(g)) == 1
+    (L.host_dir(g) / "halt_123.txt").write_text(f"{week}\t2026.12.24 13:31:00\n", encoding="utf-8")
+    assert [Path(h["file"]).name for h in L.halts(g)] == ["halt_123.txt"]                   # once
+    (L.host_dir(g) / "halt_123.txt").unlink()
+    _status(g, killed="1")                                                                  # 全停止
+    assert L.halts(g) == []
+
+
+def test_a_second_全停止_keeps_the_time_of_the_first(tmp_path, root):
+    """Since when the EA stands still tells which day it is in (ops/gold_holds.py)."""
+    _, g = _live_cfg(tmp_path, root)
+    p, old = L.kill_live(g, True, "app:1"), time.time() - 3600
+    os.utime(p, (old, old))
+    L.kill_live(g, True, "cli")
+    assert p.stat().st_mtime == pytest.approx(old, abs=2) and "app:1" in p.read_text(encoding="utf-8")
+    L.kill_live(g, False)
+    assert not p.exists()
 
 
 def test_the_way_to_close_by_phone_names_the_account(tmp_path, root):

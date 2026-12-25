@@ -123,6 +123,7 @@ class Views:
                            "name": w["name"], "on": w["from"] <= now_srv}
                           for w in snap["control"]["windows"] if w["to"] > now_srv],
                 "paused": bool(snap["control"]["pause"]), "held": bool(P.held(g, snap["now"])),
+                "day_until": P.day_stop(g, s, snap["limits"], snap["now"]),
                 "next_day": C.next_day_utc_s(g, snap["now"]),
                 "removable": [{"key": k, "name": n, "text": t} for k, n, t in P.module_options(snap)],
                 "removal": LR.removal_ja(g, snap["limits"], bool(snap["rehearsal"])),

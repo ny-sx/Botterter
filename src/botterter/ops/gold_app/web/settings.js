@@ -148,15 +148,17 @@ function removeDevice(d, again) {
   });
 }
 
-function devicesCard(devices, again) {
+function devicesCard(me, devices, again) {
+  const address = location.protocol === "https:" ? location.origin : me.address;       // on the PC itself: not this one
   const row = (d) => h("div", {class: "row middle"},
     h("div", {}, h("p", {}, d.name, " ", d.me && chip("この端末")),
       h("p", {class: "small"}, `最後に使ったのは ${ago(d.seen)}　通知 ${d.push ? "オン" : "オフ"}`),
       d.push_error && notice("fault", `通知を送れていません: ${d.push_error}`)),
     h("button", {class: "pill", type: "button", onclick: () => removeDevice(d, again)}, "解除"));
   return card("登録した端末", devices.map(row),
-    small("端末を足すには、その端末の Tailscale をオンにして、ブラウザで ", h("code", {}, location.origin),
-      " を開き、Discord の ", h("code", {}, "/gold_app"), " が出すコードを入れます。"),
+    small("端末を足すには、その端末の Tailscale をオンにして、ブラウザで ", address ? h("code", {}, address) : "このアプリのアドレス",
+      " を開き、Discord の ", h("code", {}, "/gold_app"), " が出すコードを入れます。",
+      !address && ["アドレスは、PC で ", h("code", {}, "tailscale serve status"), " を実行すると出ます。"]),
     small("覚えのない端末があれば、「解除」を押してください。"));
 }
 
@@ -187,7 +189,7 @@ const HELP = [
 export async function settings({me, again}) {
   const devices = await api("devices");
   return h("div", {class: "cols"},
-    h("div", {}, pushCard(me, again), pinCard(me, again), devicesCard(devices, again), opsCard()),
+    h("div", {}, pushCard(me, again), pinCard(me, again), devicesCard(me, devices, again), opsCard()),
     h("div", {}, card("使い方", fold("help:stop", "本番を止めるとき", howToStop, false),
       HELP.map(([title, lines]) => fold(`help:${title}`, title, () => h("ul", {},
         lines.map((l) => h("li", {}, inline(l))))))),

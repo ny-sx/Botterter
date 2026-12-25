@@ -109,6 +109,20 @@ def opens(limits: dict | None, now_s: float) -> float | None:
     return server_to_utc_ms(h[0] * 1000, MARKET_CLOCK) / 1000
 
 
+def _session(limits: dict, now_s: float) -> tuple[float, float]:
+    """The opening and the close (UTC s) of the last trading day that had begun by now."""
+    t = utc_to_server_s(int(now_s * 1000), MARKET_CLOCK)
+    day = t // 86400
+    while (h := _hours(limits, day)) is None or h[0] > t:
+        day -= 1
+    return server_to_utc_ms(h[0] * 1000, MARKET_CLOCK) / 1000, server_to_utc_ms(h[1] * 1000, MARKET_CLOCK) / 1000
+
+
+def opened(limits: dict | None, now_s: float) -> float:
+    """Since when (UTC s) the market has been open; 0 = not known."""
+    return 0.0 if limits is None or not in_hours(limits, now_s) else _session(limits, now_s)[0]
+
+
 def shut(limits: dict | None, a: float, b: float) -> bool:
     """The market is closed from a to b (UTC s), as far as that is known."""
     return limits is not None and not in_hours(limits, a) and b <= (opens(limits, a) or 0)
@@ -224,12 +238,32 @@ def rest(g: dict, end_utc_s: float, name: str = "決済して休む") -> dict:
     return add_window(g, time.time() - START_MARGIN_S, end_utc_s, name)
 
 
+def _next_weekday(g: dict, day: int) -> float:
+    """The start (UTC s) of the first weekday after a server day (06:00 or 07:00 JST)."""
+    day += 1
+    while _weekend(day):
+        day += 1
+    return utc_of(g, day * 86400)
+
+
 def next_day_utc_s(g: dict, now_s: float | None = None) -> float:
-    """The start of the next weekday on the server clock (06:00 or 07:00 JST)."""
-    d = server_now(g, now_s) // 86400 + 1
-    while _weekend(d):
-        d += 1
-    return utc_of(g, d * 86400)
+    """The start of the next weekday on the server clock."""
+    return _next_weekday(g, server_now(g, now_s) // 86400)
+
+
+def gold_day(g: dict, limits: dict | None, server_s: float) -> int:
+    """The server day (since 1970) that the EA is in at this time of the server's clock. It begins one with the first
+    tick of gold (Framework.mqh NewDay). The currencies quote an hour before that and move the clock past midnight, so
+    in a closed market it is still in the day of the last ticks (2026-12-26)."""
+    now = utc_of(g, server_s)
+    if limits is not None and not in_hours(limits, now):
+        server_s = server_now(g, _session(limits, now)[1] - 1)
+    return int(server_s) // 86400
+
+
+def day_end_utc_s(g: dict, limits: dict | None, server_s: float) -> float:
+    """When the day that the EA is in at this time of the server's clock is over (UTC s)."""
+    return _next_weekday(g, gold_day(g, limits, server_s))
 
 
 def cancel_window(g: dict, start: int, end: int) -> dict:
@@ -364,7 +398,8 @@ def _in_closed_market(s: dict, limits: dict | None, until: float | None, now: fl
     return f"{text}{end}までは取引しません。"
 
 
-def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float, magic: int | None = None) -> str:
+def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float, magic: int | None = None,
+             limits: dict | None = None) -> str:
     """magic: the module that is stopped; the others' positions stay."""
     age = status_age_min(s, now)
     if s is None or age is None:
@@ -383,23 +418,24 @@ def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float, magic: 
     if op == RESUME and (common_files(g) / KILL_ALL_FILE).exists():
         return "PC 側の全体停止（`botterter fx gold kill`）が入ったままです。PC で `botterter fx gold kill --off` が要ります。"
     if n and op in (KILL, REST, STOP):
-        if quiet(g, s, now):
+        if closed(g, s, limits, now):
             return f"市場が閉まっているので、建玉 {n} 件をまだ決済できません。開いたら EA が決済します。"
         return f"建玉 {n} 件の決済がまだ通っていません。EA は 5 秒おきに出し直しています。{PHONE}"
     return f"本番の EA がまだ反映していません（建玉 {n} 件）。{PHONE if n else ''}"
 
 
-def why_open(g: dict, s: dict, now: float | None = None) -> str:
+def why_open(g: dict, s: dict, limits: dict | None = None) -> str:
     """What keeps the live host from closing the positions it should close (its status file is fresh)."""
-    return _why_not(g, s, KILL, 0.0, time.time() if now is None else now)
+    return _why_not(g, s, KILL, 0.0, time.time(), limits=limits)
 
 
 def wait_effect(g: dict, op: str, control_id: int = 0, magic: int | None = None, wait_s: float = WAIT_S,
                 asked: float | None = None, clock: Callable[[], float] = time.time,
                 sleep: Callable[[float], None] = time.sleep, *, limits: dict | None = None,
                 until: float | None = None) -> Effect:
-    """Wait until a status file written after the request (`asked`) shows its effect; else why it does not. limits and
-    until (its end, UTC s) belong to a rest: in a closed market it is done when the EA has it."""
+    """Wait until a status file written after the request (`asked`) shows its effect; else why it does not. limits: the
+    market's hours (None: they cannot be read). until: the end (UTC s) of a rest, which in a closed market is done when
+    the EA has it."""
     t0 = clock()
     asked = t0 if asked is None else asked
     while True:
@@ -413,7 +449,7 @@ def wait_effect(g: dict, op: str, control_id: int = 0, magic: int | None = None,
                 return Effect(True, f"本番の EA が {max(now - asked, 0):.0f} 秒で反映しました（建玉 {position_count(s)} 件）。"
                                     + _others(s), s)
         if now - t0 >= wait_s:
-            return Effect(False, _why_not(g, s, op, asked, now, magic), s)
+            return Effect(False, _why_not(g, s, op, asked, now, magic, limits), s)
         sleep(POLL_S)
 
 

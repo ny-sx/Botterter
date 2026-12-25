@@ -33,6 +33,7 @@ from botterter.ops.gold_app.text import REHEARSAL, sign
 from botterter.ops.gold_watch import GoldWatch
 
 NOW = 1_800_000_000.0
+IN_HOURS = C.in_hours
 JAPANESE = re.compile("[ぁ-んァ-ヶ一-龠]")
 
 
@@ -45,7 +46,8 @@ def root(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def at_the_pc(monkeypatch):
-    """No question to Windows: somebody is logged on, MT5 runs as it should."""
+    """No question to Windows: somebody is logged on, MT5 runs as it should. The market is open."""
+    monkeypatch.setattr(C, "in_hours", lambda limits, now: True)
     monkeypatch.setattr(pc_state, "user_logged_on", lambda: True)
     monkeypatch.setattr(pc_state, "boot_time", lambda now=None: NOW)
     monkeypatch.setattr(L, "nonportable_pids", lambda term: [])
@@ -69,7 +71,7 @@ WARNINGS = [
     ("コメント [12, 13] に回答していません（次の GOLD 研究で必ず回答する）", "コメント [12, 13] に回答していません（次の GOLD 研究で必ず回答する）"),
     ("TAINTED (a tester run botterter did not record; the gate refuses it): gold_a v0441ab: tester journal 1.log: a "
      "run of GoldTest_gold_a 2026.01.01 .. 2026.02.01 (RunId none) that botterter did not record",
-     "`gold_a` v0441ab は無効になりました。記録のないテストが見つかったためです。デモか本番で動いていれば、そこからも外します"),
+     "`gold_a` v0441ab は無効になりました。記録のないテストが見つかったためです。フォワードのデモか本番の口座で動いていれば、そこからも外します"),
     ("tester journal scan failed: [WinError 32]", "記録のないテストがないかを調べられませんでした。PC の自動処理が、もう一度調べます"),
     ("gold_a@0441ab rejected by the independent reviewer (removed from the forward host): reports/reviews/gold-x.md",
      "`gold_a` v0441ab は独立レビューで却下されました。デモのフォワードでは動かしません。本番の取引には影響しません"),
@@ -167,10 +169,11 @@ LINES = [
     ("tester terminal: FAILED テスト用の MT5（C:\\T）が 5 時間、テストなしで開いたままです。使っていなければ、PC でその窓を閉じてください",
      ["テスト用の MT5（C:\\T）が 5 時間、テストなしで開いたままです", NOT_LIVE]),
     ("evidence: FAILED gold_a v0441ab: not graded: KeyError('x')", ["`gold_a` v0441ab の強さ", NOT_LIVE]),
-    ("host: FAILED the forward host does not compile (the old build keeps running): x", ["デモの EA", "前の版のまま", NOT_LIVE]),
+    ("host: FAILED the forward host does not compile (the old build keeps running): x",
+     ["フォワードの EA", "前の版のまま", NOT_LIVE]),
     ("host load: FAILED the forward EA still runs fwd-1 (9 modules), not fwd-2 (10 modules, built 0.6 h ago): in the "
      "terminal FWD remove GoldHostFwd from its GOLD# chart and attach it again (Navigator)",
-     ["デモの EA", "新しい版を読み込んでいません", NOT_LIVE, AT_PC, "GoldHostFwd"]),
+     ["フォワードの EA", "新しい版を読み込んでいません", NOT_LIVE, AT_PC, "GoldHostFwd"]),
     ("host load: the forward EA did not run fwd-2 yet: FAILED the forward terminal did not close within 90 s "
      "(pid [7]): not restarted", ["デモ（フォワード）用の MT5 を再起動できず", NOT_LIVE, "次の回に"]),
     ("old years: FAILED gold_a v0441ab: no result on the old years (3 of 3): timeout",
@@ -251,8 +254,8 @@ async def test_an_english_reason_of_the_records_is_told_in_japanese(root):
     assert "条件を満たしました: 標準: 21 営業日・決済 33 回・+2.0 R" in alarm and "closes" not in alarm
     assert removed.endswith("をフォワードから外します: 見送りと答えました")
     assert taint == ("🚫 GOLD `gold_b` v0123ab は無効になりました。記録のないテストが見つかったためです。ゲートには出せません。"
-                     "デモか本番で動いていれば、そこからも外します。\n詳細（英語）: tester journal 1.log: a run of GoldTest_gold_b "
-                     "that botterter did not record")
+                     "フォワードのデモか本番の口座で動いていれば、そこからも外します。\n詳細（英語）: tester journal 1.log: a run "
+                     "of GoldTest_gold_b that botterter did not record")
 
 
 @pytest.mark.parametrize("rehearsal", [False, True])
@@ -263,7 +266,8 @@ async def test_a_removal_by_the_rule_says_what_it_means_for_the_records(root, mo
     monkeypatch.setattr(RH, "running", lambda root=None: {"modules": []} if rehearsal else None)
     row = {"name": "gold_a", "version": "0441ab", "magic": 7, "r": -9.0, "trades": 9, "net": -9000.0,
            "why": "通算の R が最高点から 9.0R 下がり、外す基準の 6.0R に達しました"}
-    monkeypatch.setattr(L, "judge_live", lambda g, root: [row])
+    rows = [row]
+    monkeypatch.setattr(L, "judge_live", lambda g, root: rows)
     monkeypatch.setattr(L, "stop_due", lambda g, rows: None)
     monkeypatch.setattr(C, "read_control", lambda g: {"id": 5})
     monkeypatch.setattr(C, "wait_effect", lambda *a: C.Effect(True, "本番の EA が 3 秒で反映しました。"))
@@ -273,6 +277,22 @@ async def test_a_removal_by_the_rule_says_what_it_means_for_the_records(root, mo
     assert f"⛔ GOLD `gold_a` を{where}から外します: 通算の R" in text and "建玉を閉じ、新規も止めます。" in text
     assert ("ゲートからやり直しです。" in text) != rehearsal
     assert ("外れるのはリハーサルの中だけで、本物の記録は変わりません。" in text) == rehearsal
+    rows[:] = [{**row, "version": "beef00"}, {**row, "version": "cafe00", "why": None}]    # another one of that name
+    await w._removals({})
+    text, = [e["text"] for e in _drain(w)]
+    assert f"⛔ GOLD `gold_a`（版 beef） を{where}から外します: 通算の R" in text
+
+
+@pytest.mark.parametrize("rehearsal", [False, True])
+async def test_a_removal_that_the_worker_found_says_out_of_what(root, monkeypatch, rehearsal):
+    """(2026-12-26) One that left the forward demo leaves the account too; in a rehearsal it said 本番 as well."""
+    w = _watch(root)
+    monkeypatch.setattr(RH, "running", lambda root=None: {"modules": []} if rehearsal else None)
+    with GoldRegistry(root=root) as reg:
+        reg.forward_event("gold_a", "0441ab", "live_retired", {"reason": "left the forward demo"})
+    await w.check_forward()
+    text, = [e["text"] for e in _drain(w)]
+    assert f"⏹ GOLD `gold_a` を{'リハーサル' if rehearsal else '本番'}から外します: " in text
 
 
 @pytest.mark.parametrize("cpu, idle", [((100.0, 112.3), None), ((100.0,), 180.0)])
@@ -513,6 +533,115 @@ def test_the_days_loss_limit_does_not_hide_that_the_account_is_stopped(tmp_path,
     assert len(_limit_told(g, w, build, monday + 600)) == 1                       # 再開 on the same day: the limit holds
 
 
+def test_the_morning_after_the_days_loss_limit_is_no_second_one(tmp_path, root, monkeypatch):
+    """(2026-12-26) The currencies quote an hour before gold and move the server's clock past midnight; the EA begins
+    its day with gold's first tick. A second alert came at 07:05, with an end that was a day too late."""
+    monkeypatch.setattr(C, "in_hours", IN_HOURS)
+    g, w, build = _hosts(tmp_path, root)
+    _fwd_status(g)
+    ev, = _limit_told(g, w, build, _server(2026, 12, 29, 15, 0))
+    assert "新規は 12/30（水）07:00 まで止めています" in ev["text"]
+    morning = _server(2026, 12, 30, 0, 20)
+    assert _limit_told(g, w, build, morning) == []
+    late = _watch(root)                                                          # ops was off that evening
+    late._gold_settings, late.state["day_limit"] = w._gold_settings, None
+    ev, = _limit_told(g, late, build, morning)
+    assert "市場が開くと、新規も再開します。" in ev["text"] and "まで止めています" not in ev["text"]
+    assert len(_limit_told(g, w, build, _server(2026, 12, 30, 15, 0))) == 1       # reached again the next day
+
+
+# ---------------------------------------------------------------- the hour before gold opens
+def _stand(monkeypatch, *utc: int) -> int:
+    """It is that time (y, m, d, h, min in UTC) on this PC, in the real hours of the market."""
+    t = _server(*utc)
+    monkeypatch.setattr(C, "in_hours", IN_HOURS)
+    monkeypatch.setattr(time, "time", lambda: float(t))
+    return t
+
+
+@pytest.mark.parametrize("bad, words", [({"news_ok": "0"}, "カレンダーを読めない"), ({"price_ok": "0"}, "円に換算でき")])
+def test_the_hour_before_gold_opens_confirms_no_fault(tmp_path, root, monkeypatch, bad, words):
+    """(2026-12-26) On a Monday the server's clock runs again with the currencies, an hour before gold. The EA reads the
+    calendar at gold's first tick, and what it read on Friday is too old by then: both hosts were told as faulty."""
+    _stand(monkeypatch, 2026, 12, 27, 22, 4)
+    g, w, build = _hosts(tmp_path, root)
+    g["server_time"] = "eet"
+
+    def told(h: int, mi: int, **kw) -> list[str]:
+        t = _stand(monkeypatch, 2026, 12, 27, h, mi)
+        clock = {"ts_utc": str(t), "server_time": str(C.server_now(g, t))}
+        _status(g, build=build, **clock, **kw)
+        _fwd_status(g, **clock, **kw)
+        asyncio.run(w.tick())
+        return [e["text"] for e in _drain(w)]
+    assert told(22, 6, **bad) + told(22, 8, **bad) + told(23, 4, **bad) == []     # Monday 07:06 to 08:04 in Japan
+    first = told(23, 6, **bad) + told(23, 8, **bad)                                # it lasts in an open market: a fault
+    assert len(first) == 2 and all(words in x for x in first) and told(23, 10, **bad) == []
+    assert [x[0] for x in told(23, 12)] == ["✅", "✅"]
+
+
+ONE = {"positions": "1", "pos": "78001:buy:0.01:2650.10:2643.00:2664.00:120.00:1"}
+
+
+def test_a_rest_before_the_opening_is_no_delay_until_gold_trades(tmp_path, root, monkeypatch):
+    """(2026-12-26) 休む at 07:30 with a position that may stay over the night: the alarm came two minutes later, with the
+    advice to close it by phone, which cannot work in a closed market."""
+    _stand(monkeypatch, 2026, 12, 29, 22, 30)                                    # Wednesday 07:30 in Japan
+    g, w, build = _hosts(tmp_path, root)
+    g["server_time"] = "eet"
+    C.rest(g, time.time() + 4 * 3600)
+
+    def told(h: int, mi: int) -> list[str]:
+        t = _stand(monkeypatch, 2026, 12, 29, h, mi)
+        clock = {"ts_utc": str(t), "server_time": str(C.server_now(g, t))}
+        _status(g, build=build, **clock, **ONE, manual_window="1", control=str(C.read_control(g)["id"]))
+        _fwd_status(g, **clock)
+        asyncio.run(w.tick())
+        return [e["text"] for e in _drain(w) if "残っています" in e["text"]]
+    assert told(22, 33) == told(23, 4) == told(23, 6) == []
+    text, = told(23, 8)                                                          # three minutes after the opening
+    assert "休み（決済して休む）に入って" in text and "出し直しています" in text
+
+
+@pytest.mark.parametrize("by", ["全停止", "自動停止"])
+def test_a_position_that_stays_open_under_a_stop_is_told(tmp_path, root, by):
+    """(2026-12-26) Only a rest and a release window were looked at. Under a stop nobody heard of it, and the alert of
+    an automatic one said that everything was closed."""
+    g, w, build = _hosts(tmp_path, root)
+
+    def tick(**kw) -> list[str]:
+        clock = {"server_time": str(C.server_now(g))}
+        _status(g, build=build, killed="1", **clock, **kw)
+        _fwd_status(g, **clock)
+        asyncio.run(w.tick())
+        return [e["text"] for e in _drain(w)]
+    p = L.live_kill_path(g) if by == "全停止" else L.host_dir(g) / "halt_123.txt"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("week_loss: -8100 this week (-8.1% of 100000)\t2026.12.24 13:31:00\n", encoding="utf-8")
+    first = tick(**ONE)                                                          # it is being closed
+    assert not any("残っています" in x for x in first)
+    if by == "自動停止":
+        assert any("建玉をすべて閉じています（残り 1 件）。新規も止めています。" in x for x in first)
+    began = time.time() - 330
+    os.utime(p, (began, began))
+    text, = tick(**ONE)
+    assert text.startswith(f"🛑 GOLD 本番: {by}してから 5 分たちましたが、建玉 1 件が残っています") and "出し直しています" in text
+    assert tick(**ONE) == [] and tick() == ["✅ GOLD 本番: 残っていた建玉は閉じました"]
+
+
+def test_an_automatic_stop_that_closed_everything_says_so(tmp_path, root):
+    g, w, build = _hosts(tmp_path, root)
+    _fwd_status(g)
+    halt = "week_loss: -8100 this week (-8.1% of 100000)"
+    _status(g, build=build, killed="1", halt=halt)                                # its file comes a moment later
+    asyncio.run(w.tick())
+    text, = [e["text"] for e in _drain(w)]
+    assert "自動停止しました: 今週の損失が上限を超えました" in text and "\n建玉をすべて閉じ、新規も止めています。" in text
+    (L.host_dir(g) / "halt_123.txt").write_text(f"{halt}\t2026.12.24 13:31:00\n", encoding="utf-8")
+    asyncio.run(w.tick())
+    assert _drain(w) == []                                                        # the same one
+
+
 # ---------------------------------------------------------------- a broken settings file
 @pytest.fixture
 def configured(tmp_path, root) -> dict:
@@ -541,7 +670,8 @@ def test_a_broken_settings_file_does_not_end_the_watch(root, configured):
     assert _tick(w) == []                                                        # it may be written just now
     text, = _tick(w)
     assert text.startswith("⚠ GOLD の設定ファイル config/fx.yaml を読めません。本番の EA には影響しません。")
-    assert "監視と「本番を全停止」は、最後に読めた設定で続けます" in text and AT_PC in text and "詳細（英語）: ParserError" in text
+    assert "監視は、最後に読めた設定で続きます。「全停止」も使えます。" in text and AT_PC in text
+    assert "詳細（英語）: ParserError" in text
     w = _watch(root)                                                             # also when ops starts now
     _status(configured, ts_utc="1790000000")
     text, = _tick(w)
@@ -556,7 +686,7 @@ def test_a_broken_settings_file_without_an_earlier_one_says_that_nothing_is_watc
     assert _tick(w) + _tick(w) == []                                             # a PC without FX
     p.write_text("gold: [", encoding="utf-8")
     text, = _tick(w) + _tick(w)
-    assert "監視と「本番を全停止」も、直るまで動きません" in text and "スマホの MT5 アプリ" in text
+    assert "監視も「全停止」も、直るまで動きません" in text and "スマホの MT5 アプリ" in text
 
 
 def test_a_broken_limits_file_is_told_and_the_watch_goes_on(root, configured):
@@ -564,7 +694,7 @@ def test_a_broken_limits_file_is_told_and_the_watch_goes_on(root, configured):
     assert _tick(w) == []
     p.write_text("risk_per_trade_pct: 1.0", encoding="utf-8")
     text, = _tick(w) + _tick(w)
-    assert "config/fx_gold_risk_limits.yaml を読めません" in text and "監視と「本番を全停止」は続けます" in text
+    assert "config/fx_gold_risk_limits.yaml を読めません" in text and "監視は続きます。「全停止」も使えます。" in text
     assert not [k for k, inc in w.failures.by_key.items() if inc.start]
     _status(configured, ts_utc="1790000000")
     text, = _tick(w)

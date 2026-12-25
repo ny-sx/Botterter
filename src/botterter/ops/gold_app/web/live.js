@@ -88,7 +88,7 @@ function stale(error, d, again) {
   const lost = error instanceof Unreachable;
   return h("section", {class: "state stop"},
     lit("stop", h("b", {}, lost ? "つながりません" : "今の状態を読めません")),
-    h("p", {}, lost ? error.message : "PC の中でエラーが起きています。「全停止」などの操作は使えます。"),
+    h("p", {}, lost ? error.message : "PC の中でエラーが起きています。「全停止」は使えます。ほかの操作は、効かないことがあります。"),
     d && [h("p", {}, kept), where(d)],
     fold("stop-ways", lost ? "全停止も届かないとき" : "全停止が効かないとき", () => h("div", {}, howToStop(error),
       !lost && small(`PC からの答え: ${error.message}`))),
@@ -155,19 +155,27 @@ const pick = (title, intro, rows) => sheet(title, (close) => h("div", {class: "c
   h("span", {}, h("b", {}, label), text && h("small", {}, text)), how ? null : icon("next")))));
 
 const when = (ts) => `${day(ts)} ${clock(ts)}`;
+/** When the closed market opens, as far as that is known; 0: it is open. */
+const opens = (d, now) => !d.closed ? 0 : d.opens && d.opens > now ? d.opens : Infinity;
+
 /** No question follows: what a press does, and until when, stands on the button. */
 function rest(d) {
   const now = Date.now() / 1000;
-  const early = (end) => d.closed && d.opens && end <= d.opens;      // over before the market opens: it stops nothing
-  const row = (key, label, end) => ["moon", label, `${when(end)} まで${early(end) ? "。市場が開く前に終わります" : ""}`,
-    () => act({op: "rest", key}), early(end) ? "off" : "now"];
+  const [open, known] = [opens(d, now), d.closed && d.opens > now ? `（${when(d.opens)} に開きます）` : ""];
+  const ends = [["1h", "1 時間", now + 3600], ["4h", "4 時間", now + 4 * 3600], ["day", "翌営業日まで", d.next_day]];
+  const early = (end) => open < Infinity && end <= open;             // over before the market opens: it stops nothing
+  const none = ends.every(([, , end]) => early(end));
   pick("決済して休む", [
-    d.closed ? `市場は閉まっています${d.opens ? `（${when(d.opens)} に開きます）` : ""}。開いたらすぐに建玉を全部閉じ、選んだ時刻まで`
-      + "取引しません。" : "押すと、すぐに建玉を全部閉じます。選んだ時刻まで、新規も出しません。",
-    d.paused ? "新規は止めたままなので、休みのあとも「新規を再開」を押すまで、新しい取引はしません。"
-      : "そのあとは、自動で再開します。",
-    early(now + 3600) && "市場が開いてからも止めるには、「新規を止める」か「全停止」を使います。"],
-  [row("1h", "1 時間", now + 3600), row("4h", "4 時間", now + 4 * 3600), row("day", "翌営業日まで", d.next_day)]);
+    !d.closed ? "押すと、すぐに建玉を全部閉じます。選んだ時刻まで、新規も出しません。"
+      : none ? `市場は閉まっています${known}。どの休みも、開く前に終わるので、いまは選べません。`
+        : known ? `市場は閉まっています${known}。開いたらすぐに建玉を全部閉じ、選んだ時刻まで取引しません。`
+          : "市場は閉まっています。選んだ時刻までに開いたら、すぐに建玉を全部閉じ、その時刻まで取引しません。",
+    !none && (d.paused ? "新規は止めたままなので、休みのあとも「新規を再開」を押すまで、新しい取引はしません。"
+      : d.day_until > now ? `1 日の損失の上限で止まっているので、休みが先に終わっても、${when(d.day_until)} までは取引しません。`
+        : "そのあとは、自動で再開します。"),
+    ends.some(([, , end]) => early(end)) && "市場が開いてからも止めるには、「新規を止める」か「全停止」を使います。"],
+  ends.map(([key, label, end]) => ["moon", label, `${when(end)} まで${early(end) ? "。市場が開く前に終わります" : ""}`,
+    () => act({op: "rest", key}), early(end) ? "off" : "now"]));
 }
 
 /** Rests and events that are on or to come. */
@@ -178,7 +186,7 @@ const windows = (d) => pick("休み・予定を取り消す", ["取り消すも�
 function others(d) {
   const known = d.removable.map((m) => ["remove", m.name, m.text, () => act({op: "remove", key: m.key})]);
   pick("その他の操作", [], [
-    ["event", "イベントを登録", "決めた時間だけ建玉を閉じ、新規も出しません", async () => event()],
+    ["event", "イベントを登録", "決めた時間だけ建玉を閉じ、新規も出しません", async () => event(d)],
     d.rests.length > 0 && ["undo", "休み・予定を取り消す", `${d.rests.length} 件`, async () => windows(d)],
     known.length > 0 && ["remove", "戦略を外す", `選んだ戦略だけ、${d.rehearsal ? "リハーサル" : "本番"}から外します`,
       async () => pick("戦略を外す", ["外すものを選びます。次の画面で、もう一度確かめます。"], known)],
@@ -191,7 +199,7 @@ const count = (el) => Number(el.value.normalize("NFKC").trim() || NaN);
 
 /** No submit button, and no time to begin with: the return key after the name must not register anything, and nothing
  *  is closed by a time that nobody chose. What a press will do stands over the button. */
-function event() {
+function event(d) {
   sheet("イベントを登録", (close) => {
     const input = (id, attrs) => h("input", {id: `event-${id}`, required: true, oninput: () => tell(), ...attrs});
     const at = input("when", {type: "datetime-local", min: field(Date.now() / 1000 - 86400)});
@@ -210,10 +218,14 @@ function event() {
       const [from, to, now] = [t - 60 * count(before), t + 60 * count(after), Date.now() / 1000];
       if (!(to > from)) return small("日時を入れると、止まる時間がここに出ます。");
       const end = day(from) === day(to) ? clock(to) : when(to);
+      const open = opens(d, now);                     // a closed market: nothing can be closed before
+      const first = !open ? "登録すると" : open < Infinity ? "市場が開いたら" : "この間に市場が開いたら";
       go.disabled = to <= now;
       return to <= now ? notice("fault", `${when(from)}〜${end} は、もう過ぎています。`)
-        : from <= now ? notice("fault", h("b", {}, "登録すると、すぐに建玉を全部閉じます。"), `${end} まで、新規も出しません。`)
-          : notice("rest", h("b", {}, `${when(from)}〜${end}`), " は、建玉なし・新規なしになります。");
+        : open < Infinity && to <= open ? notice("rest", `${when(from)}〜${end} は、市場が閉まっています。建玉はそのまま残ります。`)
+          : from <= Math.max(now, open < Infinity ? open : 0)
+            ? notice("fault", h("b", {}, `${first}、すぐに建玉を全部閉じます。`), `${end} まで、新規も出しません。`)
+            : notice("rest", h("b", {}, `${when(from)}〜${end}`), " は、建玉なし・新規なしになります。");
     };
     const tell = () => {
       go.disabled = false;                            // what is missing is asked for by the press
@@ -248,10 +260,14 @@ function positions(d, at) {
     d.other_positions > 0 && small(`ほかに、EA が触らない建玉が ${d.other_positions} 件あります。`));
 }
 
-/** How near a version is to being taken off the account: in its trial by the money lost there, then by its R. */
-export const toGo = (m) => m.trial_limit
-  ? meter("試用の損失の枠", m.trial_left, m.trial_limit, `あと ${yen(Math.max(0, m.trial_left))}`)
-  : meter("外す基準まで", m.left_r, m.limit_r, `あと ${num(Math.max(0, m.left_r), 1)} R`);
+/** How near a version is to being taken off the account: by the fall of its R, in its trial first by the money lost
+ *  there. The R counts in the trial, too: it stands beside the money once it is the nearer one and half used up. */
+export function toGo(m) {
+  const fall = () => meter("外す基準まで", m.left_r, m.limit_r, `あと ${num(Math.max(0, m.left_r), 1)} R`);
+  if (!m.trial_limit) return fall();
+  return [meter("試用の損失の枠", m.trial_left, m.trial_limit, `あと ${yen(Math.max(0, m.trial_left))}`),
+    m.left_r / m.limit_r < Math.min(.5, m.trial_left / m.trial_limit) && fall()];
+}
 
 function modules(d) {
   const of = d.rehearsal ? "リハーサル" : "本番";

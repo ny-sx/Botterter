@@ -14,6 +14,7 @@ from gold_helpers import gold_cfg, make_root
 from botterter.agent.report import daily_report_path
 from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
+from botterter.fx.gold import rehearse as RH
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.ops import gold_live_report as LR
 from botterter.ops import gold_panel as P
@@ -72,9 +73,16 @@ def test_the_live_screen_says_what_the_panel_on_discord_says(world, v):
     rest, = d["rests"]                                                  # what the buttons need
     assert re.fullmatch(r"\d+-\d+", rest["key"]) and not rest["on"] and not d["paused"] and not d["held"]
     assert {m["key"] for m in d["removable"]} == {f"{m['name']}@{m['version']}" for m in d["modules"]}
-    assert d["next_day"] > NOW
+    assert d["next_day"] > NOW and d["day_until"] is None
     assert not d["stopped"] and not d["closed"] and d["opens"] is d["why"] is None and not d["restart"]
-    assert d["lanes"] == [{"name": n, "word": "OK", "text": ""} for n in ("デモの EA", "自動処理")]
+    assert d["lanes"] == [{"name": n, "word": "OK", "text": ""} for n in ("フォワードの EA", "自動処理")]
+
+
+def test_the_rules_of_a_rehearsal_are_not_those_of_the_real_account(tmp_path, monkeypatch):
+    v = Views(**build(tmp_path).views)
+    assert "ゲートからやり直し" in v.live()["removal"][-1]
+    monkeypatch.setattr(RH, "running", lambda root=None: {"modules": 2})
+    assert "リハーサルの中だけ" in v.live()["removal"][-1]
 
 
 def test_stopped_is_what_only_a_human_lifts(tmp_path, monkeypatch):
@@ -109,6 +117,7 @@ def test_the_live_screen_knows_when_the_market_opens(tmp_path):
     holiday = datetime(2026, 12, 25, 12, tzinfo=timezone.utc).timestamp()
     d = live(holiday, server_time=C.server_now(w.g, holiday) - 50000)
     assert d["closed"] and d["opens"] is None
+    assert live(NOW, day_halted="1")["day_until"] == C.next_day_utc_s(w.g, NOW)     # what a rest does not end
     for status in ({"connected": "0"}, {"ts_utc": int(late) - 1200}):                          # it says nothing of now
         d = live(late, **status)
         assert d["closed"] is False and d["opens"] is None and d["states"]
@@ -129,7 +138,8 @@ def test_the_lanes_nobody_looks_at_are_on_their_screens(tmp_path):
     (w.root / "state" / "gold_watch.json").write_text(json.dumps({"alerted": {"fwd_stale": 1.0}}), encoding="utf-8")
     v = Views(**w.views)
     demo, worker = _json(v.live())["lanes"]
-    assert (demo["name"], demo["word"], worker["word"]) == ("デモの EA", "NG", "OK") and "応答がありません" in demo["text"]
+    assert (demo["name"], demo["word"], worker["word"]) == ("フォワードの EA", "NG", "OK")
+    assert "応答がありません" in demo["text"]
     assert _json(v.forward())["host"] == demo
 
 

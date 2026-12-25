@@ -30,16 +30,19 @@ export async function act(d, begun = () => {}) {
 }
 
 /** The ways to stop the account, in the order that works. e: why the app could not (none: the help, with its own way).
- *  Without ops there is no Discord bot either, but the EA goes on: it may open positions after a close by hand. */
+ *  While ops is off its Discord bot is, too, so MT5 comes first then; when only the app is off, the bot still answers.
+ *  The EA goes on either way: it may open positions after a close by hand. */
 export function howToStop(e) {
   const way = (...text) => h("li", {}, text);
   return h("div", {},
-    e?.reached && h("p", {}, "アプリの本体が止まっています。Discord の係も同じ本体なので、返事をしません。その間も、EA は取引を続けます。"),
+    e?.reached && h("p", {}, "アプリが動いていません。その間も、EA は取引を続けます。"),
     h("ol", {},
       !e && way("登録した端末のアプリで、「本番」のいちばん上にある赤い「全停止」を押します。確認なしで、すぐ全部決済して止まります。"),
       !e?.reached && way("Discord で ", h("code", {}, "/gold_stop"), " を実行します。これも確認なしで、すぐ止まります。"),
       way(e?.reached ? "" : "どちらも返事をしないとき（PC か回線が落ちているとき）は、",
         "スマホの MT5 アプリで、EA が取引している口座（リハーサル中は 2 つ目のデモ口座）を開き、「トレード」で建玉の行を左にスワイプして閉じます。"),
+      e?.reached && way("Discord で ", h("code", {}, "/gold_stop"), " も 1 回試します。返事があれば、それで全部止まります。",
+        "返事がなければ、Discord の係も一緒に止まっています。"),
       way("閉じたあとも、EA が動いていれば、新しい建玉が出ることがあります。ときどき見て、出たらまた閉じます。アプリが戻ったら、すぐ「全停止」を押します。")),
     small("損切りと利確は XM のサーバーにあるので、PC が落ちていても効きます。"));
 }

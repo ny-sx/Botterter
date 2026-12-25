@@ -89,7 +89,7 @@ def test_the_removal_rule_is_told_with_the_numbers_of_the_settings(live):
     text = "\n".join(LR.removal_ja(g, lim))
     assert "11R" in text and "7.5%" in text and "15R" not in text and "ゲートからやり直し" in text
     text = "\n".join(LR.removal_ja(g, lim, rehearsal=True))                            # its books are a copy (12-26)
-    assert "リハーサルの中だけ" in text and "ゲートからやり直し" not in text
+    assert "リハーサルの中だけ" in text and "ゲートからやり直し" not in text and "デモから外れ" not in text
 
 
 # ---------------------------------------------------------------- the day
@@ -121,6 +121,13 @@ def test_a_day_is_told_with_its_trades_and_the_modules_state(live):
     assert LR.read_days(live.root)[-1]["balance"] == 301000
 
 
+def test_the_way_left_counts_from_where_the_version_is_now(live):
+    """It fell by 2 R and came back to 0.5 R below its best: 8.5 of its 9 R are left, not 7."""
+    for at, net in (("10:00", 1000.0), ("12:00", -2000.0), ("15:31", 1500.0)):
+        _trade(live, MON, at, net)
+    assert "｜外す基準まで 8.5 R" in _run(live, TUE, **_money(300500))[0]["text"]
+
+
 def test_the_next_days_releases_are_named_in_japan_time(live, monkeypatch):
     times = ("2026-12-29 13:30", "2026-12-29 19:00", "2026-12-30 15:00")
     ts = [pd.Timestamp(t, tz="UTC").timestamp() * 1000 for t in times]
@@ -134,7 +141,8 @@ def test_the_next_days_releases_are_named_in_japan_time(live, monkeypatch):
 
 def test_a_day_without_trades_is_short(live):
     text = _run(live, TUE, **_money(300000))[0]["text"]
-    assert "⚪ **取引なし**" in text and "残高 **300,000 円**" in text and "本番ではまだ決済なし" in text
+    assert "⚪ **取引なし**" in text and "残高 **300,000 円**" in text and f"・`{live.m.name}` まだ決済なし" in text
+    assert "**モジュール**（通算は、この口座で動き始めてから）" in text
     assert "**取引**" not in text and len(text) < 500
 
 

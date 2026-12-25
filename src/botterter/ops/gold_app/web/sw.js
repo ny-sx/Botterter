@@ -5,9 +5,13 @@ const SHELL = ["/", "/app.css", "/late.js", "/app.js", "/ui.js", "/md.js", "/net
   "/live.js", "/results.js", "/strategy.js", "/lane.js", "/research.js", "/inbox.js", "/settings.js",
   "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png"];
 
-self.addEventListener("install", (e) => e.waitUntil(
-  caches.open(CACHE).then((c) => c.addAll(SHELL.map((p) => new Request(p, {cache: "reload"}))))
-    .then(() => self.skipWaiting())));
+self.addEventListener("install", (e) => {
+  // The figures go past this worker where the browser can do that (Chrome): asked for each of them it was never at
+  // rest, and a new one had to wait up to 5 minutes for its turn. Safari changes them between two requests.
+  e.addRoutes?.({condition: {urlPattern: "/api/*"}, source: "network"});
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((p) => new Request(p, {cache: "reload"}))))
+    .then(() => self.skipWaiting()));
+});
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys()
   .then((all) => Promise.all(all.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
   .then(() => self.clients.claim())));
