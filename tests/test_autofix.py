@@ -69,8 +69,8 @@ def test_extract_concerns_heading_variants_and_missing():
     ("src/botterter/adapters/hyperliquid.py", False),
     ("src/botterter/agent/fixer.py", False),
     ("src/botterter/ops/equity_watch.py", True),
-    ("src/botterter/ops/secret_access.py", False),        # (2026-12-25) the guard of secrets/, the start and the restart
-    ("src/botterter/ops/app.py", False),                  # of ops: a mistake there cannot be mended from the phone
+    ("src/botterter/ops/secret_access.py", False),        # (2026-12-25) the guard of secrets/, the start and restart of
+    ("src/botterter/ops/app.py", False),                  # ops: a mistake there cannot be mended from the phone
     ("src/botterter/ops/post_merge.py", False),
     ("src/botterter/ops/alerts.py", False),
     ("src/botterter/cli.py", False),

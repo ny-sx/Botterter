@@ -228,6 +228,22 @@ def test_a_failed_fx_task_is_not_called_restarted(tmp_path, monkeypatch):
     assert "・botterter-fx-engine: 失敗 ERROR: no" in msgs[-1][1]
 
 
+def test_what_is_said_about_the_fx_tasks(tmp_path, monkeypatch):
+    """A merged GOLD fix restarts them (src/botterter/fx/), so this stands in the GOLD channel: no English, and tasks
+    that the human switched off are not "not registered"."""
+    asked, answers = [], [(True, "botterter-fx-collect|C:\\b\\botterterw.exe|fx collect\nbotterter-fx-daily|x|y"),
+                          (True, "said"), (True, "")]
+    monkeypatch.setattr(pm, "_ps", lambda script, **kw: asked.append(script) or answers[len(asked) - 1])
+    assert pm.Runner().restart_fx_tasks() == [("botterter-fx-collect", True, "said")]
+    assert "$_.State -ne 'Disabled'" in asked[0] and "個を止めて、始め直しました" in asked[1]
+    assert "process(es)" not in asked[1]
+    runner = FakeRunner()
+    runner.restart_fx_tasks = pm.Runner().restart_fx_tasks
+    _, post, _, msgs, _, _ = _setup(tmp_path, ["fx"], runner=runner, cfg=RESTART)
+    _run(post, monkeypatch)
+    assert msgs[-1][1] == "FX 常駐タスクは、登録がないか停止中のため再起動しません（自動修正 hl-1）。"
+
+
 def test_what_failed_after_a_merge_is_a_fault_in_the_gold_app():
     """It was one of 研究の日報 there, between the reports."""
     async def go(domain, text):

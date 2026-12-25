@@ -253,7 +253,7 @@ class Runner:
                 f"Where-Object {{ $_.CommandLine -match 'botterterw?\\.exe\"?\\s+{cmd}\\s*$' }}; "
                 "foreach ($x in $p) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }; "
                 f"Start-Sleep -Seconds 3; Start-ScheduledTask -TaskName '{name}'; Start-Sleep -Seconds 5; "
-                f"\"ended $(@($p).Count) process(es), task $((Get-ScheduledTask -TaskName '{name}').State)\"")
+                f"\"動いていた $(@($p).Count) 個を止めて、始め直しました（$((Get-ScheduledTask -TaskName '{name}').State)）\"")
             res.append((name, ok, msg.splitlines()[-1] if msg else ""))
         return res
 
@@ -472,7 +472,7 @@ class PostMerge:
             elif key == "fx":
                 res = await asyncio.to_thread(self.runner.restart_fx_tasks)
                 if not res:
-                    text = f"FX 常駐タスクは登録されていません（自動修正 {fixes}、再起動なし）。"
+                    text = f"FX 常駐タスクは、登録がないか停止中のため再起動しません（自動修正 {fixes}）。"
                 else:
                     text = (f"♻ FX 常駐タスクを再起動しました（自動修正 {fixes}）。" if all(ok for _, ok, _ in res) else
                             f"⚠ FX 常駐タスクの再起動に失敗しました（自動修正 {fixes}）。{HARMLESS}{AT_PC}。")
