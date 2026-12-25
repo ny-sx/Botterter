@@ -1,13 +1,20 @@
 """ops/post_merge.py: push and restarts after a Discord merge (2026-12-20)."""
 from __future__ import annotations
 
+import ast
 import asyncio
 import calendar
+import inspect
 import json
 import re
 import shutil
 import subprocess
+import sys
+import textwrap
+from importlib.util import resolve_name
 
+from botterter import cli
+from botterter.ops import app, discord_bot
 from botterter.ops import autofix_watch as af
 from botterter.ops import post_merge as pm
 from botterter.ops.gold_app.fan import describe
@@ -474,6 +481,20 @@ def test_code_that_does_not_load_is_not_started(tmp_path, monkeypatch):
     assert said.startswith("再起動しません") and "no_such_module" in said and "post_merge" not in store.load()
     assert "今までどおり使えます" in said and "PC での作業が要ります（スマホからはできません）" in said
     assert pm.Runner().start_error() == pm.start_error()                  # the same before a restart after a merge
+
+
+def test_everything_that_ops_loads_at_its_start_is_tried():
+    """Found 2026-12-25: ops/app.py, where the start itself is written, was not among it."""
+    r = subprocess.run([sys.executable, "-c", f"{pm.STARTS}\nimport sys\nprint(*sys.modules)"], cwd=pm.PROJECT_ROOT,
+                       capture_output=True, text=True, check=True)
+    needed = set()
+    for start in (cli.cmd_ops, app.run_ops, discord_bot.OpsBot.setup_hook):
+        for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(start)))):
+            if isinstance(node, ast.ImportFrom):
+                name = resolve_name("." * node.level + (node.module or ""), start.__module__.rpartition(".")[0])
+                needed |= {name} if node.module else {f"{name}.{a.name}" for a in node.names}
+    assert {"botterter.ops.app", "botterter.ops.gold_panel", "botterter.agent.fixer"} <= needed
+    assert sorted(needed - set(r.stdout.split())) == []
 
 
 def test_a_start_that_takes_too_long(monkeypatch):

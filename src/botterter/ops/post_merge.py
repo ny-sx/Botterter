@@ -142,10 +142,11 @@ def quiet_reason(now: float, eq_busy: Callable[[float], bool] | None = None) -> 
 
 # ---------------------------------------------------------------------------- asked for by the human (GOLD app)
 # what run_ops, cmd_ops and discord_bot need at the start; most of it is imported inside functions
-STARTS = ("import botterter.cli, botterter.ops.discord_bot, botterter.ops.live, botterter.ops.gold_app\n"
-          "import botterter.ops.live_monitor, botterter.ops.venue_watch, botterter.ops.events, botterter.ops.fastlane\n"
-          "import botterter.ops.eq_runtime, botterter.ops.equity_watch, botterter.ops.fx_watch\n"
-          "import botterter.ops.gold_watch, botterter.ops.autofix_watch, botterter.ops.gold_app.fan\n"
+STARTS = ("import botterter.cli, botterter.ops.app, botterter.ops.discord_bot, botterter.ops.autofix_watch\n"
+          "import botterter.ops.live, botterter.ops.live_monitor, botterter.ops.venue_watch, botterter.ops.events\n"
+          "import botterter.ops.fastlane, botterter.ops.eq_runtime, botterter.ops.equity_watch, botterter.equity.gate\n"
+          "import botterter.ops.eq_discord, botterter.ops.fx_watch, botterter.ops.gold_watch\n"
+          "import botterter.ops.gold_panel, botterter.ops.gold_manual, botterter.ops.gold_app.fan\n"
           "from botterter.config import PROJECT_ROOT, load_settings\nload_settings()\n"
           "from botterter.fx.gold.settings import load_gold_limits, load_gold_settings\n"
           "from botterter.fx.settings import SETTINGS_FILE, load_fx_settings\n"
