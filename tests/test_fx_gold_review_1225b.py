@@ -2,6 +2,7 @@
 fix."""
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -14,6 +15,7 @@ import pytest
 
 from botterter.agent.fixer import path_allowed
 from botterter.fx.gold import cli as C
+from botterter.fx.gold import control as CT
 from botterter.fx.gold import forward as FW
 from botterter.fx.gold import gate as G
 from botterter.fx.gold import live as L
@@ -24,10 +26,12 @@ from botterter.fx.gold.mql import LintError, load_module
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import load_gold_settings, paths
 from botterter.ops import gold_report as GR
+from botterter.ops.gold_watch import GoldWatch
 
 from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, module_text, write_agent_journal, write_module
 from test_fx_gold_lane import FakeBridge
-from test_fx_gold_live import _approved, _live_cfg
+from test_fx_gold_live import _approved, _drain, _live_cfg, _live_trades
+from test_fx_gold_live_control import _live_version
 
 
 @pytest.fixture
@@ -398,3 +402,34 @@ def test_a_change_of_the_tier_moves_no_look(tiers, looks):
             row["look"] = row["look_day"] = due
             seen.append(day)
     assert seen == looks
+
+
+# ---------------------------------------------------------------- 11. a removal from the real account is always told
+@pytest.mark.parametrize("fails", [(1, 2, 3), (3,)])                 # the stop is not written; only the read after it
+def test_a_removal_is_told_also_when_the_control_file_cannot_be_read(tmp_path, root, monkeypatch, fails):
+    monkeypatch.setattr(L, "nonportable_pids", lambda term: [])
+    _, g, m, magic, start, _ = _live_version(tmp_path, root)
+    trades, real, n = _live_trades(magic, start, 8, -1.0), CT.read_control, []
+    monkeypatch.setattr(L, "host_trades", lambda g, prefix="fwd-": trades if prefix == "live-" else pd.DataFrame())
+    monkeypatch.setattr(CT, "wait_effect", lambda *a: CT.Effect(True, "done"))
+
+    def read(g):
+        n.append(1)
+        if len(n) in fails:
+            raise PermissionError("in use")
+        return real(g)
+    monkeypatch.setattr(CT, "read_control", read)
+    events: asyncio.Queue = asyncio.Queue()
+    w = GoldWatch(SimpleNamespace(), events, root=root)
+    w._gold_settings = lambda: g
+
+    def told() -> list[str]:
+        try:
+            asyncio.run(w._removals(g))
+        except PermissionError:
+            pass                                                     # a check that fails is tried again 2 minutes later
+        return [e["text"] for e in _drain(events)]
+    first = told()
+    assert len(first) == 1 and f"`{m.name}` を本番から外します" in first[0] and "まだ効いていません: 制御ファイル" in first[0]
+    monkeypatch.setattr(CT, "read_control", real)
+    assert told() == [] and [s["magic"] for s in real(g)["stops"]] == [magic]           # once, and the stop is written

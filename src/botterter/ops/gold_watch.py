@@ -660,23 +660,34 @@ class GoldWatch:
 
     async def _removals(self, g: dict) -> None:
         """The removal rule (human decision 2026-12-24, 標準), every 2 minutes: the worker, which records it and
-        rebuilds the host, can be busy with a gate run for hours."""
+        rebuilds the host, can be busy with a gate run for hours. Told also when the control file cannot be read or
+        written (2026-12-25: that failure used up the one message)."""
         from ..fx.gold import control as C
         from ..fx.gold import live as L
 
-        rows = await asyncio.to_thread(L.judge_live, g, self.root)
-        await asyncio.to_thread(L.stop_due, g, rows)         # it may wait for the control file's lock
+        rows, failed = await asyncio.to_thread(L.judge_live, g, self.root), None
+        try:
+            await asyncio.to_thread(L.stop_due, g, rows)         # it may wait for the control file's lock
+        except (OSError, RuntimeError) as x:                     # tried again at the next check
+            log.warning("gold watch: a stop was not written: %r", x)
+            failed = x
         for r in rows:
             key = f"{r['name']}@{r['version']}"
             if not r["why"] or key in self.state["live_stopped"]:
                 continue
-            self.state["live_stopped"].append(key)
-            self._save()
-            e = await asyncio.to_thread(C.wait_effect, g, C.STOP, C.read_control(g)["id"], r["magic"])
+            try:
+                if failed:
+                    raise failed
+                cid = (await asyncio.to_thread(C.read_control, g))["id"]
+                e = await asyncio.to_thread(C.wait_effect, g, C.STOP, cid, r["magic"])
+            except (OSError, RuntimeError) as x:
+                e = C.Effect(False, f"制御ファイルを読み書きできません（{type(x).__name__}）。2 分ごとにやり直します。{C.PHONE}")
             C.log_op(C.STOP, f"`{r['name']}` を外す（自動: {r['why']}）", "rule", self.root, e.ok)
             await self.emit(f"⛔ GOLD `{r['name']}` を本番から外します: {r['why']}\n"
                             f"通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）。建玉を閉じ、新規も止めます。戻すには"
                             f"ゲートからやり直しです。\n{'' if e.ok else '⚠ まだ効いていません: '}{e.text}", kind="gold_live")
+            self.state["live_stopped"].append(key)
+            self._save()
 
     async def _open_in_window(self, g: dict, s: dict) -> None:
         """A position the live host should have closed for a release or a rest (human decision 2026-12-24). The EA
