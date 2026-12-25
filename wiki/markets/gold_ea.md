@@ -439,9 +439,10 @@ the 日報 and the reviews (commit 817bc14).
 - A host that does not compile is a FAILED worker line (posted on the GOLD channel); the old build keeps running.
 - Known limit (review 2026-12-25): what a module itself remembers of its open trade is lost when the terminal stops or
   restarts while the position is open. The stop and the target stay at XM and the framework's plan is kept
-  (`pos_<login>_<magic>.txt`), but `gold_level_break_vol_be75` and `gold_h1_bb_follow_h` forget that the price had already
-  gone 75 % of the way to the target, so their break-even exit is off until it gets there again. Left as is: a change
-  would be a new version with a new gate run. A new build waits for a flat host, so only a crash or a reboot can cause it.
+  (`pos_<login>_<magic>.txt`), but `gold_level_break_vol_be75`, `gold_h1_bb_follow_h` and `gold_slow_pool` (holds up to a
+  day) forget that the price had already gone 75 % of the way to the target, so their break-even exit is off until it gets
+  there again. Left as is: a change would be a new version with a new gate run. A new build waits for a flat host, so only
+  a crash or a reboot can cause it.
 - Backups (human decision 2026-12-23): the ops service copies state/ once a day (every *.sqlite through SQLite's
   backup API, *.json / *.jsonl, the pinned modules; not secrets/, state/agent_runs/, state/fx/gold/runs/) into
   `C:/botterter_backup/<YYYYMMDD>/` and keeps 14 days (`ops/backup.py`). Restore = stop the processes, copy the files
