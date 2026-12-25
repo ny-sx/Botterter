@@ -19,6 +19,7 @@ from botterter.ops.gold_app import fan as FAN
 from botterter.ops.gold_app import notify as N
 from botterter.ops.gold_app import push as PU
 from botterter.ops.gold_app.store import CATEGORIES, Store
+from botterter.ops.gold_app.text import plain, words
 
 NOW = 1_800_000_000.0
 KEYS = {"p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
@@ -81,6 +82,24 @@ def test_the_message_is_declarative_plain_and_small_enough():
     assert d["app_badge"] == n["app_badge"] == "3"                       # iOS 26 reads the outer one, iOS 18 the other
     assert n["body"].startswith("GOLD ゲート gold_x\n小さい字\n引用\nあ") and n["body"].endswith("…")
     assert len(PU.encrypt(raw, **KEYS)) <= 4096                          # Apple takes 4 KB
+
+
+def test_only_the_first_sign_goes_and_a_list_still_says_what_failed():
+    """A gate's conditions (gold_report.gate_text): the app strips pictures, and the sign alone says what failed."""
+    post = ("❌ **GOLD ゲート** 不合格\n✅ 取引の回数\n❌ 最終確認期間\n- ✖️ 直近の窓\n☑️ 記録\n⭕ ログ\n> ✔ 引用\n⚠ 参考: 値動き\n"
+            "表 | ✅ | ❌")
+    assert words(post) == ("**GOLD ゲート** 不合格\n✓ 取引の回数\n✗ 最終確認期間\n- ✗ 直近の窓\n✓ 記録\n○ ログ\n> ✓ 引用\n参考: 値動き\n"
+                           "表 | ✓ | ✗")
+    assert plain(post).splitlines()[:3] == ["GOLD ゲート 不合格", "✓ 取引の回数", "✗ 最終確認期間"]
+    assert words("- ✅ 1 行だけ") == "- 1 行だけ" and words("🧪 リハーサル: ⚠ 本番の EA") == "リハーサル: 本番の EA"
+
+
+@pytest.mark.parametrize("post,shown", [
+    ("push に失敗しました。\n```error\nfatal: no route```", "push に失敗しました。\nerror\nfatal: no route"),
+    ("変更: ```失敗したテスト\n1 failed```\n`gold_x` を **確認**", "変更: 失敗したテスト\n1 failed\ngold_x を 確認"),
+    ("理由:\n```\nHTTP 500\n```\nもう一度押してください", "理由:\nHTTP 500\nもう一度押してください")])
+def test_a_fence_takes_no_line_of_the_text_with_it(post, shown):
+    assert plain(post) == shown
 
 
 def test_the_push_services_certificates_are_checked_and_known():
