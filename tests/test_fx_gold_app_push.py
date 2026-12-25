@@ -262,9 +262,18 @@ async def test_good_news_does_not_ring_as_an_alarm(world, text, title):
     assert world.sent[0][1]["title"] == title and world.sent[0][2]                    # and it still arrives at once
 
 
-async def test_only_the_live_account_has_two_titles(world):
-    await _deliver(world, "✅ 合格", "gate")
-    assert world.sent[0][1]["title"] == "ゲートの結果"
+@pytest.mark.parametrize("text, category, title", [
+    ("⚠ GOLD の自動処理（ワーカー）が 75 分動いていません", "fault", "故障・警告"),
+    ("🚫 GOLD `gold_a` は無効になりました", "fault", "故障・警告"),
+    ("✅ GOLD の自動処理（ワーカー）が、また動いています", "fault", "お知らせ"),
+    ("ℹ GOLD のデモ用の MT5 が動いていなかったので、ワーカーが起動しました", "fault", "お知らせ"),
+    ("✅ 合格", "gate", "ゲートの結果")])
+async def test_the_end_of_a_fault_is_not_titled_as_one(world, text, category, title):
+    await _deliver(world, text, category)
+    assert world.sent[0][1]["title"] == title
+
+
+def test_the_live_account_has_one_switch_for_both_titles():
     assert next(n for k, n, _ in CATEGORIES if k == "live") == "本番の警報・動き"       # one switch in the settings for both
 
 

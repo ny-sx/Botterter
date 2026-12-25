@@ -29,10 +29,10 @@ URGENT = ("live", "todo", "fault")          # these wake a phone that saves powe
 
 
 def title(category: str, text: str) -> str:
-    """(2026-12-25) the end of a fault and the answer to a press do not ring as an alarm of the live account."""
-    if category != "live":
-        return TITLE[category]
-    return "本番の警報" if sign(text) in ALARM else "本番のお知らせ"
+    """(2026-12-25) the end of a fault and the answer to a press do not ring as an alarm."""
+    if category == "live":
+        return "本番の警報" if sign(text) in ALARM else "本番のお知らせ"
+    return "お知らせ" if category == "fault" and sign(text) in ("✅", "ℹ") else TITLE[category]
 
 
 class Notifier:
