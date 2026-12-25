@@ -95,7 +95,7 @@ async def test_every_button_of_the_pages_has_its_operation(site):
             site.app.actions.plan(op, {"key": "1h"}, "app:1")
         except A.Refused as e:
             assert "この操作はありません" not in e.text, op
-    assert set(re.findall(r'\bgo\("(\w+)"\)', WEB)) == set(P.REST)
+    assert set(re.findall(r'\brow\("(\w+)", "', WEB)) == set(P.REST)
 
 
 # ---------------------------------------------------------------- stop and start again
