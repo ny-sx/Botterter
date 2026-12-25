@@ -161,6 +161,7 @@ class FakeLauncher(Launcher):
         self.root, self.common = root, Path(common)
         self.real_from, self.symbol = real_from, symbol
         self.symbols, self.created, self.imported_files = [], [], []
+        self.open, self.closed = [], 0             # the pids of the open tester terminal; how many close() ended
         self.trades_fn = trades_fn or (lambda p, f, t: synthetic_trades(f, t, 0.3))
         self.mode, self.compile_out, self.delta = mode, compile_out, tester_net_delta
         self.compiles, self.runs = [], []
@@ -234,8 +235,13 @@ class FakeLauncher(Launcher):
         (d / manifest.replace(".txt", ".result.txt")).write_text("\r\n".join(out) + "\r\n", encoding="ascii")
         return "ok"
 
-    def running(self, terminal):
-        return False
+    def pids(self, terminal):
+        return list(self.open)
+
+    def close(self, terminal, wait_s=60.0):
+        n, self.open = len(self.open), []
+        self.closed += n
+        return n
 
     def free_mb(self):
         return float("inf")

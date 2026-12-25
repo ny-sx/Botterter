@@ -279,7 +279,7 @@ def import_days(cfg: dict, g: dict, root: Path | None = None, launcher=None, day
     """Write the day files and run the import script in the tester terminal (closed by the script)."""
     import hashlib
 
-    from .tester import (Launcher, Tester, TesterBusy, TesterUnavailable, compile_mq5, read_text_any,
+    from .tester import (RUN_RETRY_S, Launcher, Tester, TesterBusy, TesterUnavailable, compile_mq5, read_text_any,
                          terminal_dir)
 
     h = g["history"]
@@ -327,6 +327,8 @@ def import_days(cfg: dict, g: dict, root: Path | None = None, launcher=None, day
         if outcome == "timeout":
             return f"{h['custom_symbol']}: the import did not finish within {h['import_timeout_min']} min"
         if not result.exists():
+            time.sleep(RUN_RETRY_S)
+            t.launcher.close(Path(g["tester"]["terminal"]))     # MT5 may have opened itself again (Launcher.close)
             return f"{h['custom_symbol']}: the import script wrote no result ({result.name}): see the terminal's journal"
         ok, errors = parse_result(read_text_any(result))
         have = imported(root)

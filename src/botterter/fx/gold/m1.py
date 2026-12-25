@@ -34,6 +34,9 @@ COLS = ["ts", "symbol", "open", "high", "low", "close", "tick_volume", "spread"]
 MINUTES_PER_DAY = 1380                 # 23 h of GOLD trading a weekday
 DONE_FRACTION = 0.7                    # a month with fewer bars than this share of its weekdays is fetched again
 MAX_BARS = 5_000_000
+START_TRIES = 3
+START_CHECK_S = 15.0                   # the terminal also needs this long before it answers
+START_RETRY_S = 30.0
 
 
 def month_path(data_dir: Path, month: date, dataset: str = DIR) -> Path:
@@ -77,24 +80,46 @@ def frame(rates, symbol: str, rule: str, now_ms: int) -> pd.DataFrame:
 
 
 class TerminalSession:
-    """The tester terminal started by us with MaxBars raised for this session; closed again on exit."""
+    """The tester terminal started by us with MaxBars raised for this session; closed again on exit.
 
-    def __init__(self, terminal: Path):
-        self.terminal, self.proc, self.mt5 = Path(terminal), None, None
+    (2026-12-25) Whatever runs in its folder then is closed, not only the process started here, and also when the start
+    failed: MT5 opens itself again after an update, and the MetaTrader5 package opens a terminal of its own after a
+    crash at start (Launcher.close). The caller holds the tester lock and saw the terminal closed (update)."""
+
+    def __init__(self, terminal: Path, launcher: Launcher | None = None):
+        self.terminal, self.launcher = Path(terminal), launcher or Launcher()
+        self.proc, self.mt5, self._ini = None, None, None
 
     def __enter__(self):
         import MetaTrader5 as mt5
 
-        self.mt5 = mt5
         self._ini = Path(tempfile.mkdtemp(prefix="gold_m1_")) / "m1.ini"
         self._ini.write_text(f"[Charts]\nMaxBars={MAX_BARS}\n", encoding="utf-16")
-        with fast_cores():
-            self.proc = subprocess.Popen([str(self.terminal), "/portable", f"/config:{self._ini}"],
-                                         startupinfo=background_window())
-        time.sleep(15)
-        if not mt5.initialize(path=str(self.terminal), portable=True, timeout=90_000):
-            raise RuntimeError(f"the tester terminal did not answer: {mt5.last_error()}")
+        try:
+            self._start()
+            self.mt5 = mt5
+            if not mt5.initialize(path=str(self.terminal), portable=True, timeout=90_000):
+                raise RuntimeError(f"the tester terminal did not answer: {mt5.last_error()}")
+        except BaseException:
+            self.__exit__()
+            raise
         return self
+
+    def _start(self) -> None:
+        """Our process must still run START_CHECK_S later. It ends at once when it crashes (0x80000004) and when MT5
+        puts in an update; the terminal the updater opens has no MaxBars and is closed for the next try."""
+        for i in range(START_TRIES):
+            if i:
+                time.sleep(START_RETRY_S)
+                self.launcher.close(self.terminal)
+            with fast_cores():
+                self.proc = subprocess.Popen([str(self.terminal), "/portable", f"/config:{self._ini}"],
+                                             startupinfo=background_window())
+            time.sleep(START_CHECK_S)
+            if self.proc.poll() is None:
+                return
+            log.warning("m1 bars: the tester terminal ended at its start (code %s)", self.proc.returncode)
+        raise RuntimeError(f"the tester terminal was started {START_TRIES} times and ended at once")
 
     def rates(self, symbol: str, from_s: int, to_s: int):
         mt5 = self.mt5
@@ -110,7 +135,7 @@ class TerminalSession:
     def __exit__(self, *exc):
         try:
             if self.mt5 is not None:
-                self.mt5.shutdown()
+                self.mt5.shutdown()              # it only disconnects: the terminal stays open
         finally:
             if self.proc is not None and self.proc.poll() is None:
                 self.proc.terminate()
@@ -118,6 +143,7 @@ class TerminalSession:
                     self.proc.wait(60)
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
+            self.launcher.close(self.terminal)
             try:
                 self._ini.unlink(missing_ok=True)
                 self._ini.parent.rmdir()
@@ -199,7 +225,7 @@ def update(cfg: dict, g: dict, data_dir: Path | None = None, root: Path | None =
             return f"m1 bars: only {free:,.0f} MB of memory free: next run"
         sym = g["symbol"]
         n_rows, n_done = 0, 0
-        with (opener or TerminalSession)(term) as s:
+        with (opener(term) if opener else TerminalSession(term, launcher)) as s:
             for m in todo:
                 f_ms = int(datetime(m.year, m.month, 1, tzinfo=timezone.utc).timestamp() * 1000)
                 nm = _next(m)

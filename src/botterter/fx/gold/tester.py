@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -156,15 +157,41 @@ class Launcher:
             proc.wait()
             return "timeout"
 
-    def running(self, terminal: Path) -> bool:
+    def pids(self, terminal: Path) -> list[int]:
+        """The processes of this terminal64.exe (by path: every terminal on this PC has a folder of its own)."""
         target = str(Path(terminal)).replace("/", "\\").lower()
-        ps = ("Get-Process terminal64 -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }")
+        ps = "Get-Process terminal64 -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.Id)`t$($_.Path)\" }"
         try:
             out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
                                  timeout=60).stdout
         except (OSError, subprocess.TimeoutExpired):
-            return False
-        return any(line.strip().lower() == target for line in out.splitlines())
+            return []
+        rows = [line.strip().partition("\t") for line in out.splitlines()]
+        return [int(pid) for pid, _, path in rows if pid.isdigit() and path.strip().lower() == target]
+
+    def running(self, terminal: Path) -> bool:
+        return bool(self.pids(terminal))
+
+    def close(self, terminal: Path, wait_s: float = 60.0) -> int:
+        """End every process of this terminal; how many there were. Only for the tester terminal, by a caller that holds
+        the tester lock and saw it closed before its own start: whatever runs there now is that start's.
+
+        (2026-12-25) It need not be the process we started. MT5 puts in an update at a start: it ends within a second,
+        and its updater opens it again about 9 s later without our config (seen 2026-12-20). After a crash at start the
+        MetaTrader5 package opens one of its own. Nobody closed such a terminal, and an open one holds up the gate, the
+        research tests and the M1 bars."""
+        found = self.pids(terminal)
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGTERM)                 # Windows: TerminateProcess
+            except OSError as e:
+                log.warning("tester terminal %s (pid %s) was not ended: %s", terminal, pid, e)
+        deadline = time.time() + wait_s
+        while found and self.pids(terminal) and time.time() < deadline:
+            time.sleep(1)
+        if found:
+            log.warning("closed the tester terminal that was still open (pid %s)", ", ".join(map(str, found)))
+        return len(found)
 
     def free_mb(self) -> float:
         class MEMORYSTATUSEX(ctypes.Structure):
@@ -675,6 +702,7 @@ class Tester:
     def run(self, spec: RunSpec, lock_wait_s: float = 0.0, compile_only: bool = False) -> RunResult:
         if not self.lock.acquire(lock_wait_s):
             raise TesterBusy("another tester job is running (state/fx/gold/tester.lock)")
+        terminal = Path(self.g["tester"]["terminal"])
         try:
             if not compile_only:
                 self._wait_free(600)          # MetaEditor fails silently when memory is short too (2026-12-20)
@@ -684,13 +712,16 @@ class Tester:
                 return RunResult(spec, "compile_error", message="\n".join(e.errors[:20]))
             if compile_only:
                 return RunResult(spec, "compiled", message="0 errors")
-            self._wait_free(600)
-            res = self._execute(spec)
-            if res.status == NOT_RUN:         # the tester agent never started: once more after a pause
-                log.warning("tester run %s did not start (%s); one retry", spec.run_id, res.message)
-                time.sleep(RUN_RETRY_S)
+            for retry in (True, False):
                 self._wait_free(600)
                 res = self._execute(spec)
+                if res.status != NOT_RUN:
+                    break
+                # the tester agent never started: once more after a pause, in which MT5 may have opened itself again
+                # (an update, Launcher.close): that terminal is ours too
+                log.warning("tester run %s did not start (%s)%s", spec.run_id, res.message, "; one retry" * retry)
+                time.sleep(RUN_RETRY_S)
+                self.launcher.close(terminal)
             return res
         finally:
             self.lock.release()
