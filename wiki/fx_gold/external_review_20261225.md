@@ -52,7 +52,7 @@
 - 率は、フォワードを 3,000 通り作って数えたもの（ゲートの取引記録のうち、研究に見える直近 1 年の週を無作為に並べた）。効き目は小さく、主な備えが、研究の見ていない取引で測る t ≥ 1.5 なのは同じ。
 - 数え方の正解は 1 つに決まらない（案どうしは似ているので実質はもっと少なく、1 行の中で試した条件はもっと多い）。310〜2,700 回なら、この 4 本の区分は同じになる。
 - ゲートの合否、発注、ロット、停止の決まりは変わらない。変わるのは、フォワードの最短期間と、枠が満員のときに入れ替わる順番だけ。
-- 実装は `feat/gold-count-ideas`（`gate.research_ideas`、`forward.grade_passes`）。決まりの説明は `../markets/gold_ea.md` の「The evidence behind a live candidate」。
+- 2026-12-25 に main へ入れた（18a1b60、`gate.research_ideas`、`forward.grade_passes`）。フォワードの 12 本は同じ日に付け直した。その時点の案は 379 件（438 回）で、区分は上の表と同じ。決まりの説明は `../markets/gold_ea.md` の「The evidence behind a live candidate」。
 
 ## 30 万円の口座と、本番の本数（人間の決定 2026-12-25: 上限は 3 本のまま）
 - 0.01 ロットでも 1 % を超える取引は、直近 6 か月で 22 %（2 % を超えるのは 2 %）。gold_week_stretch 98 %、gold_asia_follow 93 %、gold_h1_bb_follow_h 48 %、gold_kama_vol 31 % に集中し、gold_slow_pool は 11 %、gold_round_asia 8 %、be75 は 4 %。
