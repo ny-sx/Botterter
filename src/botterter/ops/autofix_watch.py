@@ -291,12 +291,12 @@ class AutofixWatch:
         dpath.write_text(diff, encoding="utf-8")
         d["pins"][fid] = {"sha": rec["sha"], "base": rec["base"], "files": files, "domain": dom,
                           "status": "pending", "posted_at": time.time()}
-        hints = restart_hints(files, frozenset(sys.modules))
+        hints, off = post_merge.leave_stopped(restart_hints(files, frozenset(sys.modules)), self.post.runner)
         lines += [f"テスト: 全件合格。変更: ```{stat[-900:]}```",
                   f"コミット `{rec['sha'][:12]}`（差分は添付）。"
                   + (f" マージ後に再起動: {', '.join(post_merge.LABEL[h] for h in hints)}"
                      f"（{'自動' if post_merge.config(self.s)['restart'] else '手動'}）。" if hints else "")
-                  + " 内容を確認して Merge / Discard を押してください。"]
+                  + off + " 内容を確認して Merge / Discard を押してください。"]
         await self._emit(dom, "autofix", "\n".join(lines), key=fid, file=str(dpath))
 
     async def run(self) -> None:

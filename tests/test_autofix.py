@@ -2,6 +2,7 @@
 and the human-clicked merge of a pinned commit."""
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import subprocess
@@ -12,6 +13,7 @@ import pytest
 from botterter.agent import fixer, integrity, research
 from botterter.config import Settings
 from botterter.ops import autofix_watch as af
+from botterter.ops import post_merge
 from botterter.ops.discord_bot import route
 
 REPORT = """# 日報
@@ -27,6 +29,14 @@ REPORT = """# 日報
 ## 次の候補
 - x
 """
+
+
+@pytest.fixture(autouse=True)
+def stopped(monkeypatch) -> set[str]:
+    """The services that the human stopped: none, whatever this PC's are."""
+    names: set[str] = set()
+    monkeypatch.setattr(post_merge, "service_paused", lambda name: name in names)
+    return names
 
 
 def test_extract_concerns():
@@ -154,6 +164,30 @@ def test_merge_pinned_commit(repo, tmp_path):
     assert store.load()["pins"]["hl-1"]["status"] == "merged"
     assert json.loads(fixer.OUTCOMES.read_text().splitlines()[-1])["status"] == "merged"
     assert "既に" in af.merge("hl-1", 7, store)
+
+
+def _posted(repo, tmp_path, monkeypatch, rec, rel=None) -> tuple[af.AutofixStore, dict]:
+    """The watch's post about the fixer's record `rec`; rel: the file that its branch adds."""
+    if rel:
+        base, sha = _branch(repo, rec["id"], rel, "x = 1\n")
+        rec = {"base": base, "sha": sha, "status": "proposed", **rec}
+    monkeypatch.setattr(fixer, "PROPOSALS", tmp_path / "proposals.jsonl")
+    monkeypatch.setattr(fixer, "open_decisions", lambda: {})
+    fixer.PROPOSALS.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    store = af.AutofixStore(tmp_path / "pins")
+    store.dir.mkdir()
+    events: asyncio.Queue = asyncio.Queue()
+    asyncio.run(af.AutofixWatch(None, events, store=store).check())
+    return store, events.get_nowait()
+
+
+def test_neither_post_nor_merge_promise_to_start_a_stopped_service(repo, tmp_path, monkeypatch, stopped):
+    stopped.add("botterter-signals")
+    store, ev = _posted(repo, tmp_path, monkeypatch, {"id": "gold-1", "domain": "gold"}, "src/botterter/ops/new.py")
+    assert "マージ後に再起動: ops（自動）" in ev["text"]
+    said = "シグナル（signals）は停止中（手動起動の設定）のため再起動しません"
+    assert said in ev["text"] and said in af.merge("gold-1", 7, store)
+    assert set(store.load()["post_merge"]["restart"]) == {"ops"}
 
 
 def test_merge_refuses_protected_or_changed_files(repo, tmp_path):

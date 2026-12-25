@@ -15,6 +15,7 @@ Before, the merge reply only said which services to restart and the human pushed
   signals and ops wait for a quiet minute: not HH:05..HH:24 (signals at HH:11, live at HH:13, the fast lane's HH:11
   entries), not around the 15-minute event scan (minute 7 mod 15), and not within 10 minutes of an equity order
   window (eq_runtime). ops goes last, after the other restarts and the push trigger.
+  A service that the human set to manual start stays stopped (2026-12-25): `Restart-Service` would start it.
 What is pending lives in the pin store (secrets/runtime, which the research agent cannot write), so it survives the
 ops restart. Settings: agent.autofix.post_merge {push, restart} (default on).
 
@@ -38,6 +39,7 @@ from typing import TYPE_CHECKING
 
 from ..child import NO_WINDOW
 from ..config import PROJECT_ROOT
+from .alerts import service_paused
 
 if TYPE_CHECKING:
     from .autofix_watch import AutofixStore
@@ -65,7 +67,7 @@ def fx_task_command(execute: str, arguments: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
-LABEL = {"collector": "collector", "signals": "signals", "ops": "ops", "fx": "FX 常駐タスク"}
+LABEL = {"collector": "データ収集（collector）", "signals": "シグナル（signals）", "ops": "ops", "fx": "FX 常駐タスク"}
 
 
 def config(settings=None) -> dict:
@@ -180,6 +182,10 @@ def _ps(script: str, timeout: float = 180) -> tuple[bool, str]:
 class Runner:
     """What actually touches Windows (replaced by a fake in tests)."""
 
+    def paused(self, name: str) -> bool:
+        """The human stopped the service. Never true of ops: it runs this."""
+        return name != SERVICES["ops"] and service_paused(name)
+
     def restart_service(self, name: str) -> tuple[bool, str]:
         ok, out = _ps(f"$ErrorActionPreference='Stop'; Restart-Service -Name '{name}' -Force; "
                       f"(Get-Service -Name '{name}').Status")
@@ -254,9 +260,19 @@ def push_main(result: Path | None = None) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ queue + steps
-def enqueue(d: dict, fix_id: str, domain: str, hints: list[str], cfg: dict, now: float | None = None) -> str:
+def leave_stopped(hints: list[str], runner: Runner) -> tuple[list[str], str]:
+    """What to restart, and the sentence about the services that stay stopped ("": none). signals started by a merge
+    would let the HL fast lane trade real money that the human has paused (found 2026-12-25)."""
+    off = [h for h in hints if h in SERVICES and runner.paused(SERVICES[h])]
+    return ([h for h in hints if h not in off],
+            f"{'と'.join(LABEL[h] for h in off)}は停止中（手動起動の設定）のため再起動しません。" if off else "")
+
+
+def enqueue(d: dict, fix_id: str, domain: str, hints: list[str], cfg: dict, now: float | None = None,
+            runner: Runner | None = None) -> str:
     """Record what the merge of `fix_id` needs (in the pin store dict `d`, saved by the caller); the reply's tail."""
     now = time.time() if now is None else now
+    hints, off = leave_stopped(hints, runner or Runner())
     pm = d.setdefault("post_merge", {})
     parts = []
     if cfg["push"]:
@@ -271,14 +287,14 @@ def enqueue(d: dict, fix_id: str, domain: str, hints: list[str], cfg: dict, now:
             r.update(fixes=sorted(set(r["fixes"]) | {fix_id}), domain=domain)
             rs[h] = r
         parts.append("再起動（" + ", ".join(LABEL[h] for h in hints) + "）")
-    if parts:
-        tail = "・".join(parts) + "は自動で行い、結果をこのチャンネルに知らせます。"
-        if "ops" in hints and cfg["restart"]:
-            tail += " ops の再起動は静かな時間（毎時の実行や株の発注を避けて）まで待ちます。"
-        return tail
-    if hints:
-        return f"反映には再起動が必要です: {', '.join(hints)}（自動再起動はオフ）。"
-    return "次の実行から反映されます（再起動不要）。"
+    said = "・".join(parts) + "は自動で行い、終わったら結果を知らせます。" if parts else ""
+    if not hints:
+        said += "次の実行から反映されます（再起動不要）。"
+    elif not cfg["restart"]:
+        said += f"反映には再起動が必要です: {', '.join(LABEL[h] for h in hints)}（自動再起動はオフ）。"
+    elif "ops" in hints:
+        said += "ops の再起動は静かな時間（毎時の実行や株の発注を避けて）まで待ちます。"
+    return f"{said}\n{off}" if off else said
 
 
 class PostMerge:
@@ -399,7 +415,10 @@ class PostMerge:
             if key == "ops":
                 return await self._restart_ops()
             fixes = ", ".join(r["fixes"])
-            if key == "fx":
+            go, off = leave_stopped([key], self.runner)            # stopped after the merge
+            if not go:
+                text = f"{off}次に動かすときから新しいコードになります（自動修正 {fixes}）。"
+            elif key == "fx":
                 res = await asyncio.to_thread(self.runner.restart_fx_tasks)
                 if not res:
                     text = f"FX 常駐タスクは登録されていません（自動修正 {fixes}、再起動なし）。"

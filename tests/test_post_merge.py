@@ -17,9 +17,13 @@ def _t(minute: int) -> float:
 
 
 class FakeRunner(pm.Runner):
-    def __init__(self, service_ok=True, push_ok=True, under=True):
+    def __init__(self, service_ok=True, push_ok=True, under=True, stopped=()):
+        """stopped: the services that the human set to manual start."""
         self.calls = []
-        self.service_ok, self.push_ok, self.under = service_ok, push_ok, under
+        self.service_ok, self.push_ok, self.under, self.stopped = service_ok, push_ok, under, stopped
+
+    def paused(self, name):
+        return name in self.stopped
 
     def restart_service(self, name):
         self.calls.append(("service", name))
@@ -50,14 +54,15 @@ def _setup(tmp_path, hints, minute=40, runner=None, started=None, cfg=ON):
     store.dir.mkdir(exist_ok=True)
     d = store.load()
     clock = Clock(_t(minute))
-    tail = pm.enqueue(d, "hl-1", "hl", hints, cfg, now=clock.t)
+    runner = runner or FakeRunner()
+    tail = pm.enqueue(d, "hl-1", "hl", hints, cfg, now=clock.t, runner=runner)
     store.save(d)
     msgs, restarted = [], []
 
     async def emit(domain, text):
         msgs.append((domain, text))
 
-    post = pm.PostMerge(store, emit, runner=runner or FakeRunner(), on_ops_restart=lambda: restarted.append(1),
+    post = pm.PostMerge(store, emit, runner=runner, on_ops_restart=lambda: restarted.append(1),
                         drained=lambda: True, clock=clock, push_result=tmp_path / "push.json",
                         started=clock.t - 3600 if started is None else started)
     return store, post, clock, msgs, restarted, tail
@@ -86,6 +91,9 @@ def test_enqueue_text_and_config(tmp_path):
     assert "自動再起動はオフ" in tail
     store, *_ = _setup(tmp_path / "c", [], cfg={"push": False, "restart": True})
     assert "restart" not in store.load()["post_merge"]
+    (tmp_path / "d").mkdir()
+    *_, tail = _setup(tmp_path / "d", ["ops"], cfg={"push": True, "restart": False})
+    assert "push" in tail and "自動再起動はオフ" in tail                  # one of the two must not hide the other
 
 
 def test_push_flow(tmp_path, monkeypatch):
@@ -217,13 +225,53 @@ def test_watch_check_runs_post_merge_into_merge_channel(tmp_path, monkeypatch):
     runner = FakeRunner()
     w = af.AutofixWatch(None, events, store=store, runner=runner)
     with store.transaction() as d:
-        pm.enqueue(d, "eq-1", "eq", ["collector"], ON)
+        pm.enqueue(d, "eq-1", "eq", ["collector"], ON, runner=runner)
     asyncio.run(w.check())
     assert ("push",) in runner.calls and ("service", "botterter-collector") in runner.calls
     ev = events.get_nowait()
     assert ev["kind"] == "autofix" and "strategy" not in ev and ev["domain"] == "moomoo"
     assert route(ev, {"equity": 1}) == "equity"
     assert route({"kind": "autofix", "text": ""}, {}) == "approvals"
+
+
+# ------------------------------------------------------------ services that the human stopped (2026-12-25, review)
+def test_a_merge_never_starts_a_service_that_the_human_stopped(tmp_path, monkeypatch):
+    """Found 2026-12-25: `Restart-Service -Force` starts a stopped service. signals and collector are stopped since
+    2026-12-23, and every merged fix of the GOLD lane would have started signals, on whose events the HL fast lane
+    trades real money."""
+    runner = FakeRunner(stopped=("botterter-collector", "botterter-signals"))
+    store, post, _, msgs, restarted, tail = _setup(tmp_path, ["collector", "fx", "ops", "signals"], minute=30,
+                                                   runner=runner, cfg={"push": False, "restart": True})
+    assert set(store.load()["post_merge"]["restart"]) == {"fx", "ops"}
+    will, wont = tail.split("\n")
+    assert "ops" in will and "signals" not in will and "collector" not in will
+    assert wont == ("データ収集（collector）とシグナル（signals）は停止中（手動起動の設定）のため再起動しません。")
+    _run(post, monkeypatch)
+    assert runner.calls == [("fx",)] and restarted == [1]
+
+
+def test_nothing_but_stopped_services_to_restart(tmp_path):
+    *_, tail = _setup(tmp_path, ["signals"], cfg={"push": False, "restart": True},
+                      runner=FakeRunner(stopped=("botterter-signals",)))
+    assert "再起動しません" in tail and "自動で行" not in tail and "必要です" not in tail
+
+
+def test_a_service_stopped_after_the_merge_is_not_started_either(tmp_path, monkeypatch):
+    runner = FakeRunner()
+    store, post, _, msgs, restarted, _ = _setup(tmp_path, ["ops", "signals"], minute=30, runner=runner,
+                                                cfg={"push": False, "restart": True})
+    assert set(store.load()["post_merge"]["restart"]) == {"ops", "signals"}
+    runner.stopped = ("botterter-signals",)
+    _run(post, monkeypatch)
+    assert runner.calls == [] and restarted == [1]                       # ops does not wait for it either
+    assert "停止中（手動起動の設定）のため再起動しません" in msgs[0][1] and "hl-1" in msgs[0][1]
+
+
+def test_what_counts_as_stopped_by_the_human(monkeypatch):
+    asked = []
+    monkeypatch.setattr(pm, "service_paused", lambda name: asked.append(name) or True)
+    assert pm.Runner().paused("botterter-signals") and asked == ["botterter-signals"]
+    assert not pm.Runner().paused("botterter-ops")                       # it runs: this is ops
 
 
 # ------------------------------------------------------------------------ asked for in the GOLD app (2026-12-25)
