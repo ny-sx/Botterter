@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import duckdb
 import pandas as pd
 import pytest
 
@@ -16,6 +17,7 @@ from botterter.fx.gold import forward as FW
 from botterter.fx.gold import gate as G
 from botterter.fx.gold import live as L
 from botterter.fx.gold import m1 as M1
+from botterter.fx.gold import profile as PF
 from botterter.fx.gold import tester as T
 from botterter.fx.gold.mql import LintError, load_module
 from botterter.fx.gold.registry import GoldRegistry
@@ -327,3 +329,24 @@ def test_every_gold_module_still_passes_the_lint():
     assert len(names) > 20
     for p in names:
         load_module(p, ROOT)
+
+
+# ---------------------------------------------------------------- 7. the profile that research reads
+def test_the_profile_ends_where_the_research_data_end(tmp_path, monkeypatch):
+    monkeypatch.delenv("BOTTERTER_GOLD_CUTOFF_MS", raising=False)
+    now = datetime.now(timezone.utc)
+    end = datetime(now.year, now.month, now.day, tzinfo=timezone.utc) - timedelta(days=90, hours=3)
+    first = int((end - timedelta(days=2)).timestamp() * 1000)
+    con = duckdb.connect()
+    bars = pd.DataFrame({"ts": [first + i * 60_000 for i in range(4 * 1440)]})          # two days on each side of it
+    seen = bars["ts"] < end.timestamp() * 1000
+    bars = bars.assign(open=2000.0, high=2001.0, low=1999.0, close=2000.5, spread=seen.map({True: 20, False: 990}))
+    quotes = pd.DataFrame({"ts": [first, int(end.timestamp() * 1000)], "symbol": "GOLD", "exchange": ["seen", "unseen"],
+                           "bid": 2000.0, "ask": 2000.3})
+    con.execute("create table fx_gold_m1 as select * from bars")
+    con.execute("create table fx_quotes as select * from quotes")
+    hist = SimpleNamespace(con=con, calendar=lambda: pd.DataFrame())
+    text = PF.build({"server_time": "ny_close"}, {"symbol": "GOLD#", "holdout_days": 90, "history": {}}, root=tmp_path,
+                    hist=hist).read_text(encoding="utf-8")
+    assert f"（{2 * 1440:,} 本）" in text and f"{end:%Y-%m-%d} 以降" in text
+    assert "9.9" not in text and "unseen" not in text and "| seen |" in text

@@ -159,7 +159,7 @@ def test_profile_reads_xm_gold_m1_when_dukascopy_has_no_xauusd(tmp_path):
     bars.to_parquet(m1.month_path(tmp_path / "data", date(2026, 3, 1)), index=False)
     con = connect(data_dir=tmp_path / "data", respect_cutoff=False)
 
-    got = profile.load_m1(con, 3.0)
+    got = profile.load_m1(con, 3.0, _ms("2026-03-03 14:00"))
     assert len(got) == 600 and got.attrs["source"] == "xm"
     assert abs(float(got["a"].iloc[0] - got["c"].iloc[0]) - 0.20) < 1e-9          # 20 points = 0.20 USD
 
@@ -170,7 +170,8 @@ def test_profile_reads_xm_gold_m1_when_dukascopy_has_no_xauusd(tmp_path):
         def calendar(self):
             return pd.DataFrame()
 
-    out = profile.build({"server_time": "ny_close"}, {"symbol": "GOLD#"}, root=tmp_path, hist=Hist(con))
+    g = {"symbol": "GOLD#", "holdout_days": 90, "history": {}}
+    out = profile.build({"server_time": "ny_close"}, g, root=tmp_path, hist=Hist(con))
     text = out.read_text(encoding="utf-8")
     assert "データがありません" not in text and "fx_gold_m1" in text and "600 本" in text
     assert "| 0.2 |" in text                                                         # spread_med per hour
