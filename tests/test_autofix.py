@@ -305,12 +305,8 @@ if len(sys.argv) > 1:
 """
 
 
-@pytest.mark.parametrize("change, tests_pass, status", [
-    ([], True, "no_change"), (["config/risk_limits.yaml"], True, "rejected_policy"),
-    (["src/a.py"], False, "tests_failed"), (None, True, "error"), (["src/a.py"], True, "proposed")])
-def test_only_a_passing_fix_leaves_a_branch(repo, tmp_path, monkeypatch, change, tests_pass, status):
-    """Found 2026-12-25: the branch was deleted while the worktree still had it checked out, which git refuses, so an
-    empty `autofix/...` branch stayed after every run without a fix."""
+def _run_fixer(repo, tmp_path, monkeypatch, change, tests_pass=True, also="") -> dict:
+    """The record of a run whose agent commits the files `change` (None: it does not start) and does `also`."""
     (repo / "config").mkdir()
     (repo / "config" / "risk_limits.yaml").write_text("x: 1\n")
     _git(repo, "add", ".")
@@ -324,10 +320,29 @@ def test_only_a_passing_fix_leaves_a_branch(repo, tmp_path, monkeypatch, change,
     monkeypatch.setattr(research, "RUNS_DIR", tmp_path / "runs")
     monkeypatch.setattr(integrity, "Snapshot", functools.partial(integrity.Snapshot, root=repo))
     fake = tmp_path / "claude.py"
-    fake.write_text(FAKE_CLAUDE, encoding="utf-8")
+    fake.write_text(FAKE_CLAUDE + also, encoding="utf-8")
     cmd = [str(tmp_path / "missing.exe")] if change is None else [sys.executable, str(fake), *change]
-    rec = fixer.run_fixer(Settings({"agent": {"autofix": {"enabled": True}}}, repo), "gold", "1", REPORT,
-                          claude_cmd=cmd)
+    return fixer.run_fixer(Settings({"agent": {"autofix": {"enabled": True}}}, repo), "gold", "1", REPORT,
+                           claude_cmd=cmd)
+
+
+def test_what_changed_in_main_meanwhile_is_told_once(repo, tmp_path, monkeypatch):
+    """It was told twice, once with the lists as Python writes them."""
+    also = "".join(f"pathlib.Path({str(repo / 'src' / f)!r}).write_text('human edit')\n" for f in ("a.py", "new.py"))
+    said, = _run_fixer(repo, tmp_path, monkeypatch, [], also=also)["warnings"]
+    assert "元に戻しました" in said and said.endswith(": src/a.py, src/new.py")
+    assert (repo / "src" / "a.py").read_text() == "x = 1\n" and not (repo / "src" / "new.py").exists()
+    kept = [p.read_text() for name in ("a.py", "new.py*") for p in (tmp_path / "runs").rglob(name)]
+    assert kept.count("human edit") == 2 and str(tmp_path / "runs") in said
+
+
+@pytest.mark.parametrize("change, tests_pass, status", [
+    ([], True, "no_change"), (["config/risk_limits.yaml"], True, "rejected_policy"),
+    (["src/a.py"], False, "tests_failed"), (None, True, "error"), (["src/a.py"], True, "proposed")])
+def test_only_a_passing_fix_leaves_a_branch(repo, tmp_path, monkeypatch, change, tests_pass, status):
+    """Found 2026-12-25: the branch was deleted while the worktree still had it checked out, which git refuses, so an
+    empty `autofix/...` branch stayed after every run without a fix."""
+    rec = _run_fixer(repo, tmp_path, monkeypatch, change, tests_pass)
     assert rec["status"] == status, rec["warnings"]
     assert all(re.search("[ぁ-ん]", w) for w in rec["warnings"]), rec["warnings"]     # they are posted as they are
     assert bool(rec["warnings"]) == (status in ("rejected_policy", "error"))

@@ -434,14 +434,11 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
         rec["finished"] = time.time()
         # keep whatever a restore would overwrite: the change may be the human's own work in the main checkout
         # (found 2026-12-19: a concurrent session's edits were restored away), not the fixer's
-        kept = _keep_overwritten(snap, run_dir / "overwritten")
-        if kept:
-            rec["warnings"].append("修正エージェントの実行中に main のファイルが変わったため、元に戻しました。"
-                                   f"戻す前の内容は {run_dir / 'overwritten'} にあります: {', '.join(kept)}")
+        _keep_overwritten(snap, run_dir / "overwritten")
         ir = snap.verify_and_restore()
         if ir.violated:
-            rec["warnings"].append(f"実行中に変わった main のファイルを元に戻しました（戻した: {ir.restored}、"
-                                   f"隔離した: {ir.quarantined}）")
+            rec["warnings"].append("修正エージェントの実行中に main で変わったファイルを、元に戻しました（変わった内容は "
+                                   f"{run_dir} にあります）: {', '.join(ir.restored + ir.quarantined)}")
         if wt is not None:
             _remove_worktree(wt)            # first: git does not delete a branch that is checked out
             if rec["status"] != "proposed":  # only passing branches stay; after an error (-d) also one with commits
