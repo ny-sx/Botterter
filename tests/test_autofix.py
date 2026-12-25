@@ -97,6 +97,14 @@ def test_the_fixer_is_stopped_at_the_same_files_while_it_works():
     assert not any(fnmatch.fnmatch("C:/wt/gold-1/src/botterter/ops/equity_watch.py", g) for g in globs)
 
 
+def test_the_fixer_leaves_all_of_the_gold_ops_alone_but_the_posts():
+    """(2026-12-26) What stops the real account and restarts MT5 moved out of gold_panel.py into files of its own, which
+    the fixer could change. A new gold_*.py is protected, or it only tells something and is named here."""
+    names = (p.name for p in (PROJECT_ROOT / "src" / "botterter" / "ops").glob("gold_*.py"))
+    assert {n for n in names if fixer.path_allowed(f"src/botterter/ops/{n}")} == {
+        "gold_report.py", "gold_live_report.py", "gold_manual.py"}
+
+
 def test_decision_queue_dedupes_and_respects_closes(tmp_path):
     p = tmp_path / "decisions.json"
     q = {"kind": "decision", "key": "eq-commission-plan", "question": "手数料プランを変えますか？"}

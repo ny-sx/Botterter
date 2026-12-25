@@ -69,6 +69,7 @@ FIX_DENY = [
     # (2026-12-24) the real account: when a module leaves it, what a human operates from Discord
     "src/botterter/fx/gold/live.py", "src/botterter/fx/gold/control.py", "src/botterter/fx/gold/rehearse.py",
     "src/botterter/ops/gold_panel.py", "src/botterter/ops/gold_watch.py", "src/botterter/ops/gold_app/*",
+    "src/botterter/ops/gold_holds.py", "src/botterter/ops/gold_faults.py", "src/botterter/ops/gold_watch_ja.py",
     # (2026-12-25) the guard of secrets/, the start and the restart of ops, which services a merge may start and how a
     # fault is told: nobody can mend a mistake there from the phone
     "src/botterter/ops/secret_access.py", "src/botterter/ops/app.py", "src/botterter/ops/post_merge.py",

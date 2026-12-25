@@ -413,7 +413,8 @@ the 日報 and the reviews (commit 817bc14).
   test and a gate: to weigh, no condition. A trend follower leans to the side the market went.
 - **Discord** (2026-12-24): only 本番に昇格 / 見送り go to the approvals channel. The operations channel
   (`DISCORD_CHANNEL_GOLD_OPS`) has the panel (`ops/gold_panel.py`: 本番を全停止, 再開, 新規だけ止める, 今すぐ決済して休む,
-  イベントを登録, モジュールを外す, MT5 を再起動) and every alert of the real account; the results channel
+  イベントを登録, モジュールを外す, MT5 を再起動; what holds the account is in `gold_holds.py`, a silent EA and the restart in
+  `gold_faults.py`) and every alert of the real account; the results channel
   (`DISCORD_CHANNEL_GOLD_RESULTS`) the results. Unset = the GOLD channel. Every operation answers after at most 60 s
   whether the EA did it (`control.wait_effect`), else what is in the way and how to close by phone. The human's guide:
   `gold_live_runbook.md`. The manual channel (`DISCORD_CHANNEL_GOLD_MANUAL`) says what each GOLD channel is for and what
