@@ -306,6 +306,18 @@ def test_a_module_is_stopped_first_and_recorded(tmp_path, root):  # noqa: F811
         assert "本番にありません" in P.remove(g, f"{m.name}@{m.version}", "discord:42", root)
 
 
+def test_a_module_taken_out_in_a_closed_market_is_closed_at_the_open(tmp_path, root, monkeypatch):  # noqa: F811
+    """(2026-12-25) The question said 「すぐに建玉を閉じて」, and the answer counted the other modules' positions too."""
+    _, g, m, magic, _, _ = _live_version(tmp_path, root)
+    monkeypatch.setattr(C.wait_effect, "__defaults__", (0, None, 0.1, None, time.time, time.sleep))
+    pos = ";".join(f"{x}:buy:0.01:2650:2643:2664:120:1" for x in (magic, 78077, 78078))
+    _status(g, ts_utc=str(int(time.time()) + 60), server_time=str(C.server_now(g) - 40000), control=str(10 ** 15),
+            positions="3", pos=pos)
+    assert "市場が閉まっていれば、開いたときに閉じます" in P.remove_question(f"{m.name}@{m.version}", root)
+    text = P.remove(g, f"{m.name}@{m.version}", "discord:42", root)
+    assert text.startswith("⚠") and "建玉 1 件をまだ決済できません。開いたら EA が決済します" in text
+
+
 def test_a_module_that_cannot_be_stopped_at_once_is_still_recorded(tmp_path, root, monkeypatch):  # noqa: F811
     _, g, m, _, _, _ = _live_version(tmp_path, root)
 

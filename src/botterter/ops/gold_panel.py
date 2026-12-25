@@ -457,7 +457,8 @@ def _from_where(root: Path | None) -> tuple[str, str]:
 
 def remove_question(key: str, root: Path | None = None) -> str:
     (name, _, version), (where, then) = key.partition("@"), _from_where(root)
-    return f"{version_ja(name, version)}を{where}から外しますか？ すぐに建玉を閉じて止めます。{then}"
+    return (f"{version_ja(name, version)}を{where}から外しますか？ すぐに新規を止め、建玉を閉じます（市場が閉まっていれば、開いたときに"
+            f"閉じます）。{then}")
 
 
 def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
