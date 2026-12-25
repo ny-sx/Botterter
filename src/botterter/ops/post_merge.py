@@ -428,6 +428,7 @@ class PostMerge:
         await self.emit(p["domain"], text)
 
     def _held(self) -> bool:
+        """An operation is being done, and not for so long already that it must be hanging."""
         if not self.busy():
             self.busy_since = None
             return False
@@ -438,7 +439,7 @@ class PostMerge:
     def _next(self, pm: dict) -> str | None:
         rs = pm.get("restart") or {}
         for key in (k for k in ORDER if k in rs):
-            if key == "ops" and self._held():
+            if key == "ops" and self._held():                      # asked in every minute, quiet or not
                 continue
             if key in NEEDS_QUIET and quiet_reason(self.clock(), self.eq_busy):
                 continue
