@@ -6,7 +6,8 @@
     attaches GoldHostLive to one GOLD# chart (any timeframe) and switches algo trading on. Nothing else on that
     account. A balance of 0 at the start is fine: the stops measure from the first balance after the deposit.
   - A forward version that met the live-candidate rule is asked on the GOLD approvals channel (本番に昇格 / 見送り,
-    admins only, journaled in secrets/ by the ops service). The worker (every 15 min) then rebuilds GoldHostLive with
+    admins only, journaled by the ops service: registry.JOURNAL_DIR). The worker (every 15 min) then rebuilds
+    GoldHostLive with
     every approved version (BOTTERTER_GOLD_LIVE, the gate's parameters, the forward magic) into the live terminal's
     MQL5 and recompiles it. A running terminal does not reload an EA botterter recompiled (found on the forward
     terminal 2026-12-22), so the worker then restarts the live terminal gracefully (`gold.live.restart`): MT5 reopens

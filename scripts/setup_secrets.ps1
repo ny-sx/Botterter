@@ -3,7 +3,12 @@
 # services (LocalSystem) can.
 # Run from an *elevated* PowerShell:  powershell -ExecutionPolicy Bypass -File scripts\setup_secrets.ps1
 # Edit afterwards from an elevated editor, e.g.:  notepad C:\claude\botterter\secrets\botterter.env  (as admin)
+# Safe to run again: it closes a folder that was opened to other accounts. It also makes C:\ProgramData\botterter.
 $ErrorActionPreference = "Stop"
+$me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw "Run this from an elevated (Administrator) PowerShell."
+}
 $root = Split-Path -Parent $PSScriptRoot
 $dir = Join-Path $root "secrets"
 $file = Join-Path $dir "botterter.env"
@@ -60,14 +65,35 @@ HL_ACCOUNT_ADDRESS=
 HL_API_WALLET_PRIVATE_KEY=
 '@ | Out-File -FilePath $file -Encoding utf8
 }
-# grant only SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544), then drop inherited ACEs (grant first,
-# so the current elevated session never loses access mid-way)
-icacls $dir /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
-icacls $dir /inheritance:r | Out-Null
-icacls $file /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
-icacls $file /inheritance:r | Out-Null
-# the owner may always rewrite the ACL, so hand ownership to Administrators too
-icacls $dir /setowner "*S-1-5-32-544" | Out-Null
-icacls $file /setowner "*S-1-5-32-544" | Out-Null
-icacls $file
-Write-Host "`nDone. Fill in $file from an elevated editor (notepad run as administrator)."
+# Only SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544). The whole list is replaced: until 2026-12-25 this script used
+# icacls /grant:r, which leaves entries of other accounts in place, so running it again did not close an opened folder.
+function Set-FolderAccess([string]$path, [string[]]$readers) {
+    icacls $path /setowner "*S-1-5-32-544" /T /C /Q | Out-Null       # an owner may always rewrite the list
+    if ($LASTEXITCODE -ne 0) { throw "could not set the owner of $path" }
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)                      # nothing inherited from the parent folder
+    foreach ($e in @(@("S-1-5-18", "FullControl"), @("S-1-5-32-544", "FullControl")) +
+                   @($readers | Where-Object { $_ } | ForEach-Object { , @($_, "ReadAndExecute") })) {
+        $sid = New-Object Security.Principal.SecurityIdentifier $e[0]
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $sid, $e[1],
+            "ContainerInherit,ObjectInherit", "None", "Allow"))
+    }
+    (Get-Item -LiteralPath $path -Force).SetAccessControl($acl)
+    if (Get-ChildItem -LiteralPath $path -Force) {                   # what is inside inherits the folder's list again
+        icacls (Join-Path $path "*") /reset /T /C /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "could not reset the access of the files in $path" }
+    }
+}
+Set-FolderAccess $dir @()
+
+# The journal of the human's GOLD decisions (fx/gold/registry.py): ops writes it, the GOLD worker (the normal user) must
+# read it, so it cannot be in secrets\. In ProgramData, because the user could rename a folder below the project.
+$journal = Join-Path $env:ProgramData "botterter"
+New-Item -ItemType Directory -Force $journal | Out-Null
+Set-FolderAccess $journal @("S-1-5-32-545")                          # Users: read only
+
+$open = @(& (Join-Path $PSScriptRoot "check_secret_access.ps1") -Secrets $dir -Journal $journal)
+if ($open) { throw "still open:`n$($open -join "`n")" }
+Write-Host "OK: only SYSTEM and Administrators can open $dir; $journal is read-only for users." -ForegroundColor Green
+Write-Host "Edit $file from an elevated editor (notepad run as administrator)."
+Write-Host "Never open the folder in Explorer: its 'Continue' button gives your normal user full access again."

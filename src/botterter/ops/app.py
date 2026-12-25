@@ -166,6 +166,7 @@ class Monitor:
                                   remind_s=86400)
         self._err_seen: dict[str, int] = {}
         self._err_hist: dict[str, list[float]] = {}
+        self._access_checked: float | None = None          # check_secret_access: at the start, then once a day
 
     def _save(self) -> None:
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
@@ -590,11 +591,28 @@ class Monitor:
                                           f"名前のファイルにして gate に通し、パイロットからやり直します。",
                                 strategy=name)
 
+    async def check_secret_access(self) -> None:
+        """secrets/ and the GOLD approvals journal are closed to other accounts (ops/secret_access.py)."""
+        from . import secret_access as sa
+
+        now = time.time()
+        if self._access_checked is not None and now - self._access_checked < sa.EVERY_S:
+            return
+        found = await asyncio.to_thread(sa.open_access)
+        self._access_checked = now
+        told, new = self.state.get("secret_access", []), sa.key(found)
+        if new == told:
+            return
+        self.state["secret_access"] = new
+        await self.emit("alert", sa.text(found) if found else
+                        "✅ 秘密の情報と本番の承認の記録は、ほかのプログラムから守られています。", once=True, domain="gold")
+
     async def run(self) -> None:
         while True:
             for fn in (self.check_collector, self.check_signal_worker, self.check_agent_runs, self.check_agent_skips,
                        self.check_discovery, self.check_factor_watch, self.check_paper, self.check_paper_only,
-                       self.check_hibernating, self.check_tca, self.check_backup):
+                       self.check_hibernating, self.check_tca, self.check_backup,
+                       self.check_secret_access):
                 try:
                     await fn()
                     await self.failures.ok(fn.__name__)
