@@ -15,6 +15,7 @@ from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
 from .alerts import Incidents, clean_text, duration, explain, service_paused
 from .paper import PaperLedger, PaperRuntime
+from .post_merge import AT_PC, HARMLESS
 from .protected import KillSwitch, SecretsUnavailable, load_secrets
 
 log = logging.getLogger(__name__)
@@ -539,15 +540,15 @@ class Monitor:
         self.state["backup_ts"] = time.time()
         from .backup import backup_state
 
+        what = "で、写せなかったファイルがあります"
         try:
-            res = await asyncio.to_thread(backup_state)
+            why = "; ".join((await asyncio.to_thread(backup_state))["failed"])[:1200]
         except Exception as e:  # noqa: BLE001 - the next day tries again; the human hears of it
             log.exception("state backup failed")
-            await self.alert_once("backup", f"⚠ state/ のバックアップに失敗しました（明日もう一度試します）: {explain(e)}", every_s=86400)
-            return
-        if res["failed"]:
-            await self.alert_once("backup", "⚠ state/ のバックアップで一部のファイルを写せませんでした: "
-                                  + "; ".join(res["failed"])[:1200], every_s=86400)
+            what, why = "に失敗しました", explain(e)
+        for where in ({}, {"domain": "gold"}) if why else ():     # the HL channels are not read now (2026-12-25)
+            await self.emit("alert", f"⚠ 記録（state/）の毎日のバックアップ{what}。{HARMLESS}明日また自動で試します。"
+                                     f"何日も続くときは、{AT_PC}。\n詳細: {why}", once=True, **where)
 
     async def check_tca(self) -> None:
         """Once a day: measured fills vs the cost model -> reports/tca.md (survey #8). Runs here because the paper and
@@ -623,6 +624,13 @@ class Monitor:
             await asyncio.sleep(60)
 
 
+# what stops while one of these is down: told in the GOLD channels and app as well, because nobody reads the HL channels
+# while HL is stopped (2026-12-25)
+GOLD_NEEDS = {"autofix_watch": "自動修正と質問の投稿、マージのあとの push と再起動は止まります",
+              "discord": "Discord の通知とボタンは使えません",
+              "monitor": "毎日のバックアップと、秘密の情報の見張りは止まります"}
+
+
 async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay: float = 30.0,
                     max_delay: float = 600.0, healthy_after: float = 3600.0) -> None:
     """Run `factory()` (a coroutine function) forever. If it raises or returns, alert and start it again after a
@@ -648,6 +656,9 @@ async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay
                               **({"domain": "moomoo"} if name.startswith("equity") else
                                  {"domain": "mt5"} if name.startswith("fx") else
                                  {"domain": "gold"} if name.startswith("gold") else {})})
+            if name in GOLD_NEEDS:
+                await events.put({"kind": "alert", "domain": "gold", "text":
+                                  f"{text}\nそれまで、{GOLD_NEEDS[name]}。{HARMLESS}"})
         await asyncio.sleep(delay)
         delay = min(max_delay, delay * 2)
 
@@ -695,11 +706,13 @@ async def run_ops(settings: Settings) -> None:
     from .gold_watch import GoldWatch
 
     gold_watch = GoldWatch(settings, events)              # GOLD EA lane (2026-12-20): the GOLD channels only
+    from . import gold_panel
     from .autofix_watch import AutofixWatch
 
     restart = asyncio.Event()                             # 2026-12-20: set after a merge that changed ops' code
     autofix_watch = AutofixWatch(settings, events, eq_busy=eq_runtime.busy,   # 日報の懸念 -> fix branches (Merge on
                                  on_ops_restart=restart.set,                 # Discord), then push / restarts
+                                 busy=gold_panel.busy,
                                  drained=lambda: events.empty() and bot_events.empty()
                                  and (gold_app is None or gold_app.notifier.idle()))
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,

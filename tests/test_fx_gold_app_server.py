@@ -317,7 +317,7 @@ def test_the_command_gives_a_code_to_admins_only(tmp_path):
 def test_ops_runs_with_and_without_the_app(tmp_path, monkeypatch, enabled):
     """The whole of run_ops with every runtime replaced: an event of the GOLD lane comes out at the Discord side, and
     with the app on also in its inbox."""
-    from botterter.ops import app, gold_app
+    from botterter.ops import app, gold_app, gold_panel
 
     class Runtime:
         def __init__(self, *a, **kw):
@@ -360,6 +360,7 @@ def test_ops_runs_with_and_without_the_app(tmp_path, monkeypatch, enabled):
             await asyncio.sleep(0.01)
             if len([x for x in logged if "警報" in x]) == 2 and (not enabled or apps[0].notifier.store.inbox()):
                 break
+        assert next(kw["busy"] for name, _, kw in made if name == "AutofixWatch") is gold_panel.busy
         drained = next(kw["drained"] for name, _, kw in made if name == "AutofixWatch")
         assert drained() is True
         next(events for name, events, _ in made if name == "Gold").put_nowait({"kind": "x", "text": "waits"})
@@ -396,7 +397,7 @@ def test_ops_runs_on_when_the_app_cannot_start(monkeypatch):
 
 def test_only_the_human_changes_the_app():
     """The pages decide what the human is shown: no research run and no fixer edits them, and a change restarts ops."""
-    from botterter.agent.fixer import FIX_DENY
+    from botterter.agent.fixer import FIX_DENY, path_allowed
     from botterter.agent.integrity import PROTECTED_GLOBS
     from botterter.config import PROJECT_ROOT, load_settings
     from botterter.ops.post_merge import restart_hints
@@ -405,6 +406,8 @@ def test_only_the_human_changes_the_app():
     assert any(p.startswith("src/botterter/ops/gold_app") for p in FIX_DENY)
     rules = json.loads((PROJECT_ROOT / "agents" / "fixer_settings.json").read_text(encoding="utf-8"))
     assert any("ops/gold_app" in x for x in rules["permissions"]["deny"])
+    for f in ("app.py", "post_merge.py", "secret_access.py"):       # what starts it, and what keeps its codes
+        assert not path_allowed(f"src/botterter/ops/{f}") and f"Edit(**/ops/{f})" in rules["permissions"]["deny"], f
     for f in ("web/app.js", "web/index.html", "server.py"):
         assert "ops" in restart_hints([f"src/botterter/ops/gold_app/{f}"], {"botterter.ops.gold_app.server"}), f
     assert load_settings().get("gold_app.port") == 8788

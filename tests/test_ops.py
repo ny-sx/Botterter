@@ -83,3 +83,27 @@ def test_supervise_restarts_a_crashed_task_and_alerts():
     alerts = asyncio.run(main())
     assert len(runs) == 3                                  # restarted twice, then kept running
     assert len(alerts) == 2 and all("flaky" in a["text"] and "boom" in a["text"] for a in alerts)
+
+
+@pytest.mark.parametrize("name, stops", [("autofix_watch", "マージのあとの push と再起動"), ("discord", "Discord の通知とボタン"),
+                                         ("monitor", "バックアップ")])
+def test_a_crash_that_the_gold_lane_feels_is_told_there_too(name, stops):
+    """Found 2026-12-25: these went to the HL alerts channel alone, which nobody reads while HL is stopped."""
+    import asyncio
+
+    from botterter.ops.app import supervise
+
+    async def crash():
+        raise RuntimeError("boom")
+
+    async def main():
+        q = asyncio.Queue()
+        t = asyncio.create_task(supervise(name, crash, q, base_delay=60))
+        told = [await q.get(), await q.get()]
+        t.cancel()
+        return told
+
+    hl, gold = asyncio.run(asyncio.wait_for(main(), 5))
+    assert "domain" not in hl and gold["domain"] == "gold" and gold["kind"] == "alert"
+    assert gold["text"].startswith(hl["text"]) and "boom" in gold["text"]
+    assert stops in gold["text"] and "本番の EA と建玉には影響しません" in gold["text"]

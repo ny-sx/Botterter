@@ -2,17 +2,23 @@
 and the human-clicked merge of a pinned commit."""
 from __future__ import annotations
 
+import asyncio
+import fnmatch
 import functools
 import json
+import re
 import subprocess
 import sys
 
 import pytest
 
 from botterter.agent import fixer, integrity, research
-from botterter.config import Settings
+from botterter.config import PROJECT_ROOT, Settings
+from botterter.ops import alerts, post_merge
 from botterter.ops import autofix_watch as af
+from botterter.ops.alerts import Incident
 from botterter.ops.discord_bot import route
+from test_post_merge import blocks
 
 REPORT = """# 日報
 
@@ -27,6 +33,14 @@ REPORT = """# 日報
 ## 次の候補
 - x
 """
+
+
+@pytest.fixture(autouse=True)
+def stopped(monkeypatch) -> set[str]:
+    """The services that the human stopped: none, whatever this PC's are."""
+    names: set[str] = set()
+    monkeypatch.setattr(post_merge, "service_paused", lambda name: name in names)
+    return names
 
 
 def test_extract_concerns():
@@ -54,6 +68,12 @@ def test_extract_concerns_heading_variants_and_missing():
     ("src/botterter/equity/broker.py", False),
     ("src/botterter/adapters/hyperliquid.py", False),
     ("src/botterter/agent/fixer.py", False),
+    ("src/botterter/ops/equity_watch.py", True),
+    ("src/botterter/ops/secret_access.py", False),        # (2026-12-25) the guard of secrets/, the start and restart of
+    ("src/botterter/ops/app.py", False),                  # ops: a mistake there cannot be mended from the phone
+    ("src/botterter/ops/post_merge.py", False),
+    ("src/botterter/ops/alerts.py", False),
+    ("src/botterter/cli.py", False),
     ("config/risk_limits.yaml", False),
     ("config/scanners.yaml", False),
     ("agents/prompts/research.md", False),
@@ -63,6 +83,18 @@ def test_extract_concerns_heading_variants_and_missing():
 ])
 def test_path_policy(path, ok):
     assert fixer.path_allowed(path) is ok
+
+
+def test_the_fixer_is_stopped_at_the_same_files_while_it_works():
+    """Two lists of one policy: FIX_DENY throws the finished branch away, these rules refuse the edit. The second one
+    lacked the whole GOLD lane (found 2026-12-25)."""
+    settings = json.loads((PROJECT_ROOT / "agents" / "fixer_settings.json").read_text(encoding="utf-8"))
+    rules = settings["permissions"]["deny"]
+    paths = [f"C:/wt/gold-1/{p.replace('*', 'x')}" for p in fixer.FIX_DENY]
+    for tool in ("Edit", "Write"):
+        globs = [r[len(tool) + 1:-1] for r in rules if r.startswith(f"{tool}(**/")]
+        assert [p for p in paths if not any(fnmatch.fnmatch(p, g) for g in globs)] == [], tool
+    assert not any(fnmatch.fnmatch("C:/wt/gold-1/src/botterter/ops/equity_watch.py", g) for g in globs)
 
 
 def test_decision_queue_dedupes_and_respects_closes(tmp_path):
@@ -153,7 +185,92 @@ def test_merge_pinned_commit(repo, tmp_path):
     assert (repo / "src" / "a.py").read_text() == "x = 2\n"
     assert store.load()["pins"]["hl-1"]["status"] == "merged"
     assert json.loads(fixer.OUTCOMES.read_text().splitlines()[-1])["status"] == "merged"
-    assert "既に" in af.merge("hl-1", 7, store)
+    assert "既にマージ済みです" in af.merge("hl-1", 7, store) and "既にマージ済みです" in af.discard("hl-1", 7, store)
+
+
+def _posted(repo, tmp_path, monkeypatch, rec, rel=None) -> tuple[af.AutofixStore, dict]:
+    """The watch's post about the fixer's record `rec`; rel: the file that its branch adds."""
+    if rel:
+        base, sha = _branch(repo, rec["id"], rel, "x = 1\n")
+        rec = {"base": base, "sha": sha, "status": "proposed", **rec}
+    monkeypatch.setattr(fixer, "PROPOSALS", tmp_path / "proposals.jsonl")
+    monkeypatch.setattr(fixer, "open_decisions", lambda: {})
+    fixer.PROPOSALS.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    store = af.AutofixStore(tmp_path / "pins")
+    store.dir.mkdir()
+    events: asyncio.Queue = asyncio.Queue()
+    asyncio.run(af.AutofixWatch(None, events, store=store).check())
+    return store, events.get_nowait()
+
+
+def test_neither_post_nor_merge_promise_to_start_a_stopped_service(repo, tmp_path, monkeypatch, stopped):
+    stopped.add("botterter-signals")
+    store, ev = _posted(repo, tmp_path, monkeypatch, {"id": "gold-1", "domain": "gold"}, "src/botterter/ops/new.py")
+    assert "マージ後に再起動: ops（自動）" in ev["text"]
+    assert len(blocks(ev["text"])) == 1 and "src/botterter/ops/new.py" in blocks(ev["text"])[0]
+    said = "シグナル（signals）は停止中（手動起動の設定）のため再起動しません"
+    assert said in ev["text"] and said in af.merge("gold-1", 7, store)
+    assert set(store.load()["post_merge"]["restart"]) == {"ops"}
+
+
+def test_what_went_wrong_is_shown_whole(repo, tmp_path, monkeypatch):
+    """The app dropped the first line of each block, and with it git's reason or the test that failed."""
+    _, ev = _posted(repo, tmp_path, monkeypatch, {"id": "gold-3", "domain": "gold", "status": "tests_failed",
+                                                  "tests": {"passed": False, "tail": "FAILED tests/test_x.py::y"}})
+    assert blocks(ev["text"]) == ["FAILED tests/test_x.py::y"]
+    assert "結果: テストに通りませんでした。" in ev["text"] and "tests_failed" not in ev["text"]
+    base, sha = _branch(repo, "gold-4", "src/a.py", "x = 2\n")
+    (repo / "src" / "a.py").write_text("x = 3\n")                         # an edit in the main checkout
+    store = af.AutofixStore(tmp_path / "pins")
+    store.save({"pins": {"gold-4": {"sha": sha, "base": base, "files": ["src/a.py"], "domain": "gold",
+                                    "status": "pending"}}})
+    said = af.merge("gold-4", 7, store)
+    assert "マージできませんでした" in said and "src/a.py" in blocks(said)[0]
+    assert "main は元のままで" in said and "PC での作業が要ります（スマホからはできません）" in said
+    assert (repo / "src" / "a.py").read_text() == "x = 3\n"
+
+
+def test_a_fault_of_the_watch_is_told_where_the_human_looks(repo, tmp_path, monkeypatch):
+    """Found 2026-12-25: it went to the HL channels alone, which nobody reads now; and one of the step after a merge
+    (push, restarts) was only in the log. What the fixer recorded still goes out."""
+    class Down(post_merge.PostMerge):
+        async def step(self):
+            raise OSError("disk full")
+
+    async def one_round(_):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(post_merge, "PostMerge", Down)
+    monkeypatch.setattr(alerts, "Incident", lambda *a, **kw: Incident(*a, **{**kw, "hard_grace_s": 0}))
+    monkeypatch.setattr(fixer, "PROPOSALS", tmp_path / "proposals.jsonl")
+    monkeypatch.setattr(fixer, "open_decisions", lambda: {})
+    fixer.PROPOSALS.write_text(json.dumps({"id": "gold-6", "domain": "gold", "status": "error"}) + "\n")
+    store = af.AutofixStore(tmp_path / "pins")
+    store.dir.mkdir()
+    events: asyncio.Queue = asyncio.Queue()
+
+    async def go():
+        watch = af.AutofixWatch(None, events, store=store)
+        monkeypatch.setattr(af.asyncio, "sleep", one_round)
+        with pytest.raises(asyncio.CancelledError):
+            await watch.run()
+        return [events.get_nowait() for _ in range(events.qsize())]
+    post, hl, gold = asyncio.run(go())
+    assert "gold-6" in post["text"] and store.load()["proposals_seen"] == 1
+    assert "domain" not in hl and gold["domain"] == "gold" and hl["text"] == gold["text"]
+    assert gold["kind"] == "alert" and gold["once"] and "disk full" in gold["text"]
+    assert post_merge.HARMLESS in gold["text"]
+
+
+def test_ops_does_not_restart_in_the_middle_of_a_merge(repo, tmp_path, monkeypatch):
+    """The Merge button on Discord: cut off half done, it would leave the production checkout in a half merge."""
+    store, _ = _posted(repo, tmp_path, monkeypatch, {"id": "hl-5", "domain": "hl"}, "src/botterter/ops/new.py")
+    panel, seen, git = [False], [], af._git
+    watch = af.AutofixWatch(None, asyncio.Queue(), store=store, busy=lambda: panel[0])
+    monkeypatch.setattr(af, "_git", lambda args, **kw: seen.append((args[0], watch.post.busy())) or git(args, **kw))
+    assert af.merge("hl-5", 7, store).startswith("✅")
+    assert ("merge", True) in seen and not watch.post.busy()
+    panel[0] = True                                                       # an operation of the GOLD panel or app
+    assert watch.post.busy()
 
 
 def test_merge_refuses_protected_or_changed_files(repo, tmp_path):
@@ -188,12 +305,8 @@ if len(sys.argv) > 1:
 """
 
 
-@pytest.mark.parametrize("change, tests_pass, status", [
-    ([], True, "no_change"), (["config/risk_limits.yaml"], True, "rejected_policy"),
-    (["src/a.py"], False, "tests_failed"), (None, True, "error"), (["src/a.py"], True, "proposed")])
-def test_only_a_passing_fix_leaves_a_branch(repo, tmp_path, monkeypatch, change, tests_pass, status):
-    """Found 2026-12-25: the branch was deleted while the worktree still had it checked out, which git refuses, so an
-    empty `autofix/...` branch stayed after every run without a fix."""
+def _run_fixer(repo, tmp_path, monkeypatch, change, tests_pass=True, also="") -> dict:
+    """The record of a run whose agent commits the files `change` (None: it does not start) and does `also`."""
     (repo / "config").mkdir()
     (repo / "config" / "risk_limits.yaml").write_text("x: 1\n")
     _git(repo, "add", ".")
@@ -207,11 +320,33 @@ def test_only_a_passing_fix_leaves_a_branch(repo, tmp_path, monkeypatch, change,
     monkeypatch.setattr(research, "RUNS_DIR", tmp_path / "runs")
     monkeypatch.setattr(integrity, "Snapshot", functools.partial(integrity.Snapshot, root=repo))
     fake = tmp_path / "claude.py"
-    fake.write_text(FAKE_CLAUDE, encoding="utf-8")
+    fake.write_text(FAKE_CLAUDE + also, encoding="utf-8")
     cmd = [str(tmp_path / "missing.exe")] if change is None else [sys.executable, str(fake), *change]
-    rec = fixer.run_fixer(Settings({"agent": {"autofix": {"enabled": True}}}, repo), "gold", "1", REPORT,
-                          claude_cmd=cmd)
+    return fixer.run_fixer(Settings({"agent": {"autofix": {"enabled": True}}}, repo), "gold", "1", REPORT,
+                           claude_cmd=cmd)
+
+
+def test_what_changed_in_main_meanwhile_is_told_once(repo, tmp_path, monkeypatch):
+    """It was told twice, once with the lists as Python writes them."""
+    also = "".join(f"pathlib.Path({str(repo / 'src' / f)!r}).write_text('human edit')\n" for f in ("a.py", "new.py"))
+    said, = _run_fixer(repo, tmp_path, monkeypatch, [], also=also)["warnings"]
+    assert "元に戻しました" in said and said.endswith(": src/a.py, src/new.py")
+    assert (repo / "src" / "a.py").read_text() == "x = 1\n" and not (repo / "src" / "new.py").exists()
+    kept = [p.read_text() for name in ("a.py", "new.py*") for p in (tmp_path / "runs").rglob(name)]
+    assert kept.count("human edit") == 2 and str(tmp_path / "runs") in said
+
+
+@pytest.mark.parametrize("change, tests_pass, status", [
+    ([], True, "no_change"), (["config/risk_limits.yaml"], True, "rejected_policy"),
+    (["src/a.py"], False, "tests_failed"), (None, True, "error"), (["src/a.py"], True, "proposed")])
+def test_only_a_passing_fix_leaves_a_branch(repo, tmp_path, monkeypatch, change, tests_pass, status):
+    """Found 2026-12-25: the branch was deleted while the worktree still had it checked out, which git refuses, so an
+    empty `autofix/...` branch stayed after every run without a fix."""
+    rec = _run_fixer(repo, tmp_path, monkeypatch, change, tests_pass)
     assert rec["status"] == status, rec["warnings"]
+    assert all(re.search("[ぁ-ん]", w) for w in rec["warnings"]), rec["warnings"]     # they are posted as they are
+    assert bool(rec["warnings"]) == (status in ("rejected_policy", "error"))
+    assert status in ("no_change", "proposed", *af.RESULT_JA)
     assert _git(repo, "branch", "--list", "autofix/*") == ("autofix/gold-1" if status == "proposed" else "")
     assert not list((tmp_path / "wt").iterdir())
 
@@ -272,6 +407,20 @@ def test_option_button_records_the_choice_and_lists_it_as_decided(queue):
     assert "変更" in af.close_decision("eq-guidance-backfill", "resolved", 7, answer="2027 年まで待つ")
     assert "見つかりません" in af.pick_decision("eq-guidance-backfill:9", 7)
     assert fixer.load_decisions()["items"]["eq-guidance-backfill"]["answer"] == "2027 年まで待つ"
+
+
+def test_an_answer_for_gold_says_what_has_not_been_done(queue):
+    """Found 2026-12-25: 「(a) be75 に入れ替える」 was answered with 「閉じました」 alone. Nobody carries an answer out
+    but a session at the PC, and the human is away and took it for done."""
+    for key, domain in (("g1", "gold"), ("g2", "gold"), ("g3", "gold"), ("e1", "eq")):
+        fixer.merge_decisions([{"kind": "decision", "key": key, "question": "入れ替えますか？ (a) はい / (b) いいえ"}],
+                              domain, "r1")
+    todo = "PC での作業が要るものは、まだ行われていません"
+    said = af.pick_decision("g1:0", "app:1")
+    assert said.startswith("☑") and "次の回からこの答えに従います" in said and todo in said
+    assert todo not in af.close_decision("g2", "dismissed", 7)            # 不要: there is nothing to do
+    assert todo not in af.close_decision("g3", "resolved", 7)             # settled without an answer: done already
+    assert "GOLD" not in af.pick_decision("e1:0", 7)
 
 
 def test_question_without_options_keeps_resolved_and_free_text(queue):

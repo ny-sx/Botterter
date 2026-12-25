@@ -45,6 +45,7 @@ RESULT_FILE = "autofix_result.json"                # the fixer writes it at the 
 
 # The human-owned rails: the fixer may describe a defect here but never change it, and a branch that touches any
 # of these is discarded whole. Everything else in src/ and tests/ may be fixed (on a branch, merged by the human).
+# agents/fixer_settings.json refuses the same files while the fixer works: a new one goes into both.
 FIX_DENY = [
     # gates and evidence rules: changing them changes what earlier results mean
     "src/botterter/backtest/gate.py", "src/botterter/backtest/metrics.py", "src/botterter/equity/gate.py",
@@ -68,6 +69,10 @@ FIX_DENY = [
     # (2026-12-24) the real account: when a module leaves it, what a human operates from Discord
     "src/botterter/fx/gold/live.py", "src/botterter/fx/gold/control.py", "src/botterter/fx/gold/rehearse.py",
     "src/botterter/ops/gold_panel.py", "src/botterter/ops/gold_watch.py", "src/botterter/ops/gold_app/*",
+    # (2026-12-25) the guard of secrets/, the start and the restart of ops, which services a merge may start and how a
+    # fault is told: nobody can mend a mistake there from the phone
+    "src/botterter/ops/secret_access.py", "src/botterter/ops/app.py", "src/botterter/ops/post_merge.py",
+    "src/botterter/ops/alerts.py", "src/botterter/cli.py",
     # configuration, prompts, scripts, project files, secrets, state
     "config/*", "agents/*", "scripts/*", "mql5/*", "CLAUDE.md", "pyproject.toml", ".gitignore", ".claude/*",
     "secrets/*", "state/*", "data/*",
@@ -391,12 +396,12 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
         _code, timed_out, _data = _run_claude_in(cmd, prompt, float(cfg.get("timeout_minutes", 45)) * 60, run_dir,
                                                wt, env)
         if timed_out:
-            rec["warnings"].append("fixer timed out")
+            rec["warnings"].append("修正エージェントが時間切れで止まりました")
         try:
             res = json.loads((wt / RESULT_FILE).read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError) as e:
             res = {"items": []}
-            rec["warnings"].append(f"fixer wrote no valid {RESULT_FILE}: {e}")
+            rec["warnings"].append(f"修正エージェントの結果を読めませんでした（{RESULT_FILE}）: {e}")
         rec["items"] = [i for i in res.get("items", []) if isinstance(i, dict)]
         rec["new_decisions"] = merge_decisions([i for i in rec["items"] if i.get("kind") == "decision"], domain,
                                                run_id, closed=closed_decisions())
@@ -412,7 +417,7 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
         bad = policy_violations(files)
         if bad:
             rec["status"] = "rejected_policy"
-            rec["warnings"].append(f"fix touched human-owned files {bad}: branch discarded")
+            rec["warnings"].append(f"自動修正が触れてはいけないファイルを変えたため、破棄しました: {', '.join(bad)}")
             return rec
         ok, tail = run_tests(wt, float(cfg.get("test_timeout_minutes", 25)) * 60)
         rec["tests"] = {"passed": ok, "tail": tail}
@@ -423,20 +428,17 @@ def run_fixer(settings: Settings, domain: str, run_id: str, report: str,
     except Exception as e:
         log.exception("autofix failed")
         rec["status"] = "error"
-        rec["warnings"].append(f"autofix error: {type(e).__name__}: {e}")
+        rec["warnings"].append(f"自動修正の処理がエラーで止まりました: {type(e).__name__}: {e}")
         return rec
     finally:
         rec["finished"] = time.time()
         # keep whatever a restore would overwrite: the change may be the human's own work in the main checkout
         # (found 2026-12-19: a concurrent session's edits were restored away), not the fixer's
-        kept = _keep_overwritten(snap, run_dir / "overwritten")
-        if kept:
-            rec["warnings"].append(f"main checkout changed during the fixer; copies kept in {run_dir / 'overwritten'}"
-                                   f" before restoring: {kept}")
+        _keep_overwritten(snap, run_dir / "overwritten")
         ir = snap.verify_and_restore()
         if ir.violated:
-            rec["warnings"].append(f"fixer changed the main checkout (restored {ir.restored}, "
-                                   f"quarantined {ir.quarantined})")
+            rec["warnings"].append("修正エージェントの実行中に main で変わったファイルを、元に戻しました（変わった内容は "
+                                   f"{run_dir} にあります）: {', '.join(ir.restored + ir.quarantined)}")
         if wt is not None:
             _remove_worktree(wt)            # first: git does not delete a branch that is checked out
             if rec["status"] != "proposed":  # only passing branches stay; after an error (-d) also one with commits
