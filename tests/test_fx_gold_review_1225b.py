@@ -12,6 +12,7 @@ import duckdb
 import pandas as pd
 import pytest
 
+from botterter.agent.fixer import path_allowed
 from botterter.fx.gold import cli as C
 from botterter.fx.gold import forward as FW
 from botterter.fx.gold import gate as G
@@ -350,3 +351,10 @@ def test_the_profile_ends_where_the_research_data_end(tmp_path, monkeypatch):
                     hist=hist).read_text(encoding="utf-8")
     assert f"（{2 * 1440:,} 本）" in text and f"{end:%Y-%m-%d} 以降" in text
     assert "9.9" not in text and "unseen" not in text and "| seen |" in text
+
+
+# ---------------------------------------------------------------- 8. what the unattended fixer may not touch
+@pytest.mark.parametrize("path", ["src/botterter/fx/gold/excluded.py", "src/botterter/fx/gold/cli.py",
+                                  "src/botterter/ops/gold_watch.py"])
+def test_the_fixer_only_proposes_changes_of_evidence_worker_and_live_removal(path):
+    assert (ROOT / path).exists() and not path_allowed(path)
