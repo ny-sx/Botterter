@@ -463,6 +463,7 @@ def isolated(w: SimpleNamespace, patch: Callable[[object, str, object], None]) -
     from botterter.agent import fixer
     from botterter.ops import autofix_watch as af
     from botterter.ops import gold_panel as P
+    from botterter.ops import post_merge
 
     at = w.root / "state" / "autofix"
     for name, path in (("DECISIONS", at / "decisions.json"), ("DECISIONS_MD", w.root / "reports" / "decisions.md"),
@@ -477,6 +478,7 @@ def isolated(w: SimpleNamespace, patch: Callable[[object, str, object], None]) -
         return do
     patch(af, "merge", close("merged", "✅ 自動修正 `{}` を main にマージしました（見本）。"))
     patch(af, "discard", close("discarded", "🗑 自動修正 `{}` を破棄しました（見本）。"))
+    patch(post_merge, "start_error", lambda: None)
     patch(P, "restart", lambda g, who, root=None: "🔄 本番の MT5 を再起動しました（見本）。EA は動いています（建玉 1 件）。")
 
 

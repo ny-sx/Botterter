@@ -224,3 +224,36 @@ def test_watch_check_runs_post_merge_into_merge_channel(tmp_path, monkeypatch):
     assert ev["kind"] == "autofix" and "strategy" not in ev and ev["domain"] == "moomoo"
     assert route(ev, {"equity": 1}) == "equity"
     assert route({"kind": "autofix", "text": ""}, {}) == "approvals"
+
+
+# ------------------------------------------------------------------------ asked for in the GOLD app (2026-12-25)
+def test_the_human_asks_for_the_restart_of_ops(tmp_path, monkeypatch):
+    store, post, clock, msgs, restarted, _ = _setup(tmp_path, [], minute=11, cfg={"push": False, "restart": True})
+    monkeypatch.setattr(pm, "start_error", lambda: None)
+    assert "20 分以内" in pm.ask_ops_restart(store, clock.t)
+    _run(post, monkeypatch)
+    assert not restarted                                                  # the hourly run first
+    clock.t = _t(30)
+    assert "1〜2 分" in pm.ask_ops_restart(store, clock.t)                 # asked twice: one restart
+    _run(post, monkeypatch)
+    assert restarted == [1] and msgs[-1][0] == "gold" and "再起動します（アプリからの操作）" in msgs[-1][1]
+    post.started = clock.t + 20
+    _run(post, monkeypatch)
+    _run(post, monkeypatch)
+    assert restarted == [1] and len(msgs) == 2 and "✅ ops を再起動しました（アプリからの操作）" in msgs[-1][1]
+
+
+def test_a_wish_and_a_merged_fix_are_one_restart(tmp_path, monkeypatch):
+    store, post, clock, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=30, cfg={"push": False, "restart": True})
+    monkeypatch.setattr(pm, "start_error", lambda: None)
+    pm.ask_ops_restart(store, clock.t)
+    _run(post, monkeypatch)
+    assert restarted == [1] and "（自動修正 hl-1、アプリからの操作）" in msgs[-1][1]
+
+
+def test_code_that_does_not_load_is_not_started(tmp_path, monkeypatch):
+    assert pm.start_error() is None                                       # the real code, in a process of its own
+    monkeypatch.setattr(pm, "STARTS", "import botterter.ops.no_such_module")
+    store = af.AutofixStore(tmp_path)
+    said = pm.ask_ops_restart(store)
+    assert said.startswith("再起動しません") and "no_such_module" in said and "post_merge" not in store.load()

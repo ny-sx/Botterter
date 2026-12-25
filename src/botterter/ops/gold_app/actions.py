@@ -32,6 +32,7 @@ from ...fx.gold import control as C
 from ...fx.gold import live as L
 from .. import autofix_watch as af
 from .. import gold_panel as P
+from .. import post_merge
 from .notify import Notifier
 from .text import words
 from .views import Views
@@ -162,6 +163,11 @@ class Actions:
             case "restart":
                 return Plan(lambda: P.restart(g, who, root), "本番の MT5 を閉じて、起動し直します。終わるまで 2〜4 分かかり、"
                             "その間 EA は動きません。損切りと利確は XM のサーバーに残ります。", "再起動する")
+            case "restart_ops":                             # after a merge, away from the PC (human request 2026-12-25)
+                store = af.AutofixStore(self.views.autofix)
+                return Plan(lambda: post_merge.ask_ops_restart(store), "PC の ops を再起動して、main に入っている新しいコードに"
+                            "切り替えます。1 分ほど、アプリと Discord の操作が使えません。EA と建玉には影響しません。",
+                            "再起動する", account=False)
             case "promote" | "skip":
                 self._still_open("candidate", key)
                 on = op == "promote"

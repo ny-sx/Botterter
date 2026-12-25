@@ -8,7 +8,7 @@ import {api, post, Refused, Unreachable} from "./net.js";
 import {fold, h, icon, press, say, sheet} from "./ui.js";
 
 const PATIENCE_MS = 6 * 60e3;                         // MT5 needs 2 to 4 minutes to start again
-const WAITING = {restart: "MT5 を再起動しています（2〜4 分）", merge: "マージしています", discard: "記録しています",
+const WAITING = {restart: "MT5 を再起動しています（2〜4 分）", restart_ops: "新しいコードを確かめています", merge: "マージしています", discard: "記録しています",
   answer: "記録しています", promote: "記録しています", skip: "記録しています"};
 const sleep = (ms) => new Promise((done) => { setTimeout(done, ms); });
 

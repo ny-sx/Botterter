@@ -89,7 +89,7 @@ async def test_every_button_of_the_pages_has_its_operation(site):
     """The pages send names (act.js, live.js): one that the PC does not know would be a dead button."""
     sent = set(re.findall(r'\bop: "(\w+)"', WEB))
     assert {"kill", "resume", "pause", "unpause", "rest", "cancel", "event", "remove", "restart", "promote", "skip",
-            "merge", "discard", "answer"} == sent
+            "merge", "discard", "answer", "restart_ops"} == sent
     for op in sorted(sent - {"kill"}):
         try:
             site.app.actions.plan(op, {"key": "1h"}, "app:1")
@@ -271,6 +271,18 @@ async def test_what_the_app_does_not_know_does_nothing(site):
     for op in ("", "close", "order", None):
         assert (await s.act(op)).status == 400
     assert C.read_ops(s.root) == [] and not _said(s)
+
+
+async def test_ops_is_restarted_after_one_question(site):
+    s = site
+    q, r = await _confirmed(s, "restart_ops")
+    assert "EA と建玉には影響しません" in q["question"] and not q["pin"]
+    r = await s.end(r)
+    assert r["ok"] and "受け付けました" in r["text"]
+    asked = af.AutofixStore(s.app.views.autofix).load()["post_merge"]["restart"]["ops"]
+    assert asked["asked"] and asked["domain"] == "gold"
+    (kind, text), = _said(s)
+    assert kind == "autofix" and "アプリ（iPhone）から: 🔄 ops の再起動" in text
 
 
 # ---------------------------------------------------------------- the receipt and where the outcome is told
