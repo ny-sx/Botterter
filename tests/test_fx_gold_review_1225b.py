@@ -3,6 +3,7 @@ fix."""
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -497,3 +498,22 @@ def test_the_old_years_report_has_what_was_run_before_a_wait(tmp_path, root, why
     assert out[0].startswith(names[0]) and "wait" in out[-1] and len(out) == 2
     rep = (paths(root).reports / "old_years.md").read_text(encoding="utf-8")
     assert names[0] in rep and names[1] not in rep
+
+
+# ---------------------------------------------------------------- 15. a lock that is being deleted
+def test_a_lock_that_is_being_deleted_is_not_an_error(tmp_path, monkeypatch):
+    real, n = os.open, []
+
+    def refuse(p, *a, **kw):
+        n.append(1)
+        if len(n) <= 3:                                  # Windows: the name is taken until the delete is finished
+            raise PermissionError(13, "Permission denied")
+        return real(p, *a, **kw)
+    monkeypatch.setattr(T.os, "open", refuse)
+    lock = T.TesterLock(tmp_path / "x.lock", 3600)
+    assert lock.acquire() and len(n) == 4
+    lock.release()
+    monkeypatch.setattr(T, "LOCK_REFUSED_S", 0.1)
+    monkeypatch.setattr(T.os, "open", lambda *a, **kw: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+    with pytest.raises(PermissionError):                 # a folder that cannot be written is one
+        lock.acquire(wait_s=60)

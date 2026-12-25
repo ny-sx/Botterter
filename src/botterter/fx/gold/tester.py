@@ -612,12 +612,16 @@ class RunResult:
                                           if k not in ("by_month",)}}}
 
 
+LOCK_REFUSED_S = 2.0         # Windows refuses the name of a lock for a moment while its last holder deletes it
+
+
 class TesterLock:
     def __init__(self, p: Path, stale_s: float):
         self.p, self.stale_s, self.held = p, stale_s, False
 
     def acquire(self, wait_s: float = 0.0, poll_s: float = 15.0) -> bool:
         deadline = time.time() + wait_s
+        refused = time.monotonic() + LOCK_REFUSED_S
         self.p.parent.mkdir(parents=True, exist_ok=True)
         while True:
             try:
@@ -633,6 +637,13 @@ class TesterLock:
                         continue
                 except FileNotFoundError:
                     continue
+                except PermissionError:          # being deleted: the next try gets it or says why not
+                    pass
+            except PermissionError:
+                if time.monotonic() > refused:   # not a lock that is being deleted
+                    raise
+                time.sleep(0.02)
+                continue
             if time.time() + poll_s > deadline:
                 return False
             time.sleep(poll_s)
