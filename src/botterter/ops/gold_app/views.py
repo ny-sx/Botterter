@@ -347,7 +347,8 @@ class Views:
         for e in evs:
             if e["event"] in EVENT_JA:
                 d = _load(e["detail_json"])
-                steps.append({"ts": e["ts"], "text": EVENT_JA[e["event"]], "why": d.get("why") or d.get("reason")})
+                why = d.get("why") or d.get("reason")
+                steps.append({"ts": e["ts"], "text": EVENT_JA[e["event"]], "why": why and F.reason_ja(why)})
         return {**item, **head, "details": details, "rationale": None if details else head.get("rationale"),
                 "live": self._on_live(g).get((name, version)), "rehearsal": bool(RH.running(self.root)),
                 "steps": sorted(steps, key=lambda x: x["ts"]),

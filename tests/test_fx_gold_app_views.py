@@ -286,6 +286,15 @@ def test_a_module_with_its_whole_history(world, v):
     assert d["tests"] and d["timeframe"] == "M15" and d["params"][0]["name"] == "fast"
 
 
+def test_the_recorded_reasons_are_shown_in_japanese(world, v, monkeypatch):
+    """(2026-12-25) Records from before have an English reason: forward.reason_ja knows them."""
+    asked = []
+    monkeypatch.setattr("botterter.fx.gold.forward.reason_ja", lambda why: asked.append(why) or "理由: " + why)
+    steps = _json(v.module("gold_sample_pool"))["steps"]
+    assert steps[-1]["why"].startswith("理由: 22 営業日") and all(asked)             # what has none is not asked for
+    assert [s.get("why") for s in steps[:-1]] == [None] * 3
+
+
 def test_the_page_of_a_strategy_says_in_japanese_what_it_is_about(world, v):
     d = _json(v.module("gold_sample_trend"))
     assert list(d["details"]) == ["why", "entry", "exit", "weak"] and d["rationale"] is None
