@@ -28,7 +28,7 @@ KEEP_DAYS = 365
 
 # what a device is notified of: (key, its name in the app, a phone's first choice). A PC starts with everything off,
 # or each notification would ring twice
-CATEGORIES = (("live", "本番の警報", True), ("todo", "答えが要るもの", True), ("result", "本番の成績", True),
+CATEGORIES = (("live", "本番の警報・動き", True), ("todo", "答えが要るもの", True), ("result", "本番の成績", True),
               ("research", "研究の日報", True), ("gate", "ゲートの結果", True), ("fault", "故障・警告", True),
               ("test", "バックテスト", False), ("forward", "フォワードの状況", False),
               ("modules", "戦略の一覧", False))

@@ -18,12 +18,21 @@ from ..protected import RUNTIME_DIR
 from .fan import describe
 from .push import GONE, Vapid, payload, send
 from .store import CATEGORIES, Store
+from .text import sign
 
 log = logging.getLogger(__name__)
 RETRY_S = (5, 30, 120)                      # waits after a failed attempt
 TEST_S = 10                                 # a test notification comes so much later: time to lock the phone
 TITLE = {key: name for key, name, _ in CATEGORIES}
+ALARM = ("⚠", "🛑", "⛔", "🔔")              # what a post about a fault or a stop begins with
 URGENT = ("live", "todo", "fault")          # these wake a phone that saves power
+
+
+def title(category: str, text: str) -> str:
+    """(2026-12-25) the end of a fault and the answer to a press do not ring as an alarm of the live account."""
+    if category != "live":
+        return TITLE[category]
+    return "本番の警報" if sign(text) in ALARM else "本番のお知らせ"
 
 
 class Notifier:
@@ -120,7 +129,7 @@ class Notifier:
                       retry_s: tuple[int, ...] = RETRY_S) -> str | None:
         """One notification to one device: None when its push service took it, else why not."""
         page = f"inbox/{item['id']}" if item["id"] else "settings"
-        message = payload(TITLE[item["category"]], item["text"], f"{device['origin']}/#/{page}",
+        message = payload(title(item["category"], item["text"]), item["text"], f"{device['origin']}/#/{page}",
                           self.store.unread(device))
         for wait in (*retry_s, None):
             gone = False

@@ -250,6 +250,24 @@ async def test_an_event_goes_to_the_inbox_and_to_the_devices_that_want_it(world)
     assert not _said(w)
 
 
+@pytest.mark.parametrize("text,title", [
+    ("⛔ GOLD 本番が自動停止しました", "本番の警報"), ("🛑 GOLD 本番を全停止しました", "本番の警報"),
+    ("⚠ GOLD 本番の EA の応答がありません", "本番の警報"), ("🧪 リハーサル: ⚠ GOLD 本番の MT5 がサーバーに接続していません", "本番の警報"),
+    ("✅ GOLD 本番の EA が戻りました", "本番のお知らせ"), ("🧪 リハーサル: ✅ GOLD 本番の EA が戻りました", "本番のお知らせ"),
+    ("▶ GOLD 本番を再開しました", "本番のお知らせ"), ("💤 GOLD 本番の建玉を閉じ、休みます", "本番のお知らせ"),
+    ("GOLD 本番は止まっていません", "本番のお知らせ")])
+async def test_good_news_does_not_ring_as_an_alarm(world, text, title):
+    """Until 2026-12-25 the end of a fault was titled 本番の警報 like its beginning."""
+    await _deliver(world, text)
+    assert world.sent[0][1]["title"] == title and world.sent[0][2]                    # and it still arrives at once
+
+
+async def test_only_the_live_account_has_two_titles(world):
+    await _deliver(world, "✅ 合格", "gate")
+    assert world.sent[0][1]["title"] == "ゲートの結果"
+    assert next(n for k, n, _ in CATEGORIES if k == "live") == "本番の警報・動き"       # one switch in the settings for both
+
+
 async def test_the_same_alert_again_and_again_is_one_entry(world):
     """The app thins repeats like Discord does (alerts.Throttle)."""
     w = world
