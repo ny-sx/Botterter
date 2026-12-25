@@ -227,8 +227,7 @@ answering the question on Discord does not run it, a human runs the command).
   fourth until a human takes one out. The cap on the open risk (3 %) counts a trade of 0.01 lot that risks more than 1 % as
   1 %, so the real open risk goes above it: at 300,000 JPY up to 10 % with 3 modules, 14 % with 5, 21 % with 11 in a year of
   the forward modules. Raise it when the balance has grown.
-- Until ops was restarted with this code, `look_every_days`, `slow`, `live.max_modules` and `terminals_autostart` stand only in
-  `fx/gold/settings.py` (in force) and as comments in `config/fx.yaml`: an older ops refuses a file with an unknown key.
+
 **Left out of the record** (human request 2026-12-24, `fx/gold/excluded.py`): a forward trade that a human closed with the
 kill switch, after `fx gold exclude <position id>`. Only the close reason `kill` is accepted: what the module, its stop or
 a loss limit closed always counts. The status post shows the number and the money of these trades, and the account's

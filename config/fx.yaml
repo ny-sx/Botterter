@@ -271,6 +271,9 @@ gold:
     history_from: "2024-01-01"  # earliest test day: XM serves GOLD# real ticks from 2024-01-02 (probe 2026-12-20)
     min_ticks_per_day: 2000     # a server day with fewer ticks counts as missing real ticks (quality)
   forward_bridge: xm_gold_fwd
+  terminals_autostart: true     # (human OK 2026-12-24) the worker starts the forward terminal and the collector's (the
+                                # calendar's) when they do not run (a crash, a reboot); false keeps them closed. The real
+                                # account's terminal has its own: live.autostart
   # (human decision 2026-12-22, fx/gold/live.py) the real KIWAMI account: a portable terminal of its own that only runs
   # GoldHostLive (a human logs in and attaches it once; the worker rebuilds it when approvals change). No bridge:
   # Python never connects to the real account, it reads the host's status file and trade log in Common\Files.
@@ -281,13 +284,11 @@ gold:
                                 # not reload a recompiled EA; its charts come back with the new build)
     autostart: true             # (human request 2026-12-23) the worker starts the live terminal (/portable) when it is not
                                 # running (after a reboot / logon or a crash); false keeps it closed
-    # max_modules: 3            # (human decision 2026-12-25) modules on the real account at a time, approved ones included:
+    max_modules: 3              # (human decision 2026-12-25) modules on the real account at a time, approved ones included:
                                 # the button 本番に昇格 is refused for one more until a human takes one out. The minimum
                                 # lot goes in above 1 % too, so max_open_risk_pct does not hold the real open risk: up to
                                 # 10 % of 300,000 JPY with 3 modules, 14 % with 5, 21 % with 11 (a year of the forward
-                                # modules). Raise it when the balance has grown. In force from fx/gold/settings.py; the
-                                # line stays commented out until ops was restarted: an ops process from before 2026-12-25
-                                # refuses a file with a key it does not know, and with it the live stop button
+                                # modules). Raise it when the balance has grown
     same_trades_max: 0.5        # (human decision 2026-12-24) versions that make at least this share of their trades at the
                                 # same time on the same side (measured on the forward demo) may all run there, but only
                                 # one may be live. The button 本番に昇格 is refused until the other one is taken out of
@@ -366,7 +367,7 @@ gold:
     # since: 56 -> 60 % of the modules as good as their backtest become a candidate, 31 -> 21 % of those without an edge
     min_days: 20                # business days (~4 weeks; was 5 with the e-value rule, 2026-12-20)
     min_trades: 30              # was 50
-    # look_every_days: 10       # business days between two looks. Commented out like live.max_modules above, in force
+    look_every_days: 10         # business days between two looks
     confirm_e_short_max: 5
     min_unseen_t: 1.5           # (human decision 2026-12-24: 1.0; 2026-12-25: 1.5) the trades no research run saw, the
                                 # gate's holdout and the forward's together: net R / (SD of R x sqrt(trades))
@@ -383,10 +384,9 @@ gold:
     weak_min_trades: 60
     # (human decision 2026-12-25) a slow pass (gate.slow_*: 15 .. 49 holdout trades) makes about 0.3 trades a day and could
     # not reach the closes above before max_days. These take the place of the keys of the same name for it. Simulated: 45 % of
-    # the standard ones as good as their backtest become a candidate, 22 % of those without an edge. Commented out like
-    # live.max_modules above, in force
-    # slow: {min_days: 40, min_trades: 12, strong_min_days: 20, strong_min_trades: 8, weak_min_days: 60,
-    #        weak_min_trades: 18, max_days: 180, early_remove_days: 0}
+    # the standard ones as good as their backtest become a candidate, 22 % of those without an edge
+    slow: {min_days: 40, min_trades: 12, strong_min_days: 20, strong_min_trades: 8, weak_min_days: 60,
+           weak_min_trades: 18, max_days: 180, early_remove_days: 0}
     fdr_alpha: 0.10             # shown only since 2026-12-22 (e-BH over all versions, no part of the rule)
     max_cost_ratio: 1.5         # measured cost vs the tester's (median slippage from the signal mid)
     remove_dd_mult: 2.0         # remove when the forward drawdown (in R) exceeds this x the gate's
