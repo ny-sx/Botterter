@@ -34,12 +34,12 @@ from .. import gold_panel as P
 from .. import gold_report as GR
 from ..autofix_watch import AutofixStore
 
-GROUPS = (("live", "本番", ("live", "approved")), ("candidate", "本番候補（質問中）", ("candidate",)),
-          ("forward", "デモで確認中", ("forward",)),
-          ("gate", "ゲート中・組み込み待ち", ("waiting", "gate queued", "gate running", "gate manual")),
-          ("test", "テストだけ", ("not gated",)),
-          ("out", "不合格・終了", ("gate failed", "removed", "retired", "declined", "tainted")))
+ON_DEMO = (("candidate", "本番候補（答えを待っています）", ("candidate",)), ("forward", "デモで確認中", ("forward",)),
+           ("live", "本番でも稼働中", ("live", "approved")), ("waiting", "デモの空き待ち", ("waiting",)))
+# what P.states says, by its icon: how serious it is
+LEVEL = {"🛑": "stop", "⛔": "stop", "⚠": "fault", "⏸": "hold", "⏳": "hold", "💤": "rest", "ℹ": "info"}
 MAX_TRADES = 300                # in one list
+MAX_TESTS = 300
 AGENDA_H = 7 * 24
 EVENT_JA = {"entered": "デモに組み込み", "alarm": "本番候補の条件を満たした", "removed": "デモから外した",
             "live_entered": "本番に組み込み", "live_trial_passed": "本番の試用期間を終えた", "live_retired": "本番から外した"}
@@ -99,7 +99,7 @@ class Views:
         snap = P.snapshot(cfg, g, self.root, self.clock(), AGENDA_H)
         s, now_srv = snap["status"], C.server_now(g, snap["now"])
         return {"now": snap["now"], "rehearsal": bool(snap["rehearsal"]), "age_min": snap["age_min"],
-                "states": [{"icon": i, "text": t} for i, t in P.states(snap)],
+                "states": [{"level": LEVEL[i], "text": t} for i, t in P.states(snap)],
                 "account": self._account(snap) if s is not None and P.num(s, "balance") > 0 else None,
                 "positions": [{**p, "name": snap["names"].get(p["magic"], str(p["magic"])),
                                "time": C.utc_of(g, p["time"])} for p in C.open_positions(s)],
@@ -108,8 +108,12 @@ class Views:
                 "waiting": [{"name": n, "version": v} for n, v in snap["waiting"]],
                 "agenda": [{"kind": "release", "ts": w["ts"], "from": w["from"], "to": w["to"], "name": w["name"]}
                            for w in snap["releases"]],
-                "rests": [{"from": C.utc_of(g, w["from"]), "to": C.utc_of(g, w["to"]), "name": w["name"],
-                           "on": w["from"] <= now_srv} for w in snap["control"]["windows"] if w["to"] > now_srv],
+                "rests": [{"key": f"{w['from']}-{w['to']}", "from": C.utc_of(g, w["from"]), "to": C.utc_of(g, w["to"]),
+                           "name": w["name"], "on": w["from"] <= now_srv}
+                          for w in snap["control"]["windows"] if w["to"] > now_srv],
+                "paused": bool(snap["control"]["pause"]), "held": bool(P.held(g, snap["now"])),
+                "next_day": C.next_day_utc_s(g, snap["now"]),
+                "removable": [{"key": k, "name": n, "text": t} for k, n, t in P.module_options(snap)],
                 "calendar": snap["calendar_at"] is not None, "health": P.health(snap) if s is not None else {}}
 
     @staticmethod
@@ -140,12 +144,27 @@ class Views:
             if pin.get("status") == "pending" and pin.get("domain") == "gold":
                 out.append({"kind": "fix", "key": fid, "title": f"自動修正 `{fid}` をマージしますか？", "options": [],
                             "text": "変えるファイル:\n" + "\n".join(f"- `{f}`" for f in pin["files"]), "ref": f"fix/{fid}"})
-        for key, item in fixer.open_decisions(self.base / fixer.DECISIONS.relative_to(fixer.PROJECT_ROOT)).items():
-            if "gold" in (item.get("domains") or []):
-                out.append({"kind": "decision", "key": key, "title": fixer.decision_stem(item),
-                            "ref": f"decision/{key}", "text": item.get("detail") or "",
-                            "options": [fixer.option_label(i, o) for i, o in enumerate(fixer.decision_options(item))]})
-        return out
+        return out + [self._decision(key, item) for key, item in self.decisions()["items"].items()
+                      if "gold" in (item.get("domains") or []) and item.get("status", "open") == "open"]
+
+    def decisions(self) -> dict:
+        """The queue that an answer goes to as well (autofix_watch.close_decision)."""
+        return fixer.load_decisions(None if self.root is None else self.base / "state" / "autofix" / "decisions.json")
+
+    @staticmethod
+    def _decision(key: str, item: dict) -> dict:
+        return {"kind": "decision", "key": key, "title": fixer.decision_stem(item), "ref": f"decision/{key}",
+                "text": item.get("detail") or "",
+                "options": [fixer.option_label(i, o) for i, o in enumerate(fixer.decision_options(item))]}
+
+    def question(self, ref: str | None) -> dict | None:
+        """The question a post asked: an open one, or a decision with its answer, which can still be changed."""
+        found = next((t for t in self.todo() if t["ref"] == ref), None)
+        key = (ref or "").removeprefix("decision/")
+        item = self.decisions()["items"].get(key) if found is None and key != ref else None
+        if item is None or "gold" not in (item.get("domains") or []):
+            return found
+        return {**self._decision(key, item), "answer": fixer.decided_text(item)}
 
     # ---- 戦略
     def _demo_today(self, g: dict) -> dict[int, tuple[int, float]]:
@@ -168,6 +187,10 @@ class Views:
                 "t": r["unseen_t"], "need_t": float(rules["min_unseen_t"]), "dd_r": r["dd_r"],
                 "gate_dd_r": r["gate_dd_r"], "warnings": F.warnings_ja(r, fw), "today": {"trades": n, "net": net}}
 
+    def _what(self, name: str) -> str:
+        """What a module does, in a line."""
+        return summary_line(name, self.root).removeprefix("📝 ")
+
     def _item(self, reg: GoldRegistry, name: str, version: str, fw: dict, rows: dict, today: dict) -> dict:
         st, res, row = reg.status(name, version), reg.gate_result(name, version), rows.get((name, version))
         s = _load(res["summary_json"]) if res else {}
@@ -175,36 +198,47 @@ class Views:
             F.evidence_tier(s, F.rules_for(bool(s.get("slow")), fw)) if res and res["passed"] else None
         return {"name": name, "version": version, "status": st, "status_ja": GOLD_STATUS_JA.get(st, st), "tier": tier,
                 "tier_ja": F.TIER_JA.get(tier), "slow": bool(s.get("slow")),
-                "summary": summary_line(name, self.root).removeprefix("📝 "),
+                "summary": self._what(name),
                 "gate": {"passed": bool(res["passed"]), "ts": res["ts"], "net": s.get("holdout_net"),
                          "r": s.get("holdout_r")} if res else None,
                 "demo": self._demo(row, fw, today) if row else None}
 
-    def modules(self) -> dict:
-        _, g = self.settings()
+    def _gated(self, g: dict) -> list[dict]:
+        """Every version that was sent to the gate."""
         fw, rows, today = g["forward"], F.last_rows(self.root), self._demo_today(g)
         with GoldRegistry(root=self.root) as reg:
-            items = [{**self._item(reg, c["name"], c["version"], fw, rows, today), "ts": c["ts"]}
-                     for c in reg.gate_calls_since(0)]
-            gated, tested = {i["name"] for i in items}, {}
-            for r in reg.runs(kind="test"):
-                if r["name"] not in gated:
-                    tested.setdefault(r["name"], []).append(r)
-            for name, runs in tested.items():
-                last = max(runs, key=lambda r: r["id"])
-                items.append({**self._item(reg, name, last["version"], fw, rows, today), "ts": _when(last),
-                              "tests": len(runs),
-                              "last": {"net": last["net"], "r": last["net_r"], "status": last["status"]}})
+            return [{**self._item(reg, c["name"], c["version"], fw, rows, today), "ts": c["ts"]}
+                    for c in reg.gate_calls_since(0)]
 
-        def order(key: str) -> Callable[[dict], tuple]:
-            if key == "forward":
-                return lambda i: (F.TIERS.index(i["tier"] or "standard"), -(i["demo"] or {}).get("r", 0.0))
-            return lambda i: (-(i["ts"] or 0),)
-        groups = [{"key": k, "title": title, "items": sorted((i for i in items if i["status"] in of), key=order(k))}
-                  for k, title, of in GROUPS]
+    def forward(self) -> dict:
+        """フォワード: the versions on the demo, their closed trades together, and what each still needs."""
+        _, g = self.settings()
+        items, rows = self._gated(g), F.last_rows(self.root)
+
+        def order(i: dict) -> tuple:
+            return F.TIERS.index(i["tier"] or "standard"), -(i["demo"] or {}).get("r", 0.0)
+        groups = [{"key": k, "title": title, "items": sorted((i for i in items if i["status"] in of), key=order)}
+                  for k, title, of in ON_DEMO]
+        on = {int(rows[i["name"], i["version"]]["magic"]) for x in groups for i in x["items"] if i["demo"]}
+        t = F.host_trades(g)
+        t = t[t["magic"].astype("int64").isin(on)] if len(t) else t
+        late = t[t["close_time"] >= pd.Timestamp(F.server_date(self.clock(), g["server_time"]))] if len(t) else t
         return {"groups": [x for x in groups if x["items"]], "evaluated": self._evaluated(),
-                "slots": [sum(i["status"] in F.IN_A_SLOT for i in items), int(fw["max_modules"])],
-                "rules": F.rules_ja(g)}
+                "slots": [sum(i["status"] in F.IN_A_SLOT for i in items), int(g["forward"]["max_modules"])],
+                "rules": F.rules_ja(g), "curve": _by_day(t) if len(t) else [], "modules": len(on),
+                "net": LR.money(t), "r": LR.r_sum(t), "trades": len(t),
+                "today": {"trades": len(late), "net": LR.money(late)}}
+
+    def backtests(self) -> dict:
+        """バックテスト: the exploration tests and the gate's verdicts, the newest first."""
+        _, g = self.settings()
+        with GoldRegistry(root=self.root) as reg:
+            runs = sorted(reg.runs(kind="test"), key=lambda r: -r["id"])
+        shown = runs[:MAX_TESTS]
+        what = {name: self._what(name) for name in {r["name"] for r in shown}}
+        return {"count": len(runs),
+                "tests": [{**self._test_row(r), "name": r["name"], "summary": what[r["name"]]} for r in shown],
+                "gates": sorted(self._gated(g), key=lambda i: -((i["gate"] or {}).get("ts") or i["ts"] or 0))}
 
     def _evaluated(self) -> float | None:
         try:
@@ -274,9 +308,12 @@ class Views:
     @staticmethod
     def _test_row(r: sqlite3.Row) -> dict:
         res = _load(r["result_json"])
+        st = res.get("stats") or {}
         return {"id": r["id"], "version": r["version"], "ts": _when(r), "from": r["from_date"], "to": r["to_date"],
                 "params": GR.params_text(r["params_json"]), "status": r["status"], "trades": r["trades"],
-                "net": r["net"], "r": r["net_r"], "pf": (res.get("stats") or {}).get("pf"), "run": r["research_run"]}
+                "why": None if r["status"] == "done" else GR.STATUS_JA.get(r["status"], r["status"]),
+                "net": r["net"], "r": r["net_r"], "pf": st.get("pf"), "win_rate": st.get("win_rate"),
+                "run": r["research_run"]}
 
     def _gate(self, r: sqlite3.Row) -> dict:
         """A gate's verdict with its reasons; the charts' figures when the walk-forward was reached."""

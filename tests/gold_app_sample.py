@@ -10,10 +10,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Callable
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -159,7 +163,7 @@ def fills(name: str, version: str, magic: int, build: str, days: list[date], per
 
 
 def write_status(g: dict, now_s: float, balance: float, week: float, month: float, positions: list[tuple] = (),
-                 **over: str) -> None:
+                 **over: object) -> None:
     """The live EA's status file."""
     srv = C.server_now(g, now_s)
     pos = ";".join(":".join(map(str, (*p, srv - 2400))) for p in positions)     # magic, side, lots, price, sl, tp, JPY
@@ -174,7 +178,43 @@ def write_status(g: dict, now_s: float, balance: float, week: float, month: floa
          "trial": "78002:12:2310.00:30000.00:trial", **over, "end": "1"}
     p = L.host_dir(g) / "status_123456.txt"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
+    f = p.with_suffix(".tmp")
+    f.write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
+    os.replace(f, p)
+
+
+class ActingEa(threading.Thread):
+    """What the live host does with an operation (Framework.mqh), looking every `every` seconds: stop file, halts and
+    control file -> positions -> status file. With it, every button works without MT5."""
+
+    def __init__(self, w: SimpleNamespace, every: float = 0.01):
+        super().__init__(daemon=True)
+        assert L.common_files(w.g).is_relative_to(w.root.parent)        # never the files of a real EA
+        self.w, self.every, self.stop, self.positions = w, every, threading.Event(), list(w.positions)
+
+    def look(self) -> None:
+        g = self.w.g
+        ctl = C.read_control(g)
+        killed = (L.live_kill_path(g).exists() or (L.common_files(g) / C.KILL_ALL_FILE).exists() or bool(L.halts(g)))
+        window = bool(C.running(ctl, C.server_now(g)))
+        gone = {int(x["magic"]) for x in ctl["stops"]}
+        self.positions = [p for p in self.positions if not (killed or window or p[0] in gone)]
+        write_status(g, time.time(), *self.w.account, self.positions, ts_utc=int(time.time()), killed=int(killed),
+                     paused=int(ctl["pause"]), manual_window=int(window))
+
+    def run(self) -> None:
+        while not self.stop.wait(self.every):
+            with suppress(PermissionError):                             # a reader has the file open just now
+                self.look()
+
+    def __enter__(self) -> ActingEa:
+        self.look()
+        self.start()
+        return self
+
+    def __exit__(self, *a: object) -> None:
+        self.stop.set()
+        self.join()
 
 
 def _calendar(cfg: dict, tmp: Path, now_s: float) -> None:
@@ -311,9 +351,9 @@ def _live(w: SimpleNamespace) -> None:
     def net(first: date) -> float:
         return float(t.loc[t["close_time"] >= pd.Timestamp(first), "net"].sum())
     C.add_window(g, w.now + 2 * DAY, w.now + 2 * DAY + 5400, "FRB 議長の講演")
-    write_status(g, w.now, START + float(t["net"].sum()), net(today - timedelta(days=today.weekday())),
-                 net(today.replace(day=1)),
-                 [(w.magic[names[0]], "buy", 0.01, 4212.35, 4205.10, 4226.80, 1240.0)])
+    w.account = (START + float(t["net"].sum()), net(today - timedelta(days=today.weekday())), net(today.replace(day=1)))
+    w.positions = [(w.magic[names[0]], "buy", 0.01, 4212.35, 4205.10, 4226.80, 1240.0)]
+    write_status(g, w.now, *w.account, w.positions)
 
 
 def _papers(w: SimpleNamespace, clock: list[float]) -> None:
@@ -394,16 +434,41 @@ def posts(w: SimpleNamespace) -> list[tuple[float, dict]]:
         ev(0.2, "gold_live", "⏳ 指標の時間帯に入ったので、新規を止めています（FRB 政策金利）")]
 
 
+def isolated(w: SimpleNamespace, patch: Callable[[object, str, object], None]) -> None:
+    """The operations that reach beyond the lane's folder stay in the made-up world: the queue of decisions, a merge, the
+    restart of MT5. patch: setattr, or a test's monkeypatch.setattr."""
+    from botterter.agent import fixer
+    from botterter.ops import autofix_watch as af
+    from botterter.ops import gold_panel as P
+
+    at = w.root / "state" / "autofix"
+    for name, path in (("DECISIONS", at / "decisions.json"), ("DECISIONS_MD", w.root / "reports" / "decisions.md"),
+                       ("AUTOFIX_DIR", at), ("OUTCOMES", at / "outcomes.jsonl")):
+        patch(fixer, name, path)
+
+    def close(status: str, said: str) -> Callable[[str, object, af.AutofixStore], str]:
+        def do(fix_id: str, who: object, store: af.AutofixStore) -> str:
+            with store.transaction() as d:
+                d["pins"][fix_id].update(status=status, by=who)
+            return said.format(fix_id)
+        return do
+    patch(af, "merge", close("merged", "✅ 自動修正 `{}` を main にマージしました（見本）。"))
+    patch(af, "discard", close("discarded", "🗑 自動修正 `{}` を破棄しました（見本）。"))
+    patch(P, "restart", lambda g, who, root=None: "🔄 本番の MT5 を再起動しました（見本）。EA は動いています（建玉 1 件）。")
+
+
 async def preview(port: int, real: bool) -> None:
-    """Prints what ops would post on Discord."""
+    """Prints what ops would post on Discord. With the clock running every button works."""
     from botterter.ops.gold_app import GoldApp
     from botterter.ops.gold_app.views import Views
 
     tmp, now, say = Path(tempfile.mkdtemp(prefix="gold-app-")), time.time() if real else NOW, asyncio.Queue()
     clock = time.time if real else (lambda: now)
     w = build(tmp, now)
+    isolated(w, setattr)
     kept = Path(__file__).resolve().parents[1] / "tmp" / f"gold_app_{port}.sqlite"
     app = GoldApp(port, say, Views(**{**w.views, "clock": clock}), kept, clock)
+    app.actions.to_stop = lambda: w.g
     n = app.notifier
     for ts, ev in [] if n.store.inbox() else posts(w):
         n.clock = n.throttle.clock = lambda ts=ts: ts
@@ -420,13 +485,9 @@ async def preview(port: int, real: bool) -> None:
         while True:
             print("Discord:", (await say.get())["text"], flush=True)
 
-    async def answering() -> None:                          # the EA, while the clock runs
-        status = L.host_dir(w.g) / "status_123456.txt"
-        while real:
-            text = status.read_text(encoding="utf-8")
-            status.write_text(re.sub(r"(?m)^ts_utc=.*$", f"ts_utc={int(clock())}", text), encoding="utf-8")
-            await asyncio.sleep(20)
-    await asyncio.gather(app.run(), n.run(), codes(), discord(), answering())
+    if real:
+        ActingEa(w, 2.0).start()
+    await asyncio.gather(app.run(), n.run(), codes(), discord())
 
 
 if __name__ == "__main__":

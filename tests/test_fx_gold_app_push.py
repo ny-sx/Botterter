@@ -78,7 +78,7 @@ def test_the_message_is_declarative_plain_and_small_enough():
     assert d["web_push"] == 8030 and set(d) == {"web_push", "notification"}
     n = d["notification"]
     assert (n["title"], n["navigate"], n["app_badge"]) == ("ゲートの結果", "https://pc.example.ts.net/#/inbox/7", "3")
-    assert n["body"].startswith("🚦 GOLD ゲート gold_x\n小さい字\n引用\nあ") and n["body"].endswith("…")
+    assert n["body"].startswith("GOLD ゲート gold_x\n小さい字\n引用\nあ") and n["body"].endswith("…")
     assert len(PU.encrypt(raw, **KEYS)) <= 4096                          # Apple takes 4 KB
 
 
@@ -224,7 +224,7 @@ async def test_an_event_goes_to_the_inbox_and_to_the_devices_that_want_it(world)
             break
     run.cancel()
     (to, note, urgent), = w.sent
-    assert to == APPLE["endpoint"] and urgent and note["title"] == "本番の警報" and note["body"] == "⛔ 止まりました"
+    assert to == APPLE["endpoint"] and urgent and note["title"] == "本番の警報" and note["body"] == "止まりました"
     assert note["navigate"] == "https://pc.example.ts.net/#/inbox/1" and note["app_badge"] == "1"
     assert [(x["category"], x["ref"]) for x in w.n.store.inbox()] == [("test", "test/3"), ("live", None)]
     assert not _said(w)

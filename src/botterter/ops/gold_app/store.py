@@ -2,7 +2,7 @@
 
 The file is in secrets/runtime/ (SYSTEM and elevated Administrators only): the inbox holds gate results with their
 holdout and the forward demo's P&L, which a research run must not see, and a device's address is all it takes to send
-it a notification. Of a device's cookie only the SHA-256 is kept."""
+it a notification. Of a device's cookie only the SHA-256 is kept, of the PIN a salted scrypt hash (actions.py)."""
 from __future__ import annotations
 
 import hashlib
@@ -154,10 +154,16 @@ class Store:
         return dict(r) if r else None
 
     def last_text(self, ref: str) -> str | None:
-        """The newest post about something."""
+        """An open question as it was posted last."""
         with self._db() as db:
-            r = db.execute("select text from inbox where ref = ? order by id desc limit 1", (ref,)).fetchone()
+            r = db.execute("select text from inbox where ref = ? and category = 'todo' order by id desc limit 1",
+                           (ref,)).fetchone()
         return r["text"] if r else None
+
+    def answered(self, ref: str) -> None:
+        """The posts of a question that has its answer now need not be read any more."""
+        with self._db() as db:
+            db.execute("update inbox set read = 1 where ref = ? and category = 'todo'", (ref,))
 
     def mark_read(self, item_id: int, all_before: bool = False) -> None:
         with self._db() as db:

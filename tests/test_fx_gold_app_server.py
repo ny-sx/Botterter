@@ -127,7 +127,7 @@ async def test_a_code_is_void_after_five_wrong_ones_and_discord_is_told(site):
 
 # ---------------------------------------------------------------- what a device gets
 async def test_the_screens_reach_a_registered_device(site):
-    for path, view, args in (("live", "live", []), ("modules", "modules", []),
+    for path, view, args in (("live", "live", []), ("forward", "forward", []), ("backtests", "backtests", []),
                              ("module/gold_a@v1", "module", ["gold_a@v1"]), ("test/12", "test", [12]),
                              ("reports", "reports", [])):
         r = await site.call("GET", f"/api/{path}", token=site.token)
