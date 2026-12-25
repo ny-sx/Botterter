@@ -49,3 +49,5 @@ async function ask(path, options) {
 export const api = (path) => ask(path, {});
 export const post = (path, body) => ask(path, {method: "POST", headers: {"Content-Type": "application/json"},
   body: JSON.stringify(body)});
+/** A form with images: these may take a while on a mobile line. */
+export const upload = (path, form) => ask(path, {method: "POST", body: form, signal: AbortSignal.timeout(90000)});

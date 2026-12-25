@@ -115,7 +115,7 @@ def test_the_forward_tab_has_every_version_on_the_demo_with_its_progress(world, 
         if stage in ("queued", "failed", "removed"):
             assert name not in where, name
         else:
-            assert where.get(name) == stage or stage == "forward", name                   # no edge: it may fail its gate
+            assert where.get(name) == stage or stage == "forward", name             # no edge: it may fail its gate
             assert name not in where or next(i for g in d["groups"] for i in g["items"]
                                              if i["name"] == name)["summary"] == text
     assert d["evaluated"] == NOW - 9 * 3600 and d["slots"][1] == 30 and d["rules"]

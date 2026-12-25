@@ -280,8 +280,13 @@ class GoldApp:
         return reply([self._posted(i) for i in await asyncio.to_thread(self.views.todo)])
 
     def _posted(self, question: dict) -> dict:
-        """The question as it was posted, with its evidence."""
-        return {**question, "text": self.notifier.store.last_text(question["ref"]) or question["text"]}
+        """The question with its evidence: that of the post which asked it, but a decision brings its own (its post
+        repeats the options, which are the buttons here). post: where the page finds it with its file."""
+        post = self.notifier.store.last_post(question["ref"])
+        if post is None:
+            return question
+        text = question["text"] if question["kind"] == "decision" else post["text"]
+        return {**question, "text": text, "post": post["id"]}
 
     async def _me(self, request: web.Request) -> web.Response:
         d = request[DEVICE]

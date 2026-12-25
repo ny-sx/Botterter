@@ -23,9 +23,11 @@ from botterter.fx.gold.registry import GoldRegistry
 from botterter.ops import autofix_watch as af
 from botterter.ops import gold_panel as P
 from botterter.ops.gold_app import actions as A
+from botterter.ops.gold_app import server as S
 from botterter.ops.gold_app.server import CODE_S, GoldApp
 from botterter.ops.gold_app.views import Views
 
+WEB = "".join(p.read_text(encoding="utf-8") for p in S.WEB.glob("*.js"))
 PIN = "482915"
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(200)
 QUESTION = "gold-sample-question"
@@ -81,6 +83,19 @@ async def _confirmed(s, op, pin=None, **d):
     """The question, then the press under it."""
     q = (await s.act(op, **d)).json
     return q, await s.act(op, read=q["question"], pin=pin, **d)
+
+
+async def test_every_button_of_the_pages_has_its_operation(site):
+    """The pages send names (act.js, live.js): one that the PC does not know would be a dead button."""
+    sent = set(re.findall(r'\bop: "(\w+)"', WEB))
+    assert {"kill", "resume", "pause", "unpause", "rest", "cancel", "event", "remove", "restart", "promote", "skip",
+            "merge", "discard", "answer"} == sent
+    for op in sorted(sent - {"kill"}):
+        try:
+            site.app.actions.plan(op, {"key": "1h"}, "app:1")
+        except A.Refused as e:
+            assert "この操作はありません" not in e.text, op
+    assert set(re.findall(r'\bgo\("(\w+)"\)', WEB)) == set(P.REST)
 
 
 # ---------------------------------------------------------------- stop and start again

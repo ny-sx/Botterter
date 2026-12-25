@@ -116,7 +116,8 @@ def payload(title: str, text: str, url: str, badge: int) -> bytes:
 @cache
 def trusted() -> ssl.SSLContext:
     """The root certificates of Windows and those of certifi. Windows fetches a root only when a program of its own
-    kind needs it, and Python does not make it: Apple's (COMODO ECC) was missing, no message left the PC (2026-12-25)."""
+    kind needs it, and Python does not make it: Apple's (COMODO ECC) was missing and no message left the PC
+    (2026-12-25)."""
     ctx = ssl.create_default_context()
     ctx.load_verify_locations(certifi.where())
     return ctx

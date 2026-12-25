@@ -261,7 +261,8 @@ def _lane(w: SimpleNamespace, clock: list[float]) -> None:
     lines = [f"{n}: \"{m[-1]}\"" for n, m in MODULES.items()] + [f"{IDEA}: \"{IDEA_JA}\""]
     (w.root / "strategies" / "gold" / "summaries_ja.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
     with GoldRegistry(root=w.root) as reg:
-        for i, (name, (stage, edge, per_day, ago, what)) in enumerate(MODULES.items()):
+        oldest_first = sorted(enumerate(MODULES.items()), key=lambda x: -x[1][1][3])
+        for i, (name, (stage, edge, per_day, ago, what)) in oldest_first:
             path = write_module(w.root, name)
             path.write_text(re.sub(r"^TIMEFRAME: \w+", f"TIMEFRAME: {what.split('：')[0]}", path.read_text("utf-8"),
                                    flags=re.M), encoding="utf-8")
@@ -331,9 +332,10 @@ def _live(w: SimpleNamespace) -> None:
     """The real account: its trades, daily records and status."""
     g, names = w.g, ("gold_sample_trend", "gold_sample_level")
     today, log = F.server_date(w.now, g["server_time"]), []
+    lately = pd.Timestamp(C.server_now(g, w.now) - 5400, unit="s")
     for i, name in enumerate(names):
         who = (name, w.versions[name], w.magic[name], "live-sample")
-        start = pd.Timestamp(today) + pd.Timedelta(hours=9 + i)
+        start = min(pd.Timestamp(today) + pd.Timedelta(hours=9 + i), lately)
         log += fills(*who, weekdays(today - timedelta(days=22 - i), today), 1.2, 0.35, 2600.0, 0.01, 60 + i)
         log += [{**x, "open_time": start, "signal_time": start, "close_time": start + pd.Timedelta(minutes=72)}
                 for x in fills(*who, [today] * 4, 1.0, 0.4, 2600.0, 0.01, 80 + i)[:1]]                     # one today
@@ -435,8 +437,8 @@ def posts(w: SimpleNamespace) -> list[tuple[float, dict]]:
 
 
 def isolated(w: SimpleNamespace, patch: Callable[[object, str, object], None]) -> None:
-    """The operations that reach beyond the lane's folder stay in the made-up world: the queue of decisions, a merge, the
-    restart of MT5. patch: setattr, or a test's monkeypatch.setattr."""
+    """The operations that reach beyond the lane's folder stay in the made-up world: the queue of decisions, a merge,
+    the restart of MT5. patch: setattr, or a test's monkeypatch.setattr."""
     from botterter.agent import fixer
     from botterter.ops import autofix_watch as af
     from botterter.ops import gold_panel as P

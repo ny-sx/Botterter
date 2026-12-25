@@ -1,4 +1,4 @@
-// The building blocks of the pages: elements, icons, numbers and times in Japanese, Markdown.
+// The building blocks of the pages: elements, icons, numbers and times in Japanese, sheets and short messages.
 //
 // Every text goes into the page as a text node. Nothing in this app turns a string into HTML: 日報 and reviews are
 // written by an AI that has also read web pages.
@@ -20,17 +20,35 @@ export const h = (tag, attrs, ...children) => fill(document.createElement(tag), 
 export const s = (tag, attrs, ...children) => fill(document.createElementNS(SVG, tag), attrs, children);
 
 const ICONS = {
-  live: "M3 12h4l2.5-7 5 14 2.5-7h4",
-  modules: "M12 3.5 3.5 8l8.5 4.5L20.5 8zM4 12.3l8 4.3 8-4.3M4 16.4l8 4.3 8-4.3",
-  reports: "M6 3.5h8l4 4v13H6zM14 3.5v4h4M9 12h6M9 15.5h6",
-  results: "M4 20h16M7 20v-7M12 20V5M17 20V10",
-  inbox: "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21a2.2 2.2 0 0 0 4 0",
-  settings: "M4 7h9M19 7h1M4 17h1M11 17h9M13 7a3 3 0 1 0 6 0 3 3 0 0 0-6 0M5 17a3 3 0 1 0 6 0 3 3 0 0 0-6 0",
-  back: "M15 5l-7 7 7 7",
+  live: "M3 12h4l2.5-6.5 5 13 2.5-6.5h4",
+  results: "M5 20v-7M12 20V4M19 20V9.5",
+  forward: "M4 6.5l7 5.5-7 5.5zM13 6.5l7 5.5-7 5.5z",
+  backtests: "M4.6 11.5a7.5 7.5 0 1 1 1.7 5.3M4 7.2v4.3h4.3M12 8v4.3l2.8 1.7",
+  reports: "M12 6.6C10.4 5.3 8 4.7 4 4.7v12.9c4 0 6.4.6 8 1.9 1.6-1.3 4-1.9 8-1.9V4.7c-4 0-6.4.6-8 1.9zM12 6.6v12.9",
+  bell: "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21a2.2 2.2 0 0 0 4 0",
+  gear: "M4 7.5h8M18 7.5h2M4 16.5h2M12 16.5h8M12 7.5a3 3 0 1 0 6 0 3 3 0 0 0-6 0M6 16.5a3 3 0 1 0 6 0 3 3 0 0 0-6 0",
+  back: "M14.5 5.5L8 12l6.5 6.5",
+  next: "M9.5 6l6 6-6 6",
   refresh: "M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 3.5v4h-4",
+  stop: "M7.5 7.5h9v9h-9z",
+  pause: "M9 6.5v11M15 6.5v11",
+  play: "M8.5 6v12l9.5-6z",
+  moon: "M19.5 14.2A8 8 0 0 1 9.8 4.5a8 8 0 1 0 9.7 9.7z",
+  more: "M6 12h.01M12 12h.01M18 12h.01",
+  event: "M4.5 6.5h15v13h-15zM4.5 10.5h15M8.5 4v4M15.5 4v4",
+  remove: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM8.5 12h7",
+  undo: "M8 5.5L4 9.5l4 4M4 9.5h10a5 5 0 0 1 0 10h-3",
+  power: "M12 3.5v8M7.3 6.8a7.5 7.5 0 1 0 9.4 0",
+  check: "M5 12.5l4.5 4.5L19 7.5",
+  cross: "M6.5 6.5l11 11M17.5 6.5l-11 11",
+  alert: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 8v4.5M12 16h.01",
+  image: "M4 5.5h16v13H4zM4 15.5l4.5-4.5 5 5M12.5 15l3-3 4.5 4M15 9h.01",
+  send: "M12 19V5.5M6 11.5l6-6 6 6",
+  comment: "M20 11.5a7.5 7.5 0 0 1-11 6.6L4.5 19.5l1.4-4.5A7.5 7.5 0 1 1 20 11.5z",
+  file: "M6.5 3.5h7l4 4v13h-11zM13.5 3.5v4h4",
 };
-export const icon = (name) => s("svg", {viewBox: "0 0 24 24", class: "icon", "aria-hidden": "true"},
-  s("path", {d: ICONS[name]}));
+export const icon = (name, kind = "") => s("svg", {viewBox: "0 0 24 24", class: `icon ${name} ${kind}`,
+  "aria-hidden": "true"}, s("path", {d: ICONS[name]}));
 
 // ---------------------------------------------------------------- numbers (never "-0")
 const FORMATS = [0, 1, 2].map((n) => new Intl.NumberFormat("ja-JP", {minimumFractionDigits: n,
@@ -44,14 +62,19 @@ export function num(v, digits = 0, sign = false) {
 }
 export const yen = (v) => none(v) ? "—" : `${num(v)} 円`;
 export const percent = (v, digits = 0) => none(v) ? "—" : `${num(v * 100, digits)}%`;
+const unit = (text) => h("span", {class: "unit"}, text);
 
 /** A profit or loss: signed, and coloured like in the MT5 app (blue plus, red minus). */
-export function pnl(v, unit = "円", tag = "span") {
-  const digits = unit === "円" ? 0 : unit === "%" ? 2 : 1;
+export function pnl(v, of = "円", tag = "span") {
+  const digits = of === "円" ? 0 : of === "%" ? 2 : 1;
   const x = none(v) ? 0 : Math.round(v * 10 ** digits);
-  return h(tag, {class: x > 0 ? "plus" : x < 0 ? "minus" : "zero"},
-    none(v) ? "—" : `${num(v, digits, true)}${unit === "%" ? "" : " "}${unit}`);
+  return h(tag, {class: `pnl ${x > 0 ? "plus" : x < 0 ? "minus" : "zero"}`},
+    none(v) ? "—" : [num(v, digits, true), unit(of)]);
 }
+
+/** The one large figure of a page. */
+export const hero = (v, of = "円") => h("p", {class: "hero"}, num(v), unit(of));
+export const heroPnl = (v, of = "円") => h("p", {class: "hero"}, pnl(v, of));
 
 /** An amount for an axis: 12万, 5,000. */
 export const short = (v) => Math.abs(v) >= 10000 ? `${num(v / 10000, v % 10000 ? 1 : 0)}万` : num(v);
@@ -79,19 +102,38 @@ export function ago(ts, now = Date.now() / 1000) {
 }
 
 // ---------------------------------------------------------------- pieces of a page
-export const card = (title, ...children) => h("section", {class: "card"}, title && h("h2", {}, title), ...children);
+/** A part of a page: its name, and under it a card with the content. */
+export const card = (title, ...children) => h("section", {class: "group"}, title && h("h2", {}, title),
+  h("div", {class: "card"}, ...children));
+/** The same with entries (item) from edge to edge. */
+export const list = (title, ...children) => h("section", {class: "group"}, title && h("h2", {}, title),
+  h("div", {class: "card list"}, ...children));
+/** An entry of a list; href: it leads to a page. */
+export const item = (href, ...children) => h(href ? "a" : "div", {class: "item", href}, ...children);
+/** One line of an entry: something, and a figure at the right edge. */
+export const line = (left, right, kind = "") => h("div", {class: `line ${kind}`}, h("div", {}, left),
+  right && h("div", {class: "n"}, right));
 export const chip = (text, kind = "") => h("span", {class: `chip ${kind}`}, text);
 export const empty = (text) => h("p", {class: "empty"}, text);
 export const small = (...children) => h("p", {class: "small"}, ...children);
+export const dot = (level) => h("i", {class: `dot ${level}`, "aria-hidden": "true"});
+/** A line that says something is wrong or special; level: stop, fault, hold, rest, info, good. */
+export const notice = (level, ...children) =>
+  h("div", {class: `notice ${level}`}, dot(level), h("div", {}, ...children));
 
-/** What a button does: it waits meanwhile, and says why when it did not work. */
+/** What a button does: it waits meanwhile, and says why when it did not work (in its sheet, which covers the rest). */
 export const press = (f) => async (e) => {
   const button = e.currentTarget;
+  const wrong = button.closest(".sheet-in")?.lastChild;
+  if (wrong) wrong.textContent = "";
   button.disabled = true;
   try {
     await f(button);
   } catch (err) {
-    alert(err.message);
+    if (wrong?.isConnected) {
+      wrong.textContent = err.message;
+      wrong.scrollIntoView({block: "nearest"});
+    } else say("fault", err.message);
   }
   button.disabled = false;
 };
@@ -106,8 +148,25 @@ export function fold(id, title, body, open = false) {
   const inside = h("div", {class: "fold-body"});
   const put = () => { if (!inside.firstChild) inside.append(...[body()].flat()); };
   const box = h("details", {class: "fold", open: opened.get(id) ?? open,
-    ontoggle: () => { opened.set(id, box.open); if (box.open) put(); }}, h("summary", {}, title), inside);
+    ontoggle: () => { opened.set(id, box.open); if (box.open) put(); }},
+  h("summary", {}, h("span", {}, title), icon("next")), inside);
   if (box.open) put();
+  return box;
+}
+
+/** One of several views of a page, chosen above it. views: {key: [name, draw]}; the choice stays. */
+export function tabs(id, views) {
+  const box = h("div", {});
+  const draw = () => {
+    const now = opened.get(id) ?? Object.keys(views)[0];
+    const to = (key) => () => {
+      opened.set(id, key);
+      draw();
+    };
+    box.replaceChildren(h("div", {class: "seg", role: "group"}, Object.entries(views).map(([key, [name]]) =>
+      h("button", {type: "button", "aria-pressed": String(key === now), onclick: to(key)}, name))), views[now][1]());
+  };
+  draw();
   return box;
 }
 
@@ -129,7 +188,7 @@ export function more(id, items, n, draw) {
       opened.set(key, true);
       box.replaceChildren(draw(items));
     };
-    box.append(h("button", {class: "quiet", onclick: all}, `ほか ${items.length - n} 件を表示`));
+    box.append(h("button", {class: "text", type: "button", onclick: all}, `ほか ${items.length - n} 件を表示`));
   }
   return box;
 }
@@ -138,133 +197,59 @@ const LEVEL = {good: "", low: "残り半分以下", critical: "残りわずか"}
 const share = (part, whole) => whole > 0 ? Math.min(1, Math.max(0, part / whole)) : 0;
 export const scarce = (left, whole) => share(left, whole) <= 0.2;
 
+function track(part, name, role) {
+  const bar = h("i", {});
+  bar.style.width = `${(part * 100).toFixed(1)}%`;
+  return h("div", {class: "track", role, "aria-label": name, "aria-valuemin": 0, "aria-valuemax": 100,
+    "aria-valuenow": Math.round(part * 100)}, bar);
+}
+
 /** What is left of a limit: full = nothing lost. */
 export function meter(name, left, whole, text) {
   const part = share(left, whole);
   const level = part > 0.5 ? "good" : scarce(left, whole) ? "critical" : "low";
-  const bar = h("i", {});
-  bar.style.width = `${(part * 100).toFixed(1)}%`;
   return h("div", {class: `meter ${level}`},
     h("div", {class: "meter-row"}, h("span", {}, name),
-      h("span", {}, level !== "good" && h("em", {}, `⚠ ${left > 0 ? LEVEL[level] : "上限です"}`), text)),
-    h("div", {class: "track", role: "meter", "aria-label": `${name}、残り`, "aria-valuemin": 0, "aria-valuemax": 100,
-      "aria-valuenow": Math.round(part * 100)}, bar));
+      h("span", {}, level !== "good" && h("em", {}, left > 0 ? LEVEL[level] : "上限です"), text)),
+    track(part, `${name}、残り`, "meter"));
 }
 
 /** Towards a target: the bar is full when it is reached. */
 export function progress(name, have, need, text) {
   const part = need > 0 ? share(have, need) : 1;
-  const bar = h("i", {});
-  bar.style.width = `${(part * 100).toFixed(1)}%`;
-  return h("div", {class: "meter goal"},
-    h("div", {class: "meter-row"}, h("span", {}, name),
-      h("span", {}, part >= 1 && h("em", {class: "done"}, "✓ 達成"), text)),
-    h("div", {class: "track", role: "progressbar", "aria-label": name, "aria-valuemin": 0, "aria-valuemax": 100,
-      "aria-valuenow": Math.round(part * 100)}, bar));
+  return h("div", {class: `meter goal ${part >= 1 ? "done" : ""}`},
+    h("div", {class: "meter-row"}, h("span", {}, name), h("span", {}, part >= 1 && icon("check"), text)),
+    track(part, name, "progressbar"));
 }
 
-// ---------------------------------------------------------------- Markdown: that of the 日報 and of the Discord posts
-const INLINE = /`([^`]+)`|\*\*(.+?)\*\*|<t:(\d+)(?::\w)?>|\[([^\]]+)\]\((https?:[^)\s]+)\)/g;
-const MODULE = /^gold_[a-z0-9_]+(@[0-9a-f]{6,})?$/;
-
-export const code = (t) => MODULE.test(t) ? h("a", {class: "mod", href: `#/module/${t}`}, t) : h("code", {}, t);
-
-export function inline(text) {
-  const out = [];
-  let at = 0;
-  for (const m of String(text ?? "").matchAll(INLINE)) {
-    out.push(text.slice(at, m.index));
-    if (m[1] !== undefined) out.push(code(m[1]));
-    else if (m[2] !== undefined) out.push(h("strong", {}, inline(m[2])));
-    else if (m[3] !== undefined) out.push(ago(Number(m[3])));
-    else out.push(`${m[4]}（${m[5]}）`);              // an address stays text: the app opens nothing outside itself
-    at = m.index + m[0].length;
-  }
-  out.push(String(text ?? "").slice(at));
-  return out;
+// ---------------------------------------------------------------- over the page
+/** A sheet: from below on a phone, in the middle on a PC. body(close) gives its content. */
+export function sheet(title, body) {
+  const box = h("dialog", {class: "sheet", "aria-label": title, onclose: () => box.remove(),
+    onclick: (e) => { if (e.target === box) box.close(); }});          // beside it
+  box.append(h("div", {class: "sheet-in"},
+    h("header", {}, h("h2", {}, title), h("button", {class: "round", type: "button", "aria-label": "閉じる",
+      onclick: () => box.close()}, icon("cross"))), body(() => box.close()), h("p", {class: "wrong", role: "alert"})));
+  document.body.append(box);
+  box.showModal();
+  return box;
 }
 
-const ITEM = /^(\s*)(?:[-*•]\s+|・\s*|(\d+)[.)]\s+)(\S.*)$/;
-const HEAD = /^(#{1,6})\s+(.*)$/;
-const RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
-const SPECIAL = /^\s*```|^#{1,6}\s|^-#\s|^>|^\s*\|/;
-const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
-
-/** The lines of a list, from `at` on: nested by their indent, a deeper line without a marker goes on with its item. */
-function list(lines, at) {
-  const root = {indent: -1, el: null, last: null};
-  const stack = [];
-  while (at < lines.length && lines[at].trim()) {
-    const m = lines[at].match(ITEM);
-    if (!m) {
-      if (!/^\s{2,}/.test(lines[at]) || !stack.length) break;
-      stack.at(-1).last.append(h("br"), ...inline(lines[at].trim()));
-      at += 1;
-      continue;
-    }
-    const indent = m[1].replaceAll("\t", "    ").length;
-    while (stack.length && indent < stack.at(-1).indent) stack.pop();
-    if (!stack.length || indent > stack.at(-1).indent) {
-      const el = h(m[2] ? "ol" : "ul", {start: m[2] && m[2] !== "1" ? m[2] : null});
-      if (stack.length) stack.at(-1).last.append(el);
-      else if (root.el) break;                        // a list that begins further left is a new one
-      else root.el = el;
-      stack.push({indent, el, last: null});
-    }
-    const li = h("li", {}, inline(m[3]));
-    stack.at(-1).el.append(li);
-    stack.at(-1).last = li;
-    at += 1;
-  }
-  return [root.el, at];
-}
-
-export function md(text) {
-  const lines = String(text ?? "").replaceAll("\r", "").split("\n");
-  const out = h("div", {class: "md"});
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    const head = line.match(HEAD);
-    if (!line.trim()) {
-      i += 1;
-    } else if (/^\s*```/.test(line)) {
-      const end = lines.findIndex((l, k) => k > i && /^\s*```/.test(l));
-      const last = end < 0 ? lines.length : end;
-      out.append(h("pre", {tabindex: "0"}, lines.slice(i + 1, last).join("\n")));
-      i = last + 1;
-    } else if (line.includes("|") && RULE.test(lines[i + 1] ?? "") && lines[i + 1].includes("|")) {
-      const right = cells(lines[i + 1]).map((c, k) => c.endsWith(":") ? k : -1);
-      let end = i + 2;
-      while (end < lines.length && lines[end].trim().startsWith("|")) end += 1;
-      out.append(table(cells(line).map(inline), lines.slice(i + 2, end).map((l) => cells(l).map(inline)), right));
-      i = end;
-    } else if (head) {
-      out.append(h(`h${Math.min(6, head[1].length + 1)}`, {}, inline(head[2])));
-      i += 1;
-    } else if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
-      out.append(h("hr"));
-      i += 1;
-    } else if (line.startsWith("-# ") || /^_[^_].*_\s*$/.test(line)) {
-      out.append(h("p", {class: "small"}, inline(line.replace(/^-# |^_|_\s*$/g, ""))));
-      i += 1;
-    } else if (line.startsWith(">")) {
-      const from = i;
-      while (i < lines.length && lines[i].startsWith(">")) i += 1;
-      out.append(h("blockquote", {}, md(lines.slice(from, i).map((l) => l.replace(/^>\s?/, "")).join("\n"))));
-    } else if (ITEM.test(line)) {
-      const [el, next] = list(lines, i);
-      out.append(el);
-      i = next;
-    } else {
-      const p = h("p", {}, inline(line.trim()));       // every line break of a post is meant
-      i += 1;
-      while (i < lines.length && lines[i].trim() && !SPECIAL.test(lines[i]) && !ITEM.test(lines[i])) {
-        p.append(h("br"), ...inline(lines[i].trim()));
-        i += 1;
-      }
-      out.append(p);
-    }
-  }
-  return out;
+const GLYPH = {good: "check", fault: "alert", stop: "alert", info: "alert"};
+/** A message above the tabs, on whatever page. level "wait": it stays until end(level, text); a good one goes after a
+ *  while, any other when it is closed. text: a string or an element. */
+export function say(level, text) {
+  const box = h("div", {class: "bar"});
+  const end = (l, t) => {
+    const off = h("button", {type: "button", "aria-label": "閉じる", onclick: () => box.remove()}, icon("cross"));
+    box.className = `bar ${l}`;
+    box.replaceChildren(l === "wait" ? h("i", {class: "spin", "aria-hidden": "true"}) : icon(GLYPH[l]), h("div", {}, t),
+      l === "wait" ? "" : off);
+    if (l === "good") setTimeout(() => box.remove(), Math.min(12000, 3000 + 100 * box.textContent.length));
+  };
+  end(level, text);
+  const all = document.getElementById("bars");
+  all.append(box);
+  while (all.children.length > 3) all.firstChild.remove();
+  return end;
 }

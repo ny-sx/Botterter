@@ -153,12 +153,12 @@ class Store:
             r = db.execute("select * from inbox where id = ?", (item_id,)).fetchone()
         return dict(r) if r else None
 
-    def last_text(self, ref: str) -> str | None:
-        """An open question as it was posted last."""
+    def last_post(self, ref: str) -> dict | None:
+        """An open question as it was posted last: {id, text}."""
         with self._db() as db:
-            r = db.execute("select text from inbox where ref = ? and category = 'todo' order by id desc limit 1",
+            r = db.execute("select id, text from inbox where ref = ? and category = 'todo' order by id desc limit 1",
                            (ref,)).fetchone()
-        return r["text"] if r else None
+        return dict(r) if r else None
 
     def answered(self, ref: str) -> None:
         """The posts of a question that has its answer now need not be read any more."""

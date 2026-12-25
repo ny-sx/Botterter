@@ -93,8 +93,9 @@ def _event(d: dict) -> tuple[float, float, str]:
     name = " ".join(str(d.get("name") or "").split())[:40]
     if not name:
         raise Refused(400, "名前を入れてください")
+    around = f"{digits(d.get('before'))}/{digits(d.get('after'))}"
     try:
-        start, end = P.parse_event(f"{m[1]}/{m[2]}/{m[3]} {m[4]}", f"{digits(d.get('before'))}/{digits(d.get('after'))}")
+        start, end = P.parse_event(f"{m[1]}/{m[2]}/{m[3]} {m[4]}", around)
     except ValueError as e:
         raise Refused(400, str(e)) from None
     return start, end, name
@@ -263,7 +264,7 @@ class Actions:
     # ---- comments
     def comment(self, device: dict, text: str, run_id: str, images: list[bytes]) -> None:
         """For the next research run, which must answer it; run_id: the 日報 it is about ("": none)."""
-        text = text.strip()
+        text = text.replace("\r\n", "\n").strip()          # a form sends its line breaks so
         if not text and not images:
             raise Refused(400, "コメントを書いてください")
         if len(text) > MAX_COMMENT or len(images) > MAX_IMAGES:

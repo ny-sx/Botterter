@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from botterter.ops.gold_app import server as S
 from botterter.ops.gold_app.server import GoldApp
+from botterter.ops.gold_app.text import words
 
 NOW = 1_800_000_000.0
 PUSH = {"endpoint": "https://web.push.apple.com/made-up", "keys": {
@@ -33,7 +34,8 @@ class FakeViews:
         raise RuntimeError("the log is locked")
 
     def todo(self):
-        return [{"kind": "decision", "key": "k", "title": "t", "text": "short", "options": [], "ref": "decision/k"}]
+        return [{"kind": k, "key": "k", "title": "t", "text": "short", "options": [], "ref": f"{k}/k"}
+                for k in ("fix", "decision")]
 
 
 @pytest.fixture
@@ -139,9 +141,15 @@ async def test_the_screens_reach_a_registered_device(site):
     assert r.status == 500 and r.json["error"].startswith("PC の中でエラーが起きました") and "Traceback" not in r.text
     assert (await site.call("GET", "/api/nothing", token=site.token)).status == 404
     assert (await site.call("POST", "/api/read", ["x"], site.token)).status == 400
-    site.store.add("todo", "the whole question with its evidence", "decision/k", now_s=NOW)
-    r = await site.call("GET", "/api/todo", token=site.token)
-    assert r.json[0]["text"] == "the whole question with its evidence"
+
+
+async def test_a_question_comes_with_the_evidence_of_its_post(site):
+    assert ["post" in t for t in (await site.call("GET", "/api/todo", token=site.token)).json] == [False, False]
+    ids = [site.store.add("todo", f"✅ the whole question {k}", f"{k}/k", now_s=NOW) for k in ("fix", "decision")]
+    fix, decision = (await site.call("GET", "/api/todo", token=site.token)).json
+    assert (fix["text"], fix["post"]) == ("the whole question fix", ids[0])
+    # the post of a decision repeats the options, which are the buttons under it
+    assert (decision["text"], decision["post"]) == ("short", ids[1])
 
 
 async def test_the_inbox_and_what_was_read(site, tmp_path):
@@ -219,6 +227,12 @@ def test_texts_written_by_an_agent_can_only_be_text():
         assert not bad, (name, bad)
         links = set(re.findall(r"https?://[^\s\"'`)<]*", code)) - {"http://www.w3.org/2000/svg"}
         assert not links, (name, links)
+
+
+def test_the_pages_have_no_emoji():
+    """The human's wish of 2026-12-25: words and line icons."""
+    for name, text in _web().items():
+        assert words(text) == text, (name, [a for a, b in zip(text.splitlines(), words(text).splitlines()) if a != b])
 
 
 async def test_an_open_page_learns_that_ops_has_other_pages(site):

@@ -1,7 +1,9 @@
-// 設定 (this device's notifications, the registered devices, how things work) and the registration of a new device.
-import {howToStop} from "./live.js";
+// 設定 (this device's notifications, the PIN, the registered devices, how things work) and the registration of a new
+// device.
+import {howToStop} from "./act.js";
+import {inline} from "./md.js";
 import {api, post} from "./net.js";
-import {ago, card, chip, fold, h, inline, press, small} from "./ui.js";
+import {ago, card, chip, fold, h, notice, press, say, sheet, small} from "./ui.js";
 
 const APPLE = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent)
   && navigator.maxTouchPoints > 1);
@@ -50,7 +52,7 @@ function pushCard(me, again) {
       said.textContent = done;
       if (done === "") await again();
     } catch (err) {
-      said.textContent = `⚠ ${err.message}`;
+      said.textContent = err.message;
     }
     e.target.disabled = false;
   };
@@ -71,10 +73,10 @@ function pushCard(me, again) {
   };
   const prefs = {...me.prefs};
   return card("通知",
-    h("div", {class: "row middle"}, h("p", {}, "この端末への通知: ", h("b", {}, me.push ? "オン" : "オフ")),
-      me.push ? h("button", {class: "quiet", onclick: act(unsubscribe, "")}, "オフにする")
-        : h("button", {class: "main", onclick: act(on, "")}, "オンにする")),
-    me.push_error && h("p", {class: "warn"}, `⚠ 最後の通知を送れませんでした: ${me.push_error}`),
+    h("div", {class: "row middle"}, h("p", {}, "この端末への通知"),
+      me.push ? h("button", {class: "pill", type: "button", onclick: act(unsubscribe, "")}, "オフにする")
+        : h("button", {class: "pill strong", type: "button", onclick: act(on, "")}, "オンにする")),
+    me.push_error && notice("fault", `最後の通知を送れませんでした: ${me.push_error}`),
     me.push && [h("fieldset", {}, h("legend", {}, "知らせる種類"), me.categories.map((c) => h("label", {class: "switch"},
       h("span", {}, c.name), h("input", {type: "checkbox", role: "switch", checked: prefs[c.key] === true,
         onchange: async (e) => {
@@ -84,36 +86,90 @@ function pushCard(me, again) {
           said.textContent = "保存しました";
         } catch (err) {
           e.target.checked = prefs[c.key] = !prefs[c.key];
-          said.textContent = `⚠ ${err.message}`;
+          said.textContent = err.message;
         }
       }})))),
-    h("button", {class: "quiet", onclick: act(test, "10 秒後に届きます。画面をロックして待ってください。")}, "テスト通知を送る")],
+    h("button", {class: "pill", type: "button", onclick: act(test, "10 秒後に届きます。画面をロックして待ってください。")},
+      "テスト通知を送る")],
     said, !me.push && !me.phone && small("PC の通知は、スマホと二重になるので、はじめはオフにしてあります。"));
 }
 
-function devicesCard(devices, again) {
-  const remove = (d) => press(async () => {
-    if (!confirm(`「${d.name}」の登録を解除しますか？\nその端末では、もうアプリを見られなくなります。`)) return;
-    await post("device/remove", {id: d.id});
-    if (d.me) {
-      localStorage.clear();
-      location.reload();
-    } else await again();
+// ---------------------------------------------------------------- the PIN
+function choosePin(me, again) {
+  sheet(me.pin ? "暗証番号を変える" : "暗証番号を決める", (close) => {
+    const digits = (id, label) => [h("label", {for: id}, label), h("input", {id, class: "pin", inputmode: "numeric",
+      autocomplete: "off", maxlength: "12", required: true})];
+    const pin = digits("pin-new", "新しい暗証番号（6〜12 桁の数字）");
+    const same = digits("pin-same", "もう一度");
+    const code = me.pin_needs_code && [
+      h("label", {for: "pin-code"}, "Discord の ", h("code", {}, "/gold_app"), " が出すコード"),
+      h("input", {id: "pin-code", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "11",
+        placeholder: "1234 5678", required: true})];
+    const field = (parts) => h("div", {class: "field"}, parts);
+    const wrong = h("p", {class: "wrong", role: "alert"});
+    const go = h("button", {class: "big strong", type: "submit"}, "この番号にする");
+    return h("form", {onsubmit: async (e) => {
+      e.preventDefault();
+      wrong.textContent = pin[1].value === same[1].value ? "" : "2 つの番号が違います";
+      if (wrong.textContent) return;
+      go.disabled = true;
+      try {
+        await post("pin", {pin: pin[1].value, code: code ? code[1].value : null});
+        close();
+        say("good", "暗証番号を決めました。");
+        await again();
+      } catch (err) {
+        wrong.textContent = err.message;
+      }
+      go.disabled = false;
+    }}, field(pin), field(same), code && field(code), wrong, go);
   });
-  const row = (d) => h("div", {class: "row"},
+}
+
+const pinCard = (me, again) => card("暗証番号", h("div", {class: "row middle"},
+  h("p", {}, me.pin ? "決めてあります" : "まだありません"),
+  h("button", {class: `pill ${me.pin ? "" : "strong"}`, type: "button", onclick: () => choosePin(me, again)},
+    me.pin ? "変える" : "決める")),
+small("再開・昇格・Merge など、取引を動かす側の操作で使います。止める操作には要りません。5 回続けて間違えると、15 分間使えなくなります。"));
+
+// ---------------------------------------------------------------- the devices
+function removeDevice(d, again) {
+  sheet("登録を解除", (close) => {
+    const go = async () => {
+      await post("device/remove", {id: d.id});
+      close();
+      if (d.me) {
+        localStorage.clear();
+        location.reload();
+      } else await again();
+    };
+    return h("div", {}, h("p", {}, `「${d.name}」の登録を解除します。その端末では、もうアプリを見られなくなります。`),
+      h("button", {class: "big danger", type: "button", onclick: press(go)}, "解除する"));
+  });
+}
+
+function devicesCard(devices, again) {
+  const row = (d) => h("div", {class: "row middle"},
     h("div", {}, h("p", {}, d.name, " ", d.me && chip("この端末")),
-      h("p", {class: "small"}, `最後に使ったのは ${ago(d.seen)}・通知 ${d.push ? "オン" : "オフ"}`),
-      d.push_error && h("p", {class: "small warn"}, `⚠ 通知を送れていません: ${d.push_error}`)),
-    h("button", {class: "quiet danger", onclick: remove(d)}, "解除"));
+      h("p", {class: "small"}, `最後に使ったのは ${ago(d.seen)}　通知 ${d.push ? "オン" : "オフ"}`),
+      d.push_error && notice("fault", `通知を送れていません: ${d.push_error}`)),
+    h("button", {class: "pill", type: "button", onclick: () => removeDevice(d, again)}, "解除"));
   return card("登録した端末", devices.map(row),
     small("端末を足すには、その端末でこのアプリの住所を開き、Discord の /gold_app が出すコードを入れます。"));
 }
 
 const HELP = [
-  ["画面の見かた", ["**本番**: 今の状態、答えを待っている質問、残高、損失の上限までの余裕、建玉。見ている間は 15 秒ごとに新しくなります。",
-    "**戦略**: すべてのモジュールを、段階ごとに並べています。押すと、ゲートの結果・デモの成績・テストの履歴が見られます。",
-    "**研究**: 研究 AI の日報と、あなたのコメントへの回答です。", "**成績**: 本番の日・週・月の損益と、取引の一覧です。",
-    "**お知らせ**: Discord の GOLD チャンネルに届くものが、全部ここにも届きます。1 年分残ります。"]],
+  ["画面の見かた", ["**本番**: 今の状態、答えを待っている質問、残高、操作のボタン、損失の上限までの余裕、建玉。見ている間は 15 秒ごとに新しくなります。",
+    "**成績**: 本番の日・週・月の損益と、取引の一覧です。",
+    "**フォワード**: デモ口座で動いているモジュールの成績と、本番候補になるまでの進み具合です。",
+    "**バックテスト**: 過去の値動きでの成績です。研究 AI の探索テストと、合否を決めるゲートがあります。",
+    "**研究**: 研究 AI の日報です。日報ごとにコメントを書けて、次の研究が答えます。",
+    "**お知らせ**（右上のベル）: Discord の GOLD チャンネルに届くものが、全部ここにも届きます。1 年分残ります。",
+    "いま開いているタブをもう一度押すと、新しい内容を読み込みます。"]],
+  ["操作の決まり", ["**確認なし**: 全停止、新規を止める、決済して休む、イベントの登録、判断待ちへの回答。",
+    "**確認 1 回**: モジュールを外す、見送る、Discard、MT5 の再起動。",
+    "**確認と暗証番号**: 再開、新規の再開、休み・予定の取り消し、本番に昇格、Merge。",
+    "結果は、画面と Discord の両方に出ます。発注と決済をするのは、今までどおり EA だけです。"]],
   ["R とは", ["1 回の取引で「負けたら失う額」を 1 とした単位です。+2 R なら、賭けた額の 2 倍の利益です。口座の大きさが違っても比べられます。"]],
   ["つながらないとき", ["iPhone の Tailscale アプリを開き、オンになっているか見ます。ほかの VPN を使っている間は、Tailscale は使えません。",
     "「アプリが動いていません」と出たら、PC の ops サービスが止まっているか、再起動中です。通知は、Tailscale がオフでも届きます。"]],
@@ -123,22 +179,22 @@ const HELP = [
 export async function settings({me, again}) {
   const devices = await api("devices");
   return h("div", {class: "cols"},
-    h("div", {}, pushCard(me, again), devicesCard(devices, again)),
+    h("div", {}, pushCard(me, again), pinCard(me, again), devicesCard(devices, again)),
     h("div", {}, card("使い方", fold("help:stop", "本番を止めるとき", howToStop, false),
       HELP.map(([title, lines]) => fold(`help:${title}`, title, () => h("ul", {},
         lines.map((l) => h("li", {}, inline(l))))))),
-    small("このアプリは自宅の PC で動いていて、あなたの端末からだけ開けます。発注と決済をするのは、今までどおり EA だけです。")));
+    small("このアプリは自宅の PC で動いていて、あなたの端末からだけ開けます。")));
 }
 
 // ---------------------------------------------------------------- registration
 export function register({again}) {
-  const said = h("p", {class: "warn", role: "alert"});
+  const said = h("p", {class: "wrong", role: "alert"});
   const field = {code: h("input", {id: "code", name: "code", inputmode: "numeric", autocomplete: "one-time-code",
     maxlength: "11",
     placeholder: "1234 5678", required: true}),
   name: h("input", {id: "name", name: "name", maxlength: "30", value: APPLE ? "iPhone" : PHONE ? "スマホ" : "PC",
     required: true})};
-  const send = h("button", {class: "main", type: "submit"}, "この端末を登録する");
+  const send = h("button", {class: "big strong", type: "submit"}, "この端末を登録する");
   const form = h("form", {onsubmit: async (e) => {
     e.preventDefault();
     send.disabled = true;
@@ -148,7 +204,7 @@ export function register({again}) {
       location.hash = PHONE ? "#/settings" : "#/live";
       await again();
     } catch (err) {
-      said.textContent = `⚠ ${err.message}`;
+      said.textContent = err.message;
       send.disabled = false;
     }
   }}, h("ol", {}, h("li", {}, "Discord で ", h("code", {}, "/gold_app"), " を実行します。8 桁のコードが、あなただけに見えます（10 分間有効）。"),
@@ -159,7 +215,9 @@ export function register({again}) {
   const box = h("div", {}, first ? [h("p", {}, "iPhone では、先にホーム画面へ追加します。通知は、追加したアプリでだけ使えます。"),
     h("ol", {}, h("li", {}, "Safari の共有ボタン（四角から上向きの矢印）を押す"), h("li", {}, "「ホーム画面に追加」を選び、「追加」を押す"),
       h("li", {}, "ホーム画面の「GOLD EA」を開き、そこで登録する")),
-    h("button", {class: "quiet", onclick: () => box.replaceChildren(form)}, "追加せずに、Safari のまま登録する")] : form);
-  return h("div", {class: "read"}, h("section", {class: "card"}, h("h2", {class: "title"}, "端末の登録"), box),
+    h("button", {class: "text", type: "button", onclick: () => box.replaceChildren(form)}, "追加せずに、Safari のまま登録する")]
+    : form);
+  return h("div", {class: "read"}, h("section", {class: "group top"}, h("h2", {class: "title"}, "端末の登録")),
+    h("div", {class: "card"}, box),
     small("登録した端末にだけ、GOLD EA の状態と成績を表示します。"));
 }

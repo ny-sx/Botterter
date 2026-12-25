@@ -1,9 +1,11 @@
 // The charts, drawn as SVG at the width they have on the screen. Each shows one series, so none needs a legend; a
-// finger, the mouse or the arrow keys read single values, and the same figures are in the table below each chart.
+// finger, the mouse or the arrow keys read single values, and the same figures are in the table below each chart. Blue
+// is a profit and red a loss, as everywhere; a running total has the colour of where it stands now.
 import {fold, h, num, pnl, s, short, table} from "./ui.js";
 
-const AXIS = 20;                                      // the band of the labels below a plot
+const AXIS = 22;                                      // the band of the labels below a plot
 const TOP = 26;                                       // room for the figure at the end of a line
+let fades = 0;
 
 /** Round steps from below lo to above hi, about n of them. */
 function ticks(lo, hi, n) {
@@ -34,7 +36,7 @@ function figure(id, {title, note, draw, head, rows, numeric}) {
     box.classList.add("tall");
     return box;
   };
-  return h("figure", {class: "chart"}, h("figcaption", {}, h("b", {}, title), note && h("small", {}, note)), plot,
+  return h("figure", {class: "chart"}, h("figcaption", {}, title, note && h("small", {}, note)), plot,
     fold(`table:${id}`, "表で見る", body));
 }
 
@@ -142,14 +144,20 @@ export function curve(id, {title, note, points, band}) {
     }
     // the figure stands above the end, or below it when the line comes down from above
     const falls = points.some((_, i) => x(at[i]) > right - 90 && y(values[i]) < end - 14) && end + 22 < height - AXIS;
+    svg.classList.add(values.at(-1) < 0 ? "neg" : "pos");
+    const fade = `fade${fades += 1}`;
+    const [far, zero] = [values.at(-1) < 0 ? y(lo) : y(hi), y(0)];
+    const ground = `L${x(at.at(-1)).toFixed(1)} ${zero}L${x(at[0]).toFixed(1)} ${zero}Z`;
     svg.append(
-      s("path", {d: `${line}L${x(at.at(-1)).toFixed(1)} ${y(0)}L${x(at[0]).toFixed(1)} ${y(0)}Z`, class: "area"}),
+      s("linearGradient", {id: fade, gradientUnits: "userSpaceOnUse", x1: 0, x2: 0, y1: far, y2: zero},
+        s("stop", {offset: 0, class: "fade"}), s("stop", {offset: 1, class: "fade none"})),
+      s("path", {d: line + ground, fill: `url(#${fade})`}),
       s("path", {d: line, class: "line"}),
-      s("circle", {cx: x(at.at(-1)), cy: end, r: 4, class: "dot"}),
+      s("circle", {cx: x(at.at(-1)), cy: end, r: 4, class: "mark"}),
       s("text", {x: right, y: end + (falls ? 20 : -10), class: "end", "text-anchor": "end"},
         `${num(values.at(-1), 0, true)} 円`));
     const cross = s("line", {y1: TOP, y2: height - AXIS, class: "cross", visibility: "hidden"});
-    const dot = s("circle", {r: 4, class: "dot", visibility: "hidden"});
+    const dot = s("circle", {r: 4, class: "mark", visibility: "hidden"});
     svg.append(cross, dot);
     const show = (i) => {
       for (const el of [cross, dot]) el.setAttribute("visibility", "visible");
@@ -191,7 +199,7 @@ export function columns(id, {title, note, items, head = "期間"}) {
     const height = width > 600 ? 230 : 180;
     const {svg, left, y} = frame(width, height, `${title}（${items.length} 本の棒）`, lo, hi === lo ? 1 : hi);
     const slot = (width - left) / items.length;
-    const w = Math.max(1, Math.min(24, slot - 2));
+    const w = Math.max(1, Math.min(18, slot - 2));
     const mid = (i) => left + slot * (i + 0.5);
     const every = Math.ceil(46 / slot);
     const bars = items.map((d, i) => s("path", {d: column(mid(i) - w / 2, w, y(0), y(d.value)),
