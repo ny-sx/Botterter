@@ -29,6 +29,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -208,6 +209,14 @@ def run_test(path: str | Path, params_spec: str | None, from_d, to_d, cfg: dict,
         return res, text
 
 
+def research_ideas(reg: GoldRegistry, root: Path | None = None) -> int:
+    """How many ideas research has tried: a line `- gold:` each in wiki/hypotheses.md. (human decision 2026-12-25) They
+    count in the DSR's N: a module is the best of all of them, not only of the gate calls. Never fewer than a gate run
+    or a grading counted before: research writes the file, and a shorter one must not make the evidence look better."""
+    text = (paths(root).root / "wiki" / "hypotheses.md").read_text(encoding="utf-8")
+    return max(len(re.findall(r"^- gold:", text, re.M)), reg.ideas_counted())
+
+
 def tier_preview(trades: pd.DataFrame, *, name: str = "", version: str = "", grid: int = 1, g: dict | None = None,
                  root: Path | None = None) -> dict:
     """What evidence tier (forward.evidence_tier) the gate's walk-forward would give these trades: the same windows and
@@ -229,7 +238,7 @@ def tier_preview(trades: pd.DataFrame, *, name: str = "", version: str = "", gri
     pnl = daily_pnl(t, from_d, h_start, float(g["tester"]["deposit"]))
     oos, folds, oos_t = walk_forward([pnl], [t], [{}], pnl.index, k)
     with GoldRegistry(root=root) as reg:
-        n = int(grid) + reg.lane_trials(name, version)
+        n = int(grid) + reg.lane_trials(name, version) + research_ideas(reg, root)
     out = {"oos_net": float(oos_t["net"].sum()), "oos_r": float(oos_t["r"].fillna(0.0).sum()),
            "positive_folds": sum(f["test_return"] > 0 for f in folds), "folds": len(folds), "n_trials": n,
            "dsr": deflated_sharpe(oos, n, 1.0 / max(len(oos) - 1, 1))["dsr"]}
@@ -348,9 +357,10 @@ def _old_years_ok(old: dict | None, gg: dict) -> tuple[bool, str]:
 
 
 def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, from_d: date, to_d: date,
-             h_start: date | None = None, old: dict | None = None) -> tuple[bool, dict, dict]:
+             h_start: date | None = None, old: dict | None = None, n_ideas: int = 0) -> tuple[bool, dict, dict]:
     """The pass rule on the trade lists of every grid point (same window, fixed lots). Returns (passed, checks,
-    summary); checks map name -> (ok, message). h_start: the holdout's first day (default: the newest
+    summary); checks map name -> (ok, message). n_prior, n_ideas: what the lane tried besides this grid, for the DSR
+    (lane_trials of the registry, research_ideas). h_start: the holdout's first day (default: the newest
     gold.holdout_days; with the Dukascopy history, XM's first real-tick day). old: the chosen point on the old years
     (old_years.figures), needed by a slow module only."""
     gg, deposit = g["gate"], float(g["tester"]["deposit"])
@@ -400,7 +410,7 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
     is_srs = [sharpe_per_bar(p) for p in pre_pnls]
     grid_var = float(np.var(is_srs, ddof=1)) if len(is_srs) > 1 else 0.0
     null_var = 1.0 / max(len(oos_pnl) - 1, 1)
-    n_eff = len(grid) + int(n_prior)
+    n_eff = len(grid) + int(n_prior) + int(n_ideas)
     dsr = deflated_sharpe(oos_pnl, n_eff, max(grid_var, null_var))
 
     best = int(np.argmax(is_srs))
@@ -420,6 +430,7 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
         "oos_r": float(np.nansum(r_oos)), "oos_max_dd_r": _dd(np.nan_to_num(r_oos)),
         "oos_max_dd_jpy": _dd(oos_trades.sort_values("close_time")["net"].to_numpy(dtype=float)) if n_oos else 0.0,
         "oos_sharpe": sr_ann, "dsr": dsr["dsr"], "n_eff": n_eff, "n_prior_lane": int(n_prior),
+        "n_ideas": int(n_ideas),
         "positive_folds": pos, "holdout_net": h_net, "holdout_trades": h_n,
         "chosen": best, "params": grid[best], "tick_quality": quality, "evidence_years": years,
         "minbtl_years": None if math.isinf(need) else need,
@@ -445,7 +456,7 @@ def evaluate(results: list[RunResult], grid: list[dict], g: dict, n_prior: int, 
     checks["min_trades_oos"] = (n_oos >= int(gg["min_trades_oos"]), f"{n_oos} trades >= {gg['min_trades_oos']}")
     checks["deflated_sharpe"] = (dsr["dsr"] >= float(gg["min_dsr"]),
                                  f"DSR {dsr['dsr']:.3f} >= {gg['min_dsr']:g} (N={n_eff} = grid {len(grid)} + the "
-                                 f"other gate trials of the GOLD lane {n_prior})")
+                                 f"other gate trials of the GOLD lane {n_prior} + its research ideas {n_ideas})")
     need_n, slow_n = int(gg["holdout_min_trades"]), int(gg["slow_holdout_min_trades"])
     enough, count = h_n >= need_n, f"{h_n} trades >= {need_n}"
     summary["slow"] = slow_n <= h_n < need_n
@@ -797,7 +808,8 @@ def finish_job(reg: GoldRegistry, job, m: Module, g: dict, root: Path | None, te
     hs = date.fromisoformat(state["holdout_start"]) if state.get("holdout_start") else None
 
     def judge(old: dict | None) -> tuple[bool, dict, dict]:
-        return evaluate(results, m.grid(), g, reg.lane_trials(m.name, m.version), from_d, to_d, hs, old)
+        return evaluate(results, m.grid(), g, reg.lane_trials(m.name, m.version), from_d, to_d, hs, old,
+                        research_ideas(reg, root))
 
     passed, checks, summary = judge(state.get("old_years"))
     if "old_years" not in state and _wants_old_years(checks, summary, g):

@@ -255,8 +255,9 @@ strong pass would have waited about four weeks. Now:
   make the same trades: at least half of the entries (`gold.live.same_trades_max`) on the same side within 15 min, the
   larger share of the two, on the forward demo since both entered (`same_as` in `fx/gold/forward.py`). The promotion
   question names them, and 本番に昇格 is refused while the other one is approved or live (このモジュールを外す first).
-- **The gate first gets the modules that look strong** (`tier_preview` in `fx/gold/gate.py`, also printed by `fx gold test`
-  for a test over the whole visible history): the gate's windows, deflated Sharpe and trial count on one parameter point.
+- **The gate first gets the modules that look strong**, since 2026-12-25 those with the highest expected DSR
+  (`tier_preview` in `fx/gold/gate.py`, also printed by `fx gold test` for a test over the whole visible history): the
+  gate's windows, deflated Sharpe and trial count on one parameter point.
   On the 21 modules gated until then it gave the gate's tier for 16; the other five were near a border.
 - A new build waits at most 6 h for a flat host, counted from the oldest build the EA has not loaded (`waiting_since`).
 
@@ -292,7 +293,8 @@ forward length (`evidence_tier`, `tier_needs` in `fx/gold/forward.py`; keys `str
 A slow pass needs 20 / 40 / 60 business days and 8 / 12 / 18 closes (since 2026-12-25, above). The other conditions are the
 same for all. Waiting passes enter strongest first (tier, DSR, out-of-sample R), not in pass
 order (since 2026-12-24 a strong one does not wait, see above). On 2026-12-23: gold_level_break_vol and gold_psar_vol strong, gold_level_break_hv standard (DSR 0.41), the three
-above weak.
+above weak. Since 2026-12-25 (the research ideas count, below) gold_level_break_vol_be75 and gold_slow_pool are standard and
+the other ten on the forward weak.
 
 Same day: research runs must show that an idea beats the random H4-direction busy-bar baseline (+0.03 R a trade) and
 overlaps the forward modules little before it gets a module (`research/gold_lib.py` `vs_placebo`, `overlap`), and the
@@ -310,10 +312,20 @@ the 日報 and the reviews (commit 817bc14).
   unseen t of a candidacy. Since the lot rule of the same day (**Lots** under "Live" below) those are all trades of
   today's modules; before it, a trade whose minimum lot risked more than 1 % of 300,000 JPY did not count. Removal from
   the forward looks at every trade.
-- **DSR**: N counts every gate trial of the lane. It decides the tier only, not the pass.
+- **DSR**: N counts every gate trial of the lane and, since 2026-12-25 (human decision after an external review), every
+  idea research tried, a line `- gold:` each in `wiki/hypotheses.md` (`research_ideas` in `fx/gold/gate.py`): 59 + 355 =
+  414 that day. A module is the best of all of them, not only of the gate calls, and 60 to 120 ideas a day left the bar
+  almost where it was. The number never falls below one counted before, because research writes that file. It decides the
+  tier only, not the pass. The effect of that day: gold_level_break_vol_be75 (DSR 0.66 → 0.39) and gold_slow_pool (0.74 →
+  0.46) strong → standard, gold_round_asia (0.42 → 0.12) and gold_psar_vol (0.25 → 0.08) standard → weak.
+  - What a tier asks of the walk-forward's t, about: strong 2.3 at N = 59, 3.0 at 414, 3.3 at 1,000, 3.5 at 2,000; standard
+    0.85 less. So most new passes are weak from now on (40 business days).
+  - The count is a rough one: an idea that became a module counts twice, the variants inside a line and the combinations of
+    the machine screen not at all. Between N = 310 and 2,700 these four keep the same tier.
 - `grade_passes` (worker step `evidence`, before the host) grades each pass once from its recorded gate logs and writes a
-  `regraded` record; `gate_results` is not changed. An ungraded pass cannot become a candidate. When the live account
-  begins to take other trades (`LIVE_RULE`), the holdout trades are added up once more; the first DSR and tier stay.
+  `regraded` record; `gate_results` is not changed. An ungraded pass cannot become a candidate. When something else
+  counts as tried (`TRIALS`, last on 2026-12-25), every version is graded once more; what is tried later does not change a
+  grading. When the live account begins to take other trades (`LIVE_RULE`), only the holdout trades are added up once more.
 - The holdout's figures stay in `state/` and in the posts to the human; `forward.md` has neither them nor unseen t.
 
 ## Live (`fx/gold/live.py`, `gold.live`; human decision 2026-12-22: automatic management)

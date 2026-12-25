@@ -23,7 +23,7 @@ from botterter.fx.gold.mql import framework_hash, load_module
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import load_gold_limits, load_gold_settings, render_limits_mqh
 from botterter.ops import gold_panel as P
-from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, synthetic_trades, write_module
+from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, synthetic_trades, write_ideas, write_module
 from test_fx_gold_lane import _AcctBridge, _enter, _fwd_cfg, _host_built, _host_log, _passed, _srv_s
 from test_fx_gold_panel import _press as press
 
@@ -362,6 +362,9 @@ def test_the_evidence_preview_uses_the_gates_windows_and_trials(tmp_path, root, 
         reg.request_gate("gold_other_aa", "aaaaaaaaaaaa", "gold_session", 40, None)
     q = G.tier_preview(good, grid=2, g=g, root=root)
     assert q["n_trials"] == 42 and q["dsr"] < p["dsr"] and q["oos_r"] == p["oos_r"]
+    write_ideas(root, 500)                                                       # and every idea research has tried
+    w = G.tier_preview(good, grid=2, g=g, root=root)
+    assert w["n_trials"] == 542 and w["dsr"] < q["dsr"] and w["oos_r"] == p["oos_r"]
 
 
 def test_the_test_command_previews_the_tier_only_for_the_whole_visible_history(tmp_path, root):
