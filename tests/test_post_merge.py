@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import json
+import re
 import shutil
 import subprocess
 
@@ -80,6 +81,12 @@ def _run(post, monkeypatch):
     asyncio.run(post.step())
 
 
+def blocks(text: str) -> list[str]:
+    """The blocks of a post as the app draws them (gold_app/web/md.js): what stands next to a fence is not shown."""
+    assert all(line == "```" for line in text.split("\n") if "```" in line), text
+    return re.findall(r"^```\n(.*?)\n```$", text, re.M | re.S)
+
+
 def test_quiet_window():
     assert pm.quiet_reason(_t(11)) and pm.quiet_reason(_t(5)) and pm.quiet_reason(_t(24))
     assert pm.quiet_reason(_t(37)) and pm.quiet_reason(_t(52))           # event scan at minute 7 mod 15
@@ -130,6 +137,17 @@ def test_push_task_missing(tmp_path, monkeypatch):
     store, post, _, msgs, _, _ = _setup(tmp_path, [], runner=FakeRunner(push_ok=False))
     _run(post, monkeypatch)
     assert "install_autofix_push_task" in msgs[-1][1] and "push" not in store.load()["post_merge"]
+    assert blocks(msgs[-1][1]) == ["task not found"]
+
+
+def test_a_refused_push_shows_what_git_said(tmp_path, monkeypatch):
+    _, post, clock, msgs, _, _ = _setup(tmp_path, [])
+    _run(post, monkeypatch)
+    (tmp_path / "push.json").write_text(json.dumps({"started": clock.t, "done": True, "ok": False,
+                                                    "out": "! [rejected] main\n```\nhint: fetch first"}))
+    _run(post, monkeypatch)
+    assert blocks(msgs[-1][1]) == ["! [rejected] main\n'''\nhint: fetch first"]      # a fence of its own ends no block
+    assert pm.fenced(" \n") == ""                                         # nothing said: no empty box
 
 
 def test_waits_for_running_push(tmp_path, monkeypatch):
@@ -180,6 +198,7 @@ def test_service_failure_reported(tmp_path, monkeypatch):
                                         cfg={"push": False, "restart": True})
     _run(post, monkeypatch)
     assert "失敗" in msgs[-1][1] and "nssm restart botterter-collector" in msgs[-1][1]
+    assert blocks(msgs[-1][1]) == ["Access denied"]
 
 
 def test_push_main_to_local_remote(tmp_path, monkeypatch):

@@ -15,6 +15,7 @@ from botterter.config import Settings
 from botterter.ops import autofix_watch as af
 from botterter.ops import post_merge
 from botterter.ops.discord_bot import route
+from test_post_merge import blocks
 
 REPORT = """# 日報
 
@@ -185,9 +186,24 @@ def test_neither_post_nor_merge_promise_to_start_a_stopped_service(repo, tmp_pat
     stopped.add("botterter-signals")
     store, ev = _posted(repo, tmp_path, monkeypatch, {"id": "gold-1", "domain": "gold"}, "src/botterter/ops/new.py")
     assert "マージ後に再起動: ops（自動）" in ev["text"]
+    assert len(blocks(ev["text"])) == 1 and "src/botterter/ops/new.py" in blocks(ev["text"])[0]
     said = "シグナル（signals）は停止中（手動起動の設定）のため再起動しません"
     assert said in ev["text"] and said in af.merge("gold-1", 7, store)
     assert set(store.load()["post_merge"]["restart"]) == {"ops"}
+
+
+def test_what_went_wrong_is_shown_whole(repo, tmp_path, monkeypatch):
+    """The app dropped the first line of each block, and with it git's reason or the test that failed."""
+    _, ev = _posted(repo, tmp_path, monkeypatch, {"id": "gold-3", "domain": "gold", "status": "tests_failed",
+                                                  "tests": {"passed": False, "tail": "FAILED tests/test_x.py::y"}})
+    assert blocks(ev["text"]) == ["FAILED tests/test_x.py::y"]
+    base, sha = _branch(repo, "gold-4", "src/a.py", "x = 2\n")
+    (repo / "src" / "a.py").write_text("x = 3\n")                         # an edit in the main checkout
+    store = af.AutofixStore(tmp_path / "pins")
+    store.save({"pins": {"gold-4": {"sha": sha, "base": base, "files": ["src/a.py"], "domain": "gold",
+                                    "status": "pending"}}})
+    said = af.merge("gold-4", 7, store)
+    assert "マージできませんでした" in said and "src/a.py" in blocks(said)[0]
 
 
 def test_ops_does_not_restart_in_the_middle_of_a_merge(repo, tmp_path, monkeypatch):

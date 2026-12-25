@@ -146,8 +146,8 @@ def _merge(fix_id: str, user_id: int | str, store: AutofixStore) -> str:
     r = _git(["merge", "--no-ff", "--no-edit", "-m", f"auto-fix {fix_id} (merged {by})", pin["sha"]], timeout=300)
     if r.returncode != 0:
         _git(["merge", "--abort"])
-        return (f"マージできませんでした（main と衝突、または未コミットの変更があります）。main は元のままです。\n"
-                f"```{_out(r)[:800]}```")
+        return (f"マージできませんでした（main と衝突、または未コミットの変更があります）。main は元のままです。"
+                f"{post_merge.fenced(_out(r)[:800])}")
     head = _out(_git(["rev-parse", "--short", "HEAD"]))
     _git(["branch", "-D", f"autofix/{fix_id}"])
     # what keeps old code: path rules, plus the modules this (ops) process has imported
@@ -279,9 +279,8 @@ class AutofixWatch:
         status = rec.get("status")
         if status != "proposed":
             if status in ("tests_failed", "rejected_policy", "error"):
-                lines.append(f"結果: **{status}**（マージ候補なし）")
-                if rec.get("tests", {}).get("tail"):
-                    lines.append(f"```{rec['tests']['tail'][-800:]}```")
+                lines.append(f"結果: **{status}**（マージ候補なし）"
+                             + post_merge.fenced((rec.get("tests", {}).get("tail") or "")[-800:]))
             if len(lines) > 1:
                 await self._emit(dom, "daily" if dom != "hl" else "alert", "\n".join(lines))
             return
@@ -300,7 +299,7 @@ class AutofixWatch:
         d["pins"][fid] = {"sha": rec["sha"], "base": rec["base"], "files": files, "domain": dom,
                           "status": "pending", "posted_at": time.time()}
         hints, off = post_merge.leave_stopped(restart_hints(files, frozenset(sys.modules)), self.post.runner)
-        lines += [f"テスト: 全件合格。変更: ```{stat[-900:]}```",
+        lines += [f"テスト: 全件合格。変更:{post_merge.fenced(stat[-900:])}",
                   f"コミット `{rec['sha'][:12]}`（差分は添付）。"
                   + (f" マージ後に再起動: {', '.join(post_merge.LABEL[h] for h in hints)}"
                      f"（{'自動' if post_merge.config(self.s)['restart'] else '手動'}）。" if hints else "")

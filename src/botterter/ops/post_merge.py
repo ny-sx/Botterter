@@ -74,6 +74,13 @@ AT_PC = "PC での作業が要ります（スマホからはできません）"
 LABEL = {"collector": "データ収集（collector）", "signals": "シグナル（signals）", "ops": "ops", "fx": "FX 常駐タスク"}
 
 
+def fenced(text: str) -> str:
+    """A program's own words as a block below the text ("" if it said nothing). The fences are lines of their own:
+    the app drops what stands next to one."""
+    text = text.replace("```", "'''").strip()
+    return f"\n```\n{text}\n```" if text else ""
+
+
 def config(settings=None) -> dict:
     try:
         if settings is None:
@@ -391,14 +398,14 @@ class PostMerge:
             if not ok:
                 await self.emit(p["domain"], f"⚠ 自動修正 {fixes} の push を始められませんでした（タスク `{PUSH_TASK}` が"
                                              f"未登録? scripts/install_autofix_push_task.ps1）。手動で "
-                                             f"`git push origin main` してください。\n```{out[-500:]}```")
+                                             f"`git push origin main` してください。{fenced(out[-500:])}")
             return
         if res and res.get("done") and res.get("started", 0) >= p["triggered"] - 5:
             if res.get("ok"):
                 text = f"⬆ main を GitHub に push しました（`{res.get('head', '?')}`、自動修正 {fixes}）。"
             else:
                 text = (f"⚠ push に失敗しました（自動修正 {fixes}）。origin に main にないコミットがある場合は手動で取り込んで"
-                        f"から push してください。\n```{str(res.get('out', ''))[-800:]}```")
+                        f"から push してください。{fenced(str(res.get('out', ''))[-800:])}")
         elif now - p["triggered"] > PUSH_TIMEOUT_S:
             text = (f"⚠ push の結果が {PUSH_TIMEOUT_S // 60} 分たっても届きません（タスク `{PUSH_TASK}` はユーザーの"
                     f"ログオン中だけ動きます）。手動で `git push origin main` してください（自動修正 {fixes}）。")
@@ -465,7 +472,7 @@ class PostMerge:
                 ok, out = await asyncio.to_thread(self.runner.restart_service, SERVICES[key])
                 text = (f"♻ {SERVICES[key]} を再起動しました（自動修正 {fixes}）。" if ok else
                         f"⚠ {SERVICES[key]} の再起動に失敗しました（自動修正 {fixes}）。手動で "
-                        f"`nssm restart {SERVICES[key]}` を実行してください。\n```{out[-600:]}```")
+                        f"`nssm restart {SERVICES[key]}` を実行してください。{fenced(out[-600:])}")
             await self.emit(r.get("domain", "hl"), text)
 
     async def _restart_ops(self) -> None:
