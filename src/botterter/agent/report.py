@@ -74,7 +74,7 @@ def _jst(iso: str | None) -> str:
 # the runner's fixed warnings (agent/research.py) in plain Japanese, for the equity, FX and GOLD 日報 and the GOLD posts.
 # {0}, {1}: the groups. Each must stay true: a failed review is not done again, a rejected version leaves the demo
 _WARNINGS_JA = (
-    (r"agent exit=(\S+) subtype=\S+ api_error=429", "研究エージェントがClaude の利用上限で途中終了しました（終了コード {0}）"),
+    (r"agent exit=(\S+) subtype=\S+ api_error=429", "研究エージェントが Claude の利用上限で途中終了しました（終了コード {0}）"),
     (r"agent exit=(\S+) subtype=\S+ api_error=\S+", "研究エージェントがエラーで途中終了しました（終了コード {0}）"),
     (r"agent timed out and was killed", "研究エージェントが制限時間を超えたため停止しました"),
     (r"Claude の利用上限に達したため、この回は途中で終了しました: (?P<en>.*)。次の (\S+) 時間の定時実行は自動でスキップします",

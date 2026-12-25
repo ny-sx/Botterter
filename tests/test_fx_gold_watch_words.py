@@ -78,7 +78,7 @@ WARNINGS = [
     ("could not read gold_daily_report.md: [Errno 13]", "研究が書いた日報のファイルを読めませんでした。日報の本文が短いか、ないことがあります"),
     ("agent timed out and was killed", "研究エージェントが制限時間を超えたため停止しました"),
     ("agent exit=1 subtype=error_during_execution api_error=None", "研究エージェントがエラーで途中終了しました（終了コード 1）"),
-    ("agent exit=1 subtype=success api_error=429", "研究エージェントがClaude の利用上限で途中終了しました（終了コード 1）"),
+    ("agent exit=1 subtype=success api_error=429", "研究エージェントが Claude の利用上限で途中終了しました（終了コード 1）"),
     ("Claude の利用上限に達したため、この回は途中で終了しました: You've hit your limit · resets 3pm。次の 4 時間の定時実行は自動でスキップします",
      "Claude の利用上限に達したため、この回は途中で終わりました。次の 4 時間の定時実行は見送ります"),
     ("PROTECTED FILES CHANGED (restored ['src/a.py', 'config/fx.yaml'], quarantined [])",
