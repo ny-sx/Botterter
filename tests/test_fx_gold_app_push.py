@@ -75,9 +75,10 @@ def test_the_message_is_declarative_plain_and_small_enough():
     text = "🚦 **GOLD ゲート** `gold_x`\n-# 小さい字\n\n\n> 引用\n" + "あ" * 3000
     raw = PU.payload("ゲートの結果", text, "https://pc.example.ts.net/#/inbox/7", 3)
     d = json.loads(raw)
-    assert d["web_push"] == 8030 and set(d) == {"web_push", "notification"}
+    assert d["web_push"] == 8030 and set(d) == {"web_push", "notification", "app_badge"}
     n = d["notification"]
-    assert (n["title"], n["navigate"], n["app_badge"]) == ("ゲートの結果", "https://pc.example.ts.net/#/inbox/7", "3")
+    assert (n["title"], n["navigate"]) == ("ゲートの結果", "https://pc.example.ts.net/#/inbox/7")
+    assert d["app_badge"] == n["app_badge"] == "3"                       # iOS 26 reads the outer one, iOS 18 the other
     assert n["body"].startswith("GOLD ゲート gold_x\n小さい字\n引用\nあ") and n["body"].endswith("…")
     assert len(PU.encrypt(raw, **KEYS)) <= 4096                          # Apple takes 4 KB
 
