@@ -139,6 +139,7 @@ class GoldWatch:
         self.state_path.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
 
     async def emit(self, text: str, file: str | None = None, kind: str = "daily", **extra) -> None:
+        """extra: more keys of the event, e.g. ref = the page of the GOLD app that a post is about."""
         if kind == "gold_live" and self.state["rehearsal"]:
             text = "🧪 リハーサル: " + text
         ev = {"kind": kind, "text": text, "domain": DOMAIN, **extra}
@@ -244,7 +245,8 @@ class GoldWatch:
         for r in _rows_after(self.db, "select * from gate_results where id > ? order by id", self.state["gate_id"]):
             self.state["gate_id"] = r["id"]
             extra = await self._pictures("gate", r["id"], r["checks_json"])
-            await self.emit(gate_text(r, self.root), **{"file": self._gate_file(r), "kind": "gate", **extra})
+            await self.emit(gate_text(r, self.root), ref=f"module/{r['name']}@{r['version']}",
+                            **{"file": self._gate_file(r), "kind": "gate", **extra})
 
     async def _pictures(self, kind: str, row_id: int, wanted) -> dict:
         """The chart and the Japanese details of a post (ops/gold_report.py, a child process). What could not be made
@@ -281,7 +283,7 @@ class GoldWatch:
             tier = f"{TIER_JA[d['tier']]}、" if d.get("tier") in TIER_JA else ""
             await self.emit(f"▶ GOLD `{r['name']}` v{r['version']} をフォワード用ホストに組み込みました"
                             f"（{tier}magic {d.get('magic')}、ビルド {d.get('build')}）\n"
-                            f"{summary_line(r['name'], self.root)}")
+                            f"{summary_line(r['name'], self.root)}", ref=f"module/{key}")
         elif r["event"] == "alarm":
             await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
                             f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
@@ -308,7 +310,7 @@ class GoldWatch:
                 self.state["live_stopped"].remove(key)
         elif r["event"] == "removed":
             await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: "
-                            f"{d.get('why') or d.get('reason', '')}")
+                            f"{d.get('why') or d.get('reason', '')}", ref=f"module/{key}")
 
     async def check_rehearsal(self) -> None:
         """A rehearsal of the real account began or ended (fx/gold/rehearse.py), and what happened to its modules."""
@@ -337,7 +339,7 @@ class GoldWatch:
         for r in _rows_after(self.db, "select * from taints where id > ? order by id", self.state["taint_id"]):
             self.state["taint_id"] = r["id"]
             await self.emit(f"🚫 GOLD `{r['name']}` v{r['version']} は無効になりました（ゲート不可）: {r['reason']}",
-                            kind="alert")
+                            kind="alert", ref=f"module/{r['name']}@{r['version']}")
 
     async def check_tests(self) -> None:
         for r in _rows_after(self.db, "select * from tester_runs where id > ? order by id", self.state["test_id"]):
@@ -345,8 +347,9 @@ class GoldWatch:
             if r["kind"] != "test":
                 continue
             extra = await self._pictures("test", r["id"], r["status"] == "done" and r["trades"])
-            await self.emit(test_text(r, self.root), **{"file": self._file(f"reports/fx_gold/tests/{r['name']}_{r['run_id']}.md"),
-                                             "kind": "backtest", **extra})
+            await self.emit(test_text(r, self.root), ref=f"test/{r['id']}",
+                            **{"file": self._file(f"reports/fx_gold/tests/{r['name']}_{r['run_id']}.md"),
+                               "kind": "backtest", **extra})
 
     async def check_worker(self) -> None:
         p = self.root / "state" / "fx" / "gold" / "worker_status.json"

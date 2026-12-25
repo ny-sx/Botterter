@@ -980,6 +980,20 @@ def forward_status_path(started: float, root: Path | None = None) -> Path:
     return paths(root).state / "forward_status" / f"{stamp}.md"
 
 
+def warnings_ja(r: dict, fw: dict) -> list[str]:
+    """What is out of its bounds in an evaluated version (a row of evaluate_versions)."""
+    out, gdd = [], r.get("gate_dd_r")
+    if r["status"] == "forward" and r["r_trades"] >= 5 and r["live_closes"] < 0.7 * r["r_trades"]:
+        out.append(f"本番で取れるのは {r['r_trades']} 回中 {r['live_closes']} 回")
+    if gdd is not None and gdd < 0 and r["dd_r"] < gdd:
+        out.append(f"下落 {r['dd_r']:.1f}R（ゲートでは {gdd:.1f}R）")
+    if r.get("cost_ratio") is not None and r["cost_ratio"] > float(fw["max_cost_ratio"]):
+        out.append(f"コストがテスターの {r['cost_ratio']:.1f} 倍")
+    if r.get("skips_shared"):
+        out.append(f"ほかの戦略のために見送り {r['skips_shared']} 回")
+    return out
+
+
 def _positions(deals: pd.DataFrame, magic: int, ent_s: float) -> pd.DataFrame:
     """Closed positions of one magic after it entered: position_id, close time (server s), net (all its deals)."""
     if not len(deals):
@@ -1061,7 +1075,6 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         tot_closes += n
         tot_today += t_net
         days = len(weekdays(date.fromisoformat(r["entered"]), today_srv))
-        gdd = r.get("gate_dd_r")
         need_days, need_closes = tier_needs(r.get("tier"), rules_for(r["slow"], fw))
         # one line of figures per module since 2026-12-24 (up to 30 modules and more; what is out of its bounds is said
         # with ⚠), and under it what the module does (human request 2026-12-24)
@@ -1083,14 +1096,7 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         if r["status"] == "forward":
             ut = r["unseen_t"]
             line += "・強さ t " + ("未計算" if ut is None else f"{ut:.1f}") + f"/{float(fw['min_unseen_t']):.1f}"
-            if r["r_trades"] >= 5 and r["live_closes"] < 0.7 * r["r_trades"]:
-                line += f" ⚠ 本番で取れるのは {r['r_trades']} 回中 {r['live_closes']} 回"
-        if gdd is not None and gdd < 0 and r["dd_r"] < gdd:
-            line += f" ⚠ 下落 {r['dd_r']:.1f}R（ゲートでは {gdd:.1f}R）"
-        if r.get("cost_ratio") is not None and r["cost_ratio"] > float(fw["max_cost_ratio"]):
-            line += f" ⚠ コストがテスターの {r['cost_ratio']:.1f} 倍"
-        if r.get("skips_shared"):
-            line += f" ⚠ ほかの戦略のために見送り {r['skips_shared']} 回"
+        line += "".join(f" ⚠ {w}" for w in warnings_ja(r, fw))
         groups["live" if r["status"] != "forward" else r.get("tier") or "standard"].append(
             (r["r"], f"{line}\n  {summary_line(r['name'], root)}"))
     out = [head, ""]

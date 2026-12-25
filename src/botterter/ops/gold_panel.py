@@ -134,6 +134,20 @@ def room(s: dict, lim: dict) -> dict[str, float]:
     return out
 
 
+def allowance(s: dict, lim: dict) -> dict[str, float]:
+    """The whole of each limit of `room`: what is left of it when nothing is lost."""
+    out = {}
+    if num(s, "day_start_equity") > 0:
+        out["今日"] = num(s, "day_start_equity") * lim["account_daily_loss_pct"] / 100
+    for name, key, pct in (("今週", "week_net", "live_week_loss_pct"), ("今月", "month_net", "live_month_loss_pct")):
+        out[name] = (num(s, "balance") - num(s, key)) * lim[pct] / 100
+    if num(s, "peak") > 0:
+        out["最高値から"] = num(s, "peak") * lim["live_peak_dd_pct"] / 100
+    if num(s, "start_balance") > 0:
+        out["開始時から"] = num(s, "start_balance") * (1 - lim["live_account_stop_pct"] / 100)
+    return out
+
+
 def counted_from(g: dict, s: dict, now_s: float) -> str:
     """The rest of the month after a 再開: the EA counts its limits from then on (only the day's goes on), while the
     results shown beside them are those of the whole week and month."""
@@ -222,13 +236,15 @@ def module_line(r: dict, trial_n: int) -> str:
     return text
 
 
-def _module_lines(snap: dict) -> list[str]:
+def live_rows(snap: dict) -> list[dict]:
+    """The live versions; one that was told to stop has its reason, whoever gave it."""
     stops = {int(x["magic"]): x for x in snap["control"]["stops"]}
-    out = []
-    for r in snap["rows"]:
-        if r["magic"] in stops and not r["why"]:
-            r = {**r, "why": stops[r["magic"]]["why"] or "停止を指示済み"}
-        out.append(module_line(r, int(snap["limits"]["live_trial_trades"])))
+    return [{**r, "why": r["why"] or stops[r["magic"]]["why"] or "停止を指示済み"} if r["magic"] in stops else r
+            for r in snap["rows"]]
+
+
+def _module_lines(snap: dict) -> list[str]:
+    out = [module_line(r, int(snap["limits"]["live_trial_trades"])) for r in live_rows(snap)]
     out += [f"・`{name}` 昇格済み、組み込み待ち" for name, _ in snap["waiting"]]
     return out
 
@@ -255,6 +271,17 @@ def window_text(g: dict, w: dict) -> str:
     return f"{a}〜{b[-5:] if a.split()[0] == b.split()[0] else b}" + (f" {w['name']}" if w["name"] else "")
 
 
+def health(snap: dict) -> dict[str, str]:
+    """What the live EA says of MT5, in words: OK, NG or 開場待ち."""
+    s = snap["status"]
+    ok = {"接続": s.get("connected") == "1", "自動売買": s.get("terminal_trade_allowed") == "1"
+          and s.get("ea_trade_allowed") == "1", "カレンダー": s.get("news_ok") == "1", "円換算": s.get("price_ok") != "0"}
+    words = {k: "OK" if v else "NG" for k, v in ok.items()}
+    if _unread_at_rest(snap):
+        words["カレンダー"] = "開場待ち"
+    return words
+
+
 def panel_text(snap: dict) -> str:
     s, st = snap["status"], states(snap)
     head = [f"{st[0][0] if st else '🟢'} **GOLD 本番の操作パネル**（更新 <t:{int(snap['now'])}:R>）"]
@@ -272,13 +299,7 @@ def panel_text(snap: dict) -> str:
     mods = _module_lines(snap)
     tail = [""] + _agenda_lines(snap)
     if s is not None:
-        ok = {"接続": s.get("connected") == "1", "自動売買": s.get("terminal_trade_allowed") == "1"
-              and s.get("ea_trade_allowed") == "1", "カレンダー": s.get("news_ok") == "1",
-              "円換算": s.get("price_ok") != "0"}
-        words = {k: "OK" if v else "**NG**" for k, v in ok.items()}
-        if _unread_at_rest(snap):
-            words["カレンダー"] = "開場待ち"
-        tail.append("MT5: " + "・".join(f"{k} {v}" for k, v in words.items()))
+        tail.append("MT5: " + "・".join(f"{k} {'**NG**' if v == 'NG' else v}" for k, v in health(snap).items()))
     tail.append("-# 「本番を全停止」は確認なしですぐ効きます。損切りと利確は XM のサーバーにあり、PC が落ちても残ります")
     body = head + ([""] + _position_lines(snap) if s is not None else [])
     for keep in range(len(mods), -1, -1):
