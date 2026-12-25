@@ -154,6 +154,12 @@ async def says(t: chrome.Tab, *words: str, where: str = TEXT) -> str:
     return await t.js(where)
 
 
+async def shut(t: chrome.Tab) -> None:
+    """The sheets are closed. The page takes no second tap at the same place for the next half second."""
+    await t.js("document.querySelectorAll('dialog').forEach((d) => d.close())")
+    await asyncio.sleep(0.5)
+
+
 async def now(t: chrome.Tab, s: SimpleNamespace, **over) -> None:
     """Something else holds for the account, and the human asks for it (or the refresh of every 15 seconds does)."""
     s.views.over = over
@@ -236,6 +242,54 @@ async def test_nothing_is_replaced_under_a_finger(site):
         assert not await t.js("window.was.isConnected")
 
 
+@pytest.mark.parametrize("device", ["iphone", "pc"])
+async def test_the_first_answer_waits_for_the_finger(site, device):
+    """The page of the last time stands there at the start. The press on its 全停止 was lost when the answer came."""
+    s = site
+    async with s.tab(device=device) as t:
+        await says(t, "稼働中", where=STATE)
+        s.silent, s.go = {"/api/me"}, asyncio.Event()
+        await t.open(f"{s.url}/")
+        await says(t, "つないでいます", where=STATE)
+        x, y = await t.place(button("全停止"))
+        await t.press(x, y, True)
+        s.views.over = QUIET_EA                                         # by now 全停止 stands further down
+        s.silent = set()
+        s.go.set()
+        await asyncio.sleep(0.6)
+        assert "つないでいます" in await t.js(STATE)
+        await t.press(x, y, False)
+        await says(t, "EA の応答がありません", where=STATE)
+        await says(t, "済みました", where=BARS)
+    assert ops(s) == ["kill"]
+
+
+async def test_the_first_answer_does_not_move_what_is_being_read(site):
+    """The positions of the last time are read while the PC is asked: the page jumped back to its top."""
+    s = site
+    async with s.tab() as t:
+        await says(t, "稼働中", where=STATE)
+        s.silent, s.go = {"/api/me"}, asyncio.Event()
+        await t.open(f"{s.url}/")
+        await says(t, "つないでいます", where=STATE)
+        await t.js("scrollTo(0, 700)")
+        s.silent = set()
+        s.go.set()
+        await says(t, "稼働中", where=STATE)
+        assert await t.js("scrollY") > 600
+
+
+async def test_what_was_left_on_the_screen_hours_ago_is_not_the_state_of_now(site):
+    """A phone takes the app up again as it was left: 稼働中 stood there for 8 seconds while a dead PC was asked."""
+    async with site.tab(fast=True) as t:
+        await says(t, "稼働中", where=STATE)
+        site.silent = {"*"}
+        said = await t.js("(() => { const n = Date.now; Date.now = () => n() + 3 * 3600e3; "
+                          f"document.dispatchEvent(new Event('visibilitychange')); return {STATE}; }})()")
+        assert "つないでいます" in said and "今とは違うことがあります" in said and "稼働中" not in said and "全停止" in said
+        await says(t, "つながりません", where=STATE)
+
+
 async def test_one_failed_answer_is_not_worth_a_word(site):
     """An iPhone that wakes up has no line for a moment."""
     async with site.tab(fast=True) as t:
@@ -256,9 +310,10 @@ async def test_a_first_start_into_an_error_has_全停止_too(site):
         await says(t, "今の状態を読めません", "全停止", "もう一度つなぐ")
 
 
-async def test_questions_that_cannot_be_read_do_not_hide_the_state(site):
-    site.broken = {"/api/todo"}
-    async with site.tab() as t:
+@pytest.mark.parametrize("fault", ["broken", "silent"])
+async def test_questions_that_do_not_come_do_not_hide_the_state(site, fault):
+    setattr(site, fault, {"/api/todo"})
+    async with site.tab(fast=True) as t:
         assert "稼働中" in await says(t, "答えが要るものを、いま読めません", "損失の上限まで")
 
 
@@ -304,6 +359,37 @@ async def test_the_state_says_what_holds_and_what_helps(site):
         await says(t, "新規を再開", "休む", where="document.querySelector('.operations').innerText")
         assert "全停止" in await t.js(STATE)
     assert ops(s) == ["restart"]
+
+
+CONTRAST = """(e) => {
+  const c = Object.assign(document.createElement("canvas"), {width: 1, height: 1}).getContext("2d");
+  const light = (...colours) => {
+    for (const colour of colours) { c.fillStyle = colour; c.fillRect(0, 0, 1, 1); }
+    const [r, g, b] = [...c.getImageData(0, 0, 1, 1).data].map((v) => v / 255)
+      .map((v) => (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4));
+    return .2126 * r + .7152 * g + .0722 * b;
+  };
+  const {color, backgroundColor} = getComputedStyle(e);
+  const [a, b] = [light(backgroundColor), light(backgroundColor, color)].sort((x, y) => y - x);
+  return (a + .05) / (b + .05);
+}"""
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+async def test_a_button_can_be_read_under_the_mouse(site, scheme):
+    """「再開」 and 「MT5 を再起動」 became pale on pale as soon as the mouse of the PC was on them."""
+    async with site.tab(device="pc") as t:
+        await t.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+        await says(t, "稼働中", where=STATE)
+        for over, words, names in ((QUIET_EA, "EA の応答がありません", ("MT5 を再起動", "全停止")),
+                                   (STOPPED, "全停止中", ("再開",))):
+            await now(t, site, **over)
+            await says(t, words, where=STATE)
+            for name in names:
+                await t.over(*await t.place(button(name)))
+                await asyncio.sleep(0.3)
+                assert await t.js(f"({button(name)}).matches(':hover')")
+                assert await t.js(f"({CONTRAST})({button(name)})") > 4.5, name
 
 
 # ---------------------------------------------------------------- 全停止
@@ -400,6 +486,46 @@ async def test_a_全停止_whose_outcome_nobody_knows_names_the_other_ways(site)
     assert ops(s) == ["kill", "kill"]
 
 
+async def test_the_other_ways_to_stop_stay_while_another_page_is_on_its_way(site):
+    """The refresh after 全停止 opened that page anew, and closed the sheet as soon as it was there."""
+    s = site
+    s.broken, s.silent = {"/api/act/1"}, {"/api/results"}
+    async with s.tab() as t:
+        await says(t, "稼働中")
+        await tap(t, "全停止")
+        await t.until("performance.getEntriesByType('resource').some((e) => e.name.endsWith('/api/act'))")
+        await t.js("location.hash = '#/results'")
+        await t.until(f"{SHEET}?.innerText.includes('停止の指示は PC に届いています')")
+        await asyncio.sleep(0.5)
+        assert "/gold_stop" in await t.js(f"{SHEET}?.innerText ?? ''")
+
+
+async def test_a_second_全停止_that_fails_does_not_undo_the_first(site):
+    s = site
+    gates = [asyncio.Event(), asyncio.Event()]
+
+    async def press(device, d):
+        s.sent.append(d)
+        n = len(s.sent)
+        await gates[n - 1].wait()
+        if n == 2:
+            raise KeyError("見本の故障")
+        return {"id": "1"}
+    async with s.tab() as t:
+        await says(t, "稼働中")
+        s.app.actions.press = press
+        await tap(t, "全停止")
+        await says(t, "まだ返事がありません", where=f"{SHEET}.innerText")
+        await tap(t, "もう一度、全停止を送る")
+        await says(t, "もう一度、送っています", where=f"{SHEET}.innerText")
+        gates[0].set()
+        await says(t, "済みました", where=BARS)
+        gates[1].set()
+        await t.until("!document.querySelector('.bar.wait')")
+        assert "分かりません" not in await t.js(BARS) and not await t.js("document.querySelector('dialog[open]')")
+    assert ops(s) == ["kill", "kill"]
+
+
 async def test_an_answer_that_was_cut_off_is_no_app_that_stands_still(site):
     """A mobile line: half of an answer came. It said that the app does not run, and named Discord last."""
     site.cut = {"/api/act"}
@@ -412,6 +538,19 @@ async def test_an_answer_that_was_cut_off_is_no_app_that_stands_still(site):
 
 
 # ---------------------------------------------------------------- a finger does what was meant
+async def _twice(t: chrome.Tab, x: float, y: float) -> str:
+    """A double tap: a finger, and the page's own clock for the second tap, 160 ms later (the way to the browser takes
+    its time on a busy PC). What the second one hit."""
+    await t.js(f"addEventListener('click', () => setTimeout(() => {{ const e = document.elementFromPoint({x}, {y}); "
+               "window.hit = e?.closest('button')?.innerText ?? ''; e?.dispatchEvent(new MouseEvent('click', "
+               f"{{bubbles: true, cancelable: true, detail: 2, clientX: {x}, clientY: {y}}})); }}, 160), "
+               "{once: true, capture: true}); delete window.hit")
+    await t.tap(x, y)
+    await t.until("window.hit !== undefined")
+    await asyncio.sleep(0.2)
+    return await t.js("window.hit")
+
+
 async def test_a_double_tap_on_休む_chooses_nothing(site):
     """The sheet came under the second tap: 4 時間 was chosen, which closes every position without a question."""
     async with site.tab() as t:
@@ -421,19 +560,50 @@ async def test_a_double_tap_on_休む_chooses_nothing(site):
         assert re.search(r"4 時間\s+\d+/\d+（.） \d\d:\d\d まで", said)
         await asyncio.sleep(0.4)                                        # it has come up
         _, under = await t.place(button("4 時間"))
-        await t.js(f"{SHEET}.close(); scrollTo(0, 0)")
+        await shut(t)
+        await t.js("scrollTo(0, 0)")
         _, y = await t.place(button("休む"))                             # it is moved to where that row comes up
         await t.js(f"document.querySelector('.operations').style.marginTop = '{under - y}px'")
-        x, y = await t.place(button("休む"))
-        await t.tap(x, y)
-        await asyncio.sleep(0.16)
-        assert "4 時間" in await t.js(f"document.elementFromPoint({x}, {y}).closest('button')?.innerText ?? ''")
-        await t.tap(x, y)
-        await asyncio.sleep(0.3)
+        assert "4 時間" in await _twice(t, *await t.place(button("休む")))
         assert await t.js("document.querySelectorAll('dialog[open]').length") == 1 and site.sent == []
         await tap(t, "4 時間")                                           # once it was read, it does
         await says(t, "済みました", where=BARS)
     assert site.sent == [{"op": "rest", "key": "4h"}]
+
+
+@pytest.mark.parametrize("device", ["iphone", "pc"])
+async def test_a_double_tap_that_closes_something_presses_nothing_under_it(site, device):
+    """Since 2026-12-26 全停止 stands at the top: the cross of a long question lay over it, and so did the one of a
+    message. Beside a sheet it can be seen through the shade, too."""
+    s = site
+    s.outcome = {"done": True, "ok": False, "text": "見本の失敗です。"}
+    cross = f"{SHEET}?.querySelector('header button')"
+    async with s.tab(device=device) as t:
+        await says(t, "稼働中")
+        await tap(t, "新規を止める")
+        await says(t, "見本の失敗です", where=BARS)
+
+        async def close(what: str) -> None:
+            x, y = await t.place(what)
+            await t.js("(() => { const e = document.querySelector('.halt'); e.style.cssText = 'position: fixed; "
+                       f"margin: 0; left: {x - 40}px; top: {y - 20}px'; }})()")
+            assert "全停止" in await _twice(t, x, y)
+            assert not await t.js(f"Boolean({what})") and ops(s) == ["pause"]
+        await close("document.querySelector('.bar .off')")
+        await tap(t, "休む")
+        await asyncio.sleep(0.6)                                        # it has come up
+        await close(cross)
+        await tap(t, "休む")
+        await asyncio.sleep(0.6)
+        x, y = (200, 160) if device == "iphone" else (380, 160)         # beside it
+        await t.js("document.querySelector('.halt').style.cssText = 'position: fixed; margin: 0; "
+                   f"left: {x - 40}px; top: {y - 20}px'")
+        assert "全停止" in await _twice(t, x, y)
+        assert not await t.js("document.querySelector('dialog[open]')") and ops(s) == ["pause"]
+        await asyncio.sleep(0.5)
+        await t.tap(x, y)                                               # meant for it: it stops
+        await t.until("Boolean(document.querySelector('.bar'))")
+    assert ops(s) == ["pause", "kill"]
 
 
 async def test_only_a_row_that_leads_on_has_an_arrow(site):
@@ -466,7 +636,7 @@ async def test_a_rest_that_ends_before_the_market_opens_cannot_be_chosen(site):
             said = await says(t, "市場は閉まっています", *words, where=f"{SHEET}.innerText")
             assert never not in said, said
             assert await t.js(f"[...{SHEET}.querySelectorAll('.choice')].map((e) => e.disabled)") == off
-            await t.js(f"{SHEET}.close()")
+            await shut(t)
 
 
 async def test_the_rest_does_not_promise_a_start_that_the_loss_limit_of_the_day_forbids(site):
@@ -474,7 +644,7 @@ async def test_the_rest_does_not_promise_a_start_that_the_loss_limit_of_the_day_
         await says(t, "稼働中")
         await tap(t, "休む")
         await says(t, "そのあとは、自動で再開します", where=f"{SHEET}.innerText")
-        await t.js(f"{SHEET}.close()")
+        await shut(t)
         await now(t, site, day_until=time.time() + 5 * 3600, position_count=3)
         await says(t, "建玉 3 件")
         await tap(t, "休む")
@@ -505,7 +675,7 @@ async def test_an_event_in_a_closed_market_closes_nothing_before_it_opens(site):
             for hours, words in cases:
                 await _event_at(t, hours)
                 assert "登録すると" not in await says(t, words, where=f"{SHEET}.innerText"), hours
-            await t.js("document.querySelectorAll('dialog').forEach((d) => d.close())")
+            await shut(t)
 
 
 async def test_the_return_key_registers_no_event_and_the_button_says_what_it_does(site):
@@ -591,6 +761,51 @@ async def test_the_answer_to_an_operation_can_be_read(site):
 
 
 # ---------------------------------------------------------------- the settings, the words of a rehearsal
+async def test_a_long_message_leaves_全停止_free(site):
+    """Two failed restarts of MT5 lay over it, on the day when it is needed. The whole text is one tap away."""
+    s = site
+    text = "MT5 を再起動できませんでした。" + "もう一度押してください。それでもだめなら、PC での作業が要ります。" * 9 + "ここまで。"
+    s.outcome = {"done": True, "ok": False, "text": text}
+    free = ("(() => { const r = document.querySelector('.halt').getBoundingClientRect(); return [4, r.height - 4]"
+            ".every((y) => document.elementFromPoint(r.x + r.width / 2, r.y + y)?.closest('.halt')); })()")
+    near = {"room": [{"name": "今日", "left": 900.0, "whole": 12500.0}, {"name": "今週", "left": 900.0, "whole": 20000.0}]}
+    async with s.tab() as t:
+        await says(t, "稼働中")
+        await now(t, s, **QUIET_EA, account={**Shown(**s.world.views).live()["account"], **near})
+        await says(t, "EA の応答がありません", "損失の上限が近づいています", where=STATE)
+        for n in (1, 2):
+            await tap(t, "MT5 を再起動")
+            await t.until(f"document.querySelectorAll('.bar.fault').length === 1 && {len(s.sent)} >= {n - 1}")
+            await asyncio.sleep(0.4)
+            assert await t.js("document.querySelectorAll('.bar').length") == 1 and await t.js(free), n
+        assert "ここまで。" not in await t.js(f"document.querySelector('.bar .words').innerText.slice(0, {len(text) - 9})")
+        await tap(t, "続きを読む")
+        await says(t, "ここまで。", where=f"{SHEET}.innerText")
+        assert await t.js("document.querySelectorAll('.bar').length") == 0
+
+
+async def test_a_refusal_is_told_although_its_sheet_was_closed(site):
+    s = site
+    s.question = {"resume": {"question": "再開します。", "button": "再開する", "pin": True, "ends": False, "has_pin": True}}
+    s.views.over = STOPPED
+    async with s.tab() as t:
+        await tap(t, "再開")
+        await says(t, "再開します", where=f"{SHEET}.innerText")
+        answer, wait = s.app.actions.press, asyncio.Event()
+
+        async def refused(device, d):
+            await wait.wait()
+            raise S.Refused(403, "暗証番号が違います（あと 4 回で、15 分間使えなくなります）")
+        s.app.actions.press = refused
+        await t.js("document.querySelector('.pin').focus()")
+        await t.type("000000")
+        await tap(t, "再開する")
+        await shut(t)
+        wait.set()
+        await says(t, "暗証番号が違います", where=BARS)
+        s.app.actions.press = answer
+
+
 async def test_a_switch_of_the_notifications_stays_as_it_was_set(site):
     """After another page it looked unset, and the next one that was changed sent the old ones again."""
     store = site.app.notifier.store
@@ -733,6 +948,20 @@ async def test_an_open_page_becomes_the_new_one_whole_and_not_under_a_sheet(site
         s.outcome = {"done": True, "ok": True, "text": "済みました。"}
         await t.until(f"{VERSION} !== {old!r}", 15)
         await says(t, "稼働中")
+        assert await t.js("import('/md.js').then((m) => m.NEW)") == 1
+
+
+async def test_an_update_in_the_first_session_comes_whole_too(site, tmp_path, monkeypatch):
+    """The page was loaded before the service worker, which then kept answering with the old files: one new start for
+    each version was all that was allowed, and it was used up."""
+    s = site
+    async with s.tab(fast=True) as t:
+        await says(t, "稼働中")
+        await t.until("navigator.serviceWorker.ready.then(() => Boolean(navigator.serviceWorker.controller))")
+        old = await t.js(VERSION)
+        _changed(tmp_path / "web", monkeypatch)
+        await s.restart()
+        await t.until(f"{VERSION} !== {old!r}", 15)
         assert await t.js("import('/md.js').then((m) => m.NEW)") == 1
 
 

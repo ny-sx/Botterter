@@ -156,12 +156,20 @@ class Tab:
 
     async def tap(self, x: float, y: float) -> None:
         """A finger, or the mouse on the PC: what lies there gets it, not what the test has in mind."""
+        await self.press(x, y, True)
+        await self.press(x, y, False)
+
+    async def over(self, x: float, y: float) -> None:
+        """The mouse goes there and stays."""
+        await self.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+
+    async def press(self, x: float, y: float, down: bool) -> None:
         if self.phone:
-            await self.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
-            await self.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
-            return
-        for kind in ("mousePressed", "mouseReleased"):
-            await self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+            await self.call("Input.dispatchTouchEvent", type="touchStart" if down else "touchEnd",
+                            touchPoints=[{"x": x, "y": y}] if down else [])
+        else:
+            await self.call("Input.dispatchMouseEvent", type="mousePressed" if down else "mouseReleased", x=x, y=y,
+                            button="left", clickCount=1)
 
     async def type(self, text: str) -> None:
         await self.call("Input.insertText", text=text)

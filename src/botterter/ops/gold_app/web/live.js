@@ -9,15 +9,19 @@ import {card, clock, day, dot, empty, fold, h, hero, icon, item, line, list, met
 const KEPT = "gold.live.3";                           // the last live screen, for when the PC cannot be reached
 for (const old of ["gold.live", "gold.live.2"]) localStorage.removeItem(old);      // as earlier versions kept it
 
+/** The state does not wait long for the questions. */
 export async function live({quiet, me, again}) {
-  const [d, todo] = await Promise.all([api("live"), api("todo").catch(noQuestions)]);
+  const state = api("live");
+  const late = state.then(() => new Promise((done) => { setTimeout(done, 3000, null); }));
+  const [d, todo] = await Promise.all([state, Promise.race([api("todo").catch(noQuestions), late])]);
   localStorage.setItem(KEPT, JSON.stringify({d, todo}));
   return page(d, todo, {quiet, again, setup: setup(me)});
 }
 
-/** The questions are not the state: when only they cannot be read, the page stands and says so (null). */
+/** The questions are not the state: when only they do not come, the page stands and says so (null). Of a PC that is not
+ *  there the state tells. */
 function noQuestions(e) {
-  if (e instanceof Unreachable || e.status === 401) throw e;
+  if (e.status === 401) throw e;
   return null;
 }
 

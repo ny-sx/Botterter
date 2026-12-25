@@ -225,12 +225,30 @@ export function progress(name, have, need, text) {
 
 // ---------------------------------------------------------------- over the page
 const SETTLE_MS = 450;
+let tap = {x: 0, y: 0};                               // where the last click was
+let bared = -SETTLE_MS;                               // since when what lay under a sheet or a message can be reached
+const away = (box) => {
+  bared = performance.now();
+  box.remove();
+};
+/** The second tap of a double tap that closed something is not meant for what lay under it: the cross of a long sheet
+ *  stands over 全停止, which asks no question (2026-12-26, in the sample). */
+addEventListener("click", (e) => {
+  if (!e.detail) return;                              // a key, not a finger
+  const far = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
+  tap = {x: e.clientX, y: e.clientY};
+  if (performance.now() - bared < SETTLE_MS && far < 40) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+
 /** A sheet: from below on a phone, in the middle on a PC. body(close) gives its content. The second tap of a double tap
  *  on what opened it is no answer (it closed all positions on 2026-12-25, in the sample). */
 export function sheet(title, body) {
   const since = performance.now();
   let from = null;                                    // where the finger or the mouse went down
-  const box = h("dialog", {class: "sheet", "aria-label": title, onclose: () => box.remove(),
+  const box = h("dialog", {class: "sheet", "aria-label": title, onclose: () => away(box),
     onpointerdown: (e) => { from = e.target; },
     onclick: (e) => {                                 // beside it; what was typed is not lost by that
       if (e.target !== box || from !== box) return;
@@ -261,24 +279,39 @@ function fade(box) {
 }
 
 /** A message above the tabs, on whatever page. level "wait": it stays until end(level, text); a good one goes after a
- *  while, any other when it is closed. text: a string or an element. end() takes it away. */
-export function say(level, text) {
+ *  while, any other when it is closed. text: a string or an element. end() takes it away. of: what it is about; it
+ *  takes the place of what was said of that before. Of a long text the beginning stands there, and the whole in a
+ *  sheet: two failed restarts of MT5 lay over 全停止. */
+export function say(level, text, of = "") {
   const box = h("div", {class: "bar"});
+  const all = document.getElementById("bars");
   const end = (l, t) => {
     if (!l) {
       box.remove();
       return;
     }
-    const off = h("button", {type: "button", "aria-label": "閉じる", onclick: () => box.remove()}, icon("cross"));
+    const words = h("div", {class: "words"}, t);
+    const whole = () => {
+      away(box);
+      sheet("結果", () => h("div", {}, t));
+    };
     box.className = `bar ${l}`;
-    box.replaceChildren(l === "wait" ? h("i", {class: "spin", "aria-hidden": "true"}) : icon(GLYPH[l]), h("div", {}, t),
-      l === "wait" ? "" : off);
+    if (l === "wait") {
+      box.replaceChildren(h("i", {class: "spin", "aria-hidden": "true"}), h("div", {}, words));
+      return;
+    }
+    box.replaceChildren(icon(GLYPH[l]), h("div", {}, words), h("button", {class: "off", type: "button",
+      "aria-label": "閉じる", onclick: () => away(box)}, icon("cross")));
+    if (words.scrollHeight > words.clientHeight + 2) {
+      words.after(h("button", {class: "whole", type: "button", onclick: whole}, "続きを読む"));
+    }
     if (l === "good") fade(box);
   };
-  end(level, text);
-  const all = document.getElementById("bars");
+  box.dataset.of = of;
   all.append(box);
+  end(level, text);
   const over = [...all.children].filter((b) => b !== box && !b.classList.contains("wait"));
-  for (const b of over.slice(0, Math.max(0, all.children.length - 3))) b.remove();
+  const again = of ? over.filter((b) => b.dataset.of === of) : [];
+  for (const b of [...again, ...over.filter((x) => !again.includes(x)).slice(0, -1)]) b.remove();
   return end;
 }

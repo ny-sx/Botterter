@@ -426,12 +426,14 @@ form ol input { margin-top: 6px; }
 .bar { display: flex; gap: 12px; align-items: flex-start; padding: 13px 14px 13px 16px; border-radius: 20px;
   background: var(--ink); color: var(--page); font-size: 14px; box-shadow: 0 8px 30px var(--shade);
   pointer-events: auto; animation: rise .24s cubic-bezier(.2, .8, .2, 1); }
-.bar > div { flex: 1; min-width: 0; max-height: 40vh; overflow-y: auto; }
+.bar > div { flex: 1; min-width: 0; }
+.bar .words { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .bar > .icon { margin-top: 1px; width: 20px; height: 20px; }
 .bar.good > .icon { color: #8fcf83; }
 .bar.fault > .icon, .bar.stop > .icon { color: #f0b956; }
-.bar button { flex: none; padding: 3px; opacity: .7; }
-.bar button .icon { width: 17px; height: 17px; }
+.bar .off { flex: none; padding: 3px; opacity: .7; }
+.bar .off .icon { width: 17px; height: 17px; }
+.bar .whole { margin-top: 4px; padding: 6px 0 2px; font-weight: 600; }
 .bar a, .bar a.mod { color: inherit; }
 .bar code { background: color-mix(in srgb, var(--page) 16%, transparent); }
 @media (prefers-color-scheme: dark) {
@@ -460,6 +462,7 @@ legend + .switch { border-top: 0; }
   .fold > summary:hover, .text:hover { color: var(--ink); }
   .choice:hover, .quick:hover span, .round:not([aria-current], .send):hover, .pill:not(.strong):hover,
   .big:not(.strong, .danger):hover { background: color-mix(in srgb, var(--ink) 6%, var(--card)); }
+  .state .big:hover { background: color-mix(in srgb, var(--ink) 86%, var(--card)); }
 }
 @media (min-width: 900px) {
   body { display: grid; grid-template: auto 1fr / 232px minmax(0, 1fr); }
@@ -485,5 +488,6 @@ legend + .switch { border-top: 0; }
   .sheet { width: 440px; margin: auto; border-radius: 28px; }
   .sheet-in { padding-bottom: 22px; }
   #bars { left: auto; right: 28px; bottom: 28px; width: 400px; }
+  .bar .words { -webkit-line-clamp: 10; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: .01ms !important; transition: none !important; } }

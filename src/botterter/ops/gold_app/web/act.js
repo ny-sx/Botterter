@@ -60,14 +60,17 @@ function otherWays(why, e) {
 }
 
 let last = 0;                                         // the last press of 全停止 speaks for those before it
+let arrived = 0;                                      // and one that the PC has taken for all
 /** 本番を全停止: one press, no question. When the PC does not answer, the human must learn at once what else stops it. */
 export async function stopAll() {
   const mine = ++last;
-  const end = say("wait", "全停止を送っています");
+  const before = arrived;
+  const end = say("wait", "全停止を送っています", "kill");
   if (ways?.isConnected) ways.querySelector("[role=status]").textContent = "もう一度、送っています。";
   const late = setTimeout(() => otherWays("PC から、まだ返事がありません。送り続けています。待つ間に、ほかの方法でも止められます。", {}), LATE_MS);
   try {
     const {id} = await post("act", {op: "kill"});
+    arrived += 1;
     clearTimeout(late);
     ways?.close();
     follow("kill", id, end);
@@ -78,7 +81,7 @@ export async function stopAll() {
       ways?.close();
       end("fault", e.message);
       refresh();
-    } else if (mine !== last) end();
+    } else if (mine !== last || arrived > before) end();
     else {
       end("fault", "全停止が届いたか分かりません。");
       otherWays(e.message, e);
@@ -88,7 +91,7 @@ export async function stopAll() {
 
 const followed = new Set();
 /** Wait for the outcome of an operation. end: the message that is on the screen already. */
-async function follow(op, id, end = say("wait", "")) {
+async function follow(op, id, end = say("wait", "", op)) {
   if (followed.has(id)) {                             // a second press of what is being done already
     end();
     return;
@@ -146,7 +149,8 @@ function ask(d, q, begun) {
         text.replaceChildren(md(q.question));
         wrong.textContent = "状況が変わりました。もう一度確かめてください。";
       } catch (err) {
-        wrong.textContent = err.message;
+        if (wrong.isConnected) wrong.textContent = err.message;
+        else say("fault", err.message, d.op);         // the sheet was closed while the PC was asked
       }
       if (pin) pin.value = "";
       go.disabled = false;
