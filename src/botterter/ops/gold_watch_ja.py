@@ -155,10 +155,9 @@ def day_limit_ja(g: dict, s: dict) -> str:
     start, n = float(s.get("day_start_equity") or 0), C.position_count(s)
     loss = float(s.get("equity") or 0) - start
     clock = int(s.get("server_time") or 0) or C.server_now(g)
-    until = datetime.fromtimestamp(C.next_day_utc_s(g, C.utc_of(g, clock)), tz=C.JST)
+    until = C.jst_day_text(C.next_day_utc_s(g, C.utc_of(g, clock)))
     return ("⛔ GOLD 本番: 1 日の損失が上限に達しました" + (f"（{loss:+,.0f} 円、{loss / start:+.1%}）" if start > 0 else "")
-            + f"。EA が建玉をすべて決済{f'しています（残り {n} 件）' if n else 'しました'}。新規は {until.month}/{until.day}"
-            f"（{'月火水木金土日'[until.weekday()]}）{until:%H:%M} まで止めています。"
+            + f"。EA が建玉をすべて決済{f'しています（残り {n} 件）' if n else 'しました'}。新規は {until} まで止めています。"
             f"この停止は自動で解け{'ます' if n else 'るので、することはありません'}。")
 
 

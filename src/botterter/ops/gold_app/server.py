@@ -175,7 +175,7 @@ class GoldApp:
         """The registered device behind a request for data (None: a request that anybody may make)."""
         host = request.headers.get("X-Forwarded-Host") or request.host
         if not HOST_OK.fullmatch(host.rsplit(":", 1)[0]) or "Tailscale-Funnel-Request" in request.headers:
-            raise Refused(403, "この住所からは使えません")
+            raise Refused(403, "このアドレスからは使えません")
         if request.method != "GET" and urlsplit(request.headers.get("Origin", "")).netloc.lower() != host.lower():
             raise Refused(403, "アプリの画面からの操作ではありません")
         if not request.path.startswith("/api/") or request.path in OPEN_PATHS:

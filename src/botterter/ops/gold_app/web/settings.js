@@ -63,7 +63,7 @@ function pushCard(me, again) {
   const on = async () => {
     if (await Notification.requestPermission() !== "granted") {
       throw new Error(APPLE ? "通知が許可されていません。iPhone の「設定」→「通知」→「GOLD EA」で許可してください。"
-        : "通知が許可されていません。ブラウザの設定で、この住所の通知を許可してください。");
+        : "通知が許可されていません。ブラウザの設定で、このアドレスの通知を許可してください。");
     }
     await subscribe(me);
   };
