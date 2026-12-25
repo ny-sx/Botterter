@@ -695,11 +695,13 @@ async def run_ops(settings: Settings) -> None:
     from .gold_watch import GoldWatch
 
     gold_watch = GoldWatch(settings, events)              # GOLD EA lane (2026-12-20): the GOLD channels only
+    from . import gold_panel
     from .autofix_watch import AutofixWatch
 
     restart = asyncio.Event()                             # 2026-12-20: set after a merge that changed ops' code
     autofix_watch = AutofixWatch(settings, events, eq_busy=eq_runtime.busy,   # 日報の懸念 -> fix branches (Merge on
                                  on_ops_restart=restart.set,                 # Discord), then push / restarts
+                                 busy=gold_panel.busy,
                                  drained=lambda: events.empty() and bot_events.empty()
                                  and (gold_app is None or gold_app.notifier.idle()))
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,

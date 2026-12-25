@@ -15,7 +15,8 @@ Before, the merge reply only said which services to restart and the human pushed
   process of its own first (`start_error`): an ops that does not come back takes the app and Discord with it.
   signals and ops wait for a quiet minute: not HH:05..HH:24 (signals at HH:11, live at HH:13, the fast lane's HH:11
   entries), not around the 15-minute event scan (minute 7 mod 15), and not within 10 minutes of an equity order
-  window (eq_runtime). ops goes last, after the other restarts and the push trigger.
+  window (eq_runtime). ops goes last, after the other restarts and the push trigger, and not in the middle of an
+  operation on the GOLD account or of a merge (2026-12-25).
   A service that the human set to manual start stays stopped (2026-12-25): `Restart-Service` would start it.
 What is pending lives in the pin store (secrets/runtime, which the research agent cannot write), so it survives the
 ops restart. Settings: agent.autofix.post_merge {push, restart} (default on).
@@ -55,6 +56,7 @@ PUSH_TASK = "botterter-autofix-push"
 PUSH_RESULT = PROJECT_ROOT / "state" / "autofix" / "push.json"
 PUSH_TIMEOUT_S = 600                     # no result this long after the trigger: the task did not run
 OPS_EXIT_CODE = 3
+BUSY_MAX_S = 420                         # 「MT5 を再起動」 may take 330 s (gold_panel); one that hangs holds ops no longer
 FX_RESIDENT = re.compile(r"^botterter-fx-(bridge-.+|collect|engine|engine-lab)$")
 
 
@@ -323,7 +325,8 @@ class PostMerge:
     def __init__(self, store, emit: Callable[[str, str], Awaitable[None]], runner: Runner | None = None,
                  eq_busy: Callable[[float], bool] | None = None, on_ops_restart: Callable[[], None] | None = None,
                  drained: Callable[[], bool] | None = None, clock: Callable[[], float] = time.time,
-                 push_result: Path | None = None, started: float | None = None):
+                 push_result: Path | None = None, started: float | None = None,
+                 busy: Callable[[], bool] | None = None):
         self.store = store
         self.emit = emit                       # (domain, text)
         self.runner = runner or Runner()
@@ -333,6 +336,8 @@ class PostMerge:
         self.clock = clock
         self.push_result = push_result or PUSH_RESULT
         self.started = STARTED if started is None else started
+        self.busy = busy or (lambda: False)    # an operation is being done that a restart of ops would cut off
+        self.busy_since: float | None = None
 
     # Every change to the store is one short transaction (load, change, save under the store's lock): the Merge
     # button runs in a thread and writes the same file. No lock is held across an await.
@@ -406,9 +411,19 @@ class PostMerge:
             d["post_merge"].pop("push")
         await self.emit(p["domain"], text)
 
+    def _held(self) -> bool:
+        if not self.busy():
+            self.busy_since = None
+            return False
+        if self.busy_since is None:
+            self.busy_since = self.clock()
+        return self.clock() - self.busy_since < BUSY_MAX_S
+
     def _next(self, pm: dict) -> str | None:
         rs = pm.get("restart") or {}
         for key in (k for k in ORDER if k in rs):
+            if key == "ops" and self._held():
+                continue
             if key in NEEDS_QUIET and quiet_reason(self.clock(), self.eq_busy):
                 continue
             if key == "ops" and (any(k in rs for k in ORDER if k != "ops")
@@ -457,7 +472,7 @@ class PostMerge:
         under = self.on_ops_restart is not None and await asyncio.to_thread(self.runner.under_service)
         why = await asyncio.to_thread(self.runner.start_error) if under else None
         with self.store.transaction() as d:
-            if "ops" not in (self._pm(d).get("restart") or {}):
+            if "ops" not in (self._pm(d).get("restart") or {}) or self._held():
                 return
             r = self._take(d, "ops")
             if under and not why:
@@ -471,12 +486,16 @@ class PostMerge:
             log.warning("ops not restarted, the new code does not load: %s", why)
             return await self.emit(dom, f"⚠ ops を再起動しません（{what}）。{_runs_on(why)}")
         await self.emit(dom, f"♻ ops を再起動します（{what}）。1 分ほどで戻ります。")
-        for _ in range(30):                                       # let the Discord client send the messages
-            if self.drained is None or self.drained():
+        while True:
+            held = self._held()                                   # one begun since: its answer has to go out as well
+            for _ in range(30):                                   # let the Discord client send the messages
+                if self.drained is None or self.drained():
+                    break
+                await asyncio.sleep(1)
+            await asyncio.sleep(5)
+            if not held and not self._held():
                 break
-            await asyncio.sleep(1)
-        await asyncio.sleep(5)
-        log.warning("ops restarting: %s", what)
+        log.warning("ops restarting: %s%s", what, ", though an operation is still running" if self.busy() else "")
         self.on_ops_restart()
 
 

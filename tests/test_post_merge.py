@@ -74,8 +74,8 @@ def _setup(tmp_path, hints, minute=40, runner=None, started=None, cfg=ON):
 
 
 def _run(post, monkeypatch):
-    async def nosleep(_):
-        return None
+    async def nosleep(seconds):
+        post.clock.t += seconds
     monkeypatch.setattr(pm.asyncio, "sleep", nosleep)
     asyncio.run(post.step())
 
@@ -310,6 +310,49 @@ def test_the_start_is_tried_with_the_gold_settings_as_well(tmp_path, monkeypatch
         (config / name).write_text(good, encoding="utf-8")
     (config / "fx.yaml").unlink()                                         # a PC without MT5
     assert pm.start_error() is None
+
+
+# ------------------------------------------------------------- in the middle of an operation (2026-12-25, review)
+RESTART = {"push": False, "restart": True}
+
+
+def test_ops_waits_for_an_operation_on_the_gold_account(tmp_path, monkeypatch):
+    """Cut off in the middle, 「MT5 を再起動」 leaves the terminal closed, and nobody hears how a stop ended."""
+    store, post, clock, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=26, cfg=RESTART)
+    at_work = [True]
+    post.busy = lambda: at_work[0]
+    for _ in range(4):                                                    # looked at again every minute
+        _run(post, monkeypatch)
+        clock.t += 60
+    assert not restarted and not msgs and "ops" in store.load()["post_merge"]["restart"]
+    at_work[0] = False
+    _run(post, monkeypatch)
+    assert restarted == [1]
+
+
+def test_an_operation_that_hangs_does_not_hold_ops_for_ever(tmp_path, monkeypatch, caplog):
+    _, post, clock, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=20, cfg=RESTART)
+    post.busy = lambda: True
+    for _ in range(5):                                                    # not a quiet minute yet, and it hangs already
+        _run(post, monkeypatch)
+        clock.t += 60
+    _run(post, monkeypatch)
+    assert not restarted and not msgs
+    clock.t += 120
+    before = clock.t
+    _run(post, monkeypatch)
+    assert restarted == [1] and clock.t - before < 60                     # not another seven minutes after the notice
+    assert "still running" in caplog.text
+
+
+def test_an_operation_begun_after_the_notice_is_waited_for_too(tmp_path, monkeypatch):
+    _, post, clock, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=30, cfg=RESTART)
+    until = clock.t + 260
+    post.busy = lambda: bool(msgs) and clock.t < until
+    done = []
+    post.on_ops_restart = lambda: done.append(clock.t)
+    _run(post, monkeypatch)
+    assert len(msgs) == 1 and done and until + 5 <= done[0] < until + 30   # and its answer still goes out
 
 
 # ------------------------------------------------------------------------ asked for in the GOLD app (2026-12-25)

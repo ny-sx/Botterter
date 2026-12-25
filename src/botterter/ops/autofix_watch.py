@@ -43,6 +43,7 @@ DOMAIN_JA = {"hl": "HL", "eq": "株", "fx": "FX", "gold": "GOLD"}
 LOCK = PROJECT_ROOT / "state" / "agent.lock"
 LOCK_MAX_AGE_H = 6
 STORE_LOCK = threading.RLock()            # the Merge / Discard buttons run in threads, the watch in the event loop
+MERGING = threading.Lock()                # one merge at a time, and no restart of ops in the middle of it
 
 
 def _runtime_dir() -> Path:
@@ -121,7 +122,11 @@ class AutofixStore:
 
 def merge(fix_id: str, user_id: int | str, store: AutofixStore | None = None) -> str:
     """user_id here and below: a Discord user's id, or app:<device id> of the GOLD app."""
-    store = store or AutofixStore()
+    with MERGING:
+        return _merge(fix_id, user_id, store or AutofixStore())
+
+
+def _merge(fix_id: str, user_id: int | str, store: AutofixStore) -> str:
     with STORE_LOCK:
         pin = dict(store.load()["pins"].get(fix_id) or {})
     if not pin:
@@ -203,13 +208,16 @@ def pick_decision(key_idx: str, user_id: int | str) -> str:
 class AutofixWatch:
     def __init__(self, settings: Settings, events: asyncio.Queue, store: AutofixStore | None = None,
                  eq_busy: Callable[[float], bool] | None = None, on_ops_restart: Callable[[], None] | None = None,
-                 runner: post_merge.Runner | None = None, drained: Callable[[], bool] | None = None):
-        """drained: every message is with the Discord client (default: `events` is empty); ops restarts only then."""
+                 runner: post_merge.Runner | None = None, drained: Callable[[], bool] | None = None,
+                 busy: Callable[[], bool] | None = None):
+        """drained: every message is with the Discord client (default: `events` is empty); ops restarts only then.
+        busy: an operation is being done (gold_panel.busy); ops waits for its end."""
         self.s = settings
         self.events = events
         self.store = store or AutofixStore()
         self.post = post_merge.PostMerge(self.store, self._emit_post, runner=runner, eq_busy=eq_busy,
-                                         on_ops_restart=on_ops_restart, drained=drained or events.empty)
+                                         on_ops_restart=on_ops_restart, drained=drained or events.empty,
+                                         busy=lambda: MERGING.locked() or (busy is not None and busy()))
         d = self.store.load()
         if d.get("proposals_seen") is None:          # first start: everything recorded so far is new (the feature
             d["proposals_seen"] = 0                   # started 2026-12-19, so there is no backlog to flood with)

@@ -190,6 +190,18 @@ def test_neither_post_nor_merge_promise_to_start_a_stopped_service(repo, tmp_pat
     assert set(store.load()["post_merge"]["restart"]) == {"ops"}
 
 
+def test_ops_does_not_restart_in_the_middle_of_a_merge(repo, tmp_path, monkeypatch):
+    """The Merge button on Discord: cut off half done, it would leave the production checkout in a half merge."""
+    store, _ = _posted(repo, tmp_path, monkeypatch, {"id": "hl-5", "domain": "hl"}, "src/botterter/ops/new.py")
+    panel, seen, git = [False], [], af._git
+    watch = af.AutofixWatch(None, asyncio.Queue(), store=store, busy=lambda: panel[0])
+    monkeypatch.setattr(af, "_git", lambda args, **kw: seen.append((args[0], watch.post.busy())) or git(args, **kw))
+    assert af.merge("hl-5", 7, store).startswith("✅")
+    assert ("merge", True) in seen and not watch.post.busy()
+    panel[0] = True                                                       # an operation of the GOLD panel or app
+    assert watch.post.busy()
+
+
 def test_merge_refuses_protected_or_changed_files(repo, tmp_path):
     base, sha = _branch(repo, "hl-2", "config/risk_limits.yaml", "x: 1\n")
     store = af.AutofixStore(tmp_path / "pins")
