@@ -11,7 +11,8 @@ Before, the merge reply only said which services to restart and the human pushed
   fx = the MT5 resident tasks (botterter-fx-bridge-*, -collect, -engine, -engine-lab): their processes are ended and
   the task is started again (ending a task does not end the python it started);
   ops = this process: it leaves the event loop (every task cancelled, the Discord client closed) and exits with
-  code 3; NSSM starts it again (AppExit Restart). The new process reports that it is back.
+  code 3; NSSM starts it again (AppExit Restart). The new process reports that it is back. The new code is loaded in a
+  process of its own first (`start_error`): an ops that does not come back takes the app and Discord with it.
   signals and ops wait for a quiet minute: not HH:05..HH:24 (signals at HH:11, live at HH:13, the fast lane's HH:11
   entries), not around the 15-minute event scan (minute 7 mod 15), and not within 10 minutes of an equity order
   window (eq_runtime). ops goes last, after the other restarts and the push trigger.
@@ -67,6 +68,7 @@ def fx_task_command(execute: str, arguments: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
+AT_PC = "PC での作業が要ります（スマホからはできません）"
 LABEL = {"collector": "データ収集（collector）", "signals": "シグナル（signals）", "ops": "ops", "fx": "FX 常駐タスク"}
 
 
@@ -131,7 +133,11 @@ STARTS = ("import botterter.cli, botterter.ops.discord_bot, botterter.ops.live, 
           "import botterter.ops.live_monitor, botterter.ops.venue_watch, botterter.ops.events, botterter.ops.fastlane\n"
           "import botterter.ops.eq_runtime, botterter.ops.equity_watch, botterter.ops.fx_watch\n"
           "import botterter.ops.gold_watch, botterter.ops.autofix_watch, botterter.ops.gold_app.fan\n"
-          "from botterter.config import load_settings\nload_settings()\n")
+          "from botterter.config import PROJECT_ROOT, load_settings\nload_settings()\n"
+          "from botterter.fx.gold.settings import load_gold_limits, load_gold_settings\n"
+          "from botterter.fx.settings import SETTINGS_FILE, load_fx_settings\n"
+          "if (PROJECT_ROOT / 'config' / SETTINGS_FILE).exists():\n"        # a PC without MT5 has none
+          "    load_gold_settings(load_fx_settings())\n    load_gold_limits()\n")
 
 
 def start_error() -> str | None:
@@ -140,17 +146,28 @@ def start_error() -> str | None:
     try:
         r = subprocess.run([sys.executable, "-c", STARTS], cwd=PROJECT_ROOT, capture_output=True, timeout=120,
                            creationflags=NO_WINDOW)
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired as e:
+        return f"{e.timeout:.0f} 秒たっても読み込みが終わりませんでした"
+    except OSError as e:
         return f"{type(e).__name__}: {e}"
     said = r.stderr.decode("utf-8", "replace").strip()
     return None if r.returncode == 0 else (said.splitlines() or [f"exit code {r.returncode}"])[-1][:300]
+
+
+def _runs_on(why: str) -> str:
+    """After 「再起動しません」, for someone who may be away from the PC."""
+    return ("新しいコードか設定を読み込めず、アプリも Discord も戻らなくなるおそれがあるためです。\n"
+            "いまの ops が、前のコードのまま動き続けます。アプリ・Discord・警報は今までどおり使えます。"
+            "本番の EA と建玉にも影響しません。\n"
+            f"もう一度試すときは、アプリの「設定」にある ops の「再起動」を押してください。それでもだめなら、{AT_PC}。"
+            f"直る前に PC が再起動すると、アプリと Discord は止まるおそれがあります。\n詳細: {why}")
 
 
 def ask_ops_restart(store: AutofixStore, now: float | None = None) -> str:
     """The restart of ops for the human: queued for PostMerge, which does it at the next quiet minute."""
     why = start_error()
     if why:
-        return f"再起動しません。PC にある新しいコードを読み込めず、アプリも Discord も戻らなくなるためです: {why}"
+        return f"再起動しません。{_runs_on(why)}"
     now = time.time() if now is None else now
     with store.transaction() as d:
         r = d.setdefault("post_merge", {}).setdefault("restart", {}).setdefault("ops", {"fixes": [], "since": now})
@@ -185,6 +202,9 @@ class Runner:
     def paused(self, name: str) -> bool:
         """The human stopped the service. Never true of ops: it runs this."""
         return name != SERVICES["ops"] and service_paused(name)
+
+    def start_error(self) -> str | None:
+        return start_error()
 
     def restart_service(self, name: str) -> tuple[bool, str]:
         ok, out = _ps(f"$ErrorActionPreference='Stop'; Restart-Service -Name '{name}' -Force; "
@@ -435,17 +455,21 @@ class PostMerge:
 
     async def _restart_ops(self) -> None:
         under = self.on_ops_restart is not None and await asyncio.to_thread(self.runner.under_service)
+        why = await asyncio.to_thread(self.runner.start_error) if under else None
         with self.store.transaction() as d:
             if "ops" not in (self._pm(d).get("restart") or {}):
                 return
             r = self._take(d, "ops")
-            if under:
+            if under and not why:
                 d["post_merge"]["ops_restarting"] = {"at": self.clock(), "fixes": r["fixes"],
                                                      "asked": bool(r.get("asked")), "domain": r.get("domain", "hl")}
         dom, what = r.get("domain", "hl"), _for(r)
         if not under:
             return await self.emit(dom, f"⚠ ops は NSSM サービスとして動いていないため自動では再起動しません。"
                                         f"手動で再起動してください（{what}）。")
+        if why:
+            log.warning("ops not restarted, the new code does not load: %s", why)
+            return await self.emit(dom, f"⚠ ops を再起動しません（{what}）。{_runs_on(why)}")
         await self.emit(dom, f"♻ ops を再起動します（{what}）。1 分ほどで戻ります。")
         for _ in range(30):                                       # let the Discord client send the messages
             if self.drained is None or self.drained():

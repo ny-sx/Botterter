@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import json
+import shutil
 import subprocess
 
 from botterter.ops import autofix_watch as af
@@ -17,13 +18,17 @@ def _t(minute: int) -> float:
 
 
 class FakeRunner(pm.Runner):
-    def __init__(self, service_ok=True, push_ok=True, under=True, stopped=()):
-        """stopped: the services that the human set to manual start."""
+    def __init__(self, service_ok=True, push_ok=True, under=True, stopped=(), error=None):
+        """stopped: the services that the human set to manual start; error: why the code on the disk does not load."""
         self.calls = []
         self.service_ok, self.push_ok, self.under, self.stopped = service_ok, push_ok, under, stopped
+        self.error = error
 
     def paused(self, name):
         return name in self.stopped
+
+    def start_error(self):
+        return self.error
 
     def restart_service(self, name):
         self.calls.append(("service", name))
@@ -274,6 +279,39 @@ def test_what_counts_as_stopped_by_the_human(monkeypatch):
     assert not pm.Runner().paused("botterter-ops")                       # it runs: this is ops
 
 
+# --------------------------------------------------------------- nobody at the PC to repair it (2026-12-25, review)
+def test_merged_code_that_does_not_load_leaves_ops_running(tmp_path, monkeypatch):
+    """Every test of the fix passed, but not on top of what main had become meanwhile: ops would not have come back,
+    and with it neither the app nor Discord."""
+    store, post, _, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=30, cfg={"push": False, "restart": True},
+                                                runner=FakeRunner(error="ImportError: cannot import name 'x'"))
+    _run(post, monkeypatch)
+    _run(post, monkeypatch)                                               # told once, not tried every minute
+    assert not restarted and len(msgs) == 1 and "post_merge" not in store.load()
+    said = msgs[0][1]
+    assert said.startswith("⚠ ops を再起動しません（自動修正 hl-1）") and "ImportError: cannot import name 'x'" in said
+    assert "前のコードのまま動き続けます" in said and "今までどおり使えます" in said
+    assert "PC での作業が要ります（スマホからはできません）" in said
+
+
+def test_the_start_is_tried_with_the_gold_settings_as_well(tmp_path, monkeypatch):
+    """Found 2026-12-25: with a broken file ops comes back, but can neither watch nor stop the GOLD account."""
+    config = tmp_path / "config"
+    config.mkdir()
+    for name in ("settings.yaml", "fx.yaml", "fx_gold_risk_limits.yaml"):
+        shutil.copy(pm.PROJECT_ROOT / "config" / name, config)
+    monkeypatch.setattr(pm, "STARTS", "import pathlib, botterter.config as c\n"
+                                      f"c.PROJECT_ROOT = pathlib.Path({str(tmp_path)!r})\n" + pm.STARTS)
+    assert pm.start_error() is None
+    for name, typo in (("fx.yaml", "gold:\n  no_such_key: 1\n"), ("fx_gold_risk_limits.yaml", "no_such_key: 1\n")):
+        good = (config / name).read_text(encoding="utf-8")
+        (config / name).write_text(f"{good}\n{typo}", encoding="utf-8")
+        assert "no_such_key" in (pm.start_error() or ""), name
+        (config / name).write_text(good, encoding="utf-8")
+    (config / "fx.yaml").unlink()                                         # a PC without MT5
+    assert pm.start_error() is None
+
+
 # ------------------------------------------------------------------------ asked for in the GOLD app (2026-12-25)
 def test_the_human_asks_for_the_restart_of_ops(tmp_path, monkeypatch):
     store, post, clock, msgs, restarted, _ = _setup(tmp_path, [], minute=11, cfg={"push": False, "restart": True})
@@ -305,3 +343,12 @@ def test_code_that_does_not_load_is_not_started(tmp_path, monkeypatch):
     store = af.AutofixStore(tmp_path)
     said = pm.ask_ops_restart(store)
     assert said.startswith("再起動しません") and "no_such_module" in said and "post_merge" not in store.load()
+    assert "今までどおり使えます" in said and "PC での作業が要ります（スマホからはできません）" in said
+    assert pm.Runner().start_error() == pm.start_error()                  # the same before a restart after a merge
+
+
+def test_a_start_that_takes_too_long(monkeypatch):
+    def slow(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+    monkeypatch.setattr(pm.subprocess, "run", slow)
+    assert pm.start_error() == "120 秒たっても読み込みが終わりませんでした"       # not the whole program that was tried
