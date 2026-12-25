@@ -460,7 +460,8 @@ def test_the_human_asks_for_the_restart_of_ops(tmp_path, monkeypatch):
     _run(post, monkeypatch)
     assert not restarted                                                  # the hourly run first
     clock.t = _t(30)
-    assert "1〜2 分" in pm.ask_ops_restart(store, clock.t)                 # asked twice: one restart
+    said = pm.ask_ops_restart(store, clock.t)                             # asked twice: one restart
+    assert "1〜2 分で始めます。ほかの操作の途中なら、その終わりを待ちます。" in said
     _run(post, monkeypatch)
     assert restarted == [1] and msgs[-1][0] == "gold" and "再起動します（アプリからの操作）" in msgs[-1][1]
     post.started = clock.t + 20

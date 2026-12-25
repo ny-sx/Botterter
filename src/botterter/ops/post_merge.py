@@ -191,7 +191,8 @@ def ask_ops_restart(store: AutofixStore, now: float | None = None) -> str:
         r = d.setdefault("post_merge", {}).setdefault("restart", {}).setdefault("ops", {"fixes": [], "since": now})
         r.update(asked=True, domain="gold")
     wait = "1〜2 分で始めます" if quiet_reason(now) is None else "ほかの処理を避けて、20 分以内に始めます"
-    return f"🔄 ops の再起動を受け付けました。{wait}。終わったら、お知らせと Discord に出ます。"
+    return (f"🔄 ops の再起動を受け付けました。{wait}。ほかの操作の途中なら、その終わりを待ちます。"
+            "終わったら、お知らせと Discord に出ます。")
 
 
 def _for(r: dict) -> str:
