@@ -108,7 +108,8 @@ function state(d, again) {
   const infos = d.states.filter((x) => x.level === "info").map((x) => small(inline(x.text)));
   const says = holds.length ? holds.map((x) => lit(x.level, inline(x.text)))
     : [lit(d.closed ? "rest" : "good", h("b", {}, "稼働中")),
-      d.closed ? small("市場は閉まっています。開くと、自動で取引を続けます") : !infos.length && small("新規エントリーあり")];
+      d.closed ? small(`市場は閉まっています${d.account && d.modules.length ? "。開くと、自動で取引を続けます" : ""}`)
+        : !infos.length && small("新規エントリーあり")];
   if (!holds.length && !near.length) {
     return h("section", {class: "state calm"}, h("div", {}, says, infos, at), halt(), where(d));
   }

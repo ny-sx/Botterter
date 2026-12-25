@@ -742,7 +742,8 @@ def test_a_calendar_not_read_yet_in_a_closed_market_is_no_fault(tmp_path, root):
         _status(g, news_ok="0", server_time=str(clock), **kw)
         text = P.panel_text(_snap(cfg, g, root))
         assert ("指標カレンダーを読めない" in text and "カレンダー **NG**" in text) == fault
-        assert ("市場が閉まっています" in text and "カレンダー 開場待ち" in text) != fault
+        assert all(x in text for x in ("**稼働中**（いま市場は閉まっています", "市場が開いたときに EA が読みます",
+                                       "カレンダー 開場待ち")) != fault
     _status(g, server_time=str(now - 1000))
     assert "カレンダー OK" in P.panel_text(_snap(cfg, g, root))
 

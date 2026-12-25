@@ -15,6 +15,7 @@ from ..fx.gold.settings import common_files
 STOP_JA = {"peak_dd": "残高の最高値からの下落が上限を超えました", "week_loss": "今週の損失が上限を超えました",
            "month_loss": "今月の損失が上限を超えました", "account_stop": "残高が開始時からの下限を割りました"}
 PAUSED, STOPPED_ALL, RESTING = "新規だけの停止", "PC 側の全体停止", "休み: "       # how `held` names them
+UNREAD = ("ℹ", "指標カレンダーは、市場が開いたときに EA が読みます")                 # it holds nothing
 
 
 def num(s: dict | None, key: str) -> float:
@@ -104,8 +105,7 @@ def states(snap: dict) -> list[tuple[str, str]]:
         if s.get("build", "").startswith("rehearse-") and s.get("trade_mode") == "real":
             out.append(("⚠", "リハーサル用のビルドなので、本番口座では何もしません"))
         if s.get("news_ok") == "0":
-            out.append(("💤", "市場が閉まっています。指標カレンダーは、開いたときに EA が読みます") if unread_at_rest(snap)
-                       else ("⚠", "指標カレンダーを読めないので、新規を止めています"))
+            out.append(UNREAD if unread_at_rest(snap) else ("⚠", "指標カレンダーを読めないので、新規を止めています"))
         if s.get("price_ok") == "0":
             out.append(("⚠", "損失額を円に換算できない（ドル円のレートが無い）ので、新規を見送っています"))
         until, n = day_stop(g, s), C.position_count(s)

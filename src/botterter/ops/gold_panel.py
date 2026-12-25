@@ -43,7 +43,7 @@ from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
 from .gold_faults import details_ja, restart, why
 from .gold_holds import (  # noqa: F401 - what holds the account; others take them from here
-    PAUSED, RESTING, STOPPED_ALL, after_rest, halt_ja, held, num, resume_question, states, still_held, stopped,
+    PAUSED, RESTING, STOPPED_ALL, UNREAD, after_rest, halt_ja, held, num, resume_question, states, still_held, stopped,
     unread_at_rest, window_text)
 
 log = logging.getLogger(__name__)
@@ -316,7 +316,9 @@ def panel_text(snap: dict) -> str:
     head = [f"{st[0][0] if st else '🟢'} **GOLD 本番の操作パネル**（更新 <t:{int(snap['now'])}:R>）"]
     if snap["rehearsal"]:
         head.append("🧪 **リハーサル中**（デモ口座。本番と同じコードで動き、本物の記録には残りません）")
-    head += [f"{i} {t}" for i, t in st] or [_calm(snap)]
+    if st in ([], [UNREAD]):
+        head.append(_calm(snap))
+    head += [f"{i} {t}" for i, t in st]
     silent = why(snap)
     if silent:
         head.append(silent)

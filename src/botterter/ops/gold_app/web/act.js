@@ -78,7 +78,7 @@ export async function stopAll() {
     } else if (mine !== last) end();
     else {
       end("fault", "全停止が届いたか分かりません。");
-      otherWays(e instanceof Unreachable ? e.message : `PC の中でエラーが起きました: ${e.message}`, e);
+      otherWays(e.message, e);
     }
   }
 }

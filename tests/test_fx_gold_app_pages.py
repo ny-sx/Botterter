@@ -33,11 +33,6 @@ QUIET_EA = {"states": [{"level": "fault", "text": "**EA の応答がありませ
             "why": "MT5 が落ちているか、EA がチャートから外れています。", "restart": True}
 
 
-LATER = {"stopped": False, "closed": False, "opens": None, "why": None, "restart": False,        # until panel is merged
-         "lanes": [{"name": "デモの EA", "word": "OK", "text": ""}, {"name": "自動処理", "word": "OK", "text": ""}],
-         "removal": ["決まり 1", "決まり 2"]}
-
-
 def button(text: str) -> str:
     """The last button or link in sight with that text, as JavaScript."""
     return ("[...document.querySelectorAll('button, a')].filter((e) => e.checkVisibility())"
@@ -50,13 +45,17 @@ class Shown(Views):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.over: dict = {}
-        self.rehearsal = False
+        self.rehearsal, self.host = False, None
 
     def live(self) -> dict:
-        return {**LATER, **super().live(), **self.over}
+        return {**super().live(), **self.over}
 
     def strategies(self) -> dict:
         return {**super().strategies(), "rehearsal": self.rehearsal}
+
+    def forward(self) -> dict:
+        d = super().forward()
+        return {**d, "host": self.host or d["host"]}
 
 
 @pytest.fixture(scope="module")
@@ -91,7 +90,7 @@ async def site(world, browser, tmp_path):
         if path in s.silent or (api and "*" in s.silent):
             await s.go.wait()
         if path in s.broken:
-            return web.json_response({"error": "PC の中でエラーが起きました: 見本の故障"}, status=500)
+            return web.json_response({"error": S.broken(request.method, KeyError("見本の故障"))}, status=500)
         return await handler(request)
 
     async def press(device, d):
@@ -247,6 +246,8 @@ async def test_the_state_says_what_holds_and_what_helps(site):
         await now(t, s, closed=True, rehearsal=True)
         said = await says(t, "稼働中", "開くと、自動で取引を続けます", "本物のお金は動いていません", where=STATE)
         assert "新規エントリーあり" not in said
+        await now(t, s, closed=True, states=[{"level": "info", "text": "カレンダーは、市場が開いたときに"}])      # a new build
+        await says(t, "稼働中", "開くと、自動で取引を続けます", "カレンダーは、市場が開いたときに", where=STATE)
         await now(t, s, **QUIET_EA)
         await says(t, "EA の応答がありません", "EA がチャートから外れています", where=STATE)
         s.question = {"restart": {"question": "閉じて、起動し直します。", "button": "再起動する", "pin": False,
@@ -491,6 +492,42 @@ async def test_a_rehearsal_is_never_called_the_real_account(site):
         await t.js("location.hash = '#/strategies'")
         said = await says(t, "リハーサル中は、2 つ目のデモ口座でも")
         assert re.search(r"リハーサル \d+ 回（\d+ 勝）", said) and not re.search(r"本番 \d+ 回", said)
+
+
+async def test_the_live_page_shows_what_the_pc_says_of_the_parts_and_of_the_removal(site):
+    """The figures come out of the made-up lane itself: a slip in a field's name shows an empty bar and no error."""
+    s = site
+    async with s.tab() as t:
+        said = await says(t, "試用の損失の枠", "外す基準まで", "デモの EA OK", "自動処理 OK")
+        assert "あと 32,310 円" in said and "試用 12 / 30 回" in said
+        await t.js("[...document.querySelectorAll('summary')].find((e) => e.innerText.includes('外れる決まり')).click()")
+        await says(t, *(x.split("。")[0] for x in s.views.live()["removal"]))
+        await now(t, s, lanes=[{"name": "デモの EA", "word": "NG", "text": "応答がありません。"},
+                               {"name": "自動処理", "word": "不明", "text": "見張りの記録を読めません。"}])
+        await says(t, "デモの EA NG", "自動処理 不明", "デモの EA: 応答がありません。", "自動処理: 見張りの記録を読めません。")
+
+
+async def test_two_versions_of_a_name_can_be_told_apart(site):
+    s = site
+    d = Shown(**s.world.views).live()
+    one = d["modules"][0]
+    p = d["positions"][0]
+    s.views.over = {"modules": [{**one, "tag": "0441"}, {**one, "version": "beef" * 3, "tag": "beef"}],
+                    "positions": [{**p, "tag": "0441"}], "waiting": [{"name": "gold_sample_new", "version": "cafe" * 3,
+                                                                      "tag": "cafe"}]}
+    async with s.tab() as t:
+        said = await says(t, "版 0441", "版 beef", "版 cafe")
+        assert said.count("版 0441") == 2
+
+
+async def test_the_forward_page_says_when_the_demo_does_not_trade(site):
+    async with site.tab("#/forward") as t:
+        assert "デモの EA" not in await says(t, "デモの損益")
+        site.views.host = {"name": "デモの EA", "word": "NG", "text": "応答がありません。デモでの取引が止まっています。"}
+        await t.js("location.hash = '#/live'")
+        await says(t, "稼働中")
+        await t.js("location.hash = '#/forward'")
+        await says(t, "デモの EA: ", "デモでの取引が止まっています")
 
 
 # ---------------------------------------------------------------- the pages change with a merge
