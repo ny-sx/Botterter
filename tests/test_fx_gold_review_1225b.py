@@ -149,7 +149,7 @@ class _Updates(FakeLauncher):
 @pytest.mark.parametrize("updates, status", [(1, "done"), (2, T.NOT_RUN)])
 def test_a_test_runs_after_mt5_updated_itself(tmp_path, root, monkeypatch, updates, status):
     monkeypatch.setattr(T, "RUN_RETRY_S", 0)
-    monkeypatch.setattr(T.time, "sleep", lambda s: pytest.fail("waits for the terminal it opened itself") if s else None)
+    monkeypatch.setattr(T.time, "sleep", lambda s: s and pytest.fail("waits for the terminal it opened itself"))
     cfg, g = gold_cfg(tmp_path, root)
     fl = _Updates(root, tmp_path / "common")
     fl.updates = updates
@@ -196,7 +196,7 @@ def test_a_tester_terminal_left_open_is_told_after_two_hours(tmp_path, root):
         lock.release()
 
 
-# ---------------------------------------------------------------- 2. a position closed by hand (its deal has the magic 0)
+# ---------------------------------------------------------------- 2. a position closed by hand (a deal with magic 0)
 def _deal(day: date, magic: int, position: int, entry: int, profit: float = 0.0, kind: int = 1) -> dict:
     return {"ticket": 10 * position + entry, "position_id": position, "type": kind, "entry": entry, "magic": magic,
             "time": int(datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc).timestamp()), "profit": profit,
@@ -447,7 +447,8 @@ def test_a_change_of_the_host_template_alone_builds_the_host_again(tmp_path, roo
     assert "0 modules" in L.update_live_host(g, root, launcher=fake, force=True)
     assert "up to date" in L.update_live_host(g, root, launcher=fake)
     tmpl = root / "mql5" / "Experts" / "Botterter" / "Gold" / "GoldHost.mq5.tmpl"
-    tmpl.write_text(tmpl.read_text(encoding="utf-8").replace("void OnTimer", "// changed\nvoid OnTimer", 1), encoding="utf-8")
+    text = tmpl.read_text(encoding="utf-8").replace("void OnTimer", "// changed\nvoid OnTimer", 1)
+    tmpl.write_text(text, encoding="utf-8")
     assert "compiled with 0 modules" in L.update_live_host(g, root, launcher=fake)
     built = tmp_path / "LIVE" / "MQL5" / "Experts" / "Botterter" / "Gold" / "GoldHostLive.mq5"
     assert "// changed" in built.read_text(encoding="utf-8")

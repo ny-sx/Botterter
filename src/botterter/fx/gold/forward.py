@@ -300,10 +300,10 @@ def next_look(last: int | None, tier: str | None, fw: dict) -> int:
 
 def look_due(row: dict, fw: dict) -> int | None:
     """The business day of the look at which a forward version is judged now, None between two looks; fw: rules_for.
-    (human decision 2026-12-25) The first look is due with the business days of its tier, then one every look_every_days:
-    judged every morning, a module without an edge got a new chance each day. row["look_day"] is the last one judged, so
-    a look that fell on a day without an evaluation is made up for, and a version whose tier changes (grade_passes)
-    neither waits longer nor gets an extra look. Not graded yet: the look waits."""
+    (human decision 2026-12-25) The first look is due with the business days of its tier, then one every
+    look_every_days: judged every morning, a module without an edge got a new chance each day. row["look_day"] is the
+    last one judged, so a look that fell on a day without an evaluation is made up for, and a version whose tier changes
+    (grade_passes) neither waits longer nor gets an extra look. Not graded yet: the look waits."""
     tier, days = row.get("tier"), row["days"]
     if days < next_look(row.get("look_day"), tier, fw) or row.get("unseen_t") is None:
         return None

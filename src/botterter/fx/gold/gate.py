@@ -926,4 +926,5 @@ def scan_taints(g: dict, root: Path | None = None) -> list[str]:
 def _same_window(rec, r: dict) -> bool:
     """A recorded run and a journal line of the same window (the ini's ToDate is a day earlier: tester.ini_to_date)."""
     fr, to = (date.fromisoformat(r[k].replace(".", "-")) for k in ("from", "to"))
-    return rec["from_date"] == fr.isoformat() and rec["to_date"] in (to.isoformat(), (to + timedelta(days=1)).isoformat())
+    ends = (to.isoformat(), (to + timedelta(days=1)).isoformat())
+    return rec["from_date"] == fr.isoformat() and rec["to_date"] in ends

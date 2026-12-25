@@ -759,7 +759,8 @@ class Tester:
                                 spec.from_date, spec.to_date, report_rel, spec.symbol, spec.model, spec.deposit),
                        encoding="utf-8")
         t0 = time.time()
-        cut_off = RunResult(spec, ABORTED, message="the PC or the process stopped before the run was recorded", started=t0)
+        cut_off = RunResult(spec, ABORTED, started=t0,
+                            message="the PC or the process stopped before the run was recorded")
         write_json(ini.parent / STARTED_FILE, {**cut_off.record(), "finished": None})
         outcome = self.launcher.run_terminal(Path(g["tester"]["terminal"]), ini, float(g["tester"]["timeout_min"]) * 60)
         res = RunResult(spec, "done", run_dir=ini.parent, started=t0)
@@ -952,13 +953,16 @@ def journal_runs(term_dir: Path, cache: Path | None = None) -> list[dict]:
     reads them every 15 minutes and after every run: only the files that changed are read (2026-12-25)."""
     logs = list((term_dir / "Tester" / "logs").glob("*.log")) + list(term_dir.glob("Tester/Agent-*/logs/*.log"))
     how = [x.pattern for x in (_TESTING, _RUNID, _REAL)]            # other patterns read the files again
-    old = read_json(cache) if cache else {}
+    try:
+        old = read_json(cache) if cache else {}
+    except OSError:                                                 # another process is replacing it
+        old = {}
     before = old.get("files", {}) if old.get("how") == how else {}
     files = {}
     for p in sorted(logs):
         was = before.get(str(p)) or {}
         try:
-            st = p.stat()                                           # before the read: what is added meanwhile is read later
+            st = p.stat()                                           # before the read: what is added then is read later
             seen = [st.st_size, st.st_mtime_ns]
             files[str(p)] = was if was.get("seen") == seen else {"seen": seen, "runs": _file_runs(read_text_any(p))}
         except OSError:

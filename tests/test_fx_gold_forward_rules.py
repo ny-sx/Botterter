@@ -39,12 +39,13 @@ def _state_row(root) -> dict:
 def test_a_version_is_judged_when_its_days_are_there_and_then_every_ten():
     fw = G["forward"]
     assert [FW.look_due({**OK, "days": d}, fw) for d in (19, 20, 29, 30, 41)] == [None, 20, 20, 30, 40]
-    assert [FW.look_due({**OK, "days": d, "look_day": 20}, fw) for d in (20, 29, 30, 33, 41)] == [None, None, 30, 30, 40]
+    assert [FW.look_due({**OK, "days": d, "look_day": 20}, fw) for d in (20, 29, 30, 33, 41)] == \
+        [None, None, 30, 30, 40]
     assert FW.look_due({**OK, "unseen_t": None}, fw) is None                     # not graded yet: the look waits
     assert FW.decide(OK, G)[0] == "alarm"
     assert FW.decide({**OK, "days": 25, "look_day": 20}, G) == (None, "")        # good, but between two looks
     assert FW.decide({**OK, "days": 33, "look_day": 20}, G)[0] == "alarm"        # the PC was off on day 30: made up for
-    assert FW.decide({**OK, "tier": "strong", "days": 20, "look_day": 10}, G)[0] == "alarm"      # strong: from day 10 on
+    assert FW.decide({**OK, "tier": "strong", "days": 20, "look_day": 10}, G)[0] == "alarm"     # strong: from day 10
 
 
 def test_the_daily_evaluation_keeps_the_looks(tmp_path, root, monkeypatch):
