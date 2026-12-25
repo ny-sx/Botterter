@@ -112,7 +112,7 @@ function renew() {
 }
 
 /** Draw the page of the address. quiet: a refresh of what is on the screen, which keeps its place and says nothing when
- *  it does not work, unless the human asked for it. */
+ *  it does not work, unless the human asked for it or what stands there is old. */
 async function show({quiet = false, asked = false} = {}) {
   const hash = location.hash.slice(1) || "/live";
   quiet &&= shown === hash;                           // what is not there yet cannot be refreshed
@@ -133,14 +133,15 @@ async function show({quiet = false, asked = false} = {}) {
   if (!quiet && screen === settings) me = null;       // another device may have changed something
   let out = false;
   const since = Date.now();
+  const old = quiet && !asked && since - shownAt > FRESH_MS;            // 今日 of yesterday must not be left standing
   const load = async () => {
     me ??= await api("me");
     return screen({args: match.slice(1), me, quiet, again: async () => { me = null; await show({quiet: true,
       asked: true}); }});
   };
-  try {
-    page = await load().catch(async (e) => {          // 本番 asks once more before it says that something is wrong: a
-      if (screen !== live || e.status === 401 || Date.now() - since > RETRY_MS) throw e;             // phone wakes up
+  try {                                               // once more before it says that something is wrong: a phone has no
+    page = await load().catch(async (e) => {          // line in the first moment after it wakes up
+      if (!(screen === live || old) || e.status === 401 || Date.now() - since > RETRY_MS) throw e;
       await new Promise((done) => { setTimeout(done, RETRY_MS); });
       return load();
     });
@@ -156,7 +157,7 @@ async function show({quiet = false, asked = false} = {}) {
     } else {
       page = screen === live ? lastLive(e, quiet, () => show({quiet: true, asked: true})) : undefined;
       if (page === undefined) {
-        if (quiet && !asked) return;                  // the next refresh tries again
+        if (quiet && !asked && !old) return;          // the next refresh tries again
         page = problem(e);
       }
     }

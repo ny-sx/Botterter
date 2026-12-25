@@ -310,6 +310,25 @@ async def test_what_was_left_on_the_screen_hours_ago_is_not_the_state_of_now(sit
         await says(t, "つながりません", where=STATE)
 
 
+@pytest.mark.parametrize(("path", "figure"), [("#/results", "通算の損益"), ("#/strategies", "本番で稼働中")])
+async def test_figures_of_hours_ago_are_not_left_standing_when_the_pc_is_gone(site, path, figure):
+    """成績 of yesterday, taken up again while the PC is dead, went on saying 今日 and not a word more."""
+    back = ("(() => { const n = Date.now; Date.now = () => n() + %d * 1000; "
+            "document.dispatchEvent(new Event('visibilitychange')); })()")
+    async with site.tab(path, fast=True) as t:
+        await says(t, figure)
+        site.silent, site.go = {"*"}, asyncio.Event()
+        await t.js(back % 20)                                           # a short look elsewhere is not worth a word
+        await asyncio.sleep(1.6)
+        assert figure in await t.js(TEXT)
+        await t.js(back % (26 * 3600))
+        assert figure not in await says(t, "つながりません", "全停止", "本番を止めるとき")
+        site.silent = set()
+        site.go.set()
+        await t.js(back % 20)
+        await says(t, figure)
+
+
 async def test_one_failed_answer_is_not_worth_a_word(site):
     """An iPhone that wakes up has no line for a moment."""
     async with site.tab(fast=True) as t:
