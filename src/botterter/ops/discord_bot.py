@@ -467,7 +467,7 @@ class OpsBot(discord.Client):
 
             await handle(self, interaction, "goldkill", "live")
 
-        @self.tree.command(name="gold_app", description="GOLD のアプリ: 端末を登録するコードを出す", guild=g)
+        @self.tree.command(name="gold_app", description="GOLD のアプリ: 端末の登録と暗証番号の変更に使うコード", guild=g)
         @app_commands.describe(remove_all="True: 登録した端末をすべて解除する（スマホをなくしたときなど）")
         async def gold_app(interaction: discord.Interaction, remove_all: bool = False):
             if not self.is_admin(interaction):
@@ -479,8 +479,9 @@ class OpsBot(discord.Client):
                 text = f"📴 登録した端末 {n} 台をすべて解除しました。使うには、もう一度 `/gold_app` で登録してください。"
             else:
                 code = self.gold_app.new_code()
-                text = (f"📱 登録コード: **{code[:4]} {code[4:]}**\n10 分間有効で、1 台だけ登録できます。登録する端末でアプリを開き、"
-                        "このコードを入れてください。\n⚠ iPhone では、先に「ホーム画面に追加」をして、追加したアプリの中で登録します。")
+                text = (f"📱 GOLD アプリのコード: **{code[:4]} {code[4:]}**\n10 分間有効で、1 回だけ使えます。新しい端末の登録か、"
+                        "暗証番号の変更で入れてください。\n⚠ iPhone では、先に「ホーム画面に追加」をして、追加したアプリの中で"
+                        "登録します。")
             await interaction.response.send_message(text, ephemeral=True)
 
         @self.tree.command(name="registry", description="戦略レジストリ", guild=g)

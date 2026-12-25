@@ -1,6 +1,7 @@
-"""One Japanese line per GOLD module for the Discord posts (human request 2026-12-24): strategies/gold/summaries_ja.yaml,
-written by the research runs with each new module. Not in the .mqh header: a changed module file is a new version, and
-the gated ones must stay as they are."""
+"""What a GOLD module does, in Japanese, from two files in strategies/gold/ that the research runs go on with each new
+module: summaries_ja.yaml, one line for the posts (human request 2026-12-24), and details_ja.yaml, its idea and rules
+for its page in the app (human request 2026-12-25). Not in the .mqh header, which is English: a changed module file is a
+new version, and the gated ones must stay as they are."""
 from __future__ import annotations
 
 import logging
@@ -12,23 +13,37 @@ from .settings import paths
 
 log = logging.getLogger(__name__)
 FILE = "summaries_ja.yaml"
+DETAILS = "details_ja.yaml"
+PARTS = ("why", "entry", "exit", "weak")
 MAX_LEN = 120
 FAMILY_JA = {"gold_breakout": "ブレイクアウト", "gold_reversion": "逆張り", "gold_session": "時間帯", "gold_trend": "順張り",
              "gold_pattern": "値動きの形", "gold_other": "その他"}
 
 
-def written_summary(name: str, root: Path | None = None) -> str | None:
-    """The line of the file, or None. A broken file must not stop a post."""
+def _entry(file: str, name: str, root: Path | None) -> object:
+    """What a file says about a module, or None. A broken file must stop neither a post nor a page."""
     try:
-        d = yaml.safe_load((paths(root).strategies / FILE).read_text(encoding="utf-8"))
+        d = yaml.safe_load((paths(root).strategies / file).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
-        log.warning("%s cannot be read: %s", FILE, e)
+        log.warning("%s cannot be read: %s", file, e)
         return None
-    s = d.get(name) if isinstance(d, dict) else None
+    return d.get(name) if isinstance(d, dict) else None
+
+
+def written_summary(name: str, root: Path | None = None) -> str | None:
+    """The line of the file, or None."""
+    s = _entry(FILE, name, root)
     s = " ".join(str(s).split()) if s else ""
     return (s if len(s) <= MAX_LEN else s[:MAX_LEN - 1] + "…") or None
+
+
+def written_details(name: str, root: Path | None = None) -> dict[str, str]:
+    """{why, entry, exit, weak} as Markdown, as far as they are written; {} when there is nothing."""
+    d = _entry(DETAILS, name, root)
+    d = d if isinstance(d, dict) else {"why": d}
+    return {k: str(d[k]).strip() for k in PARTS if d.get(k)}
 
 
 def summary_line(name: str, root: Path | None = None) -> str:

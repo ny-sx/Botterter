@@ -4,7 +4,9 @@ Tailscale's Funnel is refused.
 
 Who gets in: a device that was registered with the 8-digit code of Discord's /gold_app (10 minutes, once, 5 tries). It
 then sends a cookie no script can read, and only from the app's own pages. Everyone else gets the empty pages and
-nothing more; that includes the research agent, which runs on this PC and must not see gate holdouts or forward P&L."""
+nothing more; that includes the research agent, which runs on this PC and must not see gate holdouts or forward P&L.
+
+What a registered device may do is in actions.py. Every text goes out without emoji (text.py)."""
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +18,6 @@ import numbers
 import re
 import secrets
 import time
-import unicodedata
 from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
@@ -25,9 +26,11 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from ..alerts import explain
+from .actions import MAX_IMAGES, Actions, Refused, checked_pin, digits
 from .notify import Notifier
 from .push import valid_subscription
 from .store import CATEGORIES
+from .text import Exact, words
 from .views import Views
 
 log = logging.getLogger(__name__)
@@ -40,6 +43,7 @@ CODE_S = 600
 CODE_TRIES = 5
 MAX_BODY = 64 * 1024
 MAX_FILE = 2 * 1024 * 1024
+MAX_IMAGE = 8 * 1024 * 1024         # as on Discord (fx/gold/comments.py)
 LIST_TEXT = 400                     # characters of a post in the list
 HOST_OK = re.compile(r"(?:[a-z0-9-]+\.)+ts\.net|localhost|127\.0\.0\.1", re.I)
 OPEN_PATHS = ("/api/register",)
@@ -55,17 +59,11 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 DEVICE = web.RequestKey("device", dict)             # the registered device behind a request (_admit)
 
 
-class Refused(Exception):
-    """The answer to a request that is not granted: an HTTP status and a sentence for the human."""
-
-    def __init__(self, status: int, text: str):
-        super().__init__(text)
-        self.status, self.text = status, text
-
-
 def clean(x: object) -> object:
-    """JSON has neither NaN nor numpy's numbers."""
-    if x is None or isinstance(x, (bool, str)):
+    """JSON has neither NaN nor numpy's numbers, and the app no emoji."""
+    if isinstance(x, str):
+        return x if isinstance(x, Exact) else words(x)
+    if x is None or isinstance(x, bool):
         return x
     if isinstance(x, dict):
         return {str(k): clean(v) for k, v in x.items()}
@@ -93,6 +91,7 @@ class GoldApp:
         """say: the Discord bot's queue; views and path (the store) are given by tests and the preview only."""
         self.port, self.views, self.clock = port, views or Views(), clock
         self.notifier = Notifier(say, path, clock)
+        self.actions = Actions(self.views, self.notifier, clock)
         self._code: tuple[str, float] | None = None         # (code, valid until)
         self._tries = 0
         # the pages as they are now: an open page that was loaded from others loads itself again (X-Version, app.js)
@@ -118,9 +117,13 @@ class GoldApp:
         app.add_routes([
             web.post("/api/register", self._register), web.get("/api/me", self._me),
             web.get("/api/live", self._view(v.live)), web.get("/api/todo", self._todo),
-            web.get("/api/modules", self._view(v.modules)), web.get("/api/module/{key}", self._view(v.module, "key")),
+            web.post("/api/act", self._act), web.get("/api/act/{id}", self._outcome), web.post("/api/pin", self._pin),
+            web.get("/api/strategies", self._view(v.strategies)), web.get("/api/forward", self._view(v.forward)),
+            web.get("/api/backtests", self._view(v.backtests)),
+            web.get("/api/module/{key}", self._view(v.module, "key")),
             web.get(r"/api/test/{id:\d+}", self._view(lambda x: v.test(int(x)), "id")),
             web.get("/api/reports", self._view(v.reports)), web.get("/api/report/{id}", self._view(v.report, "id")),
+            web.post("/api/comment", self._comment),
             web.get("/api/results", self._view(v.results)),
             web.get("/api/inbox", self._inbox), web.get(r"/api/inbox/{id:\d+}", self._item),
             web.post("/api/read", self._read),
@@ -175,12 +178,11 @@ class GoldApp:
         self._code, self._tries = (f"{secrets.randbelow(10 ** 8):08d}", self.clock() + CODE_S), 0
         return self._code[0]
 
-    async def _register(self, request: web.Request) -> web.Response:
-        d = await self._body(request)
+    async def _use_code(self, typed: object) -> None:
+        """Only the human can have the code of /gold_app. It is gone after this."""
         if self._code is None or self.clock() > self._code[1]:
             raise Refused(403, "使えるコードがありません。Discord で /gold_app を実行して、新しいコードを出してください")
-        typed = re.sub(r"[^0-9]", "", unicodedata.normalize("NFKC", str(d.get("code"))))        # １２ is 12
-        if not secrets.compare_digest(typed, self._code[0]):
+        if not secrets.compare_digest(digits(typed), self._code[0]):
             self._tries += 1
             if self._tries >= CODE_TRIES:
                 self._code = None
@@ -188,6 +190,10 @@ class GoldApp:
                                          "自分でなければ、誰かがアプリに入ろうとしています。")
             raise Refused(403, "コードが違います")
         self._code = None
+
+    async def _register(self, request: web.Request) -> web.Response:
+        d = await self._body(request)
+        await self._use_code(d.get("code"))
         name = device_name(d.get("name"))
         token = self.notifier.store.add_device(name, bool(d.get("phone")), self.clock())
         await self.notifier.tell(f"📱 GOLD アプリに端末「{name}」を登録しました。覚えがなければ、Discord の `/gold_app` で"
@@ -195,6 +201,20 @@ class GoldApp:
         res = reply({"ok": True})
         self._set_cookie(res, token)
         return res
+
+    def _just_registered(self, device: dict) -> bool:
+        """Its code still counts for the first PIN; every other one needs a new code."""
+        return self.clock() - device["created"] < CODE_S and not self.actions.has_pin()
+
+    async def _pin(self, request: web.Request) -> web.Response:
+        d, me = await self._body(request), request[DEVICE]
+        pin = checked_pin(d.get("pin"))
+        if not self._just_registered(me):
+            await self._use_code(d.get("code"))
+        await asyncio.to_thread(self.actions.set_pin, pin)
+        await self.notifier.tell(f"🔑 GOLD アプリの暗証番号を、端末「{me['name']}」で決めました。覚えがなければ、Discord の "
+                                 "`/gold_app` ですべての端末を解除してください。")
+        return reply({"ok": True})
 
     @staticmethod
     async def _body(request: web.Request) -> dict:
@@ -230,16 +250,50 @@ class GoldApp:
             return reply(d)
         return handler
 
+    # ---- what the human does
+    async def _act(self, request: web.Request) -> web.Response:
+        return reply(await self.actions.press(request[DEVICE], await self._body(request)))
+
+    async def _outcome(self, request: web.Request) -> web.Response:
+        return reply(self.actions.outcome(request.match_info["id"]))
+
+    async def _comment(self, request: web.Request) -> web.Response:
+        """A form: text, run (the 日報 it is about) and up to MAX_IMAGES images."""
+        if request.content_type != "multipart/form-data":
+            raise Refused(400, "読めない内容です")
+        fields, images = {}, []
+        async for part in await request.multipart():
+            image = part.name == "image"
+            data, most = bytearray(), MAX_IMAGE if image else MAX_BODY
+            while chunk := await part.read_chunk(MAX_BODY):
+                data += chunk
+                if len(data) > most or len(images) >= MAX_IMAGES:
+                    raise Refused(413, f"送れるのは、1 枚 {MAX_IMAGE // 2 ** 20} MB までの画像 {MAX_IMAGES} 枚までです")
+            if image:
+                images.append(bytes(data))
+            else:
+                fields[part.name] = data.decode("utf-8", "replace")
+        await asyncio.to_thread(self.actions.comment, request[DEVICE], fields.get("text", ""), fields.get("run", ""),
+                                images)
+        return reply({"ok": True})
+
     async def _todo(self, request: web.Request) -> web.Response:
-        items = await asyncio.to_thread(self.views.todo)
-        for i in items:                         # the question as it was posted, with its evidence
-            i["text"] = self.notifier.store.last_text(i["ref"]) or i["text"]
-        return reply(items)
+        return reply([self._posted(i) for i in await asyncio.to_thread(self.views.todo)])
+
+    def _posted(self, question: dict) -> dict:
+        """The question with its evidence: that of the post which asked it, but a decision brings its own (its post
+        repeats the options, which are the buttons here). post: where the page finds it with its file."""
+        post = self.notifier.store.last_post(question["ref"])
+        if post is None:
+            return question
+        text = question["text"] if question["kind"] == "decision" else post["text"]
+        return {**question, "text": text, "post": post["id"]}
 
     async def _me(self, request: web.Request) -> web.Response:
         d = request[DEVICE]
         return reply({"id": d["id"], "name": d["name"], "phone": bool(d["phone"]), "push": d["push"] is not None,
                       "push_error": d["push_error"], "prefs": d["prefs"], "key": self.notifier.vapid.public,
+                      "pin": self.actions.has_pin(), "pin_needs_code": not self._just_registered(d),
                       "counted": self.notifier.store.counted(d),
                       "categories": [{"key": k, "name": n} for k, n, _ in CATEGORIES]})
 
@@ -253,7 +307,8 @@ class GoldApp:
         if item is None:
             raise Refused(404, "このお知らせは、もうありません")
         self.notifier.store.mark_read(item["id"])
-        return reply({**item, "file": self._attached(item["file"])})
+        question = await asyncio.to_thread(self.views.question, item["ref"]) if item["category"] == "todo" else None
+        return reply({**item, "file": self._attached(item["file"]), "question": question})
 
     @staticmethod
     def _attached(file: str | None) -> str | None:
@@ -262,7 +317,8 @@ class GoldApp:
         try:
             if p is None or p.suffix not in (".md", ".diff") or p.stat().st_size > MAX_FILE:
                 return None
-            return p.read_text(encoding="utf-8")
+            text = p.read_text(encoding="utf-8")
+            return Exact(text) if p.suffix == ".diff" else text
         except (OSError, UnicodeDecodeError):
             return None
 

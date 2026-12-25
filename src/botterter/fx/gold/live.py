@@ -96,13 +96,25 @@ def parse_status(text: str) -> dict:
     return out
 
 
+def _read_status(p: Path, tries: int = 6) -> str:
+    """The EA moves a new file into place every few seconds, and Windows refuses to open it at that moment. Without
+    another try the live account looked dead for one check (2026-12-25; the app looks every 15 s)."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            if not left:
+                raise
+            time.sleep(0.02)
+
+
 def read_statuses(g: dict, kind: str | None = "live") -> list[dict]:
     """Every status_<login>.txt the host EAs write (kind live / forward), newest first."""
     d = host_dir(g)
     rows = []
     for p in sorted(d.glob("status_*.txt")) if d.exists() else []:
         try:
-            s = parse_status(p.read_text(encoding="utf-8", errors="replace"))
+            s = parse_status(_read_status(p))
         except OSError:
             continue
         if s.get("end") != "1" or (kind and s.get("kind") != kind):
@@ -768,13 +780,13 @@ def by_side(reg: GoldRegistry, g: dict, name: str, version: str, root: Path | No
     return {k: grouped(v, "side") if len(v) else {} for k, v in logs.items()}
 
 
-def retire_by_human(name: str, version: str, user_id, root: Path | None = None) -> str:
-    """A human's このモジュールを外す on Discord: recorded now, dropped by the next build. 'retired', else why not."""
+def retire_by_human(name: str, version: str, user_id, why: str, root: Path | None = None) -> str:
+    """A human's このモジュールを外す: recorded now, dropped by the next build. 'retired', else why not."""
     with registry(root) as reg:
         st = reg.status(name, version)
         if st not in LIVE_STATUSES:
             return f"already {st}" if st == "retired" else st
-        reg.retire(name, version, user_id)
+        reg.retire(name, version, user_id, why)
         return "retired"
 
 

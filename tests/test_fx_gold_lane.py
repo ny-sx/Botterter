@@ -517,14 +517,14 @@ def test_a_module_taken_out_on_discord_during_a_gold_run_stays_out(root, monkeyp
             reg.forward_event(x.name, x.version, "live_entered", {})
     ctx = research._gold_before("RUN1")
     ctx["started"] -= 60
-    assert retire_by_human(m.name, m.version, 42, root) == "retired"
+    assert retire_by_human(m.name, m.version, 42, "x", root) == "retired"
     with GoldRegistry(root=root) as reg:                       # the same event, not written by the ops service
         reg.forward_event(other.name, other.version, "live_retired", {"why": "x", "user_id": "42"})
     rec = research.RunRecord(run_id="RUN1", started=ctx["started"])
     research._gold_after(SimpleNamespace(get=lambda *a, **k: {}), {"reviewer_enabled": False}, rec, ctx, set())
     with GoldRegistry(root=root) as reg:
         assert reg.status(m.name, m.version) == "retired" and reg.status(other.name, other.version) == "live"
-    assert retire_by_human(m.name, m.version, 42, root) == "already retired"
+    assert retire_by_human(m.name, m.version, 42, "x", root) == "already retired"
     assert any("1 rows of forward_events" in w for w in rec.warnings)
 
 

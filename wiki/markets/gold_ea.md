@@ -2,8 +2,8 @@
 
 Human decisions 2026-12-20. A lane of the FX domain for **GOLD only**: daily research finds EA ideas → MT5's strategy
 tester judges them on XM's real ticks (automatically; when it cannot run, a human is asked) → a demo account runs the
-passes forward → a human approves a live candidate on Discord → the worker builds it into the live host on the real
-account (since 2026-12-22; before, a human loaded each build). It overrides "No MQL5 expert advisors" in
+passes forward → a human approves a live candidate (Discord or the GOLD app) → the worker builds it into the live host
+on the real account (since 2026-12-22; before, a human loaded each build). It overrides "No MQL5 expert advisors" in
 `wiki/markets/mt5.md` for GOLD only; the Python engine, the demo lab, the FX gate and the sweep are unchanged.
 
 ## Why an EA lane, why GOLD
@@ -70,7 +70,7 @@ reports/fx_gold/                  gate/ (reports + the exact gated files), tests
   stop (from the start balance, kept in a file so a recompile does not reset it). Since 2026-12-22 a reload on a chart rebuilds today's losses from the deal
   history. Live builds only (human decision 2026-12-22): the week (−8 %), the month (−15 %), the balance peak (−20 %)
   and the start balance (80 %, `live_account_stop_pct`) **halt** the live host: `botterter_gold\halt_<login>.txt`,
-  every position closed, no entry until a human presses 再開 (Discord) or runs `fx gold resume`; the measurements
+  every position closed, no entry until a human presses 再開 (Discord, app) or runs `fx gold resume`; the measurements
   start again from the resume. (2026-12-25) A position closed by hand (phone, web) counts in its module's day and
   trial too: that deal has the magic number 0, so it goes to the module that opened the position (`Opener` in the EA,
   `fetch_deals` in Python).
@@ -346,7 +346,7 @@ the 日報 and the reviews (commit 817bc14).
 - **An account funded after the start** (balance 0 when the host started, as on 2026-12-22): the start balance and
   today's baselines are taken from the first balance after the deposit (`Funded()` in the framework), so the stops
   measure from the deposit without a reload.
-- **Promotion**: 本番に昇格 on Discord (journaled in `secrets/gold_approvals.jsonl` by the ops service: only such
+- **Promotion**: 本番に昇格 on Discord or in the app (journaled in `secrets/gold_approvals.jsonl` by ops: only such
   approvals count; since 2026-12-24 refused while a live version makes the same trades, since 2026-12-25 for a fourth
   module) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
   the forward magic) into the live terminal and recompiles. A running terminal does not reload a recompiled EA
@@ -418,12 +418,22 @@ the 日報 and the reviews (commit 817bc14).
   `gold_live_runbook.md`. The manual channel (`DISCORD_CHANNEL_GOLD_MANUAL`) says what each GOLD channel is for and what
   can be done there (text: `ops/gold_manual.py`; ops posts it at its start and edits it there when it changed).
 - **App** (2026-12-25, human request; `ops/gold_app/`, `gold_app` in `config/settings.yaml`): what the GOLD channels show,
-  as the human's own app on their iPhone and PC: the live account with the open questions, every module with its gate, demo
-  and tests, the 日報 with comments, the results, all posts. It runs inside ops on `127.0.0.1:8788`; `tailscale serve`
+  as the human's own app on their iPhone and PC. Tabs: 本番 (state, open questions, balance, operations, room, positions),
+  成績 (results and trades), 戦略 (every strategy once, by the stage its furthest version has reached; its page says in
+  Japanese what it is about, from `strategies/gold/details_ja.yaml`), フォワード (what the demo has to decide about and what
+  is missing for a live candidacy; live versions run on the demo too, but are listed in 戦略 only), バックテスト (research
+  tests and gates), 研究 (日報 and comments); all posts behind the bell. It runs inside ops on `127.0.0.1:8788`; `tailscale serve`
   gives it an https address for the human's own devices, never the internet. A device is registered with a code from
   Discord's `/gold_app` (10 minutes, admins). Notifications go by Web Push, encrypted for the device. Every event of ops
   goes to Discord first, then to the app (`fan.py`), and the screens use the functions behind the Discord posts, so both
-  say the same. So far it only shows and notifies. Set-up, faults and the off switch: runbook section 10.
+  say the same. No emoji (`text.py` takes them out of the posts; human wish). Set-up, faults, off switch: runbook
+  section 10.
+- **Operations from the app** (`ops/gold_app/actions.py`, human decision 2026-12-25): the panel's functions, with
+  `app:<device id>` where Discord's buttons record `discord:<user id>`. Stopping needs one press (the stop file is written
+  before anything else can fail); what cannot be taken back is asked once more, and the press counts only for the question
+  as it stands at that moment; whatever lets the account trade again, a promotion and a merge need the PIN (scrypt, 5
+  wrong ones in a row lock it for 15 minutes and are told on Discord). The outcome goes to the page, to Discord, the inbox
+  and the other devices. The EA alone sends orders, as before.
 - **Alerts** (`ops/gold_watch.py`): the host's halts; a stale status file (> `stale_min`) with the reason (nobody is
   logged on after a reboot, or MT5 is down), algo trading off, disconnected for longer than ~2 minutes (MT5 drops for
   5-35 s about once a day), no calendar, a demo login; a position still open 2 minutes into a release window or a rest;

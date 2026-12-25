@@ -49,15 +49,33 @@ LOADED_WAIT_S = 90
 REST = {"1h": ("1 時間", 3600), "4h": ("4 時間", 4 * 3600), "day": ("翌営業日まで", None)}
 STOP_JA = {"peak_dd": "残高の最高値からの下落が上限を超えました", "week_loss": "今週の損失が上限を超えました",
            "month_loss": "今月の損失が上限を超えました", "account_stop": "残高が開始時からの下限を割りました"}
-PERSON = "人間が Discord で外しました"
 _DECIDING = threading.Lock()       # one decision at a time: two presses must not both pass the same check
+_READ: list[dict] = []             # the last GOLD settings that could be read
 
 
 def settings() -> tuple[dict, dict]:
     from ..fx.settings import load_fx_settings
 
     cfg = load_fx_settings()
-    return cfg, load_gold_settings(cfg)
+    _READ[:] = [load_gold_settings(cfg)]
+    return cfg, _READ[0]
+
+
+def settings_to_stop() -> dict:
+    """The GOLD settings for 本番を全停止, which must work while a settings file is broken (a typo): then the last ones
+    that could be read."""
+    try:
+        return settings()[1]
+    except Exception:                       # noqa: BLE001
+        if not _READ:
+            raise
+        log.exception("gold panel: the settings cannot be read, the account is stopped with the last ones")
+        return _READ[0]
+
+
+def _person(who: str) -> tuple[str, str]:
+    """(where, the id in the journal of approvals) of discord:<user id> or app:<device id>."""
+    return ("アプリ", who) if who.startswith("app:") else ("Discord", who.removeprefix("discord:"))
 
 
 def num(s: dict | None, key: str) -> float:
@@ -205,7 +223,7 @@ def states(snap: dict) -> list[tuple[str, str]]:
     if fresh and s.get("news_window") == "1":
         out.append(("⏳", f"指標の時間帯なので {C.jst_text(g, num(s, 'next_news_to'))} まで新規を止めています"))
     if fresh and not int(num(s, "modules")):
-        out.append(("ℹ", "本番のモジュールはまだありません"))
+        out.append(("ℹ", "本番で動く戦略は、まだありません"))
     elif fresh and num(s, "balance") <= 0:
         out.append(("ℹ", "入金を待っています"))
     return out
@@ -429,10 +447,15 @@ def cancel(g: dict, value: str, who: str, root: Path | None = None) -> str:
     return _answer(f"🗑 取り消しました: {text}", f"取り消しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
-def remove(g: dict, key: str, user_id: int, root: Path | None = None) -> str:
+def remove_question(key: str) -> str:
+    return f"`{key.partition('@')[0]}` を本番から外しますか？ すぐに建玉を閉じて止めます。戻すにはゲートからやり直しです。"
+
+
+def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
     """このモジュールを外す: stopped on the live host first, then the journaled record; the next worker cycle rebuilds."""
     name, _, version = key.partition("@")
-    who, asked = f"discord:{user_id}", time.time()
+    (place, person), asked = _person(who), time.time()
+    why = f"人間が {place} で外しました"
     with L.registry(root) as reg:
         st = reg.status(name, version)
         magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
@@ -440,11 +463,11 @@ def remove(g: dict, key: str, user_id: int, root: Path | None = None) -> str:
         return f"`{name}` は本番にありません（いまの状態: {L.STATUS_JA.get(st, st)}）。"
     control_id, fault = 0, None
     try:
-        control_id = C.stop_module(g, magic, name, version, PERSON)["id"]
+        control_id = C.stop_module(g, magic, name, version, why)["id"]
     except (C.ControlBusy, OSError) as x:           # the record below still takes it out at the next build
         log.exception("gold panel: %s was not stopped at once", name)
         fault = x
-    L.retire_by_human(name, version, user_id, root)
+    L.retire_by_human(name, version, person, why, root)
     if fault is not None:
         C.log_op(C.STOP, f"`{name}` を外す", who, root, False)
         return (f"⚠ `{name}` を外す記録はしましたが、すぐには止められませんでした（{fault}）。次の GOLD ワーカー（15 分ごと、"
@@ -455,7 +478,7 @@ def remove(g: dict, key: str, user_id: int, root: Path | None = None) -> str:
                    f"`{name}` を外す指示は出しましたが、まだ効いていません。", e)
 
 
-def decide(g: dict, key: str, promote: bool, user_id: int, root: Path | None = None) -> str:
+def decide(g: dict, key: str, promote: bool, who: str, root: Path | None = None) -> str:
     """本番に昇格 / 見送り under a candidate's question: the journaled record; the next worker cycle builds it in. Always in
     the real books, also while the live build rehearses. Real money: what cannot be checked is not promoted."""
     name, _, version = key.partition("@")
@@ -469,18 +492,17 @@ def decide(g: dict, key: str, promote: bool, user_id: int, root: Path | None = N
                 # one of them is live: two would risk twice on every signal
                 same = same_as(reg, g, name, version)
                 if same:
-                    who = "、".join(f"`{s['name']}` v{s['version']}（{s['share']:.0%}）" for s in same)
-                    raise GoldRefused(f"昇格していません。本番の {who} と取引が重なっていて、本番では 1 本だけにする決まりです。"
-                                      f"`{name}` に替えるなら、先に本番のほうの「このモジュールを外す」を押してから、もう一度"
-                                      "押してください")
+                    others = "、".join(f"`{s['name']}` v{s['version']}（{s['share']:.0%}）" for s in same)
+                    raise GoldRefused(f"昇格していません。本番の {others} と取引が重なっていて、本番では 1 本だけにする決まりです。"
+                                      f"`{name}` に替えるなら、先に本番のほうを外してから、もう一度押してください")
                 # (human decision 2026-12-25) 0.01 lot goes in above 1 % too, so the cap on the open risk does not hold
                 # it: 10 % of the balance with 3 modules in the worst hour of a year, 21 % with 11
                 on = [f"`{n}` v{v}" for n, v in reg.slots().values() if reg.status(n, v) in L.LIVE_STATUSES]
                 if len(on) >= int(g["live"]["max_modules"]):
                     raise GoldRefused(f"昇格していません。本番で同時に動かすのは {g['live']['max_modules']} 本までの決まりです"
-                                      f"（いま {'、'.join(on)}）。`{name}` に替えるなら、先に操作パネルの「モジュールを外す」で"
-                                      "1 本外してから、もう一度押してください")
-            reg.approve(name, version, "approve" if promote else "decline", user_id,
+                                      f"（いま {'、'.join(on)}）。`{name}` に替えるなら、先に 1 本を本番から外してから、もう一度"
+                                      "押してください")
+            reg.approve(name, version, "approve" if promote else "decline", _person(who)[1],
                         load_pinned(name, version, root).sha256)
     except GoldRefused:
         raise
@@ -554,6 +576,19 @@ def parse_event(when: str, minutes: str, now_s: float | None = None) -> tuple[fl
     if not m[2] and t + timedelta(minutes=n[-1]) <= now:         # only a time, and it is over today
         t += timedelta(days=1)
     return t.timestamp() - 60 * n[0], t.timestamp() + 60 * n[-1]
+
+
+def attempt(fn: Callable[..., str], *args) -> str:
+    """An operation's answer; what went wrong becomes one too (also in the GOLD app, gold_app/actions.py)."""
+    try:
+        return fn(*args)
+    except C.ControlBusy:
+        return "⚠ 別の操作と重なりました。効いていないので、もう一度押してください。"
+    except GoldRefused as e:
+        return f"できませんでした: {e}"
+    except Exception as e:  # noqa: BLE001 - the human must hear that it did not work
+        log.exception("gold operation %s failed", getattr(fn, "__name__", fn))
+        return f"⚠ 失敗しました（{type(e).__name__}: {e}）。{C.PHONE}"
 
 
 # ------------------------------------------------------------------ Discord: the buttons
@@ -640,15 +675,7 @@ async def run(bot: Any, interaction: discord.Interaction, fn: Callable[..., str]
     """Do it in a thread (it waits for the EA), answer in the channel, and bring the panel up to date."""
     if not interaction.response.is_done():
         await interaction.response.defer(thinking=True)
-    try:
-        text = await asyncio.to_thread(fn, *args)
-    except C.ControlBusy:
-        text = "⚠ 別の操作と重なりました。効いていないので、もう一度押してください。"
-    except GoldRefused as e:
-        text = f"できませんでした: {e}"
-    except Exception as e:  # noqa: BLE001 - the human must hear that it did not work
-        log.exception("gold operation %s failed", getattr(fn, "__name__", fn))
-        text = f"⚠ 失敗しました（{type(e).__name__}: {e}）。{C.PHONE}"
+    text = await asyncio.to_thread(attempt, fn, *args)
     await interaction.followup.send(f"<@{interaction.user.id}> {text}"[:MAX_TEXT])
     if bot.gold_panel is not None:
         bot.gold_panel.wake.set()
@@ -660,9 +687,9 @@ async def handle(bot: Any, interaction: discord.Interaction, action: str, key: s
     who = f"discord:{interaction.user.id}"
     if action == "goldevent":                       # a modal must be the first answer
         return await interaction.response.send_modal(GoldEventModal(bot))
-    g = settings()[1]
+    g = settings_to_stop() if action == "goldkill" else settings()[1]
     if action in ("goldcand", "goldskip"):
-        return await run(bot, interaction, decide, g, key, action == "goldcand", interaction.user.id)
+        return await run(bot, interaction, decide, g, key, action == "goldcand", who)
     value = ((interaction.data or {}).get("values") or [""])[0]
     if action == "goldkill":
         asked = time.time()
@@ -677,13 +704,13 @@ async def handle(bot: Any, interaction: discord.Interaction, action: str, key: s
     if action == "goldpick":
         name = value.partition("@")[0]
         return await interaction.response.send_message(
-            f"`{name}` を本番から外しますか？ すぐに建玉を閉じて止めます。戻すにはゲートからやり直しです。",
+            remove_question(value),
             view=ConfirmView(bot, f"{name} を外す", "goldretireyes", interaction.id, value), ephemeral=True)
     if action in ("goldresumeyes", "goldretireyes"):
         await interaction.response.edit_message(content="実行しています…（結果はこのチャンネルに出ます）", view=None)
         if action == "goldresumeyes":
             return await run(bot, interaction, resume, g, who)
-        return await run(bot, interaction, remove, g, key.partition(":")[2], interaction.user.id)
+        return await run(bot, interaction, remove, g, key.partition(":")[2], who)
     if action in ("goldpause", "goldunpause"):
         return await run(bot, interaction, pause, g, action == "goldpause", who)
     if action == "goldrest" and value in REST:
@@ -691,7 +718,7 @@ async def handle(bot: Any, interaction: discord.Interaction, action: str, key: s
     if action == "goldcancel" and re.fullmatch(r"\d+-\d+", value):
         return await run(bot, interaction, cancel, g, value, who)
     if action == "goldretire":
-        return await run(bot, interaction, remove, g, key, interaction.user.id)
+        return await run(bot, interaction, remove, g, key, who)
     if action == "goldrestart":
         return await run(bot, interaction, restart, g, who)
     await interaction.response.send_message("パネルが古いようです。`/gold` で出し直してください。", ephemeral=True)

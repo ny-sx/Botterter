@@ -379,9 +379,14 @@ def test_research_sessions_cut_the_end_and_count_the_budgets(tmp_path, root, mon
     p = write_module(root)
     tst = T.Tester(cfg, g, root, launcher=FakeLauncher(root, tmp_path / "common"))
     res, text = G.run_test(p, None, "2025-03-01", "2026-01-01", cfg, g, root, tester=tst)
+    assert "has no line in strategies/gold/summaries_ja.yaml" in text                   # what the research run forgot
+    assert "has no entry in strategies/gold/details_ja.yaml" in text
+    for f in ("summaries_ja.yaml", "details_ja.yaml"):
+        (root / "strategies" / "gold" / f).write_text(f"{res.spec.module.name}: 説明\n", encoding="utf-8")
     assert res.spec.to_date == date(2025, 6, 1) and "cut" in text and res.spec.research_run == "R1"
     assert (root / "reports" / "fx_gold" / "tests").exists()
-    res, _ = G.run_test(p, "slow=100", None, None, cfg, g, root, tester=tst)
+    res, text = G.run_test(p, "slow=100", None, None, cfg, g, root, tester=tst)
+    assert "_ja.yaml" not in text
     assert res.spec.to_date == date(2025, 6, 1) and res.spec.from_date == date(2025, 6, 1) - timedelta(days=180)
     with pytest.raises(G.GoldRefused, match="tests_per_run"):
         G.run_test(p, None, None, None, cfg, g, root, tester=tst)

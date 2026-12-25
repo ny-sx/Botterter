@@ -277,13 +277,14 @@ class GoldRegistry:
                         "(?, ?, ?, ?, ?, ?)", (ts, name, version, decision, str(user_id), module_hash))
         self.db.commit()
 
-    def retire(self, name: str, version: str, user_id) -> None:
-        """A human's このモジュールを外す on Discord: `live_retired`, journaled like an approval. Until 2026-12-24 it was
-        not, and the clean-up after a research run put a module taken out during the run back into the live host."""
+    def retire(self, name: str, version: str, user_id, why: str = "人間が Discord で外しました") -> None:
+        """A human's このモジュールを外す on Discord or in the GOLD app: `live_retired`, journaled like an approval. Until
+        2026-12-24 it was not, and the clean-up after a research run put a module taken out during the run back into the
+        live host."""
         ts = self._journal(name, version, "retire", user_id)
         self.db.execute("insert into forward_events (ts, name, version, event, detail_json) values (?, ?, ?, ?, ?)",
                         (ts, name, version, "live_retired",
-                         json.dumps({"why": "人間が Discord で外しました", "user_id": str(user_id)}, ensure_ascii=False)))
+                         json.dumps({"why": why, "user_id": str(user_id)}, ensure_ascii=False)))
         self.db.commit()
 
     def journaled(self, row) -> bool:

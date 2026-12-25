@@ -5,7 +5,7 @@ Execution venue: Hyperliquid perps. Reference data: Binance USD-M, Bybit linear 
 
 ## Hard rules (never break)
 1. **Never edit anything in `src/`, `tests/`, `agents/`, `scripts/`, `config/` (except `config/scanners.yaml`), `CLAUDE.md`, `pyproject.toml`, or `state/*.sqlite`.** These are human-owned: the framework, the gate, the risk limits and the safety rails. Unattended runs enforce this: edits are denied, and any change is detected by hash and restored afterwards. Agents write only to `hypotheses/`, `strategies/`, `wiki/`, `reports/`, `research/` (scratch) and `config/scanners.yaml`. Append-only records (gate calls, screens, confirmations, ledger events) are verified after every unattended run and restored if changed.
-2. **Never place real orders, create API keys, or touch wallets/secrets.** Live deployment happens only via the deployment ladder after human approval on Discord.
+2. **Never place real orders, create API keys, or touch wallets/secrets.** Live deployment happens only via the deployment ladder after human approval on Discord (GOLD: or in the human's own GOLD app).
 3. **Never** trade/analyse prediction markets, sanctioned addresses, or mixers.
 4. Record every hypothesis you test in `wiki/` — **including failures**: strategies in `wiki/failed/`, screened hypotheses as one line each in `wiki/hypotheses.md`. Read `wiki/index.md`, `wiki/hypotheses.md` and search `wiki/` before starting a new idea so you do not repeat work.
 5. Backtests must include fees and slippage (see `wiki/markets/hyperliquid.md`) and out-of-sample validation. Do not report in-sample results as evidence.
@@ -16,7 +16,7 @@ Execution venue: Hyperliquid perps. Reference data: Binance USD-M, Bybit linear 
 - `src/botterter/data/` Parquet lake (`data/<dataset>/exchange=<ex>/date=<YYYY-MM-DD>/`), DuckDB access via `botterter.data.query.connect()`.
 - `config/settings.yaml` tunables (agents may propose edits); `config/risk_limits.yaml` human-only.
 - `wiki/` shared memory for agents; `reports/` daily reports.
-- `secrets/` is off-limits (ledger, approvals, kill switch, keys). Approvals and the kill switch are Discord-only.
+- `secrets/` is off-limits (ledger, approvals, kill switch, keys). Approvals and the kill switch are Discord-only; for GOLD the human's own app has them too (human decision 2026-12-25, `agents/rules/gold.md`).
 
 ## Domains (each has its own rules file: read it before working there)
 - **HL crypto** (Hyperliquid perps; data views, discovery, confirmations, the HL gate, runtime, paper, live sizing): `agents/rules/hl.md`.

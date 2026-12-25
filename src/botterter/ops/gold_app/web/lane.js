@@ -1,0 +1,117 @@
+// フォワード (what the demo account has to decide about) and バックテスト (tests and gates on past prices), with the page
+// of one test.
+import {columns, curve} from "./charts.js";
+import {md} from "./md.js";
+import {api} from "./net.js";
+import {card, chip, day, empty, fold, h, heroPnl, icon, isoDay, item, line, list, more, notice, num, percent, pnl,
+  small, stamp, table, tabs, tiles} from "./ui.js";
+
+export const PASSED = {strong: "強い合格", standard: "標準合格", weak: "弱い合格"};
+export const verdict = (passed, tier) => h("span", {class: `verdict ${passed ? "yes" : "no"}`},
+  icon(passed ? "check" : "cross"), passed ? PASSED[tier] ?? "合格" : "不合格");
+
+// ---------------------------------------------------------------- フォワード
+export async function forward() {
+  const d = await api("forward");
+  if (!d.groups.length) return card(null, empty("デモで確認中の戦略は、まだありません"));
+  return h("div", {},
+    h("section", {class: "group top"}, h("p", {class: "label"}, "デモの損益（確認中の戦略の合計）"), heroPnl(d.net),
+      h("p", {class: "small"}, pnl(d.r, "R"), `　決済 ${num(d.trades)} 回`,
+        d.today.trades > 0 && ["　今日 ", pnl(d.today.net)])),
+    h("div", {class: "cols"},
+      h("div", {}, card(null, curve("forward", {title: "累計の損益（デモ）", points: d.curve})
+          ?? empty("グラフは 2 日目から出ます"),
+        small(`枠 ${d.slots[0]} / ${d.slots[1]} 本`, d.evaluated && `　進み具合は ${stamp(d.evaluated)} の集計`),
+        fold("rules", "本番候補になる条件・デモから外れる条件", () => md(d.rules.join("\n"))))),
+      h("div", {}, d.groups.map((g) => list(`${g.title} ${g.items.length} 本`, g.items.map(onDemo))))));
+}
+
+const goal = (name, have, need, digits) => {
+  const part = need > 0 ? Math.min(1, Math.max(0, have / need)) : 1;
+  const bar = h("i", {});
+  bar.style.width = `${part * 100}%`;
+  return h("div", {class: part >= 1 ? "done" : null}, h("span", {}, name),
+    h("span", {}, `${num(have, digits)} / ${num(need, digits)}`), h("div", {class: "track"}, bar));
+};
+
+function onDemo(m) {
+  const x = m.demo;
+  return item(`#/module/${m.name}@${m.version}`, line(h("b", {}, m.name), x ? pnl(x.r, "R", "b") : chip(m.status_ja)),
+    m.summary && h("p", {class: "small clamp"}, m.summary),
+    x && m.status === "forward" && h("div", {class: "goals"}, goal("営業日", x.days, x.due_days, 0),
+      goal("決済", x.closes, x.need_closes, 0), goal("強さ t", x.t, x.need_t, 1)),
+    x && x.warnings.map((w) => notice("fault", w)));
+}
+
+// ---------------------------------------------------------------- バックテスト
+export async function backtests() {
+  const d = await api("backtests");
+  if (!d.count && !d.gates.length) return card(null, empty("テストとゲートの記録は、まだありません"));
+  const passed = d.gates.filter((g) => g.gate?.passed).length;
+  return h("div", {class: "read"},
+    small("過去の値動きでの成績です。研究 AI の探索テストと、本番前の合否を決めるゲートがあります。"),
+    tabs("backtests", {tests: [`探索テスト ${num(d.count)}`, () => tests(d)],
+      gates: [`ゲート ${d.gates.length}`, () => list(`${d.gates.length} 本のうち ${passed} 本が合格`, d.gates.map(gated),
+        d.gates.length === 0 && empty("まだありません"))]}));
+}
+
+const gated = (m) => item(`#/module/${m.name}@${m.version}`,
+  line(h("b", {}, m.name), m.gate ? verdict(m.gate.passed, m.tier) : chip(m.status_ja)),
+  m.summary && h("p", {class: "small clamp"}, m.summary),
+  line([stamp(m.gate?.ts ?? m.ts).split(" ")[0], m.gate?.passed && `　${m.status_ja}`],
+    typeof m.gate?.r === "number" && ["最終確認 ", pnl(m.gate.r, "R")], "small"));
+
+/** The tests of one module in a row belong together: tried one after the other with other settings. */
+function tests(d) {
+  const blocks = [];
+  for (const t of d.tests) {
+    if (blocks.at(-1)?.[0].name === t.name) blocks.at(-1).push(t);
+    else blocks.push([t]);
+  }
+  const block = (ts) => h("section", {class: "group"},
+    h("h2", {}, ts[0].ts ? day(ts[0].ts) : "日時の記録なし"),
+    h("div", {class: "card list"}, h("a", {class: "item head", href: `#/module/${ts[0].name}`}, h("b", {}, ts[0].name),
+      ts[0].summary && h("p", {class: "small clamp"}, ts[0].summary)),
+    more(`block:${ts[0].id}`, ts, 4, (xs) => h("div", {}, xs.map((t) => testRow(t))))));
+  return h("div", {}, more("blocks", blocks, 12, (xs) => h("div", {}, xs.map(block))),
+    d.tests.length < d.count && small(`新しいほうから ${d.tests.length} 回分です。前のものは、それぞれの戦略の画面にあります。`));
+}
+
+const month = (iso) => iso ? isoDay(iso.slice(0, 7)) : "—";
+/** The months of a test, or its days when it lies within one month. */
+const span = (t) => [t.from, t.to].map(month(t.from) === month(t.to) ? isoDay : month).join("〜");
+export const testRow = (t, version) => item(`#/test/${t.id}`,
+  line(t.params || "既定の設定", t.why ? h("small", {}, t.why) : pnl(t.net, "円", "b")),
+  line([span(t), !t.why && `　${num(t.trades)} 回`, !t.why && t.pf ? `　PF ${num(t.pf, 2)}` : "",
+    version && t.version !== version && "　別の版"], !t.why && pnl(t.r, "R"), "small"));
+
+export async function test({args: [id]}) {
+  const d = await api(`test/${id}`);
+  return h("div", {class: "read"},
+    h("section", {class: "group top"}, h("h2", {class: "title"}, d.name), d.summary && h("p", {}, d.summary),
+      d.failed ? notice("fault", d.failed) : [heroPnl(d.net),
+        h("p", {class: "small"}, pnl(d.r, "R"), `　${num(d.trades)} 回`)],
+      d.mismatch && notice("fault", `取引記録とテスターの合計が違います: ${d.mismatch}`)),
+    (d.curve.length > 1 || d.stats) && card(null, curve(`test:${id}`, {title: "累計の損益", points: d.curve}),
+      d.stats && stats(`test:${id}`, d.stats)),
+    !d.failed && !d.stats && card(null, empty("取引の記録が残っていません")),
+    card("条件", h("dl", {class: "facts"}, [["設定", d.params || "既定の設定"], ["期間", `${isoDay(d.from)}〜${isoDay(d.to)}`],
+      ["実行", stamp(d.ts)], d.quality !== null && ["実ティック", percent(d.quality)], d.symbol && ["銘柄", d.symbol]]
+      .filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
+    h("a", {class: "big", href: `#/module/${d.name}@${d.version}`}, "この戦略を見る")),
+    small("研究 AI の探索テストです。いちばん新しい期間は、ゲートの最終確認に取っておくので含みません。"));
+}
+
+/** What a list of trades adds up to: the figures, the months, and how the trades split. */
+export function stats(id, st) {
+  const one = [["取引", `${num(st.trades)} 回`], ["勝率", percent(st.win_rate)], ["PF", num(st.pf, 2)],
+    ["最大の下落", `${num(st.max_dd_r, 1)} R`], ["平均の保有", `${num(st.avg_hold_min)} 分`]];
+  const split = (rows, name) => table([name, "損益", "R", "取引"],
+    rows.map((x) => [x.key, pnl(x.net), pnl(x.r, "R"), `${x.trades} 回`]), [1, 2, 3]);
+  return [tiles(one),
+    columns(`months:${id}`, {title: "月ごとの損益", head: "月", items: st.months.map((m) => ({
+      label: isoDay(m.key).slice(2), long: isoDay(m.key), value: m.net, r: m.r, trades: m.trades}))}),
+    fold(`split:${id}`, "内訳（向き・時刻・決済の理由）", () => [split(st.sides, "向き"),
+      split(st.hours.map((x) => ({...x, key: `${x.key} 時`})), "時刻"), small("時刻はサーバーの時計です（日本時間は +7 時間、夏は +6 時間）。"),
+      table(["決済の理由", "取引"], st.reasons.map((x) => [x.key, `${x.trades} 回`]), [1])])];
+}

@@ -109,7 +109,7 @@ def test_the_forward_modules_run_with_the_live_code_and_the_real_records_stay(pc
 def test_a_module_leaves_the_rehearsal_only(pc):
     _start(pc)
     _on(pc, "777", control="99999999999", ago=-2)                                     # it answers at once
-    text = P.remove(pc.g, f"{pc.a.name}@{pc.a.version}", 7, pc.root)
+    text = P.remove(pc.g, f"{pc.a.name}@{pc.a.version}", "discord:7", pc.root)
     assert text.startswith("⏹")
     out = L.update_live_host(pc.g, pc.root, launcher=pc.fl)
     assert "1 modules" in out and f"gold_two_bb_{pc.b.version}" in pc.mq5.read_text(encoding="utf-8")

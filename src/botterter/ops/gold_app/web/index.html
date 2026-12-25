@@ -7,8 +7,8 @@
 <meta name="robots" content="noindex">
 <meta name="version" content="{{version}}">
 <meta name="format-detection" content="telephone=no">
-<meta name="theme-color" content="#f4f3f0" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#262624" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-title" content="GOLD EA">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
@@ -18,12 +18,13 @@
 </head>
 <body>
 <header id="top">
-<button id="back" type="button" aria-label="戻る" hidden></button>
+<button id="back" class="round" type="button" aria-label="戻る" hidden></button>
 <h1 id="title">GOLD EA</h1>
-<button id="refresh" type="button" aria-label="新しくする"></button>
-<a id="gear" href="#/settings" aria-label="設定"></a>
+<a id="bell" class="round" href="#/inbox" aria-label="お知らせ"></a>
+<a id="gear" class="round" href="#/settings" aria-label="設定"></a>
 </header>
 <nav id="tabs" aria-label="画面"></nav>
-<main id="main" aria-busy="true"><p class="empty">読み込んでいます…</p></main>
+<main id="main" aria-busy="true"><div class="wait"><i></i><i></i><i></i></div></main>
+<div id="bars" role="status"></div>
 </body>
 </html>

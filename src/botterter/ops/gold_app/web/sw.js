@@ -1,8 +1,9 @@
 // The app's service worker: it keeps the pages for when the PC cannot be reached, and shows the notifications.
 // The figures (/api/) are never kept here: the live screen keeps its last state itself and says how old it is.
 const CACHE = "gold-app";
-const SHELL = ["/", "/app.css", "/app.js", "/ui.js", "/net.js", "/charts.js", "/live.js", "/research.js", "/inbox.js",
-  "/settings.js", "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png"];
+const SHELL = ["/", "/app.css", "/app.js", "/ui.js", "/md.js", "/net.js", "/act.js", "/charts.js", "/live.js",
+  "/results.js", "/strategy.js", "/lane.js", "/research.js", "/inbox.js", "/settings.js", "/manifest.webmanifest",
+  "/icon-180.png", "/icon-192.png", "/icon-512.png"];
 const PATIENCE_MS = 4000;                             // then the kept page is shown,
 const SILENT_MS = 20000;                              // and for so long the other files are not asked for either
 let silentSince = -SILENT_MS;

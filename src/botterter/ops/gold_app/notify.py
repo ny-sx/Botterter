@@ -68,7 +68,8 @@ class Notifier:
         """Every notification was sent or given up (ops restarts after a merge only then)."""
         return self.outbox.empty() and not self.sending
 
-    def _spawn(self, work: Coroutine) -> None:
+    def spawn(self, work: Coroutine) -> None:
+        """Something ops must not be restarted in the middle of (`idle`)."""
         self.sending.add(task := asyncio.create_task(work))
         task.add_done_callback(self.sending.discard)
 
@@ -79,8 +80,21 @@ class Notifier:
             async with aiohttp.ClientSession() as http:
                 await self._deliver_safely(http, device, {
                     "id": 0, "category": "live",
-                    "text": "🔔 テスト通知です。これが見えれば、本番の警報もこの端末に届きます。"}, ())
-        self._spawn(go())
+                    "text": "テスト通知です。これが見えれば、本番の警報もこの端末に届きます。"}, ())
+        self.spawn(go())
+
+    async def done(self, text: str, device: dict, account: bool, shown: bool) -> None:
+        """The outcome of an operation from the app: on Discord, in the inbox, and about the account on the devices too,
+        but not on the one whose page has it already (shown)."""
+        await self.say.put({"kind": "gold_live" if account else "autofix", "domain": "gold",
+                            "text": f"アプリ（{device['name']}）から: {text}"})
+        category = "live" if account else "research"
+        item = self.store.add(category, text, now_s=self.clock())
+        if shown:
+            self.store.mark_read(item)
+        if account:
+            self.outbox.put_nowait({"id": item, "category": category, "text": text,
+                                    "but": device["id"] if shown else None})
 
     async def run(self) -> None:
         """Send what is taken, each notification on its own: one that has to wait does not hold up the next."""
@@ -89,8 +103,8 @@ class Notifier:
                 while True:
                     item = await self.outbox.get()
                     for d in self.store.devices():
-                        if d["push"] and d["prefs"].get(item["category"]):
-                            self._spawn(self._deliver_safely(http, d, item))
+                        if d["push"] and d["prefs"].get(item["category"]) and d["id"] != item.get("but"):
+                            self.spawn(self._deliver_safely(http, d, item))
             finally:
                 for task in self.sending:
                     task.cancel()

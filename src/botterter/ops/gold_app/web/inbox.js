@@ -1,6 +1,8 @@
 // お知らせ: every GOLD post by time, with a filter by kind.
+import {reply} from "./act.js";
+import {md} from "./md.js";
 import {api, post} from "./net.js";
-import {ago, card, chip, clock, day, empty, h, md, press} from "./ui.js";
+import {ago, card, clock, day, dot, empty, h, icon, item, line, list, press, small} from "./ui.js";
 
 let category = "";
 let pages = 1;                                        // how many of them are open, for the way back from a post
@@ -10,13 +12,13 @@ const plain = (t) => t.replace(/<t:(\d+)(?::\w)?>/g, (_, ts) => ago(Number(ts)))
   .replace(/\*\*|`|^-#\s|^#{1,6}\s|^>\s?/gm, "");
 
 function entry(x, me, names) {
-  const fresh = !x.read && me.counted.includes(x.category);           // the same ones as in the number on the tab
+  const fresh = !x.read && me.counted.includes(x.category);           // the same ones as in the number on the bell
   const [first, ...rest] = plain(x.text).split("\n").filter((l) => l.trim());
-  return h("a", {class: "row link", href: `#/inbox/${x.id}`},
-    h("div", {},
-      h("p", {class: "small"}, fresh && h("span", {class: "new"}, "未読"),
-        `${clock(x.ts)}・${names[x.category] ?? ""}`, x.file && "・📎"),
-      h("p", {}, h("b", {}, first)), rest.length > 0 && h("p", {class: "small clamp"}, rest.join(" "))));
+  return item(`#/inbox/${x.id}`,
+    line([fresh && [dot("new"), h("span", {class: "sr"}, "未読 ")], names[x.category] ?? "", x.file && icon("file")],
+      clock(x.ts), "small meta"),
+    h("p", {class: `subject ${fresh ? "fresh" : ""}`}, first),
+    rest.length > 0 && h("p", {class: "small clamp"}, rest.join(" ")));
 }
 
 export async function inbox({me, again}) {
@@ -24,15 +26,16 @@ export async function inbox({me, again}) {
   const load = (before) => api(`inbox?category=${category}${before ? `&before=${before}` : ""}`);
   const items = await load();
   for (let k = 1; k < pages && items.length === k * PAGE; k += 1) items.push(...await load(items.at(-1).id));
-  const list = h("div", {class: "card flush"});
+  const days = h("div", {});
   let last = "";
+  let of = null;
   const add = (xs) => {
     for (const x of xs) {
-      if (day(x.ts) !== last) list.append(h("h2", {class: "group"}, last = day(x.ts)));
-      list.append(entry(x, me, names));
+      if (day(x.ts) !== last) days.append(list(last = day(x.ts), of = h("div", {})));
+      of.append(entry(x, me, names));
     }
     if (xs.length && xs.length % PAGE === 0) {
-      list.append(h("button", {class: "quiet", onclick: press(async (button) => {
+      days.append(h("button", {class: "text", type: "button", onclick: press(async (button) => {
         const older = await load(xs.at(-1).id);
         pages += 1;
         button.remove();
@@ -51,32 +54,32 @@ export async function inbox({me, again}) {
     await again();
   };
   const unread = !category && items.some((x) => !x.read && me.counted.includes(x.category));
-  return h("div", {},
+  return h("div", {class: "read"},
     h("div", {class: "filters", role: "group", "aria-label": "種類で絞り込む"},
-      [{key: "", name: "全部"}, ...me.categories].map((c) =>
-        h("button", {"aria-pressed": String(c.key === category), onclick: only(c.key)}, c.name))),
-    unread && h("p", {class: "right"}, h("button", {class: "quiet", onclick: press(allRead)}, "すべて既読にする")),
-    items.length ? list : card(null, empty("まだ、お知らせはありません")));
+      [{key: "", name: "すべて"}, ...me.categories].map((c) => h("button", {type: "button",
+        "aria-pressed": String(c.key === category), onclick: only(c.key)}, c.name))),
+    unread && h("p", {class: "right"}, h("button", {class: "text", type: "button", onclick: press(allRead)},
+      "すべて既読にする")),
+    items.length ? days : card(null, empty("まだ、お知らせはありません")));
 }
 
-/** Where a post leads: its module, test or 日報; questions wait on the first screen. */
+/** Where a post leads: its module, test or 日報. */
 function target(ref) {
-  const [kind, ...rest] = (ref ?? "").split("/");
-  const page = {module: "モジュールの記録", test: "テストの記録", report: "日報"}[kind];
-  if (page) return [`#/${ref}`, page];
-  return rest.length ? ["#/live", "本番の画面（要対応）"] : null;
+  const page = {module: "この戦略", test: "このテスト", report: "この日報"}[(ref ?? "").split("/")[0]];
+  return page && [`#/${ref}`, page];
 }
 
 export async function post1({args: [id], me}) {
   const x = await api(`inbox/${id}`);
   const to = target(x.ref);
+  const kind = (l) => /^\+(?!\+\+)/.test(l) ? "added" : /^-(?!--)/.test(l) ? "gone" : null;
+  const kinds = me.categories.find((c) => c.key === x.category);
   return h("div", {class: "read"},
-    h("p", {class: "chips"}, chip(me.categories.find((c) => c.key === x.category)?.name ?? "お知らせ"),
-      h("small", {}, `${day(x.ts)} ${clock(x.ts)}（${ago(x.ts)}）`)),
+    small(kinds?.name ?? "お知らせ", `　${day(x.ts)} ${clock(x.ts)}（${ago(x.ts)}）`),
     h("article", {class: "card"}, md(x.text)),
-    to && h("p", {}, h("a", {class: "button", href: to[0]}, `${to[1]}を開く`)),
-    x.file && h("section", {class: "card"}, h("h2", {}, "添付"),
-      /^(diff|---|\+\+\+|@@)/m.test(x.file) ? h("pre", {tabindex: "0"}, x.file.split("\n").map((l) =>
-        [h("span", {class: /^\+(?!\+\+)/.test(l) ? "plus" : /^-(?!--)/.test(l) ? "minus" : null}, l), "\n"]))
-          : md(x.file)));
+    x.question && h("div", {class: "card"}, reply(x.question)),
+    x.category === "todo" && !x.question && small("この質問には、もう答えが出ています。"),
+    to && h("a", {class: "big", href: to[0]}, `${to[1]}を開く`),
+    x.file && card("添付", /^(diff|---|\+\+\+|@@)/m.test(x.file)
+      ? h("pre", {tabindex: "0"}, x.file.split("\n").map((l) => [h("span", {class: kind(l)}, l), "\n"])) : md(x.file)));
 }

@@ -1,9 +1,10 @@
-"""The human's comments in the GOLD Discord channel (human decision 2026-12-20).
+"""The human's comments in the GOLD Discord channel (human decision 2026-12-20) and in the GOLD app (2026-12-25).
 
 The ops bot stores every message an admin writes in the GOLD channel (state/fx/gold/comments.sqlite, insert-only:
 agent/integrity.py restores it after every research run), saves image attachments under
 reports/fx_gold/comments/att/ (research agents can look at charts) and links a reply to a bot post with the research
-run that wrote it (state/fx/gold/discord_posts.json). reports/fx_gold/comments.md lists the open comments and the
+run that wrote it (state/fx/gold/discord_posts.json); a comment from the app names its run itself
+(ops/gold_app/actions.py). reports/fx_gold/comments.md lists the open comments and the
 recent answers; the GOLD research run must answer every open comment in its 日報 and list the ids it answered in
 research/gold_answers.json, which the research wrapper records here after the run.
 """
@@ -90,9 +91,11 @@ def attachment_path(message_id, n: int, filename: str, root: Path | None = None)
 
 
 def ingest(message_id, channel_id, author_id, author: str, content: str, reply_to=None,
-           attachments: list[str] | None = None, ts: float | None = None, root: Path | None = None) -> int | None:
-    """Store one comment (once per message id). Returns its id, or None when it was stored before."""
-    run_id = run_for_post(reply_to, root) if reply_to else None
+           attachments: list[str] | None = None, ts: float | None = None, root: Path | None = None,
+           run_id: str | None = None) -> int | None:
+    """Store one comment (once per message id). Returns its id, or None when it was stored before. run_id: the research
+    run it is about; else that of the post it replies to."""
+    run_id = run_id or (run_for_post(reply_to, root) if reply_to else None)
     with _db(root) as db:
         try:
             cur = db.execute("insert into comments (ts, message_id, channel_id, author_id, author, content, reply_to, "
@@ -164,7 +167,7 @@ def render(root: Path | None = None, recent_days: int = 14) -> Path:
     since = time.time() - recent_days * 86400
     open_, done = [r for r in rows if int(r["id"]) not in ans], [r for r in rows if int(r["id"]) in ans]
     lines = ["# GOLD チャンネルのコメント", "",
-             "人間が Discord の GOLD チャンネルに書いたコメントです（ボットが記録。研究エージェントは書き換えられません）。"
+             "人間が Discord の GOLD チャンネルか GOLD アプリで書いたコメントです（ボットが記録。研究エージェントは書き換えられません）。"
              "GOLD 研究は **未回答のすべて** に日報の「コメントへの回答」で答え、答えた id を `research/gold_answers.json` に"
              '`{"answered": [{"id": 12, "summary": "一行の要約"}]}` の形で書きます。', "",
              f"## 未回答（{len(open_)} 件）", ""]

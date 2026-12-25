@@ -88,6 +88,17 @@ def _snap(cfg, g, root, now=None):  # noqa: F811
 
 
 # ---------------------------------------------------------------- the operations
+def test_the_account_can_be_stopped_while_a_settings_file_is_broken(monkeypatch):
+    def broken():
+        raise ValueError("fx.yaml: line 3")
+    monkeypatch.setattr(P, "settings", broken)
+    monkeypatch.setattr(P, "_READ", [])
+    with pytest.raises(ValueError):
+        P.settings_to_stop()
+    P._READ[:] = [{"last": "good"}]
+    assert P.settings_to_stop() == {"last": "good"}
+
+
 def test_kill_closes_everything_and_resume_asks_what_it_lifts(tmp_path, root):  # noqa: F811
     _, g = _live_cfg(tmp_path, root)
     with LiveEa(g, [(78001, "buy")]) as ea:
@@ -152,11 +163,11 @@ def test_an_event_ahead_is_taken_and_can_be_cancelled(tmp_path, root):  # noqa: 
 def test_a_module_is_stopped_first_and_recorded(tmp_path, root):  # noqa: F811
     _, g, m, magic, _, _ = _live_version(tmp_path, root)
     with LiveEa(g, [(magic, "buy"), (78077, "sell")]) as ea:
-        text = P.remove(g, f"{m.name}@{m.version}", 42, root)
+        text = P.remove(g, f"{m.name}@{m.version}", "discord:42", root)
         assert text.startswith("⏹") and ea.positions == [(78077, "sell")]              # only that module
         with GoldRegistry(root=root) as reg:
             assert reg.status(m.name, m.version) == "retired"
-        assert "本番にありません" in P.remove(g, f"{m.name}@{m.version}", 42, root)
+        assert "本番にありません" in P.remove(g, f"{m.name}@{m.version}", "discord:42", root)
 
 
 def test_a_module_that_cannot_be_stopped_at_once_is_still_recorded(tmp_path, root, monkeypatch):  # noqa: F811
@@ -165,7 +176,7 @@ def test_a_module_that_cannot_be_stopped_at_once_is_still_recorded(tmp_path, roo
     def busy(*a, **k):
         raise C.ControlBusy("held")
     monkeypatch.setattr(C, "stop_module", busy)
-    text = P.remove(g, f"{m.name}@{m.version}", 42, root)
+    text = P.remove(g, f"{m.name}@{m.version}", "discord:42", root)
     assert text.startswith("⚠") and "本番を全停止" in text
     with GoldRegistry(root=root) as reg:
         assert reg.status(m.name, m.version) == "retired"
@@ -559,7 +570,8 @@ def test_the_rule_stops_a_module_within_one_check_and_tells_it_once(tmp_path, ro
         assert not [e for e in _drain(events) if "本番から外します" in e["text"]]
 
 
-def test_what_was_done_on_discord_is_not_told_again(tmp_path, root):  # noqa: F811
+@pytest.mark.parametrize("who, where", [("discord:42", "Discord"), ("app:3", "アプリ")])
+def test_what_was_done_on_discord_or_in_the_app_is_not_told_again(tmp_path, root, who, where):  # noqa: F811
     from botterter.ops.gold_watch import GoldWatch
 
     _, g, m, magic, _, _ = _live_version(tmp_path, root)
@@ -569,11 +581,12 @@ def test_what_was_done_on_discord_is_not_told_again(tmp_path, root):  # noqa: F8
     with LiveEa(g, [(magic, "buy")]):
         asyncio.run(w.tick())
         _drain(events)
-        P.kill(g, "discord:42", root=root)
+        P.kill(g, who, root=root)
         asyncio.run(w.tick())
         assert not [e for e in _drain(events) if "全停止" in e["text"]]
-        P.resume(g, "discord:42", root)
-        P.remove(g, f"{m.name}@{m.version}", 42, root)
+        P.resume(g, who, root)
+        P.remove(g, f"{m.name}@{m.version}", who, root)
+        assert C.read_control(g)["stops"][0]["why"] == f"人間が {where} で外しました"
         asyncio.run(w.tick())
         assert not [e for e in _drain(events) if e["kind"] == "gold_live"]
         L.kill_live(g, True)                                                     # from the PC: told, with 再開

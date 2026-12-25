@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from .text import plain
+
 # the only addresses a message is sent to: the push services of Safari, Chrome, Edge and Firefox
 SERVICES = re.compile(r"(?:[\w-]+\.)*push\.apple\.com|fcm\.googleapis\.com|(?:[\w-]+\.)+notify\.windows\.com|"
                       r"(?:[\w-]+\.)*push\.services\.mozilla\.com")
@@ -104,13 +106,6 @@ class Vapid:
         return f"vapid t={token}, k={self.public}"
 
 
-def plain(text: str) -> str:
-    """A post's text without its Markdown, for a notification."""
-    text = re.sub(r"^\s*(?:-#|#{1,6}|>)\s*", "", text, flags=re.M)
-    text = re.sub(r"```\w*\n?|\*\*|`", "", text)
-    return re.sub(r"\n{2,}", "\n", re.sub(r"[ \t　]+", " ", text)).strip()
-
-
 def payload(title: str, text: str, url: str, badge: int) -> bytes:
     body = plain(text)
     note = {"title": title, "lang": "ja", "dir": "ltr", "navigate": url, "silent": False, "app_badge": str(badge),
@@ -121,7 +116,8 @@ def payload(title: str, text: str, url: str, badge: int) -> bytes:
 @cache
 def trusted() -> ssl.SSLContext:
     """The root certificates of Windows and those of certifi. Windows fetches a root only when a program of its own
-    kind needs it, and Python does not make it: Apple's (COMODO ECC) was missing, no message left the PC (2026-12-25)."""
+    kind needs it, and Python does not make it: Apple's (COMODO ECC) was missing and no message left the PC
+    (2026-12-25)."""
     ctx = ssl.create_default_context()
     ctx.load_verify_locations(certifi.where())
     return ctx

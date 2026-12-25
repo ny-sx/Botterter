@@ -484,8 +484,8 @@ class GoldWatch:
                         f"{fit['largest_pct']:.1f}%）。")
         cap = int(g["live"]["max_modules"])
         if n >= cap:
-            return out + (f"\n⚠ 本番は今 {n} 本で、上限の {cap} 本に達しています。昇格するなら、先に操作パネルの「モジュールを"
-                          "外す」で 1 本外してください。")
+            return out + (f"\n⚠ 本番は今 {n} 本で、上限の {cap} 本に達しています。昇格するなら、先に 1 本を本番から"
+                          "外してください。")
         return out + (f"\n本番は今 {n} 本です（上限 {cap} 本）。{n + 1} 本にすると、どれも想定どおりに稼いでいても、口座全体の"
                       f"自動停止が年に {L.halts_a_year(n + 1):.1f} 回ほど起きる試算です（残高 30 万円、2026 年 9 月までの "
                       "1 年の値動きで計算）。")
@@ -544,7 +544,7 @@ class GoldWatch:
             out += (f"\n⚠ 本番候補の {who} と取引の {s['share']:.0%} が重なります。本番に上げられるのは、どちらか 1 本だけです"
                     if s["status"] == "candidate" else
                     f"\n⚠ 本番の {who} と取引の {s['share']:.0%} が重なります。本番では 1 本だけにするので、こちらに替えるなら"
-                    "先に本番のほうの「このモジュールを外す」を押してください")
+                    "先に本番のほうを外してください")
         return out
 
     def _gold_settings(self) -> dict | None:
@@ -564,9 +564,9 @@ class GoldWatch:
         from ..fx.gold import live as L
         from .gold_panel import halt_ja
 
-        # a kill or a resume on Discord was answered there: not told again
+        # a kill or a resume on Discord or in the app was answered there: not told again
         last = [o for o in C.read_ops(self.root, since_s=time.time() - 900) if o["op"] in (C.KILL, C.RESUME)][-1:]
-        told = {o["op"] for o in last if str(o["who"]).startswith("discord")}
+        told = {o["op"] for o in last if str(o["who"]).startswith(("discord", "app"))}
         seen = self.state["halts_seen"]
         now_h = {h["login"]: h["reason"] for h in L.halts(g)}
         for login, reason in now_h.items():

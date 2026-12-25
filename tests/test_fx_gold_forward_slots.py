@@ -280,7 +280,7 @@ def test_only_one_of_the_versions_with_the_same_trades_goes_live(tmp_path, root,
     _event(root, old, "live_entered")
     cfg, g2 = cfg, g
     from botterter.fx.gold.live import retire_by_human
-    assert retire_by_human(old.name, old.version, 42, root) == "retired"
+    assert retire_by_human(old.name, old.version, 42, "x", root) == "retired"
     text = _press(root, monkeypatch, g2, "goldcand", new)
     assert text.startswith("<@42> ✅") and "本番に昇格しました" in text and _status(root, new) == ["approved"]
     assert "本番候補ではありません（いまの状態: 昇格済み）" in _press(root, monkeypatch, g2, "goldskip", new)
@@ -316,7 +316,7 @@ def test_the_promotion_question_names_the_versions_with_the_same_trades(tmp_path
     assert any("（magic 78001" in e["text"] for e in evs)             # an old record without the tier is posted too
     ask = {e["strategy"].split("@")[0]: e["text"] for e in evs if e["kind"] == "gold_candidate"}
     assert "本番の `gold_old_aa`" in ask["gold_old_be"] and "100%" in ask["gold_old_be"]
-    assert "このモジュールを外す" in ask["gold_old_be"]
+    assert "先に本番のほうを外して" in ask["gold_old_be"]
     assert "本番候補の `gold_old_be`" in ask["gold_old_aa"]
 
 

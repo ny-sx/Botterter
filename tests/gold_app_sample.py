@@ -13,7 +13,10 @@ import json
 import re
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Callable
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +25,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
+from botterter.fsutil import replace_atomic
 from botterter.fx.gold import comments
 from botterter.fx.gold import control as C
 from botterter.fx.gold import forward as F
@@ -57,6 +61,24 @@ MODULES = {
 }
 IDEA = "gold_sample_idea"
 IDEA_JA = "M5：東京の仲値の前後だけ、直前の動きに逆らって入る"
+# name: (why, entry, exit, weak): the pages of the others have the first one's words
+DETAILS = {
+    "gold_sample_trend": (
+        "GOLD は、大口の買い手が注文を何日にも分けて出すため、数日単位の流れが続きます。その流れに、途中の押し目で乗ります。",
+        "次の両方がそろったら買います。売りはこの逆です。\n\n1. 終値が、20 日平均から標準偏差 1 つ分より上にある\n"
+        "2. M15 の足が `slow` 本の移動平均まで下げてから、その上で引ける",
+        "損切りは H1 の ATR（平均の値幅）の 0.75 倍、利確は 4 倍。平日の夜をまたいで、最長 1 日持ちます。`be` が 75 なら、目標まで 75% 進んで"
+        "戻ったときに、入った価格の近くで決済します。",
+        "利益の大半は買いから出ていて、勝つのは 3 回に 1 回ほどです。`gold_sample_pool` と同じ向きで重なることがあります。"),
+    "gold_sample_level": (
+        "切りのよい価格や直近の高値・安値の先には、損切りの注文がたまっています。出来高を伴ってそこを抜けると、値が伸びやすくなります。",
+        "M5 の足の出来高が直近 1 日の中央値の 1.5 倍を超え、節目を抜けて引け、H4 の流れも同じ方向なら、その方向へ入ります。",
+        "損切りは M5 の ATR（平均の値幅）の 1.5 倍、利確は 2 倍。最長 2 時間です。目標まで `be` % 進んで戻ったら、入った価格の近くで決済します。",
+        "普通の出来高での節目抜けは、あまり利益になりません。"),
+    IDEA: ("東京の仲値の前後は、実需の注文で一時的に動きが行き過ぎることがあります。その戻りを取ります。",
+           "日本時間の 9:55 の直前 15 分の動きが ATR の 1 倍を超えたら、逆の方向へ入ります。",
+           "損切りは ATR の 1 倍、最長 `hold` 分で決済します。", ""),
+}
 REPORT = """# GOLD EA の日報（{day}、gold-{run}）
 
 ## コメントへの回答
@@ -159,7 +181,7 @@ def fills(name: str, version: str, magic: int, build: str, days: list[date], per
 
 
 def write_status(g: dict, now_s: float, balance: float, week: float, month: float, positions: list[tuple] = (),
-                 **over: str) -> None:
+                 **over: object) -> None:
     """The live EA's status file."""
     srv = C.server_now(g, now_s)
     pos = ";".join(":".join(map(str, (*p, srv - 2400))) for p in positions)     # magic, side, lots, price, sl, tp, JPY
@@ -174,7 +196,43 @@ def write_status(g: dict, now_s: float, balance: float, week: float, month: floa
          "trial": "78002:12:2310.00:30000.00:trial", **over, "end": "1"}
     p = L.host_dir(g) / "status_123456.txt"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
+    f = p.with_suffix(".tmp")
+    f.write_text("".join(f"{k}={v}\n" for k, v in s.items()), encoding="utf-8")
+    replace_atomic(f, p)                                    # the app may be reading it
+
+
+class ActingEa(threading.Thread):
+    """What the live host does with an operation (Framework.mqh), looking every `every` seconds: stop file, halts and
+    control file -> positions -> status file. With it, every button works without MT5."""
+
+    def __init__(self, w: SimpleNamespace, every: float = 0.01):
+        super().__init__(daemon=True)
+        assert L.common_files(w.g).is_relative_to(w.root.parent)        # never the files of a real EA
+        self.w, self.every, self.stop, self.positions = w, every, threading.Event(), list(w.positions)
+
+    def look(self) -> None:
+        g = self.w.g
+        ctl = C.read_control(g)
+        killed = (L.live_kill_path(g).exists() or (L.common_files(g) / C.KILL_ALL_FILE).exists() or bool(L.halts(g)))
+        window = bool(C.running(ctl, C.server_now(g)))
+        gone = {int(x["magic"]) for x in ctl["stops"]}
+        self.positions = [p for p in self.positions if not (killed or window or p[0] in gone)]
+        write_status(g, time.time(), *self.w.account, self.positions, ts_utc=int(time.time()), killed=int(killed),
+                     paused=int(ctl["pause"]), manual_window=int(window))
+
+    def run(self) -> None:
+        while not self.stop.wait(self.every):
+            with suppress(PermissionError):                             # a reader has the file open just now
+                self.look()
+
+    def __enter__(self) -> ActingEa:
+        self.look()
+        self.start()
+        return self
+
+    def __exit__(self, *a: object) -> None:
+        self.stop.set()
+        self.join()
 
 
 def _calendar(cfg: dict, tmp: Path, now_s: float) -> None:
@@ -220,8 +278,12 @@ def _lane(w: SimpleNamespace, clock: list[float]) -> None:
     today = F.server_date(w.now, w.g["server_time"])
     lines = [f"{n}: \"{m[-1]}\"" for n, m in MODULES.items()] + [f"{IDEA}: \"{IDEA_JA}\""]
     (w.root / "strategies" / "gold" / "summaries_ja.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    parts, first = ("why", "entry", "exit", "weak"), DETAILS["gold_sample_trend"]
+    (w.root / "strategies" / "gold" / "details_ja.yaml").write_text(json.dumps(
+        {n: dict(zip(parts, DETAILS.get(n, first))) for n in (*MODULES, IDEA)}, ensure_ascii=False), encoding="utf-8")
     with GoldRegistry(root=w.root) as reg:
-        for i, (name, (stage, edge, per_day, ago, what)) in enumerate(MODULES.items()):
+        oldest_first = sorted(enumerate(MODULES.items()), key=lambda x: -x[1][1][3])
+        for i, (name, (stage, edge, per_day, ago, what)) in oldest_first:
             path = write_module(w.root, name)
             path.write_text(re.sub(r"^TIMEFRAME: \w+", f"TIMEFRAME: {what.split('：')[0]}", path.read_text("utf-8"),
                                    flags=re.M), encoding="utf-8")
@@ -291,9 +353,10 @@ def _live(w: SimpleNamespace) -> None:
     """The real account: its trades, daily records and status."""
     g, names = w.g, ("gold_sample_trend", "gold_sample_level")
     today, log = F.server_date(w.now, g["server_time"]), []
+    lately = pd.Timestamp(C.server_now(g, w.now) - 5400, unit="s")
     for i, name in enumerate(names):
         who = (name, w.versions[name], w.magic[name], "live-sample")
-        start = pd.Timestamp(today) + pd.Timedelta(hours=9 + i)
+        start = min(pd.Timestamp(today) + pd.Timedelta(hours=9 + i), lately)
         log += fills(*who, weekdays(today - timedelta(days=22 - i), today), 1.2, 0.35, 2600.0, 0.01, 60 + i)
         log += [{**x, "open_time": start, "signal_time": start, "close_time": start + pd.Timedelta(minutes=72)}
                 for x in fills(*who, [today] * 4, 1.0, 0.4, 2600.0, 0.01, 80 + i)[:1]]                     # one today
@@ -311,9 +374,9 @@ def _live(w: SimpleNamespace) -> None:
     def net(first: date) -> float:
         return float(t.loc[t["close_time"] >= pd.Timestamp(first), "net"].sum())
     C.add_window(g, w.now + 2 * DAY, w.now + 2 * DAY + 5400, "FRB 議長の講演")
-    write_status(g, w.now, START + float(t["net"].sum()), net(today - timedelta(days=today.weekday())),
-                 net(today.replace(day=1)),
-                 [(w.magic[names[0]], "buy", 0.01, 4212.35, 4205.10, 4226.80, 1240.0)])
+    w.account = (START + float(t["net"].sum()), net(today - timedelta(days=today.weekday())), net(today.replace(day=1)))
+    w.positions = [(w.magic[names[0]], "buy", 0.01, 4212.35, 4205.10, 4226.80, 1240.0)]
+    write_status(g, w.now, *w.account, w.positions)
 
 
 def _papers(w: SimpleNamespace, clock: list[float]) -> None:
@@ -394,16 +457,41 @@ def posts(w: SimpleNamespace) -> list[tuple[float, dict]]:
         ev(0.2, "gold_live", "⏳ 指標の時間帯に入ったので、新規を止めています（FRB 政策金利）")]
 
 
+def isolated(w: SimpleNamespace, patch: Callable[[object, str, object], None]) -> None:
+    """The operations that reach beyond the lane's folder stay in the made-up world: the queue of decisions, a merge,
+    the restart of MT5. patch: setattr, or a test's monkeypatch.setattr."""
+    from botterter.agent import fixer
+    from botterter.ops import autofix_watch as af
+    from botterter.ops import gold_panel as P
+
+    at = w.root / "state" / "autofix"
+    for name, path in (("DECISIONS", at / "decisions.json"), ("DECISIONS_MD", w.root / "reports" / "decisions.md"),
+                       ("AUTOFIX_DIR", at), ("OUTCOMES", at / "outcomes.jsonl")):
+        patch(fixer, name, path)
+
+    def close(status: str, said: str) -> Callable[[str, object, af.AutofixStore], str]:
+        def do(fix_id: str, who: object, store: af.AutofixStore) -> str:
+            with store.transaction() as d:
+                d["pins"][fix_id].update(status=status, by=who)
+            return said.format(fix_id)
+        return do
+    patch(af, "merge", close("merged", "✅ 自動修正 `{}` を main にマージしました（見本）。"))
+    patch(af, "discard", close("discarded", "🗑 自動修正 `{}` を破棄しました（見本）。"))
+    patch(P, "restart", lambda g, who, root=None: "🔄 本番の MT5 を再起動しました（見本）。EA は動いています（建玉 1 件）。")
+
+
 async def preview(port: int, real: bool) -> None:
-    """Prints what ops would post on Discord."""
+    """Prints what ops would post on Discord. With the clock running every button works."""
     from botterter.ops.gold_app import GoldApp
     from botterter.ops.gold_app.views import Views
 
     tmp, now, say = Path(tempfile.mkdtemp(prefix="gold-app-")), time.time() if real else NOW, asyncio.Queue()
     clock = time.time if real else (lambda: now)
     w = build(tmp, now)
+    isolated(w, setattr)
     kept = Path(__file__).resolve().parents[1] / "tmp" / f"gold_app_{port}.sqlite"
     app = GoldApp(port, say, Views(**{**w.views, "clock": clock}), kept, clock)
+    app.actions.to_stop = lambda: w.g
     n = app.notifier
     for ts, ev in [] if n.store.inbox() else posts(w):
         n.clock = n.throttle.clock = lambda ts=ts: ts
@@ -420,13 +508,9 @@ async def preview(port: int, real: bool) -> None:
         while True:
             print("Discord:", (await say.get())["text"], flush=True)
 
-    async def answering() -> None:                          # the EA, while the clock runs
-        status = L.host_dir(w.g) / "status_123456.txt"
-        while real:
-            text = status.read_text(encoding="utf-8")
-            status.write_text(re.sub(r"(?m)^ts_utc=.*$", f"ts_utc={int(clock())}", text), encoding="utf-8")
-            await asyncio.sleep(20)
-    await asyncio.gather(app.run(), n.run(), codes(), discord(), answering())
+    if real:
+        ActingEa(w, 2.0).start()
+    await asyncio.gather(app.run(), n.run(), codes(), discord())
 
 
 if __name__ == "__main__":
