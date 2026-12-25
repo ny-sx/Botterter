@@ -26,7 +26,7 @@ INCLUDE_OK = re.compile(r'^#include\s*<Botterter/Gold/(Framework|Context|News|Ri
 
 # (pattern on the code without comments and strings, why)
 FORBIDDEN: list[tuple[str, str]] = [
-    (r"\biCustom\s*\(", "iCustom: custom indicators load code the gate never saw"),
+    (r"\biCustom\s*\(|\bIND_CUSTOM\b", "iCustom: custom indicators load code the gate never saw"),
     (r"\bWebRequest\s*\(", "network access"),
     (r"\bSocket\w*\s*\(", "network access"),
     (r"\bSend(Mail|Notification|FTP)\s*\(", "messages leave the terminal"),
@@ -42,13 +42,15 @@ FORBIDDEN: list[tuple[str, str]] = [
     (r"\bGlobalVariable\w*\s*\(", "terminal global variables"),
     (r"\bChart\w*\s*\(|\bObject\w*\s*\(", "charts and chart objects"),
     (r"\bEventSet\w*\s*\(|\bEventKill\w*\s*\(|\bEventChartCustom\s*\(", "timers and events"),
-    (r"\bTerminalClose\s*\(|\bExpertRemove\s*\(|\bSleep\s*\(", "stopping or pausing the EA"),
+    (r"\bTerminalClose\s*\(|\bExpertRemove\s*\(|\bSleep\s*\(|\bMessageBox\s*\(", "stopping or pausing the EA"),
+    (r"\bSignal(Base|Info|Subscribe|Unsubscribe)\w*\s*\(", "signal subscriptions: orders the framework does not see"),
     (r"\bTimeLocal\s*\(|\bTimeGMT\s*\(|\bTimeGMTOffset\s*\(|\bTimeDaylightSavings\s*\(",
      "the PC's clock differs between the tester and live (use ctx.server_time)"),
     (r"\bGetTickCount\w*\s*\(|\bGetMicrosecondCount\s*\(", "wall-clock timers differ between the tester and live"),
     (r"\bMathRand\s*\(|\bMathSrand\s*\(|\brand\s*\(|\bsrand\s*\(", "random numbers do not reproduce"),
-    (r"\bMQLInfo\w*\s*\(|\bTerminalInfo\w*\s*\(|\bIsTesting\s*\(",
+    (r"\bMQLInfo\w*\s*\(|\bTerminalInfo\w*\s*\(|\bIsTesting\s*\(|\bTester\w*\s*\(",
      "behaviour that depends on the tester or the terminal"),
+    (r"\bCalendar\w*\s*\(", "the calendar is empty in the tester: the framework keeps modules out of the releases"),
     (r"\bAccountInfo\w*\s*\(", "account values: sizing is the framework's job (conviction 0..1)"),
     (r"\bStringToTime\s*\(", "hard-coded dates"),
     (r"\bD'", "hard-coded dates (datetime literal)"),
@@ -146,7 +148,9 @@ def parse_header(text: str) -> dict:
 
 
 def top_level_problems(code: str, class_name: str) -> list[str]:
-    """Anything at the top level besides allowed #include lines and the one class (code = strip_code output)."""
+    """Anything at the top level besides allowed #include lines and the one class (code = strip_code output), and any
+    preprocessor line inside the class (2026-12-25: an #include or a #define there passed, and a macro can spell the
+    names that FORBIDDEN looks for)."""
     probs: list[str] = []
     depth, i, n = 0, 0, len(code)
     classes = []
@@ -157,11 +161,11 @@ def top_level_problems(code: str, class_name: str) -> list[str]:
             line_start = True
             i += 1
             continue
-        if depth == 0 and line_start and c == "#":
+        if line_start and c == "#":
             j = code.find("\n", i)
             j = n if j < 0 else j
             line = code[i:j].strip()
-            if not INCLUDE_OK.match(line):
+            if depth or not INCLUDE_OK.match(line):
                 probs.append(f"preprocessor line not allowed: {line[:60]!r} (only #include <Botterter/Gold/"
                              "Framework.mqh> and its siblings)")
             i = j

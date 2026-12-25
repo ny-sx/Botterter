@@ -17,12 +17,12 @@ from botterter.fx.gold import gate as G
 from botterter.fx.gold import live as L
 from botterter.fx.gold import m1 as M1
 from botterter.fx.gold import tester as T
-from botterter.fx.gold.mql import load_module
+from botterter.fx.gold.mql import LintError, load_module
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import paths
 from botterter.ops import gold_report as GR
 
-from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, write_agent_journal, write_module
+from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, module_text, write_agent_journal, write_module
 from test_fx_gold_lane import FakeBridge
 
 
@@ -302,3 +302,28 @@ def test_a_run_that_was_cut_off_counts_and_does_not_take_the_version_away(tmp_pa
     assert len(G.scan_taints(g, root)) == 1
     with GoldRegistry(root=root) as reg:
         assert "handmade" in reg.tainted(m.name, m.version)
+
+
+# ---------------------------------------------------------------- 6. the lint inside the class
+@pytest.mark.parametrize("line, why", [
+    ("#define GO Order##Send", "preprocessor"), ("   #include <Trade/Trade.mqh>", "preprocessor"),
+    ("/* x */ #import \"kernel32.dll\"", "preprocessor"), ("#include <Botterter/Gold/Framework.mqh>", "preprocessor"),
+    ("int h(void) { return IndicatorCreate(_Symbol, PERIOD_M5, IND_CUSTOM, 0); }", "iCustom"),
+    ("void a(void) { MessageBox(\"x\"); }", "pausing"), ("void a(void) { SignalSubscribe(1); }", "signal"),
+    ("void a(void) { TesterStop(); }", "tester"), ("bool a(void) { return CalendarCountries(m_c) > 0; }", "calendar")])
+def test_the_lint_also_looks_inside_the_class(tmp_path, root, line, why):
+    p = write_module(root)
+    load_module(p, root)
+    text = module_text().replace("private:\n", f"private:\n{line}\n", 1)
+    assert line in text
+    p.write_text(text, encoding="utf-8")
+    with pytest.raises(LintError) as e:
+        load_module(p, root)
+    assert len(e.value.problems) == 1 and why in e.value.problems[0]
+
+
+def test_every_gold_module_still_passes_the_lint():
+    names = [p for p in sorted((ROOT / "strategies" / "gold").glob("gold_*.mqh"))]
+    assert len(names) > 20
+    for p in names:
+        load_module(p, ROOT)
