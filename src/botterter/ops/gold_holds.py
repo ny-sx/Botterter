@@ -150,12 +150,34 @@ def held(g: dict, now_s: float | None = None) -> list[str]:
     return out + [RESTING + window_text(g, w) for w in C.running(ctl, C.server_now(g, now_s))]
 
 
+def _by_itself(g: dict) -> list[str]:
+    """What holds the account for a time and no button lifts: the day's loss limit, a release window."""
+    s, now, out = L.live_status(g), time.time(), []
+    until = day_stop(g, s)
+    if until is not None and until > now:
+        out.append(f"1 日の損失の上限（{C.jst_day_text(until)} まで）")
+    if s is not None and s.get("news_window") == "1" and C.utc_of(g, num(s, "next_news_to")) > now:
+        out.append("指標の時間帯の休み")
+    return out
+
+
+def remaining(g: dict, *lifted: str) -> list[str]:
+    """What goes on holding the account when these of `held` are lifted."""
+    return [x for x in held(g) if x not in lifted] + _by_itself(g)
+
+
 def still_held(g: dict, *lifted: str) -> str:
-    """What goes on holding the account when these of `held` are lifted, as the end of a text; "" = it trades."""
-    left, until = [x for x in held(g) if x not in lifted], day_stop(g, L.live_status(g))
-    if until is not None and until > time.time():
-        left.append(f"1 日の損失の上限（{C.jst_day_text(until)} まで）")
+    """The same as the end of a text; "" = it trades."""
+    left = remaining(g, *lifted)
     return f"ただし、まだ取引しません。残っている停止: {'、'.join(left)}。" if left else ""
+
+
+def nothing_to_lift(g: dict) -> str:
+    """The answer to 再開 when it would lift nothing."""
+    on = _by_itself(g)
+    if not on:
+        return "GOLD 本番は止まっていません。再開するものはありません。"
+    return f"「再開」で解除するものはありません。いま取引を止めているのは {'、'.join(on)} です。終わると、自動で再開します。"
 
 
 def resume_question(g: dict) -> str | None:
