@@ -94,6 +94,7 @@ b, strong { font-weight: 600; }
 .minus { color: var(--minus); }
 .empty { padding: 6px 0; color: var(--ink2); }
 .small:empty { display: none; }
+.card + .small { margin: 12px 4px 0; }
 .right { text-align: right; }
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .wrong { color: var(--minus); font-size: 14px; }
@@ -376,7 +377,9 @@ th:last-child, td:last-child { padding-right: 0; }
 .subject.fresh { font-weight: 600; }
 
 /* over the page */
-.sheet { width: 100%; max-width: none; max-height: 88vh; margin: auto 0 0; padding: 0; overflow-y: auto; border: 0;
+.typing #tabs { display: none; }
+.sheet { width: 100%; max-width: none; max-height: calc(88vh - var(--keys, 0px)); margin: auto 0 var(--keys, 0px);
+  padding: 0; overflow-y: auto; overscroll-behavior: contain; border: 0;
   border-radius: 28px 28px 0 0; background: var(--page); color: var(--ink);
   animation: rise .26s cubic-bezier(.2, .8, .2, 1); }
 .sheet::backdrop { background: rgba(20, 20, 19, .42); animation: enter .2s; }
@@ -398,6 +401,7 @@ input:not([type="checkbox"], [type="file"]), .sheet textarea { display: block; w
   -webkit-appearance: none; appearance: none; }
 .sheet textarea { margin: 10px 0 4px; resize: vertical; }
 input:focus-visible, .sheet textarea:focus-visible { outline-offset: 0; }
+input::-webkit-date-and-time-value { text-align: left; }
 .pin { letter-spacing: .3em; -webkit-text-security: disc; font-variant-numeric: tabular-nums; }
 .pin::placeholder { letter-spacing: 0; }
 form ol { padding-left: 1.3em; }

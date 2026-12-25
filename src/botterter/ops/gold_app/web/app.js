@@ -57,11 +57,11 @@ function problem(e) {
   e instanceof Unreachable && card("本番を止めるとき", howToStop()));
 }
 
-/** The title and the tab of a page: changed at once, before its figures are there. */
+/** The title and the tab of a page: changed at once, before its figures are there. of undefined: the registration. */
 function frame(of, name) {
   tab = of ?? tab;
   const own = Object.fromEntries(TABS)[tab];
-  title.textContent = name ?? own ?? "GOLD EA";
+  title.textContent = of === undefined ? "GOLD EA" : name ?? own ?? "GOLD EA";
   document.title = of === undefined ? "GOLD EA" : `${title.textContent} - GOLD EA`;
   top.classList.toggle("inner", name !== undefined);
   back.hidden = name === undefined;
@@ -130,6 +130,18 @@ async function show({quiet = false, asked = false} = {}) {
   shown = hash;
   if (!places.has(hash)) places.set(hash, 0);
 }
+
+/** The keyboard of a phone lies over the lower part of the page: a sheet stands on it, and the tabs make room.
+ *  (iOS keeps the size of the page then and only says how much of it is in view.) */
+function makeRoom() {
+  const all = document.documentElement;
+  const view = window.visualViewport;
+  const covered = all.clientHeight - view.height;
+  const typing = covered > 120 && view.scale < 1.05;                 // less: the bars of the browser
+  all.classList.toggle("typing", typing);
+  all.style.setProperty("--keys", `${typing ? Math.max(0, Math.round(covered - view.offsetTop)) : 0}px`);
+}
+for (const what of ["resize", "scroll"]) window.visualViewport?.addEventListener(what, makeRoom);
 
 document.addEventListener("click", (e) => {
   const a = e.target.closest?.('a[href^="#/"]');
