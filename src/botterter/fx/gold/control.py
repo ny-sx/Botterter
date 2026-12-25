@@ -364,7 +364,8 @@ def _in_closed_market(s: dict, limits: dict | None, until: float | None, now: fl
     return f"{text}{end}までは取引しません。"
 
 
-def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float) -> str:
+def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float, magic: int | None = None) -> str:
+    """magic: the module that is stopped; the others' positions stay."""
     age = status_age_min(s, now)
     if s is None or age is None:
         return f"本番の EA が動いていません（状態ファイルがありません）。{AT_XM}{PHONE}"
@@ -374,7 +375,7 @@ def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float) -> str:
                 f"起動すれば、そのときに効きます。{AT_XM}{PHONE}")
     if op not in (KILL, RESUME) and "control" not in s:
         return "動いている本番 EA が古いビルドなので、この操作を受け取れません。「全停止」は使えます。"
-    n = position_count(s)
+    n = position_count(s) if magic is None else sum(p["magic"] == magic for p in open_positions(s))
     if s.get("connected") != "1":
         return f"本番の MT5 が XM のサーバーにつながっていません（建玉 {n} 件）。つながれば効きます。{AT_XM}{PHONE}"
     if not able(s):
@@ -412,7 +413,7 @@ def wait_effect(g: dict, op: str, control_id: int = 0, magic: int | None = None,
                 return Effect(True, f"本番の EA が {max(now - asked, 0):.0f} 秒で反映しました（建玉 {position_count(s)} 件）。"
                                     + _others(s), s)
         if now - t0 >= wait_s:
-            return Effect(False, _why_not(g, s, op, asked, now), s)
+            return Effect(False, _why_not(g, s, op, asked, now, magic), s)
         sleep(POLL_S)
 
 
