@@ -20,6 +20,7 @@ from botterter.fx.gold import forward as FW
 from botterter.fx.gold import gate as G
 from botterter.fx.gold import live as L
 from botterter.fx.gold import m1 as M1
+from botterter.fx.gold import old_years as O
 from botterter.fx.gold import profile as PF
 from botterter.fx.gold import tester as T
 from botterter.fx.gold.mql import LintError, load_module
@@ -32,6 +33,7 @@ from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, module_text, w
 from test_fx_gold_lane import FakeBridge
 from test_fx_gold_live import _approved, _drain, _live_cfg, _live_trades
 from test_fx_gold_live_control import _live_version
+from test_fx_gold_old_years import _old_tester, _pass_with_log
 
 
 @pytest.fixture
@@ -473,3 +475,25 @@ def test_only_the_journals_that_changed_are_read_again(tmp_path, root, monkeypat
     T.journal_cache(root).write_text("damaged", encoding="utf-8")
     assert scan() == [] and len(read) == 2
     assert T.journal_runs(tmp_path / "MT5") == T.journal_runs(tmp_path / "MT5", T.journal_cache(root))
+
+
+# ---------------------------------------------------------------- 14. the old years: a pass that has to wait
+@pytest.mark.parametrize("why", ["busy", "research run"])
+def test_the_old_years_report_has_what_was_run_before_a_wait(tmp_path, root, why):
+    names = [_pass_with_log(root, n).name for n in ("gold_first", "gold_second")]
+    cfg, g, _, tst = _old_tester(tmp_path, root)
+    real, n = tst.run, []
+
+    def run(spec, **kw):
+        n.append(1)
+        if len(n) == 2 and why == "busy":
+            raise T.TesterBusy("the tester terminal is open")
+        res = real(spec, **kw)
+        if len(n) == 2:
+            paths(root).research_lock.write_text("run", encoding="utf-8")
+        return res
+    tst.run = run
+    out = O.check_passes(cfg, g, root, tester=tst)
+    assert out[0].startswith(names[0]) and "wait" in out[-1] and len(out) == 2
+    rep = (paths(root).reports / "old_years.md").read_text(encoding="utf-8")
+    assert names[0] in rep and names[1] not in rep
