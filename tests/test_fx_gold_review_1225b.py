@@ -320,6 +320,10 @@ def test_a_run_that_was_cut_off_counts_and_does_not_take_the_version_away(tmp_pa
 @pytest.mark.parametrize("line, why", [
     ("#define GO Order##Send", "preprocessor"), ("   #include <Trade/Trade.mqh>", "preprocessor"),
     ("/* x */ #import \"kernel32.dll\"", "preprocessor"), ("#include <Botterter/Gold/Framework.mqh>", "preprocessor"),
+    ("int m_x; #define GO OrderSend", "preprocessor"), ("void a(void) {} #define GO OrderSend", "preprocessor"),
+    ("// a comment\rOrderSend(m_r, m_s);", "U+000D"), ("\ufeff// a comment", "U+FEFF"), ("\u2028// x", "U+2028"),
+    ("void a(void) { Order\\\nSend(m_r, m_s); }", "backslash"),
+    ("// a comment \\ \n/*\nOrderSend(m_r, m_s);\n/* */", "backslash"),
     ("int h(void) { return IndicatorCreate(_Symbol, PERIOD_M5, IND_CUSTOM, 0); }", "iCustom"),
     ("void a(void) { MessageBox(\"x\"); }", "pausing"), ("void a(void) { SignalSubscribe(1); }", "signal"),
     ("void a(void) { TesterStop(); }", "tester"), ("bool a(void) { return CalendarCountries(m_c) > 0; }", "calendar")])
@@ -328,10 +332,21 @@ def test_the_lint_also_looks_inside_the_class(tmp_path, root, line, why):
     load_module(p, root)
     text = module_text().replace("private:\n", f"private:\n{line}\n", 1)
     assert line in text
-    p.write_text(text, encoding="utf-8")
+    p.write_text(text, encoding="utf-8", newline="")
     with pytest.raises(LintError) as e:
         load_module(p, root)
     assert len(e.value.problems) == 1 and why in e.value.problems[0]
+
+
+def test_the_lint_takes_windows_line_ends_japanese_and_escapes_in_strings(root):
+    p = write_module(root)
+    extra = """// 日本語　の説明 → 0.5 × ATR # 1
+string m_t; // C:\\MT5 and "a\\tb"
+string h(void) { return "#1\\t\\\\"; }
+"""
+    text = module_text().replace("private:\n", "private:\n" + extra, 1)
+    p.write_text(text, encoding="utf-8", newline="\r\n")
+    assert b"\r\n" in p.read_bytes() and load_module(p, root).name == p.stem
 
 
 def test_every_gold_module_still_passes_the_lint():

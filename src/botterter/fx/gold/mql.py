@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -127,6 +128,22 @@ def strip_code(text: str) -> str:
     return "".join(out)
 
 
+def hidden_code_problems(text: str, code: str) -> list[str]:
+    """What the compiler may read in another way than this lint (code = strip_code output). (2026-12-25) A line end that
+    only one of the two sees (a lone carriage return) turns code into a comment here, a backslash joins two lines (also
+    two of a comment), and an invisible character can stand in front of a preprocessor line."""
+    text = text.replace("\r\n", "\n")
+    for i, c in enumerate(text):
+        if c not in "\t\n" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp"):
+            line = text[:i].count("\n") + 1
+            return [f"line {line}: the character U+{ord(c):04X} is not allowed (plain text only)"]
+    m = re.search(r"\\[ \t]*\n", text) or re.search(r"\\", code)
+    if m:
+        line = m.string[: m.start()].count("\n") + 1
+        return [f"line {line}: a backslash at the end of a line, or outside a string, is not allowed"]
+    return []
+
+
 def _num(v, where: str) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise LintError([f"{where} must be a number, got {v!r}"])
@@ -149,7 +166,7 @@ def parse_header(text: str) -> dict:
 
 def top_level_problems(code: str, class_name: str) -> list[str]:
     """Anything at the top level besides allowed #include lines and the one class (code = strip_code output), and any
-    preprocessor line inside the class (2026-12-25: an #include or a #define there passed, and a macro can spell the
+    other # wherever it stands (2026-12-25: an #include or a #define inside the class passed, and a macro can spell the
     names that FORBIDDEN looks for)."""
     probs: list[str] = []
     depth, i, n = 0, 0, len(code)
@@ -161,11 +178,11 @@ def top_level_problems(code: str, class_name: str) -> list[str]:
             line_start = True
             i += 1
             continue
-        if line_start and c == "#":
+        if c == "#":
             j = code.find("\n", i)
             j = n if j < 0 else j
             line = code[i:j].strip()
-            if depth or not INCLUDE_OK.match(line):
+            if depth or not line_start or not INCLUDE_OK.match(line):
                 probs.append(f"preprocessor line not allowed: {line[:60]!r} (only #include <Botterter/Gold/"
                              "Framework.mqh> and its siblings)")
             i = j
@@ -316,7 +333,7 @@ def load_module(path: str | Path, root: Path | None = None, allow_template: bool
         if m:
             line = code[: m.start()].count("\n") + 1
             probs.append(f"line {line}: {m.group(0).strip()!r} is not allowed ({why})")
-    probs += top_level_problems(code, cls)
+    probs += hidden_code_problems(text, code) + top_level_problems(code, cls)
     for k in params:
         if f'"{k}"' not in text:
             probs.append(f'PARAMS key {k!r} is never handled: SetParam must test key == "{k}"')
