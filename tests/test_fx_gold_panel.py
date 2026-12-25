@@ -31,9 +31,10 @@ LIM = load_gold_limits(ROOT)
 class LiveEa(threading.Thread):
     """What Framework.mqh does with the files, every 10 ms: kill / halt / control -> positions -> status file."""
 
-    def __init__(self, g, positions=(), **status):
+    def __init__(self, g, positions=(), clock=None, **status):
+        """clock: the server's stands still there (a closed market)."""
         super().__init__(daemon=True)
-        self.g, self.positions, self.status, self.on = g, list(positions), status, True
+        self.g, self.positions, self.status, self.on, self.clock = g, list(positions), status, True, clock
         self.id, self.pause, self.windows, self.stops = 0, False, [], []
 
     def control(self):
@@ -51,7 +52,7 @@ class LiveEa(threading.Thread):
     def run(self):
         while self.on:
             self.control()
-            now = C.server_now(self.g)
+            now = self.clock or C.server_now(self.g)
             killed = (L.live_kill_path(self.g).exists() or (L.common_files(self.g) / C.KILL_ALL_FILE).exists()
                       or bool(L.halts(self.g)))
             window = any(a <= now < b for a, b in self.windows)
@@ -80,6 +81,7 @@ class LiveEa(threading.Thread):
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
     monkeypatch.setattr(C, "POLL_S", 0.02)
+    monkeypatch.setattr(C, "in_hours", lambda limits, now: True)        # also when the tests run at the weekend
     monkeypatch.setattr(P, "settings", lambda: (_ for _ in ()).throw(AssertionError("the test must give the settings")))
 
 
@@ -144,6 +146,91 @@ def test_pause_keeps_the_position_and_rest_closes_it(tmp_path, root):  # noqa: F
         text = P.rest(g, "4h", "discord:42", root)
         end = C.jst_text(g, C.server_now(g, time.time() + 4 * 3600))
         assert text.startswith("💤") and end[-5:-1] in text and ea.positions == []
+
+
+def test_an_operation_says_what_still_holds_the_account(tmp_path, root):  # noqa: F811
+    """(2026-12-25) After 全停止, 新規の停止を解除 said 「再開しました」, and a rest that it goes on by itself."""
+    _, g = _live_cfg(tmp_path, root)
+    with LiveEa(g):
+        P.pause(g, True, "discord:42", root)
+        text = P.rest(g, "1h", "discord:42", root)
+        assert "休みのあとも、新規の停止は続きます。「新規を再開」" in text and "自動で再開します" not in text
+        w, = C.read_control(g)["windows"]
+        text = P.cancel(g, f"{w['from']}-{w['to']}", "discord:42", root)
+        assert text.startswith("🗑") and "ただし、まだ取引しません。残っている停止: 新規だけの停止" in text
+        P.kill(g, "discord:42", root=root)
+        text = P.rest(g, "1h", "discord:42", root)
+        assert "休みのあとも、まだ取引しません。残っている停止: 全停止、新規だけの停止" in text and "休み: " not in text
+        text = P.pause(g, False, "discord:42", root)
+        assert text.startswith("▶") and "再開しました" not in text
+        assert "ただし、まだ取引しません。残っている停止: 全停止、休み: " in text
+        (L.common_files(g) / C.KILL_ALL_FILE).write_text("x", encoding="utf-8")
+        assert "PC 側の全体停止" in P.still_held(g) and "フォワードのデモも動き出します" not in P.still_held(g)
+        assert "フォワードのデモも動き出します" in P.resume_question(g)
+        P.resume(g, "discord:42", root)
+        assert P.still_held(g) == "" and "ただし" not in P.pause(g, False, "discord:42", root)
+        text = P.rest(g, "1h", "discord:42", root)
+        assert "時刻になると自動で再開します" in text and "残っている" not in text
+
+
+def test_a_rest_ends_with_the_last_of_those_that_touch_it(tmp_path, root):  # noqa: F811
+    cfg, g = _live_cfg(tmp_path, root)
+    now = time.time()
+    with LiveEa(g):
+        C.add_window(g, now + 1800, now + 5 * 3600, "FRB 議長の講演")
+        text = P.rest(g, "1h", "discord:42", root)
+        assert f"{C.jst_day_text(now + 5 * 3600)} まで休みます" in text
+        snap = _snap(cfg, g, root)
+        (icon, line), = [x for x in P.states(snap) if "まで休み" in x[1]]
+        assert icon == "💤" and f"**{C.jst_text(g, C.server_now(g, now + 5 * 3600))} まで休み**（決済して休む。" in line
+    assert "（1 時間）" in C.read_ops(root)[-1]["text"]
+
+
+def test_a_rest_in_a_closed_market_is_told_as_taken(tmp_path, root, monkeypatch):  # noqa: F811
+    cfg, g = _live_cfg(tmp_path, root)
+    monkeypatch.setattr(C, "in_hours", lambda limits, now: False)
+    monkeypatch.setattr(C, "opens", lambda limits, now: time.time() + 1800)
+    with LiveEa(g, [(78001, "buy")], clock=C.server_now(g) - 40000) as ea:
+        text = P.rest(g, "4h", "discord:42", root)
+        assert text.startswith("💤") and "建玉を閉じ、" not in text and "建玉 1 件は、" in text and len(ea.positions) == 1
+        assert "市場は閉まっています" in text and "まだ終わっていません" not in text and C.read_ops(root)[-1]["ok"] is True
+        line = next(t for _, t in P.states(_snap(cfg, g, root)) if "まで休み" in t)
+        assert "建玉 1 件は市場が開いたら閉じます・新規なし" in line
+        C.clear(g)
+        monkeypatch.setattr(C, "opens", lambda limits, now: time.time() + 86400)
+        text = P.rest(g, "1h", "discord:42", root)
+        assert text.startswith("💤") and "開く前に終わる" in text and "自動で再開" not in text
+        line = next(t for _, t in P.states(_snap(cfg, g, root)) if "まで休み" in t)
+        assert "建玉 1 件はそのまま残ります" in line and "新規なし" not in line
+        text = P.event(g, time.time() - 60, time.time() + 600, "今", "discord:42", root)
+        assert text.startswith("📅") and "この間は建玉を閉じ" not in text and "市場は閉まっています" in text
+
+
+def test_a_broken_limits_file_holds_up_no_rest(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    (root / "config" / "fx_gold_risk_limits.yaml").write_text("news_before_min: [", encoding="utf-8")
+    with LiveEa(g, [(78001, "buy")]) as ea:
+        assert P.rest(g, "1h", "discord:42", root).startswith("💤") and ea.positions == []
+
+
+def test_a_pause_beside_a_stop_does_not_say_that_positions_go_on(tmp_path, root):  # noqa: F811
+    """(2026-12-25) 「全停止中」 stood beside 「新規だけ停止中（いまの建玉は続けます）」."""
+    cfg, g = _live_cfg(tmp_path, root)
+    _status(g)
+    line = lambda: next(t for _, t in P.states(_snap(cfg, g, root)) if "新規だけ停止中" in t)      # noqa: E731
+    C.set_pause(g, True)
+    assert "いまの建玉は続けます" in line()
+    for hold, lift in ((lambda: L.kill_live(g, True), lambda: L.kill_live(g, False)),
+                       (lambda: C.rest(g, time.time() + 600), lambda: C.cancel_window(g, *w[0].values())),
+                       (lambda: (L.common_files(g) / C.KILL_ALL_FILE).write_text("x", encoding="utf-8"),
+                        lambda: (L.common_files(g) / C.KILL_ALL_FILE).unlink()),
+                       (lambda: (L.host_dir(g) / "halt_123.txt").write_text("week_loss: x\t1\n", encoding="utf-8"),
+                        lambda: (L.host_dir(g) / "halt_123.txt").unlink())):
+        hold()
+        w = [{k: x[k] for k in ("from", "to")} for x in C.read_control(g)["windows"]]
+        assert "続けます" not in line() and line().startswith("**新規だけ停止中**")
+        lift()
+        assert "いまの建玉は続けます" in line()
 
 
 def test_an_event_ahead_is_taken_and_can_be_cancelled(tmp_path, root):  # noqa: F811

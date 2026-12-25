@@ -38,6 +38,7 @@ FIX = "gold-20261216-040012"
 async def site(tmp_path, monkeypatch):
     """The app with one iPhone, on a lane whose EA acts: s.act(op, ...) presses, s.end(answer) waits for the outcome."""
     monkeypatch.setattr(C, "POLL_S", 0.02)
+    monkeypatch.setattr(C, "in_hours", lambda limits, now: True)        # also when the tests run at the weekend
     monkeypatch.setattr(A, "SHOWN_S", 0.3)
     w = build(tmp_path, time.time())
     isolated(w, monkeypatch.setattr)
@@ -183,6 +184,29 @@ async def test_pause_rest_event_and_their_ends(site):
     q, r = await _confirmed(s, "cancel", PIN, key=f"{mine['from']}-{mine['to']}")
     assert "ふだんどおり取引します" in q["question"] and (await s.end(r))["ok"]
     assert (await s.act("cancel", key=on["key"])).status == 409
+
+
+async def test_a_question_says_what_still_holds_the_account(site, monkeypatch):
+    """(2026-12-25) Under 全停止 the question of 新規を再開 said 「新規エントリーを再開します」, that of a rest 「すぐに取引できる」."""
+    s = site
+    s.app.actions.set_pin(PIN)
+    C.add_window(s.g, time.time() + 7200, time.time() + 9000, "FRB 議長")
+    for op, d in (("pause", {}), ("rest", {"key": "1h"}), ("kill", {})):
+        assert (await s.end(await s.act(op, **d)))["ok"]
+    key = lambda name: next(f"{w['from']}-{w['to']}" for w in C.read_control(s.g)["windows"]       # noqa: E731
+                            if w["name"] == name)
+    q = (await s.act("unpause")).json
+    assert q["question"].startswith("新規の停止を解除します。ただし、まだ取引しません。残っている停止: 全停止、休み: ")
+    assert q["button"] == "解除する"
+    q = (await s.act("cancel", key=key("決済して休む"))).json["question"]
+    assert "いまの休みが終わります。ただし、まだ取引しません。残っている停止: 全停止、新規だけの停止。" in q
+    q = (await s.act("cancel", key=key("FRB 議長"))).json["question"]
+    assert "この時間の休みがなくなります。ただし、まだ取引しません。残っている停止: 全停止、新規だけの停止、休み: " in q
+    P.resume(s.g, "discord:42", s.root)
+    await s.end(await s.act("rest", key="1h"))
+    monkeypatch.setattr(C, "in_hours", lambda limits, now: False)
+    q = (await s.act("cancel", key=key("決済して休む"))).json["question"]
+    assert "いまの休みが終わり、市場が開くと取引できるようになります。" in q
 
 
 # ---------------------------------------------------------------- the modules

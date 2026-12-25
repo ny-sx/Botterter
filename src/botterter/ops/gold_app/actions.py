@@ -149,13 +149,22 @@ class Actions:
             case "unpause":
                 if not C.read_control(g)["pause"]:
                     raise Refused(409, "新規エントリーは止まっていません。")
-                return Plan(lambda: P.pause(g, False, who, root), "新規エントリーを再開します。", "再開する", pin=True)
+                left = P.still_held(g, P.PAUSED)
+                return Plan(lambda: P.pause(g, False, who, root),
+                            f"新規の停止を解除します。{left}" if left else "新規エントリーを再開します。",
+                            "解除する" if left else "再開する", pin=True)
             case "cancel":
                 w = next((w for w in C.read_control(g)["windows"] if f"{w['from']}-{w['to']}" == key), None)
                 if w is None:
                     raise Refused(409, "その予定は、もうありません。")
-                then = "いまの休みが終わり、すぐに取引できるようになります。" if w["from"] <= C.server_now(g) else \
-                    "この時間も、ふだんどおり取引します。"
+                on, left = w["from"] <= C.server_now(g), P.still_held(g, P.RESTING + P.window_text(g, w))
+                if left:
+                    then = ("いまの休みが終わります。" if on else "この時間の休みがなくなります。") + left
+                elif on:
+                    begins = "市場が開くと" if P.market_closed(g, root) else "すぐに"
+                    then = f"いまの休みが終わり、{begins}取引できるようになります。"
+                else:
+                    then = "この時間も、ふだんどおり取引します。"
                 return Plan(lambda: P.cancel(g, key, who, root), f"{P.window_text(g, w)} を取り消します。{then}",
                             "取り消す", pin=True)
             case "remove":

@@ -51,6 +51,7 @@ LOADED_WAIT_S = 90
 REST = {"1h": ("1 時間", 3600), "4h": ("4 時間", 4 * 3600), "day": ("翌営業日まで", None)}
 STOP_JA = {"peak_dd": "残高の最高値からの下落が上限を超えました", "week_loss": "今週の損失が上限を超えました",
            "month_loss": "今月の損失が上限を超えました", "account_stop": "残高が開始時からの下限を割りました"}
+PAUSED, STOPPED_ALL, RESTING = "新規だけの停止", "PC 側の全体停止", "休み: "       # how `held` names them
 _DECIDING = threading.Lock()       # one decision at a time: two presses must not both pass the same check
 _READ: list[dict] = []             # the last GOLD settings that could be read
 KEPT_FILE = "gold_settings.json"   # the same, kept in secrets/runtime by ops
@@ -112,6 +113,20 @@ def _person(who: str) -> tuple[str, str]:
     return ("アプリ", who) if who.startswith("app:") else ("Discord", who.removeprefix("discord:"))
 
 
+def _limits(root: Path | None) -> dict | None:
+    """For what a rest in a closed market says: a limits file that cannot be read must not hold up the rest itself."""
+    try:
+        return RH.limits(root)[0]
+    except Exception:                       # noqa: BLE001
+        log.warning("gold panel: the limits were not read", exc_info=True)
+        return None
+
+
+def market_closed(g: dict, root: Path | None = None) -> bool:
+    s = L.live_status(g)
+    return s is not None and C.closed(g, s, _limits(root), time.time())
+
+
 def num(s: dict | None, key: str) -> float:
     try:
         return float((s or {}).get(key) or 0)
@@ -134,6 +149,9 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
         cal, cal_at = None, None
     lim = RH.limits(root)[0]
     today = server_date(now, g["server_time"])
+    age = L.status_age_min(s, now)
+    fresh = age is not None and age <= float(g["live"]["stale_min"])
+    closed = fresh and s.get("connected") == "1" and C.closed(g, s, lim, now)
 
     def net(first: date) -> float:
         if not len(trades):
@@ -141,8 +159,8 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
         t = trades["close_time"]
         return float(trades.loc[(t >= str(first)) & (t < str(today + timedelta(days=1))), "net"].sum())
 
-    return {"now": now, "g": g, "rehearsal": RH.running(root), "status": s, "age_min": L.status_age_min(s, now),
-            "limits": lim, "trades": trades,
+    return {"now": now, "g": g, "rehearsal": RH.running(root), "status": s, "age_min": age, "fresh": fresh,
+            "closed": closed, "opens": C.opens(lim, now) if closed else None, "limits": lim, "trades": trades,
             "nets": {"今日": net(today), "今週": net(today - timedelta(days=today.weekday())),
                      "今月": net(today.replace(day=1))},
             "kill": L.live_kill_path(g).exists(), "kill_all": (common_files(g) / C.KILL_ALL_FILE).exists(),
@@ -217,11 +235,26 @@ def _unread_at_rest(snap: dict) -> bool:
     return s.get("news_ok") == "0" and s.get("connected") == "1" and C.quiet(snap["g"], s, num(s, "ts_utc"))
 
 
+def stopped(snap: dict) -> bool:
+    """Until a human says 再開: every position is closed and nothing is bought."""
+    return bool(snap["kill"] or snap["kill_all"] or snap["halts"])
+
+
+def _positions_at_rest(snap: dict, end_utc_s: float) -> str:
+    n = C.position_count(snap["status"]) if snap["fresh"] else 0
+    if not n:
+        return "建玉なし・新規なし"
+    if not snap["closed"]:
+        return f"建玉 {n} 件を閉じています・新規なし"
+    if snap["opens"] is not None and end_utc_s <= snap["opens"]:
+        return f"市場が開く前に終わるので、建玉 {n} 件はそのまま残ります"
+    return f"建玉 {n} 件は市場が開いたら閉じます・新規なし"
+
+
 def states(snap: dict) -> list[tuple[str, str]]:
     """What holds trading now, the most serious first: (icon, text). Empty = it trades."""
-    g, s, now, ctl = snap["g"], snap["status"], snap["now"], snap["control"]
+    g, s, now, ctl, fresh = snap["g"], snap["status"], snap["now"], snap["control"], snap["fresh"]
     now_srv, age = C.server_now(g, now), snap["age_min"]
-    fresh = s is not None and age is not None and age <= float(g["live"]["stale_min"])
     out = []
     if snap["kill"]:
         out.append(("🛑", "**全停止中**（「再開」を押すまで取引しません）"))
@@ -250,10 +283,13 @@ def states(snap: dict) -> list[tuple[str, str]]:
             out.append(("⚠", "損失額を円に換算できない（ドル円のレートが無い）ので、新規を見送っています"))
         if s.get("day_halted") == "1":
             out.append(("⏸", "今日の損失が上限に達したので、翌営業日まで新規を止めています"))
-    out += [("💤", f"**{C.jst_text(g, w['to'])} まで休み**（{w['name'] or '時刻指定'}。建玉なし・新規なし）")
-            for w in C.running(ctl, now_srv)]
+    resting = C.running(ctl, now_srv)
+    if resting:                             # rests that touch each other are one
+        end, what = C.chain_end(ctl["windows"], now_srv), "、".join(w["name"] or "時刻指定" for w in resting)
+        out.append(("💤", f"**{C.jst_text(g, end)} まで休み**（{what}。{_positions_at_rest(snap, C.utc_of(g, end))}）"))
     if ctl["pause"]:
-        out.append(("⏸", "**新規だけ停止中**（いまの建玉は続けます）"))
+        closing = stopped(snap) or resting or fresh and "1" in (s.get("day_halted"), s.get("news_window"))
+        out.append(("⏸", "**新規だけ停止中**" + ("" if closing else "（いまの建玉は続けます）")))
     if fresh and s.get("news_window") == "1":
         out.append(("⏳", f"指標の時間帯なので {C.jst_text(g, num(s, 'next_news_to'))} まで新規を止めています"))
     if fresh and not int(num(s, "modules")):
@@ -399,12 +435,17 @@ def held(g: dict, now_s: float | None = None) -> list[str]:
     if L.live_kill_path(g).exists():
         out.append("全停止")
     if (common_files(g) / C.KILL_ALL_FILE).exists():
-        out.append("PC 側の全体停止（フォワードのデモも動き出します）")
+        out.append(STOPPED_ALL)
     out += ["自動停止: " + halt_ja(g, h["reason"]) for h in L.halts(g)]
     if ctl["pause"]:
-        out.append("新規だけの停止")
-    out += [f"休み: {window_text(g, w)}" for w in C.running(ctl, C.server_now(g, now_s))]
-    return out
+        out.append(PAUSED)
+    return out + [RESTING + window_text(g, w) for w in C.running(ctl, C.server_now(g, now_s))]
+
+
+def still_held(g: dict, *lifted: str) -> str:
+    """What goes on holding the account when these of `held` are lifted, as the end of a text; "" = it trades."""
+    left = [x for x in held(g) if x not in lifted]
+    return f"ただし、まだ取引しません。残っている停止: {'、'.join(left)}。" if left else ""
 
 
 def resume_question(g: dict) -> str | None:
@@ -412,7 +453,8 @@ def resume_question(g: dict) -> str | None:
     what = held(g)
     if not what:
         return None
-    text = "次を解除して、取引を再開します。\n" + "\n".join(f"・{x}" for x in what)
+    text = "次を解除して、取引を再開します。\n" + "\n".join(
+        f"・{x}{'（フォワードのデモも動き出します）' if x == STOPPED_ALL else ''}" for x in what)
     if L.live_kill_path(g).exists() or L.halts(g):
         text += "\n損失の上限（週・月・最高値・開始時）は、再開した時点から数え直します。"
     return text
@@ -444,19 +486,34 @@ def pause(g: dict, on: bool, who: str, root: Path | None = None) -> str:
     if on:
         return _answer("⏸ GOLD 本番の新規エントリーを止めました。いまの建玉は、損切り・利確・EA の判断で決済されます。",
                        "新規停止の指示は出しましたが、まだ効いていません。", e)
-    return _answer("▶ GOLD 本番の新規エントリーを再開しました。", "解除しましたが、まだ効いていません。", e)
+    left = still_held(g)
+    return _answer(f"▶ GOLD 本番の新規の停止を解除しました。{left}" if left else "▶ GOLD 本番の新規エントリーを再開しました。",
+                   "解除しましたが、まだ効いていません。", e)
+
+
+def _rest_effect(g: dict, st: dict, asked: float, root: Path | None) -> tuple[C.Effect, str]:
+    """(did the EA take the rest that has just begun, when it is over with all that touch it)"""
+    end = C.utc_of(g, C.chain_end(st["windows"], C.server_now(g, asked)))
+    return C.wait_effect(g, C.REST, st["id"], asked=asked, limits=_limits(root), until=end), C.jst_day_text(end)
+
+
+def _after_rest(g: dict) -> str:
+    """What still holds the account when its rests are over."""
+    left = [x for x in held(g) if not x.startswith(RESTING)]
+    if left == [PAUSED]:
+        return "休みのあとも、新規の停止は続きます。「新規を再開」（Discord では「新規の停止を解除」）で始まります。"
+    return f"ただし、休みのあとも、まだ取引しません。残っている停止: {'、'.join(left)}。" if left else ""
 
 
 def rest(g: dict, value: str, who: str, root: Path | None = None) -> str:
     label, seconds = REST[value]
     asked = time.time()
     end = C.next_day_utc_s(g) if seconds is None else asked + seconds
-    st = C.rest(g, end)
-    until = C.jst_text(g, C.server_now(g, end))
-    e = C.wait_effect(g, C.REST, st["id"], asked=asked)
-    C.log_op(C.REST, f"決済して {until} まで休み（{label}）", who, root, e.ok)
-    return _answer(f"💤 GOLD 本番の建玉を閉じ、{until} まで休みます。時刻になると自動で再開します（早めるときは「再開」）。",
-                   f"{until} まで休む指示は出しましたが、まだ終わっていません。", e)
+    e, until = _rest_effect(g, C.rest(g, end), asked, root)
+    C.log_op(C.REST, f"決済して {C.jst_text(g, C.server_now(g, end))} まで休み（{label}）", who, root, e.ok)
+    done = "💤 GOLD 本番の休みを受け付けました。" if e.waits else f"💤 GOLD 本番の建玉を閉じ、{until} まで休みます。"
+    after = _after_rest(g) or ("" if e.waits else "時刻になると自動で再開します（早めるときは「再開」）。")
+    return _answer(done + after, f"{until} まで休む指示は出しましたが、まだ終わっていません。", e)
 
 
 def event(g: dict, start_utc_s: float, end_utc_s: float, name: str, who: str, root: Path | None = None) -> str:
@@ -464,10 +521,10 @@ def event(g: dict, start_utc_s: float, end_utc_s: float, name: str, who: str, ro
     st = C.add_window(g, start_utc_s, end_utc_s, name)
     a, b = C.server_now(g, start_utc_s), C.server_now(g, end_utc_s)
     begun = a <= C.server_now(g, asked)
-    e = C.wait_effect(g, C.REST if begun else C.EVENT, st["id"], asked=asked)
+    e = _rest_effect(g, st, asked, root)[0] if begun else C.wait_effect(g, C.EVENT, st["id"], asked=asked)
     text = window_text(g, {"from": a, "to": b, "name": name})
     C.log_op(C.EVENT, f"イベントを登録: {text}", who, root, e.ok)
-    return _answer(f"📅 GOLD 本番に登録しました: {text}。この間は建玉を閉じ、新規も出しません。",
+    return _answer(f"📅 GOLD 本番に登録しました: {text}。" + ("" if e.waits else "この間は建玉を閉じ、新規も出しません。"),
                    f"登録しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
@@ -478,7 +535,8 @@ def cancel(g: dict, value: str, who: str, root: Path | None = None) -> str:
     asked = time.time()
     e = C.wait_effect(g, C.CANCEL, C.cancel_window(g, a, b)["id"], asked=asked)
     C.log_op(C.CANCEL, f"予定を取り消し: {text}", who, root, e.ok)
-    return _answer(f"🗑 取り消しました: {text}", f"取り消しましたが（{text}）、本番の EA にはまだ届いていません。", e)
+    return _answer(f"🗑 取り消しました: {text}。{still_held(g)}",
+                   f"取り消しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
 def remove_question(key: str) -> str:
