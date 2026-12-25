@@ -148,6 +148,20 @@ async def test_the_stop_works_while_the_settings_cannot_be_read(site, monkeypatc
     assert (await s.end(pressed))["ok"]
 
 
+async def test_the_stop_works_after_a_start_with_a_broken_settings_file(site, monkeypatch, tmp_path):
+    """(2026-12-25) Nothing was read since ops started: 本番を全停止 works with the settings of an earlier start."""
+    def broken():
+        raise ValueError("fx.yaml: line 3")
+    s = site
+    for name, x in (("settings", broken), ("_READ", []), ("PROJECT_ROOT", tmp_path / "pc")):
+        monkeypatch.setattr(P, name, x)
+    monkeypatch.setattr(s.app.views, "settings", broken)
+    s.app.actions.to_stop = P.settings_to_stop
+    P.keep_settings(s.g)
+    r = await s.end(await s.act("kill"))
+    assert r["ok"] and s.ea.positions == [] and L.live_kill_path(s.g).exists()
+
+
 async def test_an_operation_that_the_ea_does_not_take_up_is_told_as_such(site, monkeypatch):
     s = site
     monkeypatch.setattr(C, "WAIT_S", 0.05)

@@ -94,15 +94,45 @@ def _snap(cfg, g, root, now=None):  # noqa: F811
 
 
 # ---------------------------------------------------------------- the operations
-def test_the_account_can_be_stopped_while_a_settings_file_is_broken(monkeypatch):
+@pytest.fixture
+def broken_settings(tmp_path, monkeypatch):
+    """ops has just started, and a settings file has a typo."""
     def broken():
         raise ValueError("fx.yaml: line 3")
     monkeypatch.setattr(P, "settings", broken)
     monkeypatch.setattr(P, "_READ", [])
+    monkeypatch.setattr(P, "PROJECT_ROOT", tmp_path / "pc")                     # never the kept file of this checkout
+
+
+def test_the_account_can_be_stopped_while_a_settings_file_is_broken(broken_settings):
     with pytest.raises(ValueError):
         P.settings_to_stop()
     P._READ[:] = [{"last": "good"}]
     assert P.settings_to_stop() == {"last": "good"}
+
+
+def test_also_after_a_start_with_the_broken_file(tmp_path, root, broken_settings):  # noqa: F811
+    """(2026-12-25) Nothing was read since the start then: the settings that ops kept in an earlier one are used."""
+    _, g = _live_cfg(tmp_path, root)
+    P.keep_settings(g)
+    kept = P.settings_to_stop()
+    assert kept == json.loads(json.dumps(g, default=str)) and P.kept_settings() == kept
+    with LiveEa(g, [(78001, "buy")]) as ea:
+        assert P.kill(kept, "app:1", root=root).startswith("🛑") and ea.positions == []
+    for bad in ("", "{", "[1]", "null"):                                        # half written, or something else
+        (tmp_path / "pc" / "secrets" / "runtime" / P.KEPT_FILE).write_text(bad, encoding="utf-8")
+        assert P.kept_settings() is None
+        with pytest.raises(ValueError, match="line 3"):
+            P.settings_to_stop()
+
+
+def test_ops_is_busy_while_an_operation_is_being_done():
+    """A restart of ops waits for it (post_merge.py)."""
+    def broken():
+        raise ValueError("x")
+    seen = []
+    outer = lambda: P.attempt(broken) and P.attempt(lambda: "in") and seen.append(P.busy()) or "out"      # noqa: E731
+    assert not P.busy() and P.attempt(outer) == "out" and seen == [True] and not P.busy()
 
 
 def test_kill_closes_everything_and_resume_asks_what_it_lifts(tmp_path, root):  # noqa: F811
@@ -307,8 +337,8 @@ def test_the_restart_runs_in_the_users_task_and_waits_for_the_ea(tmp_path, root)
                       ("FAILED the live terminal was started 3 times and does not run (x)", "立ち上がりませんでした"),
                       ("FAILED OSError(5)", "再起動できませんでした")):
         text = ended(raw)                                                  # Japanese first, what helps, the raw text last
-        assert text.startswith("⚠") and text.index(said) < text.index(again) < text.index("\n詳細（英語）: " + raw), text
-        assert "スマホの MT5 アプリ" in text and C.read_ops(root)[-1]["ok"] is False
+        assert text.index(said) < text.index(again) < text.index(f"\n詳細（英語）: {raw}"), text
+        assert text.startswith("⚠") and "スマホの MT5 アプリ" in text and C.read_ops(root)[-1]["ok"] is False
     assert "XM のサーバー" in ended("FAILED the live terminal was started 3 times and does not run (x)")
     _status(g, ts_utc=str(int(time.time()) - 900))                          # started, and the EA says nothing
     text = ended("live terminal restarted")
