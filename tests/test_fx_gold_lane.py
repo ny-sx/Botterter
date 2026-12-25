@@ -245,6 +245,53 @@ def test_the_confirmation_needs_cost_drawdown_and_no_shortfall():
     assert FW.decide({**ok, "status": "candidate"}, g) == (None, "")             # one alarm per version
 
 
+@pytest.mark.parametrize("recorded, shown", [
+    ("drawdown -30.0 R beyond 2 x the gate's -9.2 R", "下落 -30.0 R が、ゲートの -9.2 R の 2 倍を超えました"),
+    ("e(far below the backtest) 21.3 >= 20", "バックテストを大きく下回っています"),
+    ("21 days, 33 closes, e 22.1, e-BH at 0.1, cost 1.05 x the tester's",
+     "21 営業日・決済 33 回。取引コストはバックテストの 1.05 倍"),
+    ("21 days, 33 closes, +2.0 R, cost 1.05 x the tester's, drawdown -3.1 R (gate -9.2 R), e(far below) 0.4",
+     "21 営業日・決済 33 回・+2.0 R。取引コストはバックテストの 1.05 倍、下落 -3.1 R（ゲートでは -9.2 R）"),
+    ("標準・取引が少ない戦略: 40 days, 12 closes, +4.0 R, cost 1.00 x the tester's, drawdown -0.0 R (gate +nan R), "
+     "e(far below) 1.0", "標準・取引が少ない戦略: 40 営業日・決済 12 回・+4.0 R。取引コストはバックテストの 1.00 倍、下落 -0.0 R"),
+    ("no live candidacy after 120 days", "120 日たっても本番候補になりませんでした"),
+    ("no live candidacy after 120 days (12 of 30 trades fit the live trial, unseen t 0.80)",
+     "120 日たっても本番候補になりませんでした（本番でも取れる取引 12/30 回、強さ t 0.80）"),
+    ("no live candidacy after 180 days (0 of 0 trades fit the live account, unseen t n/a)",
+     "180 日たっても本番候補になりませんでした（本番でも取れる取引 0/0 回、強さ t は未計算）"),
+    ("forward net -0.5 R <= 0 after 20 business days (31 closes; early removal after 20)",
+     "20 営業日たっても R が 0 以下でした（-0.5 R、決済 31 回）"),
+    ("every slot is taken, and forward net +0.0 R <= 0 after 40 business days (31 closes; early removal after 20)",
+     "枠が満員で、40 営業日たっても R が 0 以下でした（+0.0 R、決済 31 回）"),
+    ("declined by a human on Discord", "見送りと答えました"),
+    ("[independent reviewer 20261225-040000] 未来の足を見ている; コストが足りない",
+     "独立レビューで却下されました: 未来の足を見ている; コストが足りない"),
+    ("[independent reviewer 20261225-040000] ", "独立レビューで却下されました"),
+    ("人間の判断で `gold_b` v1 に入れ替えます", "人間の判断で `gold_b` v1 に入れ替えます"), ("", ""), (None, None)])
+def test_an_old_record_says_its_reason_in_japanese(recorded, shown):
+    """The records of the forward lane are kept as they were written: in English until 2026-12-25."""
+    assert FW.reason_ja(recorded) == shown
+    assert FW.reason_ja(shown) == shown                                         # and those since then stay as they are
+
+
+def test_the_reasons_of_the_forward_lane_are_those_of_the_old_records():
+    from botterter.fx.gold.settings import _DEFAULTS
+
+    g = {"forward": dict(_DEFAULTS["forward"])}
+    row = {"removed": False, "status": "forward", "gate_dd_r": -9.2, "dd_r": -3.1, "e_short": 0.4, "days": 21,
+           "closes": 33, "cost_ratio": 1.05, "r": 2.0, "calendar_days": 29, "live_closes": 33, "live_r": 2.0,
+           "r_trades": 33, "unseen_t": 1.6}
+    met = "標準: 21 営業日・決済 33 回・+2.0 R。取引コストはバックテストの 1.05 倍、下落 -3.1 R"
+    late = {**row, "unseen_t": 0.8, "calendar_days": 120, "live_closes": 12}
+    for change, want in (({}, ("alarm", met + "（ゲートでは -9.2 R）")), ({"gate_dd_r": None}, ("alarm", met)),
+                         ({"dd_r": -30.0}, ("removed", "下落 -30.0 R が、ゲートの -9.2 R の 2 倍を超えました")),
+                         ({"e_short": 21.3}, ("removed", "バックテストを大きく下回っています")),
+                         (late, ("removed", "120 日たっても本番候補になりませんでした（本番でも取れる取引 12/33 回、強さ t 0.80）")),
+                         ({**late, "unseen_t": None}, ("removed", "120 日たっても本番候補になりませんでした（本番でも取れる取引 "
+                                                                  "12/33 回、強さ t は未計算）"))):
+        assert FW.decide({**row, **change}, g) == want, change
+
+
 def test_a_forward_version_not_positive_after_20_business_days_leaves_a_full_host():
     """(human decision 2026-12-23) early removal: own net in R <= 0 after early_remove_days business days. Since
     2026-12-25 only while every slot is taken."""
@@ -255,7 +302,7 @@ def test_a_forward_version_not_positive_after_20_business_days_leaves_a_full_hos
     row = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 20,
            "closes": 12, "cost_ratio": 1.0, "r": -0.5, "calendar_days": 28}
     ev, why = FW.decide(row, g, full=True)
-    assert ev == "removed" and "every slot is taken" in why and "-0.5 R <= 0 after 20 business days" in why
+    assert ev == "removed" and why == "枠が満員で、20 営業日たっても R が 0 以下でした（-0.5 R、決済 12 回）"
     assert FW.decide(row, g) == (None, "")                                      # a slot is free: nobody waits for it
     assert FW.decide({**row, "r": 0.0}, g, full=True)[0] == "removed"
     assert FW.decide({**row, "days": 19}, g, full=True) == (None, "")           # too early
@@ -310,6 +357,18 @@ def test_a_decline_frees_the_slot(tmp_path, root):
     assert any("declined" in x for x in out)
     with GoldRegistry(root=root) as reg:
         assert reg.status(m.name, m.version) == "removed"
+        assert json.loads(reg.forward_events(m.name, m.version)[-1]["detail_json"]) == {"reason": "見送りと答えました"}
+
+
+def test_the_status_says_in_japanese_why_an_old_record_left(tmp_path, root):
+    cfg, g = _fwd_cfg(tmp_path, root)
+    m = _passed(root)
+    _enter(root, m, time.time() - 86400)
+    with GoldRegistry(root=root) as reg:
+        reg.forward_event(m.name, m.version, "removed", {"why": "no live candidacy after 120 days"})
+    text = FW.forward_status_text(cfg, g, root, bridge=_AcctBridge([]))
+    gone = text.partition("日に外れた戦略")[2]
+    assert "120 日たっても本番候補になりませんでした" in gone and "candidacy" not in text
 
 
 # ---------------------------------------------------------------- comments

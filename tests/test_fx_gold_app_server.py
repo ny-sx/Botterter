@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
 from types import SimpleNamespace
 
 import aiohttp
@@ -108,6 +109,11 @@ async def test_a_device_is_registered_with_one_code_of_discord(site):
     assert len(me["key"]) == 87 and "live" in me["counted"] and "test" not in me["counted"]
     said = _said(site)
     assert len(said) == 1 and "端末「私の biPhoneb」を登録しました" in said[0] and code not in said[0]
+    # `/gold_app` alone only gives a new code: the text names what really throws a stranger out
+    assert (await site.call("POST", "/api/pin", {"pin": "194728"}, c.value)).status == 200
+    for text in (said[0], *_said(site)):
+        assert "「登録した端末」で解除するか" in text and "`/gold_app` を `remove_all: True` で実行" in text
+    assert site.app.address() is None                                    # opened on this PC: no address for a phone
     assert (await site.call("POST", "/api/register", {**body, "code": code})).status == 403              # once
     code = site.app.new_code()
     site.now += S.CODE_S + 1
@@ -141,6 +147,29 @@ async def test_the_screens_reach_a_registered_device(site):
     assert r.status == 500 and r.json["error"].startswith("PC の中でエラーが起きました") and "Traceback" not in r.text
     assert (await site.call("GET", "/api/nothing", token=site.token)).status == 404
     assert (await site.call("POST", "/api/read", ["x"], site.token)).status == 400
+
+
+async def test_a_press_that_failed_is_not_answered_with_wait_a_minute(site, monkeypatch):
+    """全停止 above all: it did not work, and pressing again helps. What the PC says about it comes last, and short."""
+    def broken():
+        raise ValueError("config/fx.yaml: " + "mapping values are not allowed here " * 20)
+    monkeypatch.setattr(site.app.actions, "to_stop", broken)
+    r = await site.call("POST", "/api/act", {"op": "kill"}, site.token)
+    said, _, detail = r.json["error"].partition("詳細: ")
+    assert r.status == 500 and said == "PC の中でエラーが起きたので、効いていません。もう一度押してください。"
+    assert detail.startswith("ValueError: config/fx.yaml") and len(detail) <= 100
+    r = await site.call("GET", "/api/results", token=site.token)
+    assert r.json["error"] == ("PC の中でエラーが起きました。1 分ほど待って、もう一度開いてください。"
+                               "詳細: RuntimeError: the log is locked")
+
+
+async def test_a_press_that_worked_is_not_reported_as_failed(site, monkeypatch):
+    """The number of unread posts goes with each answer. Without it (the file is locked) the answer still arrives."""
+    def locked(device):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(site.store, "unread", locked)
+    r = await site.call("POST", "/api/device", {"name": "新しい"}, site.token)
+    assert (r.status, r.json) == (200, {"ok": True}) and "X-Unread" not in r.headers
 
 
 async def test_a_question_comes_with_the_evidence_of_its_post(site):
@@ -279,7 +308,7 @@ async def test_it_listens_on_this_pc_only(tmp_path, unused_tcp_port, monkeypatch
     assert asked == [("127.0.0.1", unused_tcp_port)]
 
 
-def test_the_command_gives_a_code_to_admins_only(tmp_path):
+def test_the_command_gives_a_code_to_admins_only(tmp_path, caplog):
     from botterter.ops.discord_bot import OpsBot
 
     secrets = {"DISCORD_GUILD_ID": "1", "DISCORD_CHANNEL_ALERTS": "2", "DISCORD_CHANNEL_APPROVALS": "3",
@@ -301,16 +330,21 @@ def test_the_command_gives_a_code_to_admins_only(tmp_path):
             await command.callback(by(7))
             code_before = app._code
             await command.callback(by(42))
-            app.notifier.store.add_device("iPhone", True)
+            app.notifier.store.add_device("PC", False, origin="http://127.0.0.1:8788")
+            app.notifier.store.add_device("iPhone", True, origin="https://pc.example.ts.net")
+            await command.callback(by(42))
             await command.callback(by(42), remove_all=True)
             return log, code_before, app._code[0], app.notifier.store.devices()
         finally:
             await bot.close()
     log, before, code, devices = asyncio.run(go())
     assert all(private for _, private in log) and "オフです" in log[0][0]
+    # a new device needs the app's address, and Discord is all that a human away from the PC has; it is never logged
+    assert ["https://pc.example.ts.net" in text for text, _ in log] == [False, False, False, True, True]
+    assert not any("127.0.0.1" in text for text, _ in log) and "ts.net" not in caplog.text
     assert log[1][0] == "権限がありません" and before is None
-    assert f"**{code[:4]} {code[4:]}**" in log[2][0] and "10 分間" in log[2][0]
-    assert "1 台をすべて解除しました" in log[3][0] and devices == []
+    assert f"**{code[:4]} {code[4:]}**" in log[3][0] and "10 分間" in log[2][0]
+    assert "2 台をすべて解除しました" in log[4][0] and devices == []
 
 
 @pytest.mark.parametrize("enabled", [True, False])
