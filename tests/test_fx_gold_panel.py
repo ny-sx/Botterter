@@ -13,8 +13,9 @@ import discord
 import pandas as pd
 import pytest
 
-from gold_helpers import ROOT
-from test_fx_gold_live import _drain, _live_cfg, _live_trades, _status, portable_terminal, root  # noqa: F401 - fixtures
+from gold_helpers import ROOT, FakeLauncher
+from test_fx_gold_live import (_approved, _drain, _live_cfg, _live_trades, _status,  # noqa: F401 - fixtures
+                               portable_terminal, root)
 from test_fx_gold_live_control import _live_version
 
 from botterter.fx.gold import control as C
@@ -372,6 +373,28 @@ def test_the_panel_shows_what_holds_trading(tmp_path, root):  # noqa: F811
     L.kill_live(g, False)
     C.set_pause(g, False)
     assert "入金を待っています" in P.panel_text(_snap(cfg, g, root))
+
+
+def test_two_versions_of_a_name_are_told_apart(tmp_path, root):  # noqa: F811
+    """(2026-12-25) gold_slow_pool with be 0 and be 75: the panel and the choice of 外す showed the same name twice."""
+    cfg, g = _live_cfg(tmp_path, root)
+    one, two = (_approved(root, "gold_slow", slow_grid=(50, n)) for n in (100, 110))
+    L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    other = _approved(root, "gold_other")                                               # waits for the next build
+    with GoldRegistry(root=root) as reg:
+        magic = {nv: m for m, nv in reg.slots().items()}
+    _status(g, positions="1", pos=f"{magic[two.name, two.version]}:buy:0.01:2650:2643:2664:120:1", modules="2")
+    snap = _snap(cfg, g, root)
+    assert {(r["name"], r["version"]): r["tag"] for r in snap["rows"]} == {
+        (m.name, m.version): m.version[:4] for m in (one, two)}
+    text = P.panel_text(snap)
+    for m in (one, two):
+        assert f"・`gold_slow`（版 {m.version[:4]}） 通算" in text
+    assert f"・`gold_slow（版 {two.version[:4]}）` 買い" in text and "・`gold_other` 昇格済み、組み込み待ち" in text
+    opts = {k: d for k, _, d in P.module_options(snap)}
+    assert opts[f"gold_slow@{one.version}"] == f"版 {one.version[:4]}、通算 +0.0R（0 回）"
+    assert opts[f"gold_other@{other.version}"] == f"版 {other.version[:4]}、昇格済み、組み込み待ち"
+    assert P.tags([("a", "1111x"), ("a", "1111x"), ("b", "2222x")]) == {("a", "1111x"): "", ("b", "2222x"): ""}
 
 
 def test_the_trial_is_named_only_while_it_goes_on():

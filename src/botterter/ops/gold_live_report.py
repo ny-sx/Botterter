@@ -179,10 +179,11 @@ def expected_text(r: dict) -> str:
 def module_text(r: dict, t: pd.DataFrame, label: str, trial_n: int) -> str:
     """One module: this period's result, the live total beside the expected range, the way left to the removal rule."""
     mine = t[t["magic"].astype("int64") == r["magic"]] if len(t) else t
+    name = P.name_ja(r["name"], r.get("tag"))
     if not r["trades"]:
-        return f"・`{r['name']}` 本番ではまだ決済なし"
+        return f"・{name} 本番ではまだ決済なし"
     now = [f"{label} {r_sum(mine):+.1f} R（{len(mine)} 回、{yen(money(mine))}）"] if len(mine) else []
-    out = [f"・`{r['name']}` " + "｜".join([*now, f"通算 {r['r']:+.1f} R（{r['trades']} 回）: {expected_text(r)}"])]
+    out = [f"・{name} " + "｜".join([*now, f"通算 {r['r']:+.1f} R（{r['trades']} 回）: {expected_text(r)}"])]
     if r["why"]:
         out.append(f"**外します**: {r['why']}")
     else:
@@ -353,8 +354,8 @@ def period_details(kind: str, a: date, b: date, g: dict, trades: pd.DataFrame, r
            "日付はサーバー時刻の 1 日（日本時間では、冬は 7 時、夏は 6 時に変わる）。", "",
            "## 日ごと", "", "| 日 | 損益（円） | R | 取引 | 勝ち | 入出金など（円） | 残高（円） |", "|---|---:|---:|---:|---:|---:|---:|"]
     mine = [d for d in days if a <= _day(d["day"]) <= b]
-    out += [f"| {day_ja(d['day'])} | {d['net']:+,.0f} | {d['r']:+.1f} | {d['trades']} | {d['wins']} | {d['other']:+,.0f} | "
-            f"{d['balance']:,.0f} |" for d in mine]
+    out += [f"| {day_ja(d['day'])} | {d['net']:+,.0f} | {d['r']:+.1f} | {d['trades']} | {d['wins']} | "
+            f"{d['other']:+,.0f} | {d['balance']:,.0f} |" for d in mine]
     out += [f"\n{day_ja(d['day'])}の残高には、それより前の日の決済で記録が遅れた分 {yen(d['late'])}が入っています。"
             for d in mine if d["late"]]
     out += ["", "## モジュール（いま本番にあるもの）", "",
@@ -365,7 +366,8 @@ def period_details(kind: str, a: date, b: date, g: dict, trades: pd.DataFrame, r
         exp = "―" if r["expected_r"] is None or r["band_r"] is None else f"{r['expected_r']:+.1f} ± {r['band_r']:.1f}"
         cost = "―" if r["cost_ratio"] is None else f"{r['cost_ratio']:.2f}"
         gap = "―" if r["demo_gap_r"] is None else f"{r['demo_gap_r']:+.2f}（{r['demo_pairs']} 回）"
-        out.append(f"| {r['name']} | {r_sum(x):+.1f} | {len(x)} | {r['r']:+.1f} | {r['trades']} | {r['net']:+,.0f} | "
+        name = r["name"] + (f"（版 {r['tag']}）" if r.get("tag") else "")
+        out.append(f"| {name} | {r_sum(x):+.1f} | {len(x)} | {r['r']:+.1f} | {r['trades']} | {r['net']:+,.0f} | "
                    f"{exp} | {r['dd_now']:.1f} / {r['dd_r']:.1f} | -{r['limit_r']:.1f} | {cost} | {gap} |")
     out += ["", *gone_modules(rows, t)]
     if len(skips):
@@ -432,8 +434,8 @@ def render(kind: str, a: date, b: date, root: Path, prefix: str = "live-", g: di
     trades, days = host_trades(g, prefix), read_days(root)
     png, md = (folder / f"{prefix}{kind}_{b}.{x}" for x in ("png", "md"))
     skips = between(host_skips(g, prefix), a, b, "time")
-    md.write_text(period_details(kind, a, b, g, trades, L.judge_live(g, root, trades=trades), days, skips, prefix),
-                  encoding="utf-8")
+    rows = P.tagged(L.judge_live(g, root, trades=trades))
+    md.write_text(period_details(kind, a, b, g, trades, rows, days, skips, prefix), encoding="utf-8")
     period_chart(kind, a, b, trades, days, root, png, prefix)
     return {"png": str(png), "md": str(md)}
 

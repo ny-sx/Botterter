@@ -30,11 +30,12 @@ from ...agent import fixer
 from ...fx.gold import comments
 from ...fx.gold import control as C
 from ...fx.gold import live as L
+from ...fx.gold import rehearse as RH
 from .. import autofix_watch as af
 from .. import gold_panel as P
 from .. import post_merge
 from .notify import Notifier
-from .text import words
+from .text import REHEARSAL, words
 from .views import Views
 
 log = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ class Actions:
 
     def plan(self, op: str, d: dict, who: str) -> Plan:
         g, root, key = self.views.settings()[1], self.views.root, str(d.get("key") or "")
-        name = key.partition("@")[0]
+        name, _, version = key.partition("@")
         match op:
             case "pause":
                 return Plan(lambda: P.pause(g, True, who, root))
@@ -168,7 +169,7 @@ class Actions:
                 return Plan(lambda: P.cancel(g, key, who, root), f"{P.window_text(g, w)} を取り消します。{then}",
                             "取り消す", pin=True)
             case "remove":
-                return Plan(lambda: P.remove(g, key, who, root), P.remove_question(key), "外す", ends=True)
+                return Plan(lambda: P.remove(g, key, who, root), P.remove_question(key, root), "外す", ends=True)
             case "restart":
                 return Plan(lambda: P.restart(g, who, root), "本番の MT5 を閉じて、起動し直します。終わるまで 2〜4 分かかり、"
                             "その間 EA は動きません。損切りと利確は XM のサーバーに残ります。", "再起動する")
@@ -180,9 +181,8 @@ class Actions:
             case "promote" | "skip":
                 self._still_open("candidate", key)
                 on = op == "promote"
-                return Plan(lambda: P.decide(g, key, on, who, root),
-                            f"`{name}` を本番に昇格します。15 分ごとの GOLD ワーカーが本番の EA に組み込み、実際のお金で取引を始めます。"
-                            if on else f"`{name}` を見送ります。デモのフォワードからも外れます。",
+                return Plan(lambda: P.decide(g, key, on, who, root), P.promote_question(key, root)
+                            if on else f"{P.version_ja(name, version)}を見送ります。デモのフォワードからも外れます。",
                             "本番に昇格" if on else "見送る", pin=on, ends=not on, ref=f"module/{key}")
             case "merge" | "discard":
                 self._still_open("fix", key)
@@ -228,7 +228,10 @@ class Actions:
 
     async def _work(self, job: dict, plan: Plan, device: dict) -> None:
         text = await asyncio.to_thread(P.attempt, plan.work)
-        job.update(done=True, ok=text.startswith(WORKED), text=text)
+        ok = text.startswith(WORKED)
+        if plan.account and not plan.ref and RH.running(self.views.root):     # ref: 昇格 / 見送る, in the real books
+            text = REHEARSAL + text
+        job.update(done=True, ok=ok, text=text)
         if plan.ref and job["ok"]:
             self.notifier.store.answered(plan.ref)
         with suppress(TimeoutError):

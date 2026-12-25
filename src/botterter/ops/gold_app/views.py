@@ -113,11 +113,10 @@ class Views:
                 "stopped": P.stopped(snap), "closed": snap["closed"], "opens": snap["opens"], "why": GF.why(snap),
                 "restart": GF.restart_helps(snap), "lanes": GF.lanes(self.root),
                 "account": self._account(snap) if s is not None and P.num(s, "balance") > 0 else None,
-                "positions": [{**p, "name": snap["names"].get(p["magic"], str(p["magic"])),
-                               "time": C.utc_of(g, p["time"])} for p in C.open_positions(s)],
+                "positions": [self._position(p, snap) for p in C.open_positions(s)],
                 "position_count": C.position_count(s), "other_positions": int(P.num(s, "other_positions")),
                 "modules": [self._live_module(r, snap["limits"]) for r in P.live_rows(snap)],
-                "waiting": [{"name": n, "version": v} for n, v in snap["waiting"]],
+                "waiting": [{"name": n, "version": v, "tag": snap["tags"][n, v]} for n, v in snap["waiting"]],
                 "agenda": [{"kind": "release", "ts": w["ts"], "from": w["from"], "to": w["to"], "name": w["name"]}
                            for w in snap["releases"]],
                 "rests": [{"key": f"{w['from']}-{w['to']}", "from": C.utc_of(g, w["from"]), "to": C.utc_of(g, w["to"]),
@@ -137,9 +136,16 @@ class Views:
                 "counted": P.counted_from(snap["g"], s, snap["now"])}
 
     @staticmethod
+    def _position(p: dict, snap: dict) -> dict:
+        name, version = snap["slots"].get(p["magic"], (str(p["magic"]), ""))
+        return {**p, "name": name, "version": version, "tag": snap["tags"].get((name, version), ""),
+                "time": C.utc_of(snap["g"], p["time"])}
+
+    @staticmethod
     def _live_module(r: dict, limits: dict) -> dict:
         trial = r["trial"] or {}
-        return {"name": r["name"], "version": r["version"], "r": r["r"], "net": r["net"], "trades": r["trades"],
+        return {"name": r["name"], "version": r["version"], "tag": r["tag"], "r": r["r"], "net": r["net"],
+                "trades": r["trades"],
                 "wins": r["wins"], "why": r["why"], "left_r": r["limit_r"] + r["dd_now"], "limit_r": r["limit_r"],
                 "since": r["since"], "expected": LR.expected_text(r) if r["trades"] else None,
                 "trial": [trial["closes"], int(limits["live_trial_trades"])]
@@ -148,7 +154,7 @@ class Views:
 
     def _on_live(self, g: dict) -> dict[tuple[str, str], dict]:
         """The versions on the real account, in a rehearsal those on its demo account."""
-        limits, rows = RH.limits(self.root)[0], L.judge_live(g, self.root, self.clock())
+        limits, rows = RH.limits(self.root)[0], P.tagged(L.judge_live(g, self.root, self.clock()))
         return {(r["name"], r["version"]): self._live_module(r, limits)
                 for r in P.live_rows({"rows": rows, "control": C.read_control(g)})}
 
@@ -159,7 +165,8 @@ class Views:
             for name, version in reg.slots().values():
                 if reg.status(name, version) == "candidate":
                     out.append({"kind": "candidate", "key": f"{name}@{version}", "text": "", "options": [],
-                                "title": f"`{name}` を本番に昇格しますか？", "ref": f"module/{name}@{version}"})
+                                "title": f"{P.version_ja(name, version)}を本番に昇格しますか？",
+                                "ref": f"module/{name}@{version}"})
         for fid, pin in AutofixStore(self.autofix).load()["pins"].items():
             if pin.get("status") == "pending" and pin.get("domain") == "gold":
                 out.append({"kind": "fix", "key": fid, "title": f"自動修正 `{fid}` をマージしますか？", "options": [],
@@ -491,9 +498,10 @@ class Views:
                          "gain": float(x.loc[x["net"] > 0, "net"].sum()) if len(x) else 0.0,
                          "loss": float(x.loc[x["net"] < 0, "net"].sum()) if len(x) else 0.0,
                          "balance": b.get("balance"), "other": b.get("other", 0.0)})
-        modules = [{"name": r["name"], "version": r["version"], "r": r["r"], "net": r["net"], "trades": r["trades"],
+        modules = [{"name": r["name"], "version": r["version"], "tag": r["tag"], "r": r["r"], "net": r["net"],
+                    "trades": r["trades"],
                     "wins": r["wins"], "expected": LR.expected_text(r) if r["trades"] else None,
                     "cost": r["cost_ratio"], "demo_gap": r["demo_gap_r"], "why": r["why"]}
-                   for r in L.judge_live(g, self.root, now, t)]
+                   for r in P.tagged(L.judge_live(g, self.root, now, t))]
         return {"rehearsal": bool(RH.running(self.root)), "today": str(today), "days": days, "modules": modules,
                 "trades": self._trades(g, t) if len(t) else []}

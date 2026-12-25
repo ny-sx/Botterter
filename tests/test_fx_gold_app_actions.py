@@ -16,9 +16,11 @@ from aiohttp.test_utils import TestClient, TestServer
 from gold_app_sample import ActingEa, build, isolated
 
 from botterter.agent import fixer
+from botterter.fsutil import write_json
 from botterter.fx.gold import comments
 from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
+from botterter.fx.gold import rehearse as RH
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.ops import autofix_watch as af
 from botterter.ops import gold_panel as P
@@ -214,7 +216,8 @@ async def test_a_module_is_taken_out_after_one_question(site):
     s = site
     key = f"gold_sample_trend@{s.w.versions['gold_sample_trend']}"
     q, r = await _confirmed(s, "remove", key=key)
-    assert "外しますか" in q["question"] and q["ends"] and not q["pin"]
+    assert f"（版 {key.split('@')[1][:4]}）を本番から外しますか？" in q["question"] and q["ends"] and not q["pin"]
+    assert "ゲートからやり直し" in q["question"]
     r = await s.end(r)
     assert r["ok"] and s.ea.positions == []
     with GoldRegistry(root=s.root) as reg:
@@ -229,10 +232,11 @@ async def test_a_candidate_is_promoted_with_the_pin_and_skipped_without(site):
     ref = f"module/{key}"
     s.store.add("todo", "昇格しますか？", ref)
     q = (await s.act("promote", key=key)).json
-    assert "実際のお金で取引を始めます" in q["question"] and q["pin"]
+    assert "実際のお金で取引を始めます" in q["question"] and q["pin"] and "リハーサル" not in q["question"]
+    assert f"`gold_sample_pool`（版 {key.split('@')[1][:4]}）を本番に昇格します" in q["question"]
     assert (await s.act("skip", key=key)).json["pin"] is False
     r = await s.end(await s.act("promote", key=key, read=q["question"], pin=PIN))
-    assert r["ok"] and "本番に昇格しました" in r["text"]
+    assert r["ok"] and "本番に昇格しました" in r["text"] and "リハーサル" not in r["text"]
     with GoldRegistry(root=s.root) as reg:
         assert reg.status(*key.split("@")) == "approved" and str(reg.approval(*key.split("@"))["user_id"]) == "app:1"
     assert s.store.inbox(category="todo")[0]["read"]                                # its post waits for nothing now
@@ -250,6 +254,60 @@ async def test_a_refusal_of_the_lanes_own_rules_is_not_shown_as_done(site, monke
     r = await s.end(r)
     assert r["ok"] is False and "2 本までの決まり" in r["text"]
     assert any(t["kind"] == "candidate" for t in s.app.views.todo())                                   # still open
+
+
+# ---------------------------------------------------------------- a rehearsal
+@pytest.fixture
+def rehearsal(site):
+    """The live build rehearses: its books are a copy, on the second demo account."""
+    write_json(RH.folder(site.root) / RH.MARK, RH._open_books(site.root))
+    return site
+
+
+async def test_an_answer_about_the_account_says_that_it_is_a_rehearsal(rehearsal):
+    """(2026-12-25) 「GOLD 本番を全停止しました」 on the phone, while the demo account of the rehearsal was stopped."""
+    s = rehearsal
+    r = await s.end(await s.act("pause"))
+    assert r["ok"] and r["text"].startswith("リハーサル: GOLD 本番の新規エントリーを止めました")
+    (kind, text), = _said(s)
+    assert kind == "gold_live" and text.startswith("アプリ（iPhone）から: 🧪 リハーサル: ⏸ GOLD 本番の新規")
+    s.ea.stop.set()
+    s.ea.join()
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(C.wait_effect, "__defaults__", (0, None, 0.05, None, time.time, time.sleep))
+        r = await s.end(await s.act("kill"))
+    assert r["ok"] is False and r["text"].startswith("リハーサル: 停止の指示は出しました")
+
+
+async def test_a_version_leaves_the_rehearsal_and_not_the_real_account(rehearsal):
+    s = rehearsal
+    version = s.w.versions["gold_sample_trend"]
+    key = f"gold_sample_trend@{version}"
+    q, r = await _confirmed(s, "remove", key=key)
+    assert f"gold_sample_trend`（版 {version[:4]}）をリハーサルから外しますか？" in q["question"]
+    assert "本物の記録は変わりません" in q["question"] and "ゲートから" not in q["question"]
+    r = await s.end(r)
+    assert r["ok"] and "をリハーサルから外しました" in r["text"] and "本物の記録は変わりません" in r["text"]
+    assert "ゲートから" not in r["text"] and s.ea.positions == []
+    with GoldRegistry(root=s.root) as real, L.registry(s.root) as books:
+        assert (real.status("gold_sample_trend", version), books.status("gold_sample_trend", version)) == ("live",
+                                                                                                           "retired")
+    r = await s.end(await s.act("remove", key=key, read=q["question"]))
+    assert r["ok"] is False and "はリハーサルにありません" in r["text"]
+
+
+async def test_a_promotion_during_a_rehearsal_is_one_for_later(rehearsal):
+    """It is recorded in the real books: the EA that rehearses does not get it, and no real money trades yet."""
+    s = rehearsal
+    s.app.actions.set_pin(PIN)
+    version = s.w.versions["gold_sample_pool"]
+    key = f"gold_sample_pool@{version}"
+    q, r = await _confirmed(s, "promote", PIN, key=key)
+    for text in (q["question"], (await s.end(r))["text"]):
+        assert f"（版 {version[:4]}）を本番に昇格" in text and "リハーサルには入りません" in text
+        assert "リハーサルが終わると" in text and not text.startswith("リハーサル: ")
+    with GoldRegistry(root=s.root) as real:
+        assert real.status("gold_sample_pool", version) == "approved"
 
 
 # ---------------------------------------------------------------- questions

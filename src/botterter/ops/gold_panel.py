@@ -21,6 +21,8 @@ import re
 import threading
 import time
 import unicodedata
+from collections import Counter
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -125,6 +127,27 @@ def market_closed(g: dict, root: Path | None = None) -> bool:
 
 
 # ------------------------------------------------------------------ what the panel shows
+def version_ja(name: str, version: str) -> str:
+    return f"`{name}`（版 {version[:4]}）"
+
+
+def tags(versions: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """(name, version) -> the first four characters of the version where its name is there twice, else ""."""
+    versions = set(versions)
+    times = Counter(n for n, _ in versions)
+    return {(n, v): v[:4] if times[n] > 1 else "" for n, v in versions}
+
+
+def tagged(rows: list[dict], others: Iterable[tuple[str, str]] = ()) -> list[dict]:
+    """The rows of judge_live with the `tag` of their version among them and these others."""
+    tag = tags([*((r["name"], r["version"]) for r in rows), *others])
+    return [{**r, "tag": tag[r["name"], r["version"]]} for r in rows]
+
+
+def name_ja(name: str, tag: str | None) -> str:
+    return f"`{name}`" + (f"（版 {tag}）" if tag else "")
+
+
 def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None = None, ahead_h: float = 72.0) -> dict:
     now = time.time() if now_s is None else now_s
     s = L.live_status(g)
@@ -153,15 +176,17 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
         t = trades["close_time"]
         return float(trades.loc[(t >= str(first)) & (t < str(today + timedelta(days=1))), "net"].sum())
 
+    rows = L.judge_live(g, root, now, trades, status=s)
+    here = [*waiting, *(slots[p["magic"]] for p in C.open_positions(s) if p["magic"] in slots)]
     return {"now": now, "g": g, "rehearsal": RH.running(root), "status": s, "age_min": age, "fresh": fresh,
             "closed": closed, "opens": C.opens(lim, now) if closed else None, "load": load, "limits": lim,
             "trades": trades,
             "nets": {"今日": net(today), "今週": net(today - timedelta(days=today.weekday())),
                      "今月": net(today.replace(day=1))},
             "kill": L.live_kill_path(g).exists(), "kill_all": (common_files(g) / C.KILL_ALL_FILE).exists(),
-            "halts": L.halts(g), "control": C.read_control(g), "rows": L.judge_live(g, root, now, trades, status=s),
-            "names": {m: nv[0] for m, nv in slots.items()}, "waiting": waiting, "calendar_at": cal_at,
-            "releases": R.ahead(cal, lim, now, ahead_h)}
+            "halts": L.halts(g), "control": C.read_control(g), "rows": tagged(rows, here), "slots": slots,
+            "tags": tags([*((r["name"], r["version"]) for r in rows), *here]), "waiting": waiting,
+            "calendar_at": cal_at, "releases": R.ahead(cal, lim, now, ahead_h)}
 
 
 def room(s: dict, lim: dict) -> dict[str, float]:
@@ -216,7 +241,9 @@ def _position_lines(snap: dict) -> list[str]:
     pos, n = C.open_positions(s), C.position_count(s)
     out = [f"**建玉 {n} 件**" + (f"（ほかに EA が触らない建玉 {int(num(s, 'other_positions'))} 件）"
                               if num(s, "other_positions") else "")]
-    return out + [position_line(p, snap["names"]) for p in pos[:8]]
+    names = {m: f"{n}（版 {snap['tags'][n, v]}）" if snap["tags"].get((n, v)) else n
+             for m, (n, v) in snap["slots"].items()}
+    return out + [position_line(p, names) for p in pos[:8]]
 
 
 def trial_ja(r: dict, trial_n: int) -> str:
@@ -230,7 +257,7 @@ def trial_ja(r: dict, trial_n: int) -> str:
 
 
 def module_line(r: dict, trial_n: int) -> str:
-    text = f"・`{r['name']}` 通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）"
+    text = f"・{name_ja(r['name'], r.get('tag'))} 通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）"
     if r["why"]:
         return text + f" → **本番から外します**: {r['why']}"
     return "、".join(filter(None, [text, trial_ja(r, trial_n), f"外す基準まで {r['limit_r'] + r['dd_now']:.1f}R"]))
@@ -245,7 +272,7 @@ def live_rows(snap: dict) -> list[dict]:
 
 def _module_lines(snap: dict) -> list[str]:
     out = [module_line(r, int(snap["limits"]["live_trial_trades"])) for r in live_rows(snap)]
-    out += [f"・`{name}` 昇格済み、組み込み待ち" for name, _ in snap["waiting"]]
+    out += [f"・{name_ja(nv[0], snap['tags'][nv])} 昇格済み、組み込み待ち" for nv in snap["waiting"]]
     return out
 
 
@@ -318,10 +345,11 @@ def panel_text(snap: dict) -> str:
 
 def module_options(snap: dict) -> list[tuple[str, str, str]]:
     """(value name@version, name, description) of the modules a human can take out."""
-    stopped = {int(x["magic"]) for x in snap["control"]["stops"]}
-    out = [(f"{r['name']}@{r['version']}", r["name"], f"通算 {r['r']:+.1f}R（{r['trades']} 回）")
-           for r in snap["rows"] if r["status"] == "live" and r["magic"] not in stopped]
-    return (out + [(f"{n}@{v}", n, "昇格済み、組み込み待ち") for n, v in snap["waiting"]])[:25]
+    gone = {int(x["magic"]) for x in snap["control"]["stops"]}
+    out = [(f"{r['name']}@{r['version']}", r["name"],
+            f"版 {r['version'][:4]}、通算 {r['r']:+.1f}R（{r['trades']} 回）")
+           for r in snap["rows"] if r["status"] == "live" and r["magic"] not in gone]
+    return (out + [(f"{n}@{v}", n, f"版 {v[:4]}、昇格済み、組み込み待ち") for n, v in snap["waiting"]])[:25]
 
 
 def window_options(snap: dict) -> list[tuple[str, str, str]]:
@@ -417,8 +445,15 @@ def cancel(g: dict, value: str, who: str, root: Path | None = None) -> str:
                    f"取り消しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
-def remove_question(key: str) -> str:
-    return f"`{key.partition('@')[0]}` を本番から外しますか？ すぐに建玉を閉じて止めます。戻すにはゲートからやり直しです。"
+def _from_where(root: Path | None) -> tuple[str, str]:
+    """(what a version is taken out of, what that means for it later): a rehearsal has its own books."""
+    return ("リハーサル", "外れるのはリハーサルの中だけで、本物の記録は変わりません。") if RH.running(root) else \
+        ("本番", "戻すにはゲートからやり直しです。")
+
+
+def remove_question(key: str, root: Path | None = None) -> str:
+    (name, _, version), (where, then) = key.partition("@"), _from_where(root)
+    return f"{version_ja(name, version)}を{where}から外しますか？ すぐに建玉を閉じて止めます。{then}"
 
 
 def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
@@ -429,8 +464,9 @@ def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
     with L.registry(root) as reg:
         st = reg.status(name, version)
         magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
+    which, (where, then) = version_ja(name, version), _from_where(root)
     if st not in L.LIVE_STATUSES or magic is None:
-        return f"`{name}` は本番にありません（いまの状態: {L.STATUS_JA.get(st, st)}）。"
+        return f"{which}は{where}にありません（いまの状態: {L.STATUS_JA.get(st, st)}）。"
     control_id, fault = 0, None
     try:
         control_id = C.stop_module(g, magic, name, version, why)["id"]
@@ -440,12 +476,20 @@ def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
     L.retire_by_human(name, version, person, why, root)
     if fault is not None:
         C.log_op(C.STOP, f"`{name}` を外す", who, root, False)
-        return (f"⚠ `{name}` を外す記録はしましたが、すぐには止められませんでした（{fault}）。次の GOLD ワーカー（15 分ごと、"
+        return (f"⚠ {which}を外す記録はしましたが、すぐには止められませんでした（{fault}）。次の GOLD ワーカー（15 分ごと、"
                 f"ゲート中はその後）で外れます。急ぐときは「本番を全停止」を押してください。")
     e = C.wait_effect(g, C.STOP, control_id, magic, asked=asked)
     C.log_op(C.STOP, f"`{name}` を外す", who, root, e.ok)
-    return _answer(f"⏹ GOLD `{name}` を本番から外しました。建玉は閉じ、新規も出しません。戻すにはゲートからやり直しです。",
-                   f"`{name}` を外す指示は出しましたが、まだ効いていません。", e)
+    return _answer(f"⏹ GOLD {which}を{where}から外しました。建玉は閉じ、新規も出しません。{then}",
+                   f"{which}を外す指示は出しましたが、まだ効いていません。", e)
+
+
+def promote_question(key: str, root: Path | None = None) -> str:
+    name, _, version = key.partition("@")
+    return f"{version_ja(name, version)}を本番に昇格します。" + (
+        "いまはリハーサル中なので、本物の記録に残すだけで、リハーサルには入りません。リハーサルが終わると、GOLD ワーカーが本番の EA に"
+        "組み込み、実際のお金で取引を始めます。" if RH.running(root) else
+        "15 分ごとの GOLD ワーカーが本番の EA に組み込み、実際のお金で取引を始めます。")
 
 
 def decide(g: dict, key: str, promote: bool, who: str, root: Path | None = None) -> str:
@@ -479,9 +523,13 @@ def decide(g: dict, key: str, promote: bool, who: str, root: Path | None = None)
     except Exception as e:      # noqa: BLE001
         log.exception("gold decision on %s not recorded", key)
         raise GoldRefused(f"確認か記録に失敗したので、昇格も見送りもしていません（{type(e).__name__}: {e}）") from e
+    which = version_ja(name, version)
     if not promote:
-        return f"⏭ GOLD `{name}` v{version} を見送りました（次の再生成でフォワードから外れます）。"
-    return (f"✅ GOLD `{name}` v{version} を本番に昇格しました。GOLD ワーカー（15 分ごと）が本番ホスト EA（GoldHostLive）に"
+        return f"⏭ GOLD {which}を見送りました（次の再生成でフォワードから外れます）。"
+    if RH.running(root):
+        return (f"✅ GOLD {which}を本番に昇格しました。いまはリハーサル中なので、本物の記録に残しただけで、リハーサルには入りません。"
+                "リハーサルが終わると、GOLD ワーカー（15 分ごと）が本番の EA に組み込みます。デモでのフォワードも続けます。")
+    return (f"✅ GOLD {which}を本番に昇格しました。GOLD ワーカー（15 分ごと）が本番ホスト EA（GoldHostLive）に"
             "組み込みます。本番ホストがポジションを持っている間は、決済されるまで待ちます。デモでのフォワードも続けます。")
 
 

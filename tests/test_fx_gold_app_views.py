@@ -63,6 +63,7 @@ def test_the_live_screen_says_what_the_panel_on_discord_says(world, v):
     assert d["removal"] and all(isinstance(x, str) for x in d["removal"])
     p, = d["positions"]
     assert (p["name"], p["side"], p["profit"]) == ("gold_sample_trend", "buy", 1240.0)
+    assert (p["version"], p["tag"]) == (world.versions["gold_sample_trend"], "") and trend["tag"] == level["tag"] == ""
     assert NOW - p["time"] == pytest.approx(2400, abs=60)                # utc, not the server's clock
     assert d["position_count"] == 1 and d["calendar"] and set(d["health"].values()) == {"OK"}
     assert "FRB 政策金利" in {x["name"] for x in d["agenda"]} and [x["name"] for x in d["rests"]] == ["FRB 議長の講演"]
@@ -379,6 +380,26 @@ def test_only_money_in_or_out_is_no_result(tmp_path):
     rows = LR.read_days(w.root)
     LR.write_days([{**rows[-1], "other": 50000.0, "late": -900.0}], w.root)
     assert next(d for d in Views(**w.views).results()["days"] if d["day"] == rows[-1]["day"])["other"] == 50000.0
+
+
+def test_two_versions_of_a_name_have_a_tag_everywhere(tmp_path, monkeypatch):
+    w = build(tmp_path)
+    name, ours = "gold_sample_trend", w.versions["gold_sample_trend"]
+    real, slots = L.judge_live, GoldRegistry.slots
+    monkeypatch.setattr(L, "judge_live", lambda *a, **kw: [*real(*a, **kw), {
+        **next(r for r in real(*a, **kw) if r["name"] == name), "version": "beef" * 3, "magic": 79999}])
+    d = _json(Views(**w.views).live())
+    assert {(m["version"], m["tag"]) for m in d["modules"] if m["name"] == name} == {
+        (ours, ours[:4]), ("beef" * 3, "beef")}
+    assert d["positions"][0]["tag"] == ours[:4] and next(m for m in d["modules"] if m["name"] != name)["tag"] == ""
+    assert {m["tag"] for m in _json(Views(**w.views).results())["modules"] if m["name"] == name} == {ours[:4], "beef"}
+    monkeypatch.setattr(L, "judge_live", real)
+    monkeypatch.setattr(GoldRegistry, "slots", lambda reg: {**slots(reg), 79999: (name, "beef" * 3)})
+    status = GoldRegistry.status
+    monkeypatch.setattr(GoldRegistry, "status",
+                        lambda reg, n, ver: "approved" if ver == "beef" * 3 else status(reg, n, ver))
+    d = _json(Views(**w.views).live())
+    assert d["waiting"] == [{"name": name, "version": "beef" * 3, "tag": "beef"}]
 
 
 def test_an_empty_lane_gives_empty_screens(tmp_path):
