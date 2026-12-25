@@ -19,6 +19,7 @@
       "Edit(**/ops/eq_discord.py)", "Write(**/ops/eq_discord.py)",
       "Edit(**/ops/eq_runtime.py)", "Write(**/ops/eq_runtime.py)",
       "Edit(**/ops/autofix_watch.py)", "Write(**/ops/autofix_watch.py)",
+      "Edit(**/ops/gold_app/**)", "Write(**/ops/gold_app/**)",
       "Edit(**/equity/broker.py)", "Write(**/equity/broker.py)",
       "Edit(**/equity/execution.py)", "Write(**/equity/execution.py)",
       "Edit(**/fx/bridge.py)", "Write(**/fx/bridge.py)",

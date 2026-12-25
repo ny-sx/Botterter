@@ -19,6 +19,7 @@ from ..config import PROJECT_ROOT
 # Human-owned files. The agent may write strategies/, wiki/, reports/, research/ and config/scanners.yaml.
 PROTECTED_GLOBS = [
     "src/**/*.py",
+    "src/botterter/ops/gold_app/web/**/*",   # the pages of the human's GOLD app (2026-12-25)
     "tests/**/*.py",
     "agents/**/*",
     "scripts/**/*",

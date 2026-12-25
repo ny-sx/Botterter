@@ -65,7 +65,7 @@ FIX_DENY = [
     "src/botterter/fx/gold/old_years.py", "src/botterter/fx/gold/history.py",
     # (2026-12-24) the real account: when a module leaves it, what a human operates from Discord
     "src/botterter/fx/gold/live.py", "src/botterter/fx/gold/control.py", "src/botterter/fx/gold/rehearse.py",
-    "src/botterter/ops/gold_panel.py",
+    "src/botterter/ops/gold_panel.py", "src/botterter/ops/gold_app/*",
     # configuration, prompts, scripts, project files, secrets, state
     "config/*", "agents/*", "scripts/*", "mql5/*", "CLAUDE.md", "pyproject.toml", ".gitignore", ".claude/*",
     "secrets/*", "state/*", "data/*",

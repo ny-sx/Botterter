@@ -202,12 +202,13 @@ def pick_decision(key_idx: str, user_id: int) -> str:
 class AutofixWatch:
     def __init__(self, settings: Settings, events: asyncio.Queue, store: AutofixStore | None = None,
                  eq_busy: Callable[[float], bool] | None = None, on_ops_restart: Callable[[], None] | None = None,
-                 runner: post_merge.Runner | None = None):
+                 runner: post_merge.Runner | None = None, drained: Callable[[], bool] | None = None):
+        """drained: every message is with the Discord client (default: `events` is empty); ops restarts only then."""
         self.s = settings
         self.events = events
         self.store = store or AutofixStore()
         self.post = post_merge.PostMerge(self.store, self._emit_post, runner=runner, eq_busy=eq_busy,
-                                         on_ops_restart=on_ops_restart, drained=events.empty)
+                                         on_ops_restart=on_ops_restart, drained=drained or events.empty)
         d = self.store.load()
         if d.get("proposals_seen") is None:          # first start: everything recorded so far is new (the feature
             d["proposals_seen"] = 0                   # started 2026-12-19, so there is no backlog to flood with)

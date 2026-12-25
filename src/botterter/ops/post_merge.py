@@ -83,6 +83,8 @@ def restart_hints(files: list[str], loaded: set[str] | frozenset[str] = frozense
     (sys.modules at merge time): a module ops has not imported yet is read fresh when it first is."""
     hints = set()
     for f in files:
+        if f.startswith("src/botterter/ops/gold_app/web/"):      # ops reads the app's pages once, at its start
+            hints.add("ops")
         if not (f.startswith("src/botterter/") and f.endswith(".py")):
             continue
         rel = f[len("src/botterter/"):]

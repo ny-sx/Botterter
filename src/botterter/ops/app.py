@@ -636,6 +636,18 @@ async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay
 
 async def run_ops(settings: Settings) -> None:
     events: asyncio.Queue = asyncio.Queue()
+    gold_app, bot_events = None, events                   # what Discord reads: with the app on, a queue behind the fan
+    if settings.get("gold_app.enabled", False):           # the human's own GOLD app (human decision 2026-12-25)
+        try:
+            from .gold_app import GoldApp
+
+            behind: asyncio.Queue = asyncio.Queue()
+            gold_app = GoldApp(int(settings.get("gold_app.port", 8788)), behind)
+            bot_events = behind
+        except Exception as e:                            # noqa: BLE001 - every alert goes on without the app
+            log.exception("the GOLD app does not start")
+            events.put_nowait({"kind": "alert", "domain": "gold", "text":
+                               f"⚠ GOLD アプリを起動できません: {explain(e)}\nDiscord の通知と操作は、今までどおり動いています。"})
     ledger = PaperLedger()
     paper = PaperRuntime(settings, events, ledger, KillSwitch())
     monitor = Monitor(settings, events, ledger)
@@ -669,11 +681,18 @@ async def run_ops(settings: Settings) -> None:
 
     restart = asyncio.Event()                             # 2026-12-20: set after a merge that changed ops' code
     autofix_watch = AutofixWatch(settings, events, eq_busy=eq_runtime.busy,   # 日報の懸念 -> fix branches (Merge on
-                                 on_ops_restart=restart.set)                 # Discord), then push / restarts
+                                 on_ops_restart=restart.set,                 # Discord), then push / restarts
+                                 drained=lambda: events.empty() and bot_events.empty()
+                                 and (gold_app is None or gold_app.notifier.idle()))
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
              "live_monitor": live_monitor.run, "venue_watch": venue_watch.run, "event_paper": event_paper.run, "fast_lane": fast.run,
              "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run, "fx_watch": fx_watch.run,
              "gold_watch": gold_watch.run, "autofix_watch": autofix_watch.run}
+    if gold_app is not None:
+        from .gold_app.fan import fan
+
+        tasks |= {"gold_app_fan": lambda: fan(events, bot_events, gold_app.notifier.take),
+                  "gold_app_push": gold_app.notifier.run, "gold_app": gold_app.run}
     try:
         secrets = load_secrets()
         if not secrets.get("DISCORD_BOT_TOKEN"):
@@ -687,7 +706,8 @@ async def run_ops(settings: Settings) -> None:
             # a fresh client per (re)start: a crashed discord.Client cannot be started again
             import discord
 
-            bot = OpsBot(secrets, events, gold_comments=gold_comments["on"])
+            bot = OpsBot(secrets, bot_events, gold_comments=gold_comments["on"])
+            bot.gold_app = gold_app
             bot.live = live
             bot.fast = fast
             bot.eq = eq_runtime
@@ -709,7 +729,7 @@ async def run_ops(settings: Settings) -> None:
 
         async def drain():
             while True:
-                ev = await events.get()
+                ev = await bot_events.get()
                 log.info("[%s%s] %s", ev.get("domain", "") + ":" if ev.get("domain") else "", ev["kind"], ev["text"])
         tasks["drain"] = drain
     main = asyncio.ensure_future(asyncio.gather(*(supervise(n, f, events) for n, f in tasks.items())))

@@ -1,0 +1,51 @@
+// Talking to the PC. Every answer also carries the number of unread posts, which goes on the app's icon.
+
+/** No answer from the app: the PC, its line or Tailscale is off; `reached`: only the app itself does not run. */
+export class Unreachable extends Error {
+  constructor(reached) {
+    super(reached ? "PC にはつながりましたが、アプリが動いていません。再起動中なら、1 分ほどで戻ります。"
+      : "PC につながりません。この端末の Tailscale がオンか、確かめてください。オンなら、PC か回線が止まっています。");
+  }
+}
+
+/** The app said no; the message is its sentence for the human. */
+export class Refused extends Error {
+  constructor(status, text) {
+    super(text);
+    this.status = status;
+  }
+}
+
+const LOADED = document.querySelector("meta[name=version]").content;
+/** The version of the pages on the PC, once it is another one than what runs here (ops was updated). */
+export let newer = null;
+
+const QUICK = ["me", "live", "todo"];                 // these answer at once: silence means that the PC is not there
+const listeners = [];
+export const onUnread = (f) => listeners.push(f);
+
+async function ask(path, options) {
+  let r;
+  let d;
+  try {
+    r = await fetch(`/api/${path}`, {credentials: "same-origin", cache: "no-store",
+      signal: AbortSignal.timeout(QUICK.includes(path) ? 8000 : 20000), ...options});
+  } catch {
+    throw new Unreachable(false);
+  }
+  try {
+    d = await r.json();
+  } catch {                                           // Tailscale answers in the app's place while ops is down
+    throw new Unreachable(true);
+  }
+  const version = r.headers.get("X-Version");
+  if (version && version !== LOADED) newer = version;
+  if (!r.ok) throw new Refused(r.status, d.error ?? `HTTP ${r.status}`);
+  const n = r.headers.get("X-Unread");
+  if (n !== null) for (const f of listeners) f(Number(n));
+  return d;
+}
+
+export const api = (path) => ask(path, {});
+export const post = (path, body) => ask(path, {method: "POST", headers: {"Content-Type": "application/json"},
+  body: JSON.stringify(body)});

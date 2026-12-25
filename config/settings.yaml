@@ -177,6 +177,13 @@ agent:
       push: true
       restart: true
 
+# the human's own GOLD EA app (human decision 2026-12-25; ops/gold_app/): the GOLD channels of Discord as an app on the
+# iPhone and the PC, inside the ops service. It listens on 127.0.0.1:<port>; `tailscale serve --bg <port>` gives it an
+# https address for the human's own devices only (never Funnel). Devices are registered with Discord's /gold_app.
+gold_app:
+  enabled: true                # false = off, Discord as before (restart ops)
+  port: 8788
+
 # forward signal ledger (botterter.discovery.ledger, runs inside `botterter scan`). Every directional scanner hit is
 # recorded when it fires; BTC-hedged mid-price markouts after taker costs are measured once each horizon elapses;
 # anytime-valid e-values per (scanner x horizon), e-BH across all of them. HUMAN-OWNED: changing the statistics
