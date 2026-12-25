@@ -296,15 +296,54 @@ def test_the_restart_runs_in_the_users_task_and_waits_for_the_ea(tmp_path, root)
     t = [time.time()]
     quick_ = {"clock": lambda: t[0], "sleep": lambda s: t.__setitem__(0, t[0] + 30)}
 
-    def failed():
-        L.restart_by_request(g, root, restarter=lambda term: "FAILED the live terminal did not close within 90 s")
-        return True, ""
-    assert "did not close" in P.restart(g, "x", root, failed, **quick_)
+    def ended(text):
+        def start():
+            L.restart_by_request(g, root, restarter=lambda term: text)
+            return True, ""
+        t[0] = time.time()
+        return P.restart(g, "x", root, start, **quick_)
+    again = "もう一度「MT5 を再起動」を押してください"
+    for raw, said in (("FAILED the live terminal did not close within 90 s (pid 4): not restarted", "閉じられなかった"),
+                      ("FAILED the live terminal was started 3 times and does not run (x)", "立ち上がりませんでした"),
+                      ("FAILED OSError(5)", "再起動できませんでした")):
+        text = ended(raw)                                                  # Japanese first, what helps, the raw text last
+        assert text.startswith("⚠") and text.index(said) < text.index(again) < text.index("\n詳細（英語）: " + raw), text
+        assert "スマホの MT5 アプリ" in text and C.read_ops(root)[-1]["ok"] is False
+    assert "XM のサーバー" in ended("FAILED the live terminal was started 3 times and does not run (x)")
+    _status(g, ts_utc=str(int(time.time()) - 900))                          # started, and the EA says nothing
+    text = ended("live terminal restarted")
+    assert "応答がありません" in text and again in text and "PC での作業" in text and "詳細" not in text
+    _status(g, ts_utc=str(int(time.time()) + 60), connected="0")
+    text = ended("live terminal restarted")
+    assert "つながっていません" in text and "応答がありません" not in text
     t[0] = time.time() + 3600
-    assert "ログオン" in P.restart(g, "x", root, lambda: (True, ""), **quick_)               # nobody is logged on
-    assert "install_gold_restart_task.ps1" in P.restart(g, "x", root, lambda: (False, "no such task"), **quick_)
+    text = P.restart(g, "x", root, lambda: (True, ""), **quick_)                                        # no answer
+    assert "終わりません" in text and again in text and "ログオン" in text
+    text = P.restart(g, "x", root, lambda: (False, "no such task"), **quick_)
+    assert "install_gold_restart_task.ps1" in text and again in text and text.endswith("\n詳細（英語）: no such task")
+    text = P.restart(g, "x", root, lambda: (False, "タスクがありません"), **quick_)
+    assert text.endswith("\n詳細: タスクがありません")
     script = (ROOT / "scripts" / "install_gold_restart_task.ps1").read_text(encoding="utf-8")
     assert GF.RESTART_TASK in script and "restart-live" in script
+
+
+def test_nothing_is_started_while_nobody_is_logged_on(tmp_path, root, monkeypatch):  # noqa: F811
+    """(2026-12-25) It waited four minutes and then said that somebody has to be logged on."""
+    _, g = _live_cfg(tmp_path, root)
+    _status(g, ts_utc=str(int(time.time()) - 900), positions="1")
+    monkeypatch.setattr("botterter.ops.pc_state.user_logged_on", lambda: False)
+    text = P.restart(g, "app:1", root, lambda: pytest.fail("the task was started"))
+    assert text.startswith("⚠") and "誰もログオンしていません" in text and "スマホからはできません" in text
+    assert "損切りと利確は XM のサーバーで効いています" in text and "もう一度" not in text and C.PHONE in text
+    assert C.read_ops(root)[-1]["ok"] is False
+
+
+def test_what_went_wrong_is_told_in_japanese_first():
+    def broken():
+        raise ValueError("line 3")
+    text = P.attempt(broken)
+    assert text.startswith("⚠ 失敗しました。") and text.endswith("\n詳細（英語）: ValueError: line 3")
+    assert text.index("スマホの MT5 アプリ") < text.index("詳細")
 
 
 # ---------------------------------------------------------------- what a human types

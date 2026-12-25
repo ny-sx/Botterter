@@ -23,6 +23,7 @@ RESTART_WAIT_S = 240             # closing the terminal may take 90 s, three sta
 LOADED_WAIT_S = 90
 DEMO, WORKER = "デモの EA", "自動処理"
 NEEDS_PC = "PC での作業が要ります（スマホからはできません）。"
+AGAIN = "もう一度「MT5 を再起動」を押してください。"
 # the watch's key of a fault that lasts (gold_watch.json "alerted") -> what it means; the first one counts
 DEMO_JA = {"fwd_stale": "応答がありません。デモでの取引が止まっています（本番とは別の MT5 です）。",
            "fwd_conn": "MT5 が XM のサーバーにつながっていません。デモでの取引が止まっています。",
@@ -82,6 +83,12 @@ def start_restart_task() -> tuple[bool, str]:
     return _ps(f"$ErrorActionPreference='Stop'; Start-ScheduledTask -TaskName '{RESTART_TASK}'", timeout=60)
 
 
+def details_ja(raw: str) -> str:
+    """What a program said, as the last line of an answer: the human reads what helps first (2026-12-25)."""
+    raw = raw.strip()[-300:]
+    return f"\n詳細{'（英語）' if raw.isascii() else ''}: {raw}" if raw else ""
+
+
 def restart(g: dict, who: str, root: Path | None = None, starter: Callable[[], tuple[bool, str]] = start_restart_task,
             clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> str:
     """Close and start the live MT5 in the user's session, then wait until the EA writes its status again."""
@@ -90,25 +97,38 @@ def restart(g: dict, who: str, root: Path | None = None, starter: Callable[[], t
     def end(ok: bool, text: str) -> str:
         C.log_op("restart", "MT5 を再起動", who, root, ok)
         return text
+    nobody, logged_on = silence(L.live_status(g), asked)
+    if logged_on is False:                  # the task runs in the user's session only
+        return end(False, f"⚠ MT5 を再起動できません。{nobody}{NEEDS_PC}{C.PHONE}")
     ok, out = starter()
     if not ok:
-        return end(False, f"⚠ MT5 を再起動できませんでした。タスク `{RESTART_TASK}` を起動できません（PC で "
-                          f"`scripts\\install_gold_restart_task.ps1` を実行すると登録されます）。\n{out[-300:]}")
+        return end(False, f"⚠ MT5 を再起動できませんでした。再起動のタスクが動かないので、MT5 には何もしていません。{AGAIN}"
+                          f"それでもだめなら、{NEEDS_PC}`scripts\\install_gold_restart_task.ps1` を実行すると、タスク "
+                          f"`{RESTART_TASK}` を登録し直せます。{C.PHONE}{details_ja(out)}")
     while True:
         res = L.read_restart(root)
         if res and res.get("done") and float(res.get("started") or 0) >= asked - 5:
             break
         if clock() - asked > RESTART_WAIT_S:
-            return end(False, "⚠ MT5 の再起動が終わりません。PC にログオンしていないと動きません（再起動のあとはログオンが必要です）。"
-                              + C.PHONE)
+            return end(False, f"⚠ MT5 の再起動が、{RESTART_WAIT_S // 60} 分待っても終わりません。{AGAIN}PC に誰もログオンしていないと、"
+                              f"何度押しても動きません。{C.AT_XM}{C.PHONE}")
         sleep(2.0)
     if not res.get("ok"):
-        return end(False, f"⚠ MT5 を再起動できませんでした: {res.get('text', '')[:300]}\n{C.PHONE}")
-    t0 = clock()
+        raw = str(res.get("text", ""))
+        what = ("MT5 を閉じられなかったので、再起動していません。" if "did not close" in raw else
+                "MT5 が立ち上がりませんでした。" if "does not run" in raw else "MT5 を再起動できませんでした。")
+        return end(False, f"⚠ {what}{AGAIN}{C.AT_XM}{C.PHONE}{details_ja(raw)}")
+    t0, s = clock(), None
     while clock() - t0 <= LOADED_WAIT_S:
         s = L.live_status(g)
-        if s is not None and num(s, "ts_utc") >= float(res["finished"]) - 5 and s.get("connected") == "1":
+        if s is not None and num(s, "ts_utc") < float(res["finished"]) - 5:
+            s = None                        # from before the restart
+        if s is not None and s.get("connected") == "1":
             return end(True, f"🔄 本番の MT5 を再起動しました。EA は動いています（建玉 {C.position_count(s)} 件）。")
         sleep(2.0)
-    return end(False, "⚠ MT5 は起動しましたが、本番の EA からまだ応答がありません。数分待っても戻らなければ、ログインと "
-                      f"GoldHostLive のチャートを確認してください。{C.PHONE}")
+    if s is not None:
+        return end(False, "⚠ MT5 と EA は起動しましたが、XM のサーバーにまだつながっていません。つながるまで、EA は新規も決済も"
+                          f"できません。{C.AT_XM}{C.PHONE}")
+    return end(False, "⚠ MT5 は起動しましたが、本番の EA からまだ応答がありません。2〜3 分待っても戻らなければ、"
+                      f"{AGAIN}それでもだめなら、{NEEDS_PC}ログインと、GoldHostLive がチャートにあるかを確認してください。"
+                      f"{C.AT_XM}{C.PHONE}")

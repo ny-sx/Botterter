@@ -41,7 +41,7 @@ from ..fx.gold.mql import load_pinned
 from ..fx.gold.registry import GoldRegistry
 from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
-from .gold_faults import restart, why
+from .gold_faults import details_ja, restart, why
 from .gold_holds import (  # noqa: F401 - what holds the account; others take them from here
     PAUSED, RESTING, STOPPED_ALL, after_rest, halt_ja, held, num, resume_question, states, still_held, stopped,
     unread_at_rest, window_text)
@@ -575,7 +575,7 @@ def attempt(fn: Callable[..., str], *args) -> str:
         return f"できませんでした: {e}"
     except Exception as e:  # noqa: BLE001 - the human must hear that it did not work
         log.exception("gold operation %s failed", getattr(fn, "__name__", fn))
-        return f"⚠ 失敗しました（{type(e).__name__}: {e}）。{C.PHONE}"
+        return f"⚠ 失敗しました。{C.PHONE}{details_ja(f'{type(e).__name__}: {e}')}"
     finally:
         with _COUNTING:
             _AT_WORK[0] -= 1
