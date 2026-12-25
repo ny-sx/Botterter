@@ -427,8 +427,11 @@ async def test_the_pin_is_locked_after_five_wrong_ones_and_discord_is_told(site)
     assert r.status == 403 and "15 分間使えなくしました" in r.json["error"]
     said = _said(s)
     assert len(said) == 1 and "5 回続けて違いました" in said[0][1] and PIN not in said[0][1]
+    assert "設定の「登録した端末」で解除するか、Discord で `/gold_app` を `remove_all: True` で実行" in said[0][1]
     r = await s.act("unpause", read=q, pin=PIN)                                           # the right one, too soon
     assert r.status == 403 and "Discord" in r.json["error"] and C.read_control(s.g)["pause"]
+    s.late = A.PIN_LOCK_S - 20
+    assert "あと 1 分は使えません" in (await s.act("unpause", read=q, pin=PIN)).json["error"]             # and not 0
     s.late = A.PIN_LOCK_S + 1
     assert (await s.act("unpause", read=q, pin="1")).status == 403
     assert (await s.end(await s.act("unpause", read=q, pin=" ４８２９１５ ")))["ok"]                    # a Japanese keyboard

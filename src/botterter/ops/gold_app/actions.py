@@ -24,6 +24,7 @@ import unicodedata
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 
 from ...agent import fixer
@@ -263,7 +264,7 @@ class Actions:
                 raise Refused(403, "暗証番号がまだありません。設定の画面で決めてください。")
             tries, until = json.loads(store.meta("pin_tries") or "[0, 0]")
             if self.clock() < until:
-                raise Refused(403, f"暗証番号が続けて違ったので、あと {(until - self.clock()) / 60:.0f} 分は使えません。"
+                raise Refused(403, f"暗証番号が続けて違ったので、あと {ceil((until - self.clock()) / 60)} 分は使えません。"
                                    "急ぐときは、Discord の操作パネルを使ってください。")
             salt, want = (bytes.fromhex(x) for x in kept.split(":"))
             if secrets.compare_digest(await asyncio.to_thread(_scrypt, digits(typed), salt), want):
@@ -275,8 +276,8 @@ class Actions:
         if not locked:
             raise Refused(403, f"暗証番号が違います（あと {PIN_TRIES - tries} 回で、{PIN_LOCK_S // 60} 分間使えなくなります）")
         await self.notifier.tell(f"⚠ GOLD アプリの端末「{device['name']}」で、暗証番号が {PIN_TRIES} 回続けて違いました。"
-                                 f"{PIN_LOCK_S // 60} 分間使えなくしています。自分でなければ、`/gold_app` の `remove_all` で"
-                                 "すべての端末を解除してください。")
+                                 f"{PIN_LOCK_S // 60} 分間使えなくしています。自分でなければ、アプリの設定の「登録した端末」で解除するか、"
+                                 "Discord で `/gold_app` を `remove_all: True` で実行してください（すべての端末を解除します）。")
         raise Refused(403, f"暗証番号が違います。{PIN_LOCK_S // 60} 分間使えなくしました。")
 
     # ---- comments
