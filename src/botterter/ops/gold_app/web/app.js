@@ -179,7 +179,8 @@ async function show({quiet = false, asked = false} = {}) {
   document.body.classList.toggle("out", out);
   if (!quiet) page.classList.add("enter");
   main.replaceChildren(page);
-  if (!quiet && shown) uncover("#main *");            // 戻る and the tabs may be pressed quickly
+  // 再開 stands where 全停止 was as soon as that was pressed. 戻る and the tabs may be pressed quickly.
+  if (shown || begun) uncover("#main *", quiet || begun ? 500 : undefined);
   if (!begun && (!quiet || shown !== hash)) scrollTo(0, ahead && shown !== hash ? 0 : places.get(hash) ?? 0);
   ahead = false;
   shown = hash;

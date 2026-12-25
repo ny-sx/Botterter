@@ -28,6 +28,7 @@ TEXT = "document.getElementById('main').innerText"
 STATE = "document.querySelector('.state').innerText"
 BARS = "document.getElementById('bars').innerText"
 SHEET = "[...document.querySelectorAll('dialog[open]')].at(-1)"
+OPEN = "Boolean(document.querySelector('dialog[open]'))"
 PIN = "482915"
 STOPPED = {"states": [{"level": "stop", "text": "**全停止中**です。"}], "stopped": True, "held": True}
 QUIET_EA = {"states": [{"level": "fault", "text": "**EA の応答がありません**（最後は 14 分前）"}], "age_min": 14.0,
@@ -510,8 +511,9 @@ async def test_全停止_says_at_once_that_it_is_on_its_way_and_what_else_stops(
     s = site
     async with s.tab(fast=True) as t:
         await says(t, "稼働中")
-        s.silent, s.views.over = {"/api/act"}, STOPPED
+        s.silent = {"/api/act"}
         await tap(t, "全停止")
+        s.views.over = STOPPED
         await t.until(f"{BARS}.includes('送っています')", 2)               # it said nothing for 20 seconds
         said = await says(t, "まだ返事がありません", "/gold_stop", "MT5 アプリ", "ときどき見て", where=f"{SHEET}.innerText")
         assert "もう一度、全停止を送る" in said
@@ -539,7 +541,7 @@ async def test_a_全停止_that_failed_never_looks_like_one_that_worked(site):
         s.down = set()
         await tap(t, "もう一度、全停止を送る")
         await says(t, "済みました", where=BARS)
-        assert not await t.js("document.querySelector('dialog[open]')")
+        assert not await t.js(OPEN)
     assert ops(s) == ["kill"]
 
 
@@ -594,7 +596,7 @@ async def test_a_second_全停止_that_fails_does_not_undo_the_first(site):
         await says(t, "済みました", where=BARS)
         gates[1].set()
         await t.until("!document.querySelector('.bar.wait')")
-        assert "分かりません" not in await t.js(BARS) and not await t.js("document.querySelector('dialog[open]')")
+        assert "分かりません" not in await t.js(BARS) and not await t.js(OPEN)
     assert ops(s) == ["kill", "kill"]
 
 
@@ -612,17 +614,20 @@ async def test_an_answer_that_was_cut_off_is_no_app_that_stands_still(site):
 # ---------------------------------------------------------------- a finger does what was meant
 async def _twice(t: chrome.Tab, x: float, y: float, page: bool = False) -> str:
     """A double tap: a finger, and the page's own clock for the second tap, 160 ms later (the way to the browser takes
-    its time on a busy PC); page: as soon as the first one has brought another page. What the second one hit."""
+    its time on a busy PC); page: as soon as the first one has changed the page, whose clock stands still meanwhile (a
+    slow PC is no slow hand). What the second one hit."""
     second = (f"() => {{ const e = document.elementFromPoint({x}, {y}); "
               "window.hit = e?.closest('button')?.innerText ?? ''; e?.dispatchEvent(new MouseEvent('click', "
               f"{{bubbles: true, cancelable: true, detail: 2, clientX: {x}, clientY: {y}}})); }}")
     await t.js("delete window.hit; " + (
+        "window.mono = performance.now; performance.now = ((ms) => () => ms)(performance.now()); "
         f"new MutationObserver((_, o) => {{ o.disconnect(); setTimeout({second}, 40); }})"
         ".observe(document.getElementById('main'), {childList: true})" if page else
         f"addEventListener('click', () => setTimeout({second}, 160), {{once: true, capture: true}})"))
     await t.tap(x, y)
     await t.until("window.hit !== undefined")
     await asyncio.sleep(0.2)
+    await t.js("performance.now = window.mono ?? performance.now")
     return await t.js("window.hit")
 
 
@@ -674,7 +679,7 @@ async def test_a_double_tap_that_closes_something_presses_nothing_under_it(site,
         await t.js("document.querySelector('.halt').style.cssText = 'position: fixed; margin: 0; "
                    f"left: {x - 40}px; top: {y - 20}px'")
         assert "全停止" in await _twice(t, x, y)
-        assert not await t.js("document.querySelector('dialog[open]')") and ops(s) == ["pause"]
+        assert not await t.js(OPEN) and ops(s) == ["pause"]
         await asyncio.sleep(0.5)
         await t.tap(x, y)                                               # meant for it: it stops
         await t.until("Boolean(document.querySelector('.bar'))")
@@ -703,6 +708,31 @@ async def test_a_double_tap_on_a_question_in_お知らせ_does_not_answer_it(sit
         await t.tap(x, y)                                               # meant for it
         await says(t, "済みました", where=BARS)
     assert s.sent == [{"op": "answer", "key": "gold-sample-question", "option": "drop"}]
+
+
+async def test_a_double_tap_on_全停止_asks_for_nothing(site):
+    """The page said 全停止中 at once, and 「再開する」 opened: 再開 had come in its place."""
+    s, press = site, site.app.actions.press
+
+    async def stop(device, d):
+        s.views.over = STOPPED
+        return await press(device, d)
+    s.app.actions.press = stop
+    s.question = {"resume": {"question": "取引を再開します。", "button": "再開する", "pin": True, "ends": False, "has_pin": True}}
+    async with s.tab() as t:
+        await says(t, "稼働中", where=STATE)
+        await now(t, s, **STOPPED)
+        await says(t, "全停止中", where=STATE)
+        x, y = await t.place(button("再開"))
+        await now(t, s)
+        await says(t, "稼働中", where=STATE)
+        await t.js("document.querySelector('.halt').style.cssText = 'position: fixed; margin: 0; "
+                   f"left: {x - 40}px; top: {y - 20}px'")
+        assert "再開" in await _twice(t, x, y, page=True)
+        assert not await t.js(OPEN) and ops(s) == ["kill"]
+        await asyncio.sleep(0.5)
+        await t.tap(x, y)                                               # meant for it
+        await t.until(OPEN)
 
 
 async def test_only_a_row_that_leads_on_has_an_arrow(site):

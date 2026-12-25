@@ -225,11 +225,10 @@ export function progress(name, have, need, text) {
 
 // ---------------------------------------------------------------- over the page
 const SETTLE_MS = 450;
-const AGAIN_MS = 2000;
-let tap = {x: 0, y: 0, at: -AGAIN_MS};                // the last click
-let bared = {at: -SETTLE_MS, what: "*"};              // when something else came under the finger
-/** Something else lies under the finger from now on. what: the part of it that takes no second tap. */
-export const uncover = (what = "*") => { bared = {at: performance.now(), what}; };
+let tap = {x: 0, y: 0, at: 0};                        // the last click
+let bared = {at: -SETTLE_MS, what: "*", ms: 0};       // when something else came under the finger
+/** Something else lies there from now on: what of it takes no second tap, when that comes within ms of the first. */
+export const uncover = (what = "*", ms = 2000) => { bared = {at: performance.now(), what, ms}; };
 const away = (box) => {
   uncover();
   box.remove();
@@ -239,7 +238,7 @@ const away = (box) => {
 addEventListener("click", (e) => {
   if (!e.detail) return;                              // a key, not a finger
   const now = performance.now();
-  const again = now - tap.at < AGAIN_MS && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 40;
+  const again = now - tap.at < bared.ms && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 40;
   tap = {x: e.clientX, y: e.clientY, at: now};
   if (again && now - bared.at < SETTLE_MS && e.target.closest?.(bared.what)) {
     e.preventDefault();
