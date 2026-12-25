@@ -835,7 +835,7 @@ async def test_a_switch_of_the_notifications_stays_as_it_was_set(site):
     first, second, *_ = before
     boxes = "[...document.querySelectorAll('input[role=switch]')]"
     async with site.tab("#/settings") as t:
-        said = await says(t, "Tailscale をオンにして", "tailscale serve status")      # on the PC: not the phone's address
+        said = await says(t, "ブラウザでこのアプリのアドレスを開き", "tailscale serve status")      # on the PC: not the phone's address
         assert site.url not in said
         site.app.address = lambda: "https://pc.made-up.ts.net"
         await t.js("location.hash = '#/strategies'")

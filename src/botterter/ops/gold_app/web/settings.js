@@ -156,8 +156,9 @@ function devicesCard(me, devices, again) {
       d.push_error && notice("fault", `通知を送れていません: ${d.push_error}`)),
     h("button", {class: "pill", type: "button", onclick: () => removeDevice(d, again)}, "解除"));
   return card("登録した端末", devices.map(row),
-    small("端末を足すには、その端末の Tailscale をオンにして、ブラウザで ", address ? h("code", {}, address) : "このアプリのアドレス",
-      " を開き、Discord の ", h("code", {}, "/gold_app"), " が出すコードを入れます。",
+    small("端末を足すには、その端末の Tailscale をオンにして、ブラウザで",
+      address ? [" ", h("code", {}, address), " "] : "このアプリのアドレス",
+      "を開き、Discord の ", h("code", {}, "/gold_app"), " が出すコードを入れます。",
       !address && ["アドレスは、PC で ", h("code", {}, "tailscale serve status"), " を実行すると出ます。"]),
     small("覚えのない端末があれば、「解除」を押してください。"));
 }
