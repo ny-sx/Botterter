@@ -3,6 +3,7 @@ and the human-clicked merge of a pinned commit."""
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import functools
 import json
 import re
@@ -12,7 +13,7 @@ import sys
 import pytest
 
 from botterter.agent import fixer, integrity, research
-from botterter.config import Settings
+from botterter.config import PROJECT_ROOT, Settings
 from botterter.ops import alerts, post_merge
 from botterter.ops import autofix_watch as af
 from botterter.ops.alerts import Incident
@@ -67,6 +68,12 @@ def test_extract_concerns_heading_variants_and_missing():
     ("src/botterter/equity/broker.py", False),
     ("src/botterter/adapters/hyperliquid.py", False),
     ("src/botterter/agent/fixer.py", False),
+    ("src/botterter/ops/equity_watch.py", True),
+    ("src/botterter/ops/secret_access.py", False),        # (2026-12-25) the guard of secrets/, the start and the restart
+    ("src/botterter/ops/app.py", False),                  # of ops: a mistake there cannot be mended from the phone
+    ("src/botterter/ops/post_merge.py", False),
+    ("src/botterter/ops/alerts.py", False),
+    ("src/botterter/cli.py", False),
     ("config/risk_limits.yaml", False),
     ("config/scanners.yaml", False),
     ("agents/prompts/research.md", False),
@@ -76,6 +83,18 @@ def test_extract_concerns_heading_variants_and_missing():
 ])
 def test_path_policy(path, ok):
     assert fixer.path_allowed(path) is ok
+
+
+def test_the_fixer_is_stopped_at_the_same_files_while_it_works():
+    """Two lists of one policy: FIX_DENY throws the finished branch away, these rules refuse the edit. The second one
+    lacked the whole GOLD lane (found 2026-12-25)."""
+    settings = json.loads((PROJECT_ROOT / "agents" / "fixer_settings.json").read_text(encoding="utf-8"))
+    rules = settings["permissions"]["deny"]
+    paths = [f"C:/wt/gold-1/{p.replace('*', 'x')}" for p in fixer.FIX_DENY]
+    for tool in ("Edit", "Write"):
+        globs = [r[len(tool) + 1:-1] for r in rules if r.startswith(f"{tool}(**/")]
+        assert [p for p in paths if not any(fnmatch.fnmatch(p, g) for g in globs)] == [], tool
+    assert not any(fnmatch.fnmatch("C:/wt/gold-1/src/botterter/ops/equity_watch.py", g) for g in globs)
 
 
 def test_decision_queue_dedupes_and_respects_closes(tmp_path):

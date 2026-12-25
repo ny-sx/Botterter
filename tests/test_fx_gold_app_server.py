@@ -397,7 +397,7 @@ def test_ops_runs_on_when_the_app_cannot_start(monkeypatch):
 
 def test_only_the_human_changes_the_app():
     """The pages decide what the human is shown: no research run and no fixer edits them, and a change restarts ops."""
-    from botterter.agent.fixer import FIX_DENY
+    from botterter.agent.fixer import FIX_DENY, path_allowed
     from botterter.agent.integrity import PROTECTED_GLOBS
     from botterter.config import PROJECT_ROOT, load_settings
     from botterter.ops.post_merge import restart_hints
@@ -406,6 +406,8 @@ def test_only_the_human_changes_the_app():
     assert any(p.startswith("src/botterter/ops/gold_app") for p in FIX_DENY)
     rules = json.loads((PROJECT_ROOT / "agents" / "fixer_settings.json").read_text(encoding="utf-8"))
     assert any("ops/gold_app" in x for x in rules["permissions"]["deny"])
+    for f in ("app.py", "post_merge.py", "secret_access.py"):       # what starts it, and what keeps its codes
+        assert not path_allowed(f"src/botterter/ops/{f}") and f"Edit(**/ops/{f})" in rules["permissions"]["deny"], f
     for f in ("web/app.js", "web/index.html", "server.py"):
         assert "ops" in restart_hints([f"src/botterter/ops/gold_app/{f}"], {"botterter.ops.gold_app.server"}), f
     assert load_settings().get("gold_app.port") == 8788

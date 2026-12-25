@@ -45,6 +45,7 @@ RESULT_FILE = "autofix_result.json"                # the fixer writes it at the 
 
 # The human-owned rails: the fixer may describe a defect here but never change it, and a branch that touches any
 # of these is discarded whole. Everything else in src/ and tests/ may be fixed (on a branch, merged by the human).
+# agents/fixer_settings.json refuses the same files while the fixer works: a new one goes into both.
 FIX_DENY = [
     # gates and evidence rules: changing them changes what earlier results mean
     "src/botterter/backtest/gate.py", "src/botterter/backtest/metrics.py", "src/botterter/equity/gate.py",
@@ -68,6 +69,10 @@ FIX_DENY = [
     # (2026-12-24) the real account: when a module leaves it, what a human operates from Discord
     "src/botterter/fx/gold/live.py", "src/botterter/fx/gold/control.py", "src/botterter/fx/gold/rehearse.py",
     "src/botterter/ops/gold_panel.py", "src/botterter/ops/gold_watch.py", "src/botterter/ops/gold_app/*",
+    # (2026-12-25) the guard of secrets/, the start and the restart of ops, which services a merge may start and how a
+    # fault is told: nobody can mend a mistake there from the phone
+    "src/botterter/ops/secret_access.py", "src/botterter/ops/app.py", "src/botterter/ops/post_merge.py",
+    "src/botterter/ops/alerts.py", "src/botterter/cli.py",
     # configuration, prompts, scripts, project files, secrets, state
     "config/*", "agents/*", "scripts/*", "mql5/*", "CLAUDE.md", "pyproject.toml", ".gitignore", ".claude/*",
     "secrets/*", "state/*", "data/*",
