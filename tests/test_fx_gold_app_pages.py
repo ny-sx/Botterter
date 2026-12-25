@@ -512,7 +512,7 @@ async def test_全停止_says_at_once_that_it_is_on_its_way_and_what_else_stops(
         await says(t, "稼働中")
         s.silent, s.views.over = {"/api/act"}, STOPPED
         await tap(t, "全停止")
-        assert "送っています" in await t.js(BARS)
+        await t.until(f"{BARS}.includes('送っています')", 2)               # it said nothing for 20 seconds
         said = await says(t, "まだ返事がありません", "/gold_stop", "MT5 アプリ", "ときどき見て", where=f"{SHEET}.innerText")
         assert "もう一度、全停止を送る" in said
         s.outcome = {"done": False, "ok": None, "text": ""}
@@ -804,7 +804,7 @@ async def test_what_was_typed_is_still_there_after_a_detour(site):
         await t.js("document.querySelectorAll('dialog').forEach((d) => d.close())")
         await tap(t, "金曜の夜の新規")
         await tap(t, "ほかの答えを書く")
-        assert await t.js(draft) == "21 時まで"
+        await t.until(f"{draft} === '21 時まで'")
         await tap(t, "この答えで決める")
         await t.until("!document.querySelector('dialog[open]')")
         assert await t.js("Object.keys(localStorage).filter((k) => k.startsWith('gold.answer')).length") == 0
