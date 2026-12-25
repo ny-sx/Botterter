@@ -49,8 +49,10 @@ from pathlib import Path
 from ..config import PROJECT_ROOT, Settings
 from .alerts import Incidents, same_text_key
 from .equity_watch import _lines, _max_id, _rows_after, post_agent_skips
+from ..agent.report import daily_report_path, listed, warnings_ja
 from ..fx.gold.summaries import summary_line
 from .gold_report import SIDE_JA, gate_text, render_child, test_text
+from .gold_watch_ja import AT_PC, worker_ja
 
 log = logging.getLogger(__name__)
 
@@ -219,8 +221,6 @@ class GoldWatch:
                 r = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            from ..agent.report import daily_report_path, warnings_ja
-
             report = daily_report_path(r["started"], self.root / "reports" / "fx_gold" / "daily")
             sent = ", ".join(f"`{s['name']}` v{s.get('version', '?')}" for s in r.get("strategies", [])) or "なし"
             mins = (r["finished"] - r["started"]) / 60
@@ -273,8 +273,9 @@ class GoldWatch:
             st = json.loads(j["state_json"] or "{}")
             d = Path(st.get("manual_dir") or "")
             await self.emit(f"🙏 GOLD のバックテストを手動でお願いします: `{j['name']}` v{j['version']}（ジョブ {j['id']}）\n"
-                            f"理由: {st.get('manual_reason', '?')}\n運用 PC の `{d}` に EA・.set・手順（README.md）があります。"
-                            f"終わったら `botterter fx gold import {j['id']}`。",
+                            "自動のテストがうまくいかないため、この版のゲートは待っています。急ぎません。本番にもデモにも影響しません。\n"
+                            f"{AT_PC}: 運用 PC の `{d}` に EA・.set・手順（README.md）があります。終わったら "
+                            f"`botterter fx gold import {j['id']}`。\n詳細（英語）: {st.get('manual_reason', '?')}",
                             file=self._file(str(d / "README.md")) if st.get("manual_dir") else None, kind="gate")
 
     async def check_forward(self) -> None:
@@ -284,18 +285,18 @@ class GoldWatch:
             await self._forward_event(r)
 
     async def _forward_event(self, r) -> None:
-        d = json.loads(r["detail_json"] or "{}")
-        key = f"{r['name']}@{r['version']}"
-        if r["event"] == "entered":
-            from ..fx.gold.forward import TIER_JA
+        from ..fx.gold.forward import TIER_JA, reason_ja
 
+        d = json.loads(r["detail_json"] or "{}")
+        key, why = f"{r['name']}@{r['version']}", reason_ja(d.get("why") or d.get("reason") or "")
+        if r["event"] == "entered":
             tier = f"{TIER_JA[d['tier']]}、" if d.get("tier") in TIER_JA else ""
             await self.emit(f"▶ GOLD `{r['name']}` v{r['version']} をフォワード用ホストに組み込みました"
                             f"（{tier}magic {d.get('magic')}、ビルド {d.get('build')}）\n"
                             f"{summary_line(r['name'], self.root)}", ref=f"module/{key}")
         elif r["event"] == "alarm":
             await self.emit(f"🔔 GOLD `{r['name']}` v{r['version']} がフォワードで本番候補の条件を満たしました: "
-                            f"{d.get('why', '')}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
+                            f"{why}\n本番口座に昇格しますか？（昇格すると GOLD ワーカーが本番ホスト EA に"
                             "自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。"
                             f"{self._trial_text()}）{_evidence_text(d)}{self._by_side_text(r['name'], r['version'])}"
                             f"{self._old_years_text(r['name'], r['version'])}"
@@ -313,13 +314,13 @@ class GoldWatch:
         elif r["event"] == "live_retired":
             # told already: by the answer of the button, or by the removal rule below
             if not d.get("user_id") and key not in self.state["live_stopped"]:
-                await self.emit(f"⏹ GOLD `{r['name']}` を本番から外します: {d.get('why', '')}"
+                await self.emit(f"⏹ GOLD `{r['name']}` を本番から外します: {why}"
                                 "（本番ホストを作り直し、建玉が残っていれば閉じます）", kind="gold_live")
             if key in self.state["live_stopped"]:
                 self.state["live_stopped"].remove(key)
         elif r["event"] == "removed":
-            await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: "
-                            f"{d.get('why') or d.get('reason', '')}", ref=f"module/{key}")
+            await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: {why}",
+                            ref=f"module/{key}")
 
     async def check_rehearsal(self) -> None:
         """A rehearsal of the real account began or ended (fx/gold/rehearse.py), and what happened to its modules."""
@@ -347,8 +348,9 @@ class GoldWatch:
     async def check_taints(self) -> None:
         for r in _rows_after(self.db, "select * from taints where id > ? order by id", self.state["taint_id"]):
             self.state["taint_id"] = r["id"]
-            await self.emit(f"🚫 GOLD `{r['name']}` v{r['version']} は無効になりました（ゲート不可）: {r['reason']}",
-                            kind="alert", ref=f"module/{r['name']}@{r['version']}")
+            await self.emit(f"🚫 GOLD `{r['name']}` v{r['version']} は無効になりました。記録のないテストが見つかったためです。"
+                            "ゲートには出せません。デモか本番で動いていれば、そこからも外します。\n"
+                            f"詳細（英語）: {r['reason']}", kind="alert", ref=f"module/{r['name']}@{r['version']}")
 
     async def check_tests(self) -> None:
         for r in _rows_after(self.db, "select * from tester_runs where id > ? order by id", self.state["test_id"]):
@@ -381,10 +383,9 @@ class GoldWatch:
                 key = "worker_notice:" + x[:80] + run
                 if key not in self.state["alerted"]:
                     self.state["alerted"][key] = time.time()
-                    text = ("ℹ GOLD 本番の MT5 が動いていなかったので、ワーカーが起動しました（再起動・ログオン・クラッシュの後）。"
-                            "ログインと自動売買の状態は、このあとの本番の監視が確認します" if "live terminal" in x
-                            else "ℹ GOLD のワーカー: " + x[:1500])
-                    await self.emit(text, kind="gold_live" if "live terminal" in x else "alert")
+                    ja, en = worker_ja(x)
+                    await self.emit(f"ℹ {ja}\n詳細（英語）: {en[:300]}",
+                                    kind="gold_live" if "live terminal" in x else "alert")
 
     async def _worker_failures(self, ts: float, lines: list[str]) -> None:
         """Every failed step of the worker is told once, and again after REALERT_S while it lasts: one message with all
@@ -403,8 +404,8 @@ class GoldWatch:
         new = {k for k in now_failed if time.time() - float(told.get(k, 0)) > REALERT_S}
         if new:
             told.update(dict.fromkeys(now_failed, time.time()))
-            text = "; ".join(sorted(lines, key=lambda x: key(x) not in new))
-            await self.emit("⚠ GOLD のワーカー: " + text[:1500], kind="alert", once=True)
+            said = listed([worker_ja(x) for x in sorted(lines, key=lambda x: key(x) not in new)])
+            await self.emit("\n".join(["⚠ GOLD の自動処理（ワーカー）で、うまくいかなかったことがあります", *said]), kind="alert", once=True)
 
     def _tester_busy(self) -> bool:
         g = self._gold_settings()

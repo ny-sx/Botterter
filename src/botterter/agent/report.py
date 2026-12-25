@@ -109,28 +109,36 @@ _TABLES_JA = {"gate_results": "ゲートの結果", "forward_events": "フォワ
               "approvals": "昇格の答え"}
 
 
-def _shown(x: str) -> str:
-    """A part of a warning in words: the name of a table, a Python list."""
-    if x.startswith("["):
-        return "、".join(re.sub(r"""[\[\]'"]""", "", x).split(", ")) or "なし"
-    return _TABLES_JA.get(x, x)
+def in_japanese(raw: str, table: tuple, names: dict[str, str]) -> tuple[str, str] | None:
+    """(the Japanese of the first pattern of `table` that fits all of `raw`, the English to show behind it: all of it,
+    or the pattern's group "en"). A group is shown by its name in `names`, a Python list by its items."""
+    def shown(x: str) -> str:
+        if x.startswith("["):
+            return "、".join(re.sub(r"""[\[\]'"]""", "", x).split(", ")) or "なし"
+        return names.get(x, x)
+
+    for pattern, text in table:
+        if m := re.fullmatch(pattern, raw, flags=re.S):
+            return text.format(*map(shown, m.groups())), m.groupdict().get("en", raw)
+    return None
+
+
+def listed(said: list[tuple[str, str]]) -> list[str]:
+    """[(Japanese, the English behind it)] as the lines of a list, the English under it (human decision 2026-12-25)."""
+    english = " / ".join(" ".join(en.split())[:300] for _, en in said if en)
+    return [f"- {ja}" for ja, _ in said] + (["", f"詳細（英語）: {english}"] if english else [])
 
 
 def _warning_ja(w: str) -> tuple[str, str]:
-    """(the warning in Japanese, the English behind it)."""
-    for pattern, text in _WARNINGS_JA:
-        if m := re.fullmatch(pattern, w, flags=re.S):
-            return text.format(*map(_shown, m.groups())), m.groupdict().get("en", w)
+    if said := in_japanese(w, _WARNINGS_JA, _TABLES_JA):
+        return said
     if re.search("[ぁ-ん]", w):
         return w, ""
     return "説明を用意していない警告です。内容は英語の詳細にあります", w
 
 
 def warnings_ja(warnings: list[str]) -> list[str]:
-    """The warnings of a run as the lines of a list, and under it what is English (human decision 2026-12-25)."""
-    said = [_warning_ja(w) for w in warnings]
-    english = " / ".join(" ".join(en.split())[:300] for _, en in said if en)
-    return [f"- {ja}" for ja, _ in said] + (["", f"詳細（英語）: {english}"] if english else [])
+    return listed([_warning_ja(w) for w in warnings])
 
 
 def _eq_pipeline_lines() -> list[str]:
