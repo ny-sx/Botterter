@@ -6,6 +6,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -517,3 +518,23 @@ def test_a_lock_that_is_being_deleted_is_not_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr(T.os, "open", lambda *a, **kw: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
     with pytest.raises(PermissionError):                 # a folder that cannot be written is one
         lock.acquire(wait_s=60)
+
+
+# ---------------------------------------------------------------- 16. when a run started
+def test_a_recorded_run_has_the_time_it_started(tmp_path, root):
+    at = []
+
+    class Slow(FakeLauncher):
+        def run_terminal(self, *a):
+            at.append(time.time())
+            time.sleep(0.3)
+            return super().run_terminal(*a)
+    cfg, g = gold_cfg(tmp_path, root)
+    p, t = write_module(root), T.Tester(cfg, g, root, launcher=Slow(root, tmp_path / "common"))
+    for start in ("2024-01-01", "2024-03-01"):
+        G.run_test(p, None, start, "2024-05-01", cfg, g, root, tester=t)
+    with GoldRegistry(root=root) as reg:
+        rows = reg.runs()
+    assert [r["status"] for r in rows] == ["done", "done"]
+    for r, t0 in zip(rows, at):
+        assert abs(r["started"] - t0) < 0.15 and r["finished"] - r["started"] >= 0.3

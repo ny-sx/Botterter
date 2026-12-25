@@ -108,10 +108,8 @@ def probe_text(cfg: dict, g: dict, root: Path | None = None) -> str:
     start, end = date.fromisoformat(str(g["tester"]["history_from"])), today()
     spec = RunSpec("probe", m, m.defaults(), start, end)
     res = Tester(cfg, g, root).run(spec, lock_wait_s=600)
-    rec = res.record()
-    rec["started"] = time.time()
     with GoldRegistry(root=root) as reg:
-        reg.record_run(rec)
+        reg.record_run(res.record())
     if res.status != "done":
         return f"probe {spec.run_id}: {res.status} {res.message}"
     # A day counts only from the broker's first real tick (tester journal): before it MT5 replays ticks generated

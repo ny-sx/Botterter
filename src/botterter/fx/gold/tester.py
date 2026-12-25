@@ -595,12 +595,14 @@ class RunResult:
     report_html: str | None = None
     run_dir: Path | None = None
     real_from: date | None = None     # first day of the broker's real ticks in this run (tester journal)
+    started: float | None = None      # when the tester terminal was started for it
 
     def record(self) -> dict:
         s = self.spec
         return {"run_id": s.run_id, "kind": s.kind, "name": s.module.name, "version": s.module.version,
                 "params_json": s.params, "from_date": s.from_date.isoformat(), "to_date": s.to_date.isoformat(),
-                "research_run": s.research_run, "job_id": s.job_id, "finished": time.time(), "status": self.status,
+                "research_run": s.research_run, "job_id": s.job_id, "started": self.started, "finished": time.time(),
+                "status": self.status,
                 "trades": int(self.stats.get("trades", 0)) if self.stats else None,
                 "net": self.stats.get("net") if self.stats else None,
                 "net_r": self.stats.get("net_r") if self.stats else None, "quality": self.quality,
@@ -757,10 +759,10 @@ class Tester:
                                 spec.from_date, spec.to_date, report_rel, spec.symbol, spec.model, spec.deposit),
                        encoding="utf-8")
         t0 = time.time()
-        cut_off = RunResult(spec, ABORTED, message="the PC or the process stopped before the run was recorded")
-        write_json(ini.parent / STARTED_FILE, {**cut_off.record(), "started": t0, "finished": None})
+        cut_off = RunResult(spec, ABORTED, message="the PC or the process stopped before the run was recorded", started=t0)
+        write_json(ini.parent / STARTED_FILE, {**cut_off.record(), "finished": None})
         outcome = self.launcher.run_terminal(Path(g["tester"]["terminal"]), ini, float(g["tester"]["timeout_min"]) * 60)
-        res = RunResult(spec, "done", run_dir=ini.parent)
+        res = RunResult(spec, "done", run_dir=ini.parent, started=t0)
         if outcome == "timeout":
             res.status, res.message = "timeout", f"no result within {g['tester']['timeout_min']} min"
             return res

@@ -193,9 +193,7 @@ def run_test(path: str | Path, params_spec: str | None, from_d, to_d, cfg: dict,
         except TesterBusy as e:
             raise GoldRefused(str(e)) from None
         if res.status != "compile_error":
-            rec = res.record()
-            rec["started"] = time.time()
-            reg.record_run(rec)
+            reg.record_run(res.record())
         text = test_text(res, g, note)
         preview = _preview_line(res, g, root)
         if preview:
@@ -728,9 +726,7 @@ def process_job(reg: GoldRegistry, job, g: dict, root: Path | None, tester: Test
             log.info("gold gate job %s point %s did not start: %s", jid, i, res.message)
             return "running"
         if res.status == "timeout":
-            rec = res.record()          # recorded, or the journal scan would taint the version
-            rec["started"] = t0
-            reg.record_run(rec)
+            reg.record_run(res.record())          # recorded, or the journal scan would taint the version
             from .tester import new_run_id
 
             state["timeouts"] = int(state.get("timeouts", 0)) + 1
@@ -740,9 +736,7 @@ def process_job(reg: GoldRegistry, job, g: dict, root: Path | None, tester: Test
             if state["timeouts"] >= 2:
                 return _to_manual(reg, job, m, specs, f"two tester timeouts ({res.message})", tester)
             return "running"
-        rec = res.record()
-        rec["started"] = t0
-        reg.record_run(rec)
+        reg.record_run(res.record())
         if res.status == "failed" and NO_SUMMARY in (res.message or "") \
                 and int(state.get("no_summary", 0)) < GATE_NO_SUMMARY_RETRIES:
             # (2026-12-22) the tester sometimes stops after ~10 s without the framework's logs (jobs 4 and 5 failed
@@ -856,8 +850,7 @@ def import_manual(job_id: int, cfg: dict, g: dict, root: Path | None = None, tes
             if res.status != "done":
                 missing.append(f"{spec.run_id}: {res.message}")
                 continue
-            rec = res.record()
-            rec["started"] = time.time()
+            rec = res.record()             # started by a human: when is not known
             rec["result_json"]["manual"] = True
             reg.record_run(rec)
             state["done"] = sorted(set(state.get("done", [])) | {i})
