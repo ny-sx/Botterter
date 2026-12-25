@@ -126,7 +126,7 @@ def in_japanese(raw: str, table: tuple, names: dict[str, str]) -> tuple[str, str
 def listed(said: list[tuple[str, str]]) -> list[str]:
     """[(Japanese, the English behind it)] as the lines of a list, the English under it (human decision 2026-12-25)."""
     english = " / ".join(" ".join(en.split())[:300] for _, en in said if en)
-    return [f"- {ja}" for ja, _ in said] + (["", f"詳細（英語）: {english}"] if english else [])
+    return [f"- {ja}" for ja, _ in said] + (["", f"詳細（英語）: {english[:1500]}"] if english else [])
 
 
 def _warning_ja(w: str) -> tuple[str, str]:

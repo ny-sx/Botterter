@@ -26,7 +26,8 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
   Common\\Files\\botterter_gold_kill_live                 the live kill switch on / off
   Common\\Files\\botterter_gold\\status_<login>.txt      the live host not running, algo trading off, no
                                                          calendar, disconnected, a demo login, (2026-12-25)
-                                                         no exchange rate for the loss at a stop;
+                                                         no exchange rate for the loss at a stop, the day's loss
+                                                         limit reached;
                                                          (2026-12-24) a position still open inside a release's or a
                                                          rest's window, the EA's calendar unlike the collected one
   its results (2026-12-24)                             after every server day, week and month, kind gold_result ->
@@ -34,6 +35,9 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
 - HEALTHCHECK_URL_GOLD (2026-12-24, human decision)      called every 2 minutes while the live EA answers and is
                                                          connected: healthchecks.io tells the human when that stops
                                                          (the PC, the network, ops or MT5 is down)
+- config/fx.yaml, config/fx_gold_risk_limits.yaml        (2026-12-25) one that cannot be read; the checks go on with
+                                                         the last settings that could be
+The words of the faults, what helps against them and their end: ops/gold_watch_ja.py.
 """
 from __future__ import annotations
 
@@ -167,7 +171,7 @@ class GoldWatch:
     async def emit(self, text: str, file: str | None = None, kind: str = "daily", **extra) -> None:
         """extra: more keys of the event, e.g. ref = the page of the GOLD app that a post is about."""
         if kind == "gold_live" and self.state["rehearsal"]:
-            text = "🧪 リハーサル: " + text
+            text = "🧪 リハーサル: " + text         # REHEARSAL of gold_app/text.py
         ev = {"kind": kind, "text": text, "domain": DOMAIN, **extra}
         if file:
             ev["file"] = file
@@ -390,7 +394,7 @@ class GoldWatch:
         p = self.root / "state" / "fx" / "gold" / "worker_status.json"
         try:
             st = json.loads(p.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:    # it is being written, or the write was cut off
+        except ValueError:              # it is being written, or the write was cut off: only its age counts
             st = {"ts": p.stat().st_mtime}
         except OSError:
             return                      # not installed yet
@@ -400,11 +404,13 @@ class GoldWatch:
         stale = age > WORKER_STALE_MIN
         if not stale or not self._tester_busy():
             await self._tell("worker", stale, age=age, why=why_down("worker", last) if stale else "")
-        await self._worker_failures(float(st.get("ts", 0)), [x for x in st.get("lines", []) if "FAILED" in x])
+        if "lines" not in st:
+            return
+        await self._worker_failures(float(st.get("ts", 0)), [x for x in st["lines"] if "FAILED" in x])
         run = f":{int(float(st.get('ts', 0)))}"          # each notice of this worker run once; older runs are forgotten
         self.state["alerted"] = {k: v for k, v in self.state["alerted"].items()
                                  if not k.startswith("worker_notice:") or k.endswith(run)}
-        for x in st.get("lines", []):
+        for x in st["lines"]:
             if "NOTICE" in x and "FAILED" not in x:      # e.g. the worker started the live terminal (2026-12-23)
                 key = "worker_notice:" + x[:80] + run
                 if key not in self.state["alerted"]:

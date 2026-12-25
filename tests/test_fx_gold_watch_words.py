@@ -27,6 +27,7 @@ from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import paths
 from botterter.ops import gold_watch_ja as W
 from botterter.ops import pc_state
+from botterter.ops.gold_app.text import REHEARSAL, sign
 from botterter.ops.gold_watch import GoldWatch
 
 NOW = 1_800_000_000.0
@@ -212,6 +213,15 @@ async def test_the_failed_steps_of_a_run_are_one_post_with_the_english_last(root
     assert detail == f"詳細（英語）: {LINES[0][0]} / {LINES[10][0]}"
 
 
+async def test_many_failed_steps_do_not_fill_the_phone_with_english(root):
+    w = _watch(root)
+    steps = ("gate", "host", "taints", "history", "forward", "screen", "comments", "evidence")
+    _worker(root, *(f"{step}: FAILED OSError('{'x' * 400}')" for step in steps))
+    await w.check_worker()
+    ja, en = _drain(w)[0]["text"].split("\n\n詳細（英語）: ")
+    assert ja.count("\n- ") == 8 and len(en) == 1500
+
+
 async def test_a_terminal_started_again_is_told_in_japanese(root):
     w = _watch(root)
     _worker(root, *(f"{what}: NOTICE the {name} terminal was not running (a crash, reboot or logon): started it (x)"
@@ -360,6 +370,15 @@ def test_a_broken_status_of_the_worker_does_not_hide_that_it_stands_still(root):
     os.utime(p, (time.time() - 90 * 60,) * 2)
     asyncio.run(w.check_worker())
     assert ["90 分動いていません" in e["text"] for e in _drain(w)] == [True]
+    w.state["alerted"].clear()
+    _worker(root, LINES[0][0], age_min=50)
+    asyncio.run(w.check_worker())
+    assert len(_drain(w)) == 1
+    p.write_text('{"ts": 17', encoding="utf-8")                                  # says nothing about the failed step
+    asyncio.run(w.check_worker())
+    _worker(root, LINES[0][0])
+    asyncio.run(w.check_worker())
+    assert _drain(w) == []
 
 
 def test_a_live_terminal_without_portable_and_its_end(tmp_path, root, monkeypatch):
@@ -393,6 +412,14 @@ def test_the_state_the_app_reads_is_replaced_as_a_whole(root, monkeypatch):
     with pytest.raises(PermissionError):
         w._save()
     assert json.loads(w.state_path.read_text(encoding="utf-8"))["alerted"] == {}
+
+
+async def test_the_app_finds_the_sign_of_a_post_behind_the_mark_of_a_rehearsal(root):
+    w = _watch(root)
+    w.state["rehearsal"] = {"started": 1.0}
+    await w.emit("⚠ x", kind="gold_live")
+    text, = [e["text"] for e in _drain(w)]
+    assert text == REHEARSAL + "⚠ x" and sign(text) == "⚠"
 
 
 # ---------------------------------------------------------------- the day's loss limit
