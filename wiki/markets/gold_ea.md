@@ -346,9 +346,10 @@ the 日報 and the reviews (commit 817bc14).
 - **An account funded after the start** (balance 0 when the host started, as on 2026-12-22): the start balance and
   today's baselines are taken from the first balance after the deposit (`Funded()` in the framework), so the stops
   measure from the deposit without a reload.
-- **Promotion**: 本番に昇格 on Discord or in the app (journaled in `secrets/gold_approvals.jsonl` by ops: only such
-  approvals count; since 2026-12-24 refused while a live version makes the same trades, since 2026-12-25 for a fourth
-  module) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
+- **Promotion**: 本番に昇格 on Discord or in the app (journaled by ops in
+  `C:/ProgramData/botterter/gold_approvals.jsonl`, which only SYSTEM and Administrators can write, since 2026-12-25,
+  before in `secrets/`: only such approvals count; since 2026-12-24 refused while a live version makes the same
+  trades, since 2026-12-25 for a fourth module) → the worker (every 15 min) rebuilds `GoldHostLive` with every approved version (gate parameters,
   the forward magic) into the live terminal and recompiles. A running terminal does not reload a recompiled EA
   (found on the forward terminal 2026-12-22), so the worker then closes the live terminal gracefully and starts it
   again (`gold.live.restart`); its chart comes back with the new build. Ops alerts when the status file does not

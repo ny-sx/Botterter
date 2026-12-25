@@ -14,7 +14,7 @@ table; a module version's status is derived from the records, never stored:
   forward_slots   the magic number of each version that entered the forward host (78000 + id)
   taints          versions whose tester journal shows a run botterter did not record: the gate refuses them
   approvals       a human's Discord decision on a live candidate (approve | decline), written by the ops service;
-                  each is also appended to secrets/gold_approvals.jsonl (off-limits to agents): the live builds and the
+                  each is also appended to the journal (JOURNAL_DIR, which only ops can write): the live builds and the
                   research wrapper trust an approval only when the journal has it too. A human's live_retired event is
                   journaled there as well (retire)
 """
@@ -25,7 +25,15 @@ import sqlite3
 import time
 from pathlib import Path
 
+from ...config import PROJECT_ROOT
 from .settings import MAGIC_BASE, MAGIC_MAX, paths
+
+# The approvals journal of the real registry. Until 2026-12-25 it was meant for secrets/, which the GOLD worker (the
+# normal user) cannot read when secrets/ is locked as it should be: the first promotion would have stopped the worker.
+# Here everybody reads and only SYSTEM and Administrators write (scripts/setup_secrets.ps1 makes the folder; watched by
+# ops/secret_access.py)
+JOURNAL_DIR = Path("C:/ProgramData/botterter")
+JOURNAL_FILE = "gold_approvals.jsonl"
 
 SCHEMA = """
 create table if not exists tester_runs (
@@ -258,13 +266,20 @@ class GoldRegistry:
     # ---- approvals (ops, Discord)
     @property
     def journal_path(self) -> Path:
-        return self.path.parents[3] / "secrets" / "gold_approvals.jsonl"     # <root>/state/fx/gold/registry.sqlite
+        root = self.path.parents[3]                       # <root>/state/fx/gold/registry.sqlite
+        if root.resolve() == PROJECT_ROOT.resolve():
+            return JOURNAL_DIR / JOURNAL_FILE
+        return root / "secrets" / JOURNAL_FILE            # a rehearsal's books, a test
 
     def _journal(self, name: str, version: str, decision: str, user_id, module_hash: str | None = None) -> float:
         """Append a human's decision to the journal; the time stamp its table row must carry."""
         ts = round(time.time(), 3)
-        self.journal_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.journal_path, "a", encoding="utf-8") as f:
+        p = self.journal_path
+        if p.parent != JOURNAL_DIR:
+            p.parent.mkdir(parents=True, exist_ok=True)
+        elif not p.parent.is_dir():       # made here it would be open to every program of the user
+            raise RuntimeError(f"{p.parent} がありません。管理者の PowerShell で scripts/setup_secrets.ps1 を実行してください")
+        with open(p, "a", encoding="utf-8") as f:
             f.write(json.dumps({"ts": ts, "name": name, "version": version, "decision": decision,
                                 "user_id": str(user_id), "module_hash": module_hash}) + "\n")
         return ts
@@ -288,7 +303,7 @@ class GoldRegistry:
         self.db.commit()
 
     def journaled(self, row) -> bool:
-        """True when secrets/gold_approvals.jsonl holds this decision of a human (the ops service wrote both): an
+        """True when the approvals journal holds this decision of a human (the ops service wrote both): an
         approvals row, or a live_retired event of retire()."""
         p = self.journal_path
         if "event" in row.keys():
