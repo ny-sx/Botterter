@@ -28,6 +28,7 @@ from botterter.ops import gold_faults as GF
 from botterter.ops import gold_panel as P
 
 LIM = load_gold_limits(ROOT)
+IN_HOURS = C.in_hours
 
 
 class LiveEa(threading.Thread):
@@ -717,11 +718,9 @@ def test_a_pause_beside_a_stop_does_not_speak_of_open_positions(tmp_path, root):
 def test_an_event_in_a_closed_market_closes_nothing(tmp_path, root, monkeypatch):  # noqa: F811
     """A Saturday's event: the positions of Friday stay."""
     _, g = _live_cfg(tmp_path, root)
-    monkeypatch.undo()
-    monkeypatch.setattr(C, "POLL_S", 0.02)
-    sat = datetime(2027, 1, 9, 12, tzinfo=timezone.utc).timestamp()
-    monkeypatch.setattr(C, "MAX_AHEAD_DAYS", 10 ** 4)
-    said = {}
+    monkeypatch.setattr(C, "in_hours", IN_HOURS)
+    today, said = int(time.time() // 86400), {}
+    sat = next(d for d in range(today + 7, today + 14) if (d + 3) % 7 == 5) * 86400 + 12 * 3600      # noon in UTC
     with LiveEa(g, [(78001, "buy")]):
         for name, a, b in (("G7", sat, sat + 3600), ("月曜まで", sat, sat + 2 * 86400), ("金曜から", sat - 86400, sat)):
             said[name] = P.event(g, a, b, name, "discord:42", root)
