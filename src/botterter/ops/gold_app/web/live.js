@@ -61,7 +61,7 @@ function page(d, todo, {quiet, again, setup: lacks = null, old = null}) {
     lacks && notice("info", lacks),
     !lost && (todo === null ? notice("fault", "答えが要るものを、いま読めません。") : todo.length > 0 && asks(todo)),
     d.account && balance(d.account, at),
-    !lost && operations(d),
+    !lost && operations(d, old !== null),
     h("div", {class: "cols"},
       h("div", {}, d.account && room(d.account, at), d.account && positions(d, at)),
       h("div", {}, modules(d), agenda(d), health(d))));
@@ -139,13 +139,13 @@ const quick = (name, label, f) => h("button", {class: "quick", type: "button", o
   h("span", {}, icon(name)), label);
 
 /** What was stopped goes on where it was stopped: 全停止 in the box at the top, the others here. */
-function operations(d) {
+function operations(d, old) {
   const on = d.rests.filter((r) => r.on);
   return h("section", {class: "group operations", "aria-label": "操作"}, h("div", {class: "quicks"},
     !d.stopped && [
       d.paused ? quick("play", "新規を再開", () => act({op: "unpause"}))
         : quick("pause", "新規を止める", () => act({op: "pause"})),
-      on.length === 0 ? quick("moon", "休む", () => rest(d))
+      on.length === 0 ? quick("moon", "休む", () => rest(d, old))
         : quick("play", "休みを終える", () => on.length > 1 ? windows(d) : act({op: "cancel", key: on[0].key}))],
     quick("more", "その他", () => others(d))));
 }
@@ -162,23 +162,27 @@ const when = (ts) => `${day(ts)} ${clock(ts)}`;
 /** When the closed market opens, as far as that is known; 0: it is open. */
 const opens = (d, now) => !d.closed ? 0 : d.opens && d.opens > now ? d.opens : Infinity;
 
-/** No question follows: what a press does, and until when, stands on the button. */
-function rest(d) {
+/** No question follows: what a press does, and until when, stands on the button. old: d is what was seen last, maybe
+ *  days ago; the market may have opened or closed since. */
+function rest(d, old) {
   const now = Date.now() / 1000;
   const [open, known] = [opens(d, now), d.closed && d.opens > now ? `（${when(d.opens)} に開きます）` : ""];
-  const ends = [["1h", "1 時間", now + 3600], ["4h", "4 時間", now + 4 * 3600], ["day", "翌営業日まで", d.next_day]];
-  const early = (end) => open < Infinity && end <= open;             // over before the market opens: it stops nothing
+  const ends = [["1h", "1 時間", now + 3600], ["4h", "4 時間", now + 4 * 3600],
+    ["day", "翌営業日まで", d.next_day > now ? d.next_day : null]];
+  const early = (end) => end && open < Infinity && end <= open;      // over before the market opens: it stops nothing
   const none = ends.every(([, , end]) => early(end));
   pick("決済して休む", [
-    !d.closed ? "押すと、すぐに建玉を全部閉じます。選んだ時刻まで、新規も出しません。"
-      : none ? `市場は閉まっています${known}。どの休みも、開く前に終わるので、いまは選べません。`
-        : known ? `市場は閉まっています${known}。開いたらすぐに建玉を全部閉じ、選んだ時刻まで取引しません。`
-          : "市場は閉まっています。選んだ時刻までに開いたら、すぐに建玉を全部閉じ、その時刻まで取引しません。",
+    old && !known ? "押すと、すぐに建玉を全部閉じます（市場が閉まっていれば、開いてからです）。選んだ時刻まで、新規も出しません。"
+      : !d.closed ? "押すと、すぐに建玉を全部閉じます。選んだ時刻まで、新規も出しません。"
+        : none ? `市場は閉まっています${known}。どの休みも、開く前に終わるので、いまは選べません。`
+          : known ? `市場は閉まっています${known}。開いたらすぐに建玉を全部閉じ、選んだ時刻まで取引しません。`
+            : "市場は閉まっています。選んだ時刻までに開いたら、すぐに建玉を全部閉じ、その時刻まで取引しません。",
     !none && (d.paused ? "新規は止めたままなので、休みのあとも「新規を再開」を押すまで、新しい取引はしません。"
       : d.day_until > now ? `1 日の損失の上限で止まっているので、休みが先に終わっても、${when(d.day_until)} までは取引しません。`
         : "そのあとは、自動で再開します。"),
     ends.some(([, , end]) => early(end)) && "市場が開いてからも止めるには、「新規を止める」か「全停止」を使います。"],
-  ends.map(([key, label, end]) => ["moon", label, `${when(end)} まで${early(end) ? "。市場が開く前に終わります" : ""}`,
+  ends.map(([key, label, end]) => ["moon", label,
+    end && `${when(end)} まで${early(end) ? "。市場が開く前に終わります" : ""}`,
     () => act({op: "rest", key}), early(end) ? "off" : "now"]));
 }
 

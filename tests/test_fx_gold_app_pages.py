@@ -679,6 +679,23 @@ async def test_a_rest_that_ends_before_the_market_opens_cannot_be_chosen(site):
             await shut(t)
 
 
+async def test_a_rest_on_the_page_of_days_ago_does_not_say_what_held_then(site):
+    """Started on a Monday, the page of the Saturday before said that the market is closed, and「翌営業日」was over."""
+    s, at = site, time.time()
+    async with s.tab() as t:
+        s.views.over = {"closed": True, "opens": at - 4 * 3600, "next_day": at - 5 * 3600}
+        await t.open(f"{s.url}/")
+        await says(t, "市場は閉まっています", where=STATE)
+        s.silent = {"/api/live"}
+        await t.open(f"{s.url}/")
+        await says(t, "つないでいます", where=STATE)
+        await tap(t, "休む")
+        said = await says(t, "すぐに建玉を全部閉じます（市場が閉まっていれば、開いてからです）", where=f"{SHEET}.innerText")
+        assert "市場は閉まっています" not in said
+        rows = await t.js(f"[...{SHEET}.querySelectorAll('.choice')].map((e) => [e.innerText.trim(), e.disabled])")
+        assert rows[2] == ["翌営業日まで", False] and " まで" in rows[0][0]
+
+
 async def test_the_rest_does_not_promise_a_start_that_the_loss_limit_of_the_day_forbids(site):
     async with site.tab() as t:
         await says(t, "稼働中")
