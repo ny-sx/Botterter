@@ -98,8 +98,13 @@ def _fmt(v: float) -> str:
     return repr(float(v))
 
 
+def host_template(root: Path | None = None) -> Path:
+    return paths(root).mql5 / "Experts" / "Botterter" / "Gold" / "GoldHost.mq5.tmpl"
+
+
 def build_hash(entries: list[dict], root: Path | None = None) -> str:
-    h = hashlib.sha256((framework_hash(root) + limits_hash(root)).encode())
+    """What a host is made of; a build with another hash replaces it."""
+    h = hashlib.sha256((framework_hash(root) + limits_hash(root)).encode() + host_template(root).read_bytes())
     for e in sorted(entries, key=lambda e: e["magic"]):
         h.update(json.dumps([e["name"], e["version"], e["magic"], e["params"]], sort_keys=True).encode())
     return h.hexdigest()[:12]
@@ -107,7 +112,7 @@ def build_hash(entries: list[dict], root: Path | None = None) -> str:
 
 def render_host(entries: list[dict], build_id: str, kind: str, root: Path | None = None) -> str:
     """entries: {name, version, magic, params, module: Module}. kind: one of HOST_DEFINES."""
-    tmpl = (paths(root).mql5 / "Experts" / "Botterter" / "Gold" / "GoldHost.mq5.tmpl").read_text(encoding="utf-8")
+    tmpl = host_template(root).read_text(encoding="utf-8")
     incs, adds = [], []
     for e in sorted(entries, key=lambda e: e["magic"]):
         m: Module = e["module"]

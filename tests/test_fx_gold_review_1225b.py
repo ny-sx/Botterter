@@ -433,3 +433,17 @@ def test_a_removal_is_told_also_when_the_control_file_cannot_be_read(tmp_path, r
     assert len(first) == 1 and f"`{m.name}` を本番から外します" in first[0] and "まだ効いていません: 制御ファイル" in first[0]
     monkeypatch.setattr(CT, "read_control", real)
     assert told() == [] and [s["magic"] for s in real(g)["stops"]] == [magic]           # once, and the stop is written
+
+
+# ---------------------------------------------------------------- 12. a change of the host's template
+def test_a_change_of_the_host_template_alone_builds_the_host_again(tmp_path, root, monkeypatch):
+    monkeypatch.setattr(L, "nonportable_pids", lambda term: [])
+    cfg, g = _live_cfg(tmp_path, root)
+    fake = FakeLauncher(root, tmp_path / "common")
+    assert "0 modules" in L.update_live_host(g, root, launcher=fake, force=True)
+    assert "up to date" in L.update_live_host(g, root, launcher=fake)
+    tmpl = root / "mql5" / "Experts" / "Botterter" / "Gold" / "GoldHost.mq5.tmpl"
+    tmpl.write_text(tmpl.read_text(encoding="utf-8").replace("void OnTimer", "// changed\nvoid OnTimer", 1), encoding="utf-8")
+    assert "compiled with 0 modules" in L.update_live_host(g, root, launcher=fake)
+    built = tmp_path / "LIVE" / "MQL5" / "Experts" / "Botterter" / "Gold" / "GoldHostLive.mq5"
+    assert "// changed" in built.read_text(encoding="utf-8")
