@@ -262,7 +262,7 @@ def stats_lines(st: dict, deposit: float) -> list[str]:
            f"profit factor {pf}",
            f"- max drawdown: {_fmt_jpy(st['max_dd'])} JPY ({st['max_dd_pct']:+.2%}), {st['max_dd_r']:+.1f} R",
            "- exits: " + ", ".join(f"{k} {v}" for k, v in sorted(st["reasons"].items(), key=lambda kv: -kv[1]))]
-    for title, key in (("by year", "by_year"), ("by entry hour (server)", "by_hour")):
+    for title, key in (("by year", "by_year"), ("by side", "by_side"), ("by entry hour (server)", "by_hour")):
         out += ["", f"| {title} | trades | net JPY | R |", "|---|---:|---:|---:|"]
         out += [f"| {k} | {v['trades']} | {v['net']:+,.0f} | {v['r']:+.1f} |" for k, v in st[key].items()]
     if st.get("by_month"):

@@ -77,7 +77,9 @@ def test_a_backtest_and_a_gate_post_carry_a_chart_and_japanese_details(root):
         assert Path(e["image"]).read_bytes().startswith(PNG)
         # the gate chart shows the holdout: only under state/, which research runs cannot read
         assert (root / "state" / "fx" / "gold") in Path(e["image"]).parents
-        assert "| 月 | 取引 |" in Path(e["file"]).read_text(encoding="utf-8")
+        details = Path(e["file"]).read_text(encoding="utf-8")
+        assert "| 月 | 取引 |" in details and "| 向き | 取引 |" in details
+        assert "\n| 買い | " in details and "\n| 売り | " in details
     assert "**プラス" in bt["text"] and "合否を決める項目" in gate["text"]
     assert "直近 2 区間（スプレッド 2 倍）: +" in gate["text"] and "基準 95% 以上" in gate["text"]
 

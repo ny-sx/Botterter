@@ -110,6 +110,14 @@ def run(tester: Tester, reg: GoldRegistry, m: Module, params: dict, gate_trades:
     return figures(res.trades, cost_share(gate_trades)), ""
 
 
+def gate_log(reg: GoldRegistry, r, root: Path | None = None) -> pd.DataFrame:
+    """The trades of a gate result's chosen point that closed before its holdout."""
+    s = json.loads(r["summary_json"])
+    run_id = json.loads(reg.job(int(r["job_id"]))["state_json"])["run_ids"][s["chosen"]]
+    t = read_trades(paths(root).runs / run_id / f"{run_id}.csv")
+    return t[t["close_time"] < pd.Timestamp(s["holdout_start"])] if len(t) else t
+
+
 # ------------------------------------------------------------------ the passes that have none yet
 def of(reg: GoldRegistry, name: str, version: str) -> dict | None:
     """The figures of a pass: from its gate run (a slow module) or from check_passes."""
@@ -146,12 +154,9 @@ def check_passes(cfg: dict, g: dict, root: Path | None = None, tester: Tester | 
                 break
             name, version = r["name"], r["version"]
             try:
-                s = json.loads(r["summary_json"])
-                run_id = json.loads(reg.job(int(r["job_id"]))["state_json"])["run_ids"][s["chosen"]]
-                gate_log = read_trades(P.runs / run_id / f"{run_id}.csv")
-                seen = gate_log[gate_log["close_time"] < pd.Timestamp(s["holdout_start"])]
+                seen, params = gate_log(reg, r, root), json.loads(r["summary_json"])["params"]
                 tester = tester or Tester(cfg, g, root)
-                fig, why = run(tester, reg, load_pinned(name, version, root), s["params"], seen)
+                fig, why = run(tester, reg, load_pinned(name, version, root), params, seen)
             except TesterBusy as e:
                 return out + [f"wait: {e}"]
             except TesterUnavailable as e:
