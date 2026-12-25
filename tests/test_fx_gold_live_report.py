@@ -21,6 +21,7 @@ from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
 from botterter.fx.gold import rehearse as RH
 from botterter.fx.gold.registry import GoldRegistry
+from botterter.fx.gold.settings import load_gold_limits
 from botterter.fx.gold.tester import TRADE_COLS
 from botterter.ops import gold_live_report as LR
 from botterter.ops import gold_panel as P
@@ -67,7 +68,8 @@ def _run(live, d, h=0, m=1, status_ago=20, tick=None, **status):
     """One check at this server time, with a status file written status_ago seconds before; the records are kept."""
     now = _clock(live, d, h, m)
     clock = LR._server_s(d) + h * 3600 + m * 60 - status_ago if tick is None else tick
-    _status(live.g, ts_utc=str(int(now - status_ago)), server_time=str(clock), **status)
+    build = (L.live_state(live.root) or {"build_id": "rehearse-1"})["build_id"]            # the newest one is loaded
+    _status(live.g, ts_utc=str(int(now - status_ago)), server_time=str(clock), **{"build": build, **status})
     posts, rows, _ = LR.make(live.cfg, live.g, live.root, live.state, now)
     LR.write_days(rows, live.root)
     return posts
@@ -75,6 +77,17 @@ def _run(live, d, h=0, m=1, status_ago=20, tick=None, **status):
 
 def _money(balance, **kw):
     return {"balance": str(balance), "equity": str(balance), "peak": "300000", "start_balance": "300000", **kw}
+
+
+# ---------------------------------------------------------------- the words
+def test_the_removal_rule_is_told_with_the_numbers_of_the_settings(live):
+    g, lim = live.g, load_gold_limits(ROOT)
+    text = "\n".join(LR.removal_ja(g, lim))
+    for words in ("30 回", "残高の 10%", "1.5 倍", "15R", "25R", "60 回目", "20 回ごと", "20 回に 1 回", "デモから外れ", "ゲート"):
+        assert words in text, words
+    g["live"]["remove_dd_max_r"], lim = 11.0, {**lim, "live_trial_loss_pct": 7.5}
+    text = "\n".join(LR.removal_ja(g, lim))
+    assert "11R" in text and "7.5%" in text and "15R" not in text
 
 
 # ---------------------------------------------------------------- the day
@@ -98,7 +111,8 @@ def test_a_day_is_told_with_its_trades_and_the_modules_state(live):
     assert "残高 **301,000 円**｜今週 +1,000 円｜今月 +1,000 円｜通算 +1,000 円" in text
     assert f"・`{live.m.name}` 買い 22:31→23:01 **+1,200 円**（+1.2 R、利確）" in text
     assert "この日 +1.0 R（3 回、+1,000 円）｜通算 +1.0 R（3 回）: 想定の範囲内（-1.3〜+3.1 R）" in text
-    assert "外す基準まで 8.5 R｜試用 3/30 回" in text                      # 9 R, 0.5 R below the highest point
+    # its trades +1.2, +0.3, -0.5 R: 9 R less the 0.5 R it is below its best; the trial's money first (2026-12-25)
+    assert "試用の損失の枠まで あと 16,000 円（3/30 回）｜外す基準まで 8.5 R" in text
     assert "見送り 3 回: スプレッドの広がり 2、試用中のリスク上限 1" in text
     assert "途中の決済 1 回: 指標発表の前 1" in text and "操作: 03:00 新規だけ停止" in text
     assert "12/29（火）の指標: カレンダーを読めませんでした" in text and "入出金" not in text and "⚠" not in text
@@ -271,6 +285,35 @@ def test_the_weeks_post_and_its_files(live):
     md = open(made["md"], encoding="utf-8").read()
     assert "| 12/28（月） | +700 | +0.7 | 2 | 1 | +0 | 300,700 |" in md and md.count("| 利確 |") == 3
     assert open(made["png"], "rb").read(4) == b"\x89PNG"
+
+
+def test_a_close_that_was_booked_late_is_no_money_in_or_out(live):
+    """(2026-12-25) The week called it 入出金など, as the app did, and began with a balance the account never had."""
+    _trade(live, MON, "15:31", 700.0)
+    _run(live, TUE, **_money(300700, week_net="700"))
+    _trade(live, MON, "23:00", -900.0, "sl")                       # MT5 was down when the server closed it
+    _run(live, WED, **_money(299800, week_net="-200"))
+    _run(live, THU, **_money(399800, week_net="-200"))             # a deposit
+    posts = _run(live, date(2027, 1, 1), **_money(399800, week_net="-200"))
+    week = next(p for p in posts if p.get("period", ("",))[0] == "week")
+    assert "残高 300,000 円 → **399,800 円**（入出金など +100,000 円を含む）" in week["text"]
+    assert "**-200 円**（-0.2 R、-0.07%）" in week["text"] and "遅れた" not in week["text"]
+    md = open(LR.render(*week["period"], live.root, "live-", live.g)["md"], encoding="utf-8").read()
+    assert "| 12/29（火） | +0 | +0.0 | 0 | 0 | +0 | 299,800 |" in md and "| +100,000 | 399,800 |" in md
+    assert "12/29（火）の残高には、それより前の日の決済で記録が遅れた分 -900 円が入っています。" in md
+
+
+def test_a_close_of_the_week_before_is_named_apart_from_the_deposits(live):
+    fri, mon = date(2027, 1, 8), date(2027, 1, 11)
+    _run(live, mon, **_money(300000))
+    _trade(live, fri, "23:00", -900.0, "sl")                       # known only after that week's report
+    for d in range(1, 5):
+        _run(live, mon + timedelta(days=d), **_money(299100, week_net="0"))
+    _trade(live, date(2027, 1, 15), "15:31", 400.0)
+    posts = _run(live, date(2027, 1, 16), **_money(299500, week_net="400"))
+    week = next(p["text"] for p in posts if p.get("period", ("",))[0] == "week")
+    assert "**+400 円**" in week and "入出金" not in week
+    assert "残高 300,000 円 → **299,500 円**（前の期間の決済で記録が遅れた分 -900 円を含む）" in week
 
 
 def test_the_watch_posts_each_report_once(live, monkeypatch):

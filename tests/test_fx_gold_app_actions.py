@@ -16,9 +16,11 @@ from aiohttp.test_utils import TestClient, TestServer
 from gold_app_sample import ActingEa, build, isolated
 
 from botterter.agent import fixer
+from botterter.fsutil import write_json
 from botterter.fx.gold import comments
 from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
+from botterter.fx.gold import rehearse as RH
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.ops import autofix_watch as af
 from botterter.ops import gold_panel as P
@@ -38,6 +40,7 @@ FIX = "gold-20261216-040012"
 async def site(tmp_path, monkeypatch):
     """The app with one iPhone, on a lane whose EA acts: s.act(op, ...) presses, s.end(answer) waits for the outcome."""
     monkeypatch.setattr(C, "POLL_S", 0.02)
+    monkeypatch.setattr(C, "in_hours", lambda limits, now: True)        # also when the tests run at the weekend
     monkeypatch.setattr(A, "SHOWN_S", 0.3)
     w = build(tmp_path, time.time())
     isolated(w, monkeypatch.setattr)
@@ -145,6 +148,20 @@ async def test_the_stop_works_while_the_settings_cannot_be_read(site, monkeypatc
     assert (await s.end(pressed))["ok"]
 
 
+async def test_the_stop_works_after_a_start_with_a_broken_settings_file(site, monkeypatch, tmp_path):
+    """(2026-12-25) Nothing was read since ops started: 本番を全停止 works with the settings of an earlier start."""
+    def broken():
+        raise ValueError("fx.yaml: line 3")
+    s = site
+    for name, x in (("settings", broken), ("_READ", []), ("PROJECT_ROOT", tmp_path / "pc")):
+        monkeypatch.setattr(P, name, x)
+    monkeypatch.setattr(s.app.views, "settings", broken)
+    s.app.actions.to_stop = P.settings_to_stop
+    P.keep_settings(s.g)
+    r = await s.end(await s.act("kill"))
+    assert r["ok"] and s.ea.positions == [] and L.live_kill_path(s.g).exists()
+
+
 async def test_an_operation_that_the_ea_does_not_take_up_is_told_as_such(site, monkeypatch):
     s = site
     monkeypatch.setattr(C, "WAIT_S", 0.05)
@@ -185,12 +202,36 @@ async def test_pause_rest_event_and_their_ends(site):
     assert (await s.act("cancel", key=on["key"])).status == 409
 
 
+async def test_a_question_says_what_still_holds_the_account(site, monkeypatch):
+    """(2026-12-25) Under 全停止 the question of 新規を再開 said 「新規エントリーを再開します」, that of a rest 「すぐに取引できる」."""
+    s = site
+    s.app.actions.set_pin(PIN)
+    C.add_window(s.g, time.time() + 7200, time.time() + 9000, "FRB 議長")
+    for op, d in (("pause", {}), ("rest", {"key": "1h"}), ("kill", {})):
+        assert (await s.end(await s.act(op, **d)))["ok"]
+    key = lambda name: next(f"{w['from']}-{w['to']}" for w in C.read_control(s.g)["windows"]       # noqa: E731
+                            if w["name"] == name)
+    q = (await s.act("unpause")).json
+    assert q["question"].startswith("新規の停止を解除します。ただし、まだ取引しません。残っている停止: 全停止、休み: ")
+    assert q["button"] == "解除する"
+    q = (await s.act("cancel", key=key("決済して休む"))).json["question"]
+    assert "いまの休みが終わります。ただし、まだ取引しません。残っている停止: 全停止、新規だけの停止。" in q
+    q = (await s.act("cancel", key=key("FRB 議長"))).json["question"]
+    assert "この時間の休みがなくなります。ただし、まだ取引しません。残っている停止: 全停止、新規だけの停止、休み: " in q
+    P.resume(s.g, "discord:42", s.root)
+    await s.end(await s.act("rest", key="1h"))
+    monkeypatch.setattr(C, "in_hours", lambda limits, now: False)
+    q = (await s.act("cancel", key=key("決済して休む"))).json["question"]
+    assert "いまの休みが終わり、市場が開くと取引できるようになります。" in q
+
+
 # ---------------------------------------------------------------- the modules
 async def test_a_module_is_taken_out_after_one_question(site):
     s = site
     key = f"gold_sample_trend@{s.w.versions['gold_sample_trend']}"
     q, r = await _confirmed(s, "remove", key=key)
-    assert "外しますか" in q["question"] and q["ends"] and not q["pin"]
+    assert f"（版 {key.split('@')[1][:4]}）を本番から外しますか？" in q["question"] and q["ends"] and not q["pin"]
+    assert "ゲートからやり直し" in q["question"]
     r = await s.end(r)
     assert r["ok"] and s.ea.positions == []
     with GoldRegistry(root=s.root) as reg:
@@ -205,10 +246,11 @@ async def test_a_candidate_is_promoted_with_the_pin_and_skipped_without(site):
     ref = f"module/{key}"
     s.store.add("todo", "昇格しますか？", ref)
     q = (await s.act("promote", key=key)).json
-    assert "実際のお金で取引を始めます" in q["question"] and q["pin"]
+    assert "実際のお金で取引を始めます" in q["question"] and q["pin"] and "リハーサル" not in q["question"]
+    assert f"`gold_sample_pool`（版 {key.split('@')[1][:4]}）を本番に昇格します" in q["question"]
     assert (await s.act("skip", key=key)).json["pin"] is False
     r = await s.end(await s.act("promote", key=key, read=q["question"], pin=PIN))
-    assert r["ok"] and "本番に昇格しました" in r["text"]
+    assert r["ok"] and "本番に昇格しました" in r["text"] and "リハーサル" not in r["text"]
     with GoldRegistry(root=s.root) as reg:
         assert reg.status(*key.split("@")) == "approved" and str(reg.approval(*key.split("@"))["user_id"]) == "app:1"
     assert s.store.inbox(category="todo")[0]["read"]                                # its post waits for nothing now
@@ -226,6 +268,60 @@ async def test_a_refusal_of_the_lanes_own_rules_is_not_shown_as_done(site, monke
     r = await s.end(r)
     assert r["ok"] is False and "2 本までの決まり" in r["text"]
     assert any(t["kind"] == "candidate" for t in s.app.views.todo())                                   # still open
+
+
+# ---------------------------------------------------------------- a rehearsal
+@pytest.fixture
+def rehearsal(site):
+    """The live build rehearses: its books are a copy, on the second demo account."""
+    write_json(RH.folder(site.root) / RH.MARK, RH._open_books(site.root))
+    return site
+
+
+async def test_an_answer_about_the_account_says_that_it_is_a_rehearsal(rehearsal):
+    """(2026-12-25) 「GOLD 本番を全停止しました」 on the phone, while the demo account of the rehearsal was stopped."""
+    s = rehearsal
+    r = await s.end(await s.act("pause"))
+    assert r["ok"] and r["text"].startswith("リハーサル: GOLD 本番の新規エントリーを止めました")
+    (kind, text), = _said(s)
+    assert kind == "gold_live" and text.startswith("アプリ（iPhone）から: 🧪 リハーサル: ⏸ GOLD 本番の新規")
+    s.ea.stop.set()
+    s.ea.join()
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(C.wait_effect, "__defaults__", (0, None, 0.05, None, time.time, time.sleep))
+        r = await s.end(await s.act("kill"))
+    assert r["ok"] is False and r["text"].startswith("リハーサル: 停止の指示は出しました")
+
+
+async def test_a_version_leaves_the_rehearsal_and_not_the_real_account(rehearsal):
+    s = rehearsal
+    version = s.w.versions["gold_sample_trend"]
+    key = f"gold_sample_trend@{version}"
+    q, r = await _confirmed(s, "remove", key=key)
+    assert f"gold_sample_trend`（版 {version[:4]}）をリハーサルから外しますか？" in q["question"]
+    assert "本物の記録は変わりません" in q["question"] and "ゲートから" not in q["question"]
+    r = await s.end(r)
+    assert r["ok"] and "をリハーサルから外しました" in r["text"] and "本物の記録は変わりません" in r["text"]
+    assert "ゲートから" not in r["text"] and s.ea.positions == []
+    with GoldRegistry(root=s.root) as real, L.registry(s.root) as books:
+        assert (real.status("gold_sample_trend", version), books.status("gold_sample_trend", version)) == ("live",
+                                                                                                           "retired")
+    r = await s.end(await s.act("remove", key=key, read=q["question"]))
+    assert r["ok"] is False and "はリハーサルにありません" in r["text"]
+
+
+async def test_a_promotion_during_a_rehearsal_is_one_for_later(rehearsal):
+    """It is recorded in the real books: the EA that rehearses does not get it, and no real money trades yet."""
+    s = rehearsal
+    s.app.actions.set_pin(PIN)
+    version = s.w.versions["gold_sample_pool"]
+    key = f"gold_sample_pool@{version}"
+    q, r = await _confirmed(s, "promote", PIN, key=key)
+    for text in (q["question"], (await s.end(r))["text"]):
+        assert f"（版 {version[:4]}）を本番に昇格" in text and "リハーサルには入りません" in text
+        assert "リハーサルが終わると" in text and not text.startswith("リハーサル: ")
+    with GoldRegistry(root=s.root) as real:
+        assert real.status("gold_sample_pool", version) == "approved"
 
 
 # ---------------------------------------------------------------- questions
@@ -331,8 +427,11 @@ async def test_the_pin_is_locked_after_five_wrong_ones_and_discord_is_told(site)
     assert r.status == 403 and "15 分間使えなくしました" in r.json["error"]
     said = _said(s)
     assert len(said) == 1 and "5 回続けて違いました" in said[0][1] and PIN not in said[0][1]
+    assert "設定の「登録した端末」で解除するか、Discord で `/gold_app` を `remove_all: True` で実行" in said[0][1]
     r = await s.act("unpause", read=q, pin=PIN)                                           # the right one, too soon
     assert r.status == 403 and "Discord" in r.json["error"] and C.read_control(s.g)["pause"]
+    s.late = A.PIN_LOCK_S - 20
+    assert "あと 1 分は使えません" in (await s.act("unpause", read=q, pin=PIN)).json["error"]             # and not 0
     s.late = A.PIN_LOCK_S + 1
     assert (await s.act("unpause", read=q, pin="1")).status == 403
     assert (await s.end(await s.act("unpause", read=q, pin=" ４８２９１５ ")))["ok"]                    # a Japanese keyboard

@@ -4,12 +4,11 @@ while the PC is out of reach. One pinned message in the operations channel (DISC
 
 - `snapshot` / `panel_text`: what holds trading now, the account, how much it may still lose, positions, modules, the
   next releases. Read from the live host's status file, botterter's own files and the collected calendar.
+  What holds trading, in words, is in gold_holds.py; a silent EA and the restart of MT5 in gold_faults.py.
 - "the operations": what a button asks for. Each one writes the file the EA reads, waits until the EA's status file
   shows the effect (fx/gold/control.py wait_effect, at most 60 s) and returns the answer; without an effect it says
   what is in the way and how to close by phone. They block: `handle` runs them in a thread. No order is ever sent from
   here. `decide` (本番に昇格 / 見送り under a candidate's question) only checks and records.
-- MT5 を再起動: the terminal lives in the user's session, the ops service does not. It starts the on-demand task
-  botterter-gold-live-restart (scripts/install_gold_restart_task.ps1, `botterter fx gold restart-live`).
 - `PanelPost`: keeps the message. An edit that changes nothing is left out (Discord limits edits of old messages), and
   a message that cannot be edited any more is replaced.
 """
@@ -22,6 +21,8 @@ import re
 import threading
 import time
 import unicodedata
+from collections import Counter
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -40,17 +41,16 @@ from ..fx.gold.mql import load_pinned
 from ..fx.gold.registry import GoldRegistry
 from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
+from .gold_faults import details_ja, restart, why
+from .gold_holds import (  # noqa: F401 - what holds the account; others take them from here
+    PAUSED, RESTING, STOPPED_ALL, after_rest, halt_ja, held, num, resume_question, states, still_held, stopped,
+    unread_at_rest, window_text)
 
 log = logging.getLogger(__name__)
 EVERY_S = 120                    # how often the panel is looked at
 REFRESH_S = 600                  # an unchanged panel gets a new time this often
 MAX_TEXT = 1900
-RESTART_TASK = "botterter-gold-live-restart"
-RESTART_WAIT_S = 240             # closing the terminal may take 90 s, three starts 100 s
-LOADED_WAIT_S = 90
 REST = {"1h": ("1 時間", 3600), "4h": ("4 時間", 4 * 3600), "day": ("翌営業日まで", None)}
-STOP_JA = {"peak_dd": "残高の最高値からの下落が上限を超えました", "week_loss": "今週の損失が上限を超えました",
-           "month_loss": "今月の損失が上限を超えました", "account_stop": "残高が開始時からの下限を割りました"}
 _DECIDING = threading.Lock()       # one decision at a time: two presses must not both pass the same check
 _READ: list[dict] = []             # the last GOLD settings that could be read
 KEPT_FILE = "gold_settings.json"   # the same, kept in secrets/runtime by ops
@@ -112,14 +112,42 @@ def _person(who: str) -> tuple[str, str]:
     return ("アプリ", who) if who.startswith("app:") else ("Discord", who.removeprefix("discord:"))
 
 
-def num(s: dict | None, key: str) -> float:
+def _limits(root: Path | None) -> dict | None:
+    """For what a rest in a closed market says: a limits file that cannot be read must not hold up the rest itself."""
     try:
-        return float((s or {}).get(key) or 0)
-    except ValueError:
-        return 0.0
+        return RH.limits(root)[0]
+    except Exception:                       # noqa: BLE001
+        log.warning("gold panel: the limits were not read", exc_info=True)
+        return None
+
+
+def market_closed(g: dict, root: Path | None = None) -> bool:
+    s = L.live_status(g)
+    return s is not None and C.closed(g, s, _limits(root), time.time())
 
 
 # ------------------------------------------------------------------ what the panel shows
+def version_ja(name: str, version: str) -> str:
+    return f"`{name}`（版 {version[:4]}）"
+
+
+def tags(versions: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """(name, version) -> the first four characters of the version where its name is there twice, else ""."""
+    versions = set(versions)
+    times = Counter(n for n, _ in versions)
+    return {(n, v): v[:4] if times[n] > 1 else "" for n, v in versions}
+
+
+def tagged(rows: list[dict], others: Iterable[tuple[str, str]] = ()) -> list[dict]:
+    """The rows of judge_live with the `tag` of their version among them and these others."""
+    tag = tags([*((r["name"], r["version"]) for r in rows), *others])
+    return [{**r, "tag": tag[r["name"], r["version"]]} for r in rows]
+
+
+def name_ja(name: str, tag: str | None) -> str:
+    return f"`{name}`" + (f"（版 {tag}）" if tag else "")
+
+
 def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None = None, ahead_h: float = 72.0) -> dict:
     now = time.time() if now_s is None else now_s
     s = L.live_status(g)
@@ -134,6 +162,13 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
         cal, cal_at = None, None
     lim = RH.limits(root)[0]
     today = server_date(now, g["server_time"])
+    age = L.status_age_min(s, now)
+    fresh = age is not None and age <= float(g["live"]["stale_min"])
+    closed = fresh and s.get("connected") == "1" and C.closed(g, s, lim, now)
+    try:
+        load = L.load_state(g, root, now)[0]
+    except (OSError, ValueError):           # the worker is writing the build's record just now
+        load = "none"
 
     def net(first: date) -> float:
         if not len(trades):
@@ -141,32 +176,17 @@ def snapshot(cfg: dict, g: dict, root: Path | None = None, now_s: float | None =
         t = trades["close_time"]
         return float(trades.loc[(t >= str(first)) & (t < str(today + timedelta(days=1))), "net"].sum())
 
-    return {"now": now, "g": g, "rehearsal": RH.running(root), "status": s, "age_min": L.status_age_min(s, now),
-            "limits": lim, "trades": trades,
+    rows = L.judge_live(g, root, now, trades, status=s)
+    here = [*waiting, *(slots[p["magic"]] for p in C.open_positions(s) if p["magic"] in slots)]
+    return {"now": now, "g": g, "rehearsal": RH.running(root), "status": s, "age_min": age, "fresh": fresh,
+            "closed": closed, "opens": C.opens(lim, now) if closed else None, "load": load, "limits": lim,
+            "trades": trades,
             "nets": {"今日": net(today), "今週": net(today - timedelta(days=today.weekday())),
                      "今月": net(today.replace(day=1))},
             "kill": L.live_kill_path(g).exists(), "kill_all": (common_files(g) / C.KILL_ALL_FILE).exists(),
-            "halts": L.halts(g), "control": C.read_control(g), "rows": L.judge_live(g, root, now, trades, status=s),
-            "names": {m: nv[0] for m, nv in slots.items()}, "waiting": waiting, "calendar_at": cal_at,
-            "releases": R.ahead(cal, lim, now, ahead_h)}
-
-
-def halt_ja(g: dict, reason: str) -> str:
-    """The live host's halt reason (Framework.mqh Halt) in Japanese, with its figures and the time in JST."""
-    m = re.match(r"(\w+): (.*?)(?: at (\d{4}\.\d\d\.\d\d \d\d:\d\d:\d\d))?$", reason)
-    if not m or m[1] not in STOP_JA:
-        return reason
-    fig = re.search(r"(-?[\d.]+) this (?:week|month) \((-?[\d.]+)%", m[2])
-    dd = re.search(r"is ([\d.]+)% below the balance peak ([\d.]+)", m[2])
-    low = re.search(r"equity ([\d.]+) < ([\d.]+)% of the start balance ([\d.]+)", m[2])
-    extra = (f"{float(fig[1]):+,.0f} 円、{float(fig[2]):+.1f}%" if fig else
-             f"最高値 {float(dd[2]):,.0f} 円から -{float(dd[1]):.1f}%" if dd else
-             f"{float(low[1]):,.0f} 円、開始時 {float(low[3]):,.0f} 円の {float(low[2]):.0f}% 未満" if low else m[2])
-    when = ""
-    if m[3]:
-        srv = (datetime.strptime(m[3], "%Y.%m.%d %H:%M:%S") - datetime(1970, 1, 1)).total_seconds()
-        when = f"、{C.jst_text(g, srv)}"
-    return f"{STOP_JA[m[1]]}（{extra}{when}）"
+            "halts": L.halts(g), "control": C.read_control(g), "rows": tagged(rows, here), "slots": slots,
+            "tags": tags([*((r["name"], r["version"]) for r in rows), *here]), "waiting": waiting,
+            "calendar_at": cal_at, "releases": R.ahead(cal, lim, now, ahead_h)}
 
 
 def room(s: dict, lim: dict) -> dict[str, float]:
@@ -210,59 +230,6 @@ def counted_from(g: dict, s: dict, now_s: float) -> str:
     return f"{C.jst_text(g, t)} の再開から数えています" if day >= server_date(now_s, g["server_time"]).replace(day=1) else ""
 
 
-def _unread_at_rest(snap: dict) -> bool:
-    """The EA reads the calendar at a tick: one started in a closed market says news_ok=0 until the market opens, and
-    that is no fault (2026-12-25, a new build at the weekend)."""
-    s = snap["status"]
-    return s.get("news_ok") == "0" and s.get("connected") == "1" and C.quiet(snap["g"], s, num(s, "ts_utc"))
-
-
-def states(snap: dict) -> list[tuple[str, str]]:
-    """What holds trading now, the most serious first: (icon, text). Empty = it trades."""
-    g, s, now, ctl = snap["g"], snap["status"], snap["now"], snap["control"]
-    now_srv, age = C.server_now(g, now), snap["age_min"]
-    fresh = s is not None and age is not None and age <= float(g["live"]["stale_min"])
-    out = []
-    if snap["kill"]:
-        out.append(("🛑", "**全停止中**（「再開」を押すまで取引しません）"))
-    out += [("⛔", f"**自動停止中**: {halt_ja(g, h['reason'])}") for h in snap["halts"]]
-    if snap["kill_all"]:
-        out.append(("🛑", "**PC 側の全体停止が入っています**（フォワードのデモも停止。「再開」で解除できます）"))
-    if s is None:
-        out.append(("⚠", "**本番の EA が動いていません**（状態ファイルがありません）"))
-    elif not fresh:
-        out.append(("⚠", f"**本番の EA から {age:.0f} 分応答がありません**。下の数字はそのときのものです"))
-    else:
-        if s.get("connected") != "1":
-            out.append(("⚠", "**MT5 が XM のサーバーにつながっていません**"))
-        if s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1":
-            out.append(("⚠", "**MT5 の自動売買がオフです**（EA は注文も決済も出せません）"))
-        if int(s.get("control") or 0) < ctl["id"]:
-            out.append(("⚠", "いちばん新しい操作が、まだ EA に届いていません"))
-        if s.get("trade_mode") == "demo" and not snap["rehearsal"]:
-            out.append(("ℹ", "デモ口座で動いています"))
-        if s.get("build", "").startswith("rehearse-") and s.get("trade_mode") == "real":
-            out.append(("⚠", "リハーサル用のビルドなので、本番口座では何もしません"))
-        if s.get("news_ok") == "0":
-            out.append(("💤", "市場が閉まっています。指標カレンダーは、開いたときに EA が読みます") if _unread_at_rest(snap)
-                       else ("⚠", "指標カレンダーを読めないので、新規を止めています"))
-        if s.get("price_ok") == "0":
-            out.append(("⚠", "損失額を円に換算できない（ドル円のレートが無い）ので、新規を見送っています"))
-        if s.get("day_halted") == "1":
-            out.append(("⏸", "今日の損失が上限に達したので、翌営業日まで新規を止めています"))
-    out += [("💤", f"**{C.jst_text(g, w['to'])} まで休み**（{w['name'] or '時刻指定'}。建玉なし・新規なし）")
-            for w in C.running(ctl, now_srv)]
-    if ctl["pause"]:
-        out.append(("⏸", "**新規だけ停止中**（いまの建玉は続けます）"))
-    if fresh and s.get("news_window") == "1":
-        out.append(("⏳", f"指標の時間帯なので {C.jst_text(g, num(s, 'next_news_to'))} まで新規を止めています"))
-    if fresh and not int(num(s, "modules")):
-        out.append(("ℹ", "本番で動く戦略は、まだありません"))
-    elif fresh and num(s, "balance") <= 0:
-        out.append(("ℹ", "入金を待っています"))
-    return out
-
-
 def position_line(p: dict, names: dict) -> str:
     return (f"・`{names.get(p['magic'], p['magic'])}` {'買い' if p['side'] == 'buy' else '売り'} {p['lots']:.2f} ロット "
             f"@{p['price']:,.2f} → 含み {p['profit']:+,.0f} 円（損切り {p['sl']:,.2f}、利確 {p['tp']:,.2f}）"
@@ -274,18 +241,26 @@ def _position_lines(snap: dict) -> list[str]:
     pos, n = C.open_positions(s), C.position_count(s)
     out = [f"**建玉 {n} 件**" + (f"（ほかに EA が触らない建玉 {int(num(s, 'other_positions'))} 件）"
                               if num(s, "other_positions") else "")]
-    return out + [position_line(p, snap["names"]) for p in pos[:8]]
+    names = {m: f"{n}（版 {snap['tags'][n, v]}）" if snap["tags"].get((n, v)) else n
+             for m, (n, v) in snap["slots"].items()}
+    return out + [position_line(p, names) for p in pos[:8]]
+
+
+def trial_ja(r: dict, trial_n: int) -> str:
+    """A version in its trial: what it may still lose, which ends it before the fall in R does ("": not in one)."""
+    trial = r.get("trial") or {}
+    if trial.get("state") != "trial":
+        return ""
+    if r["trial_left"] is None:                 # the EA does not know the balance yet
+        return f"試用 {trial['closes']}/{trial_n} 回"
+    return f"試用の損失の枠まで あと {max(r['trial_left'], 0):,.0f} 円（{trial['closes']}/{trial_n} 回）"
 
 
 def module_line(r: dict, trial_n: int) -> str:
-    trial = r.get("trial")
-    text = f"・`{r['name']}` 通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）"
+    text = f"・{name_ja(r['name'], r.get('tag'))} 通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）"
     if r["why"]:
         return text + f" → **本番から外します**: {r['why']}"
-    text += f"、外す基準まで {r['limit_r'] + r['dd_r']:.1f}R"
-    if trial and trial["state"] == "trial":
-        text += f"、試用 {trial['closes']}/{trial_n} 回"
-    return text
+    return "、".join(filter(None, [text, trial_ja(r, trial_n), f"外す基準まで {r['limit_r'] + r['dd_now']:.1f}R"]))
 
 
 def live_rows(snap: dict) -> list[dict]:
@@ -297,7 +272,7 @@ def live_rows(snap: dict) -> list[dict]:
 
 def _module_lines(snap: dict) -> list[str]:
     out = [module_line(r, int(snap["limits"]["live_trial_trades"])) for r in live_rows(snap)]
-    out += [f"・`{name}` 昇格済み、組み込み待ち" for name, _ in snap["waiting"]]
+    out += [f"・{name_ja(nv[0], snap['tags'][nv])} 昇格済み、組み込み待ち" for nv in snap["waiting"]]
     return out
 
 
@@ -318,20 +293,22 @@ def _agenda_lines(snap: dict) -> list[str]:
     return out
 
 
-def window_text(g: dict, w: dict) -> str:
-    a, b = C.jst_text(g, w["from"]), C.jst_text(g, w["to"])
-    return f"{a}〜{b[-5:] if a.split()[0] == b.split()[0] else b}" + (f" {w['name']}" if w["name"] else "")
-
-
 def health(snap: dict) -> dict[str, str]:
-    """What the live EA says of MT5, in words: OK, NG or 開場待ち."""
+    """What the live EA says of MT5, in words: OK, NG or 開場待ち; 不明 while it says nothing."""
     s = snap["status"]
     ok = {"接続": s.get("connected") == "1", "自動売買": s.get("terminal_trade_allowed") == "1"
           and s.get("ea_trade_allowed") == "1", "カレンダー": s.get("news_ok") == "1", "円換算": s.get("price_ok") != "0"}
-    words = {k: "OK" if v else "NG" for k, v in ok.items()}
-    if _unread_at_rest(snap):
+    words = {k: "不明" if not snap["fresh"] else "OK" if v else "NG" for k, v in ok.items()}
+    if snap["fresh"] and unread_at_rest(snap):
         words["カレンダー"] = "開場待ち"
     return words
+
+
+def _calm(snap: dict) -> str:
+    if not snap["closed"]:
+        return "**稼働中**（新規エントリーあり）"
+    when = "" if snap["opens"] is None else f"{C.jst_day_text(snap['opens'])} に"
+    return f"**稼働中**（いま市場は閉まっています。{when}開くと、自動で取引を続けます）"
 
 
 def panel_text(snap: dict) -> str:
@@ -339,7 +316,10 @@ def panel_text(snap: dict) -> str:
     head = [f"{st[0][0] if st else '🟢'} **GOLD 本番の操作パネル**（更新 <t:{int(snap['now'])}:R>）"]
     if snap["rehearsal"]:
         head.append("🧪 **リハーサル中**（デモ口座。本番と同じコードで動き、本物の記録には残りません）")
-    head += [f"{i} {t}" for i, t in st] or ["**稼働中**（新規エントリーあり）"]
+    head += [f"{i} {t}" for i, t in st] or [_calm(snap)]
+    silent = why(snap)
+    if silent:
+        head.append(silent)
     if s is not None and num(s, "balance") > 0:
         floating = num(s, "equity") - num(s, "balance")
         head += ["", f"残高 **{num(s, 'balance'):,.0f} 円**（含み損益 {floating:+,.0f} 円）",
@@ -365,10 +345,11 @@ def panel_text(snap: dict) -> str:
 
 def module_options(snap: dict) -> list[tuple[str, str, str]]:
     """(value name@version, name, description) of the modules a human can take out."""
-    stopped = {int(x["magic"]) for x in snap["control"]["stops"]}
-    out = [(f"{r['name']}@{r['version']}", r["name"], f"通算 {r['r']:+.1f}R（{r['trades']} 回）")
-           for r in snap["rows"] if r["status"] == "live" and r["magic"] not in stopped]
-    return (out + [(f"{n}@{v}", n, "昇格済み、組み込み待ち") for n, v in snap["waiting"]])[:25]
+    gone = {int(x["magic"]) for x in snap["control"]["stops"]}
+    out = [(f"{r['name']}@{r['version']}", r["name"],
+            f"版 {r['version'][:4]}、通算 {r['r']:+.1f}R（{r['trades']} 回）")
+           for r in snap["rows"] if r["status"] == "live" and r["magic"] not in gone]
+    return (out + [(f"{n}@{v}", n, f"版 {v[:4]}、昇格済み、組み込み待ち") for n, v in snap["waiting"]])[:25]
 
 
 def window_options(snap: dict) -> list[tuple[str, str, str]]:
@@ -393,31 +374,6 @@ def kill(g: dict, who: str, asked: float | None = None, root: Path | None = None
                    "停止の指示は出しましたが、まだ効いていません。", e)
 
 
-def held(g: dict, now_s: float | None = None) -> list[str]:
-    """What 再開 would lift."""
-    ctl, out = C.read_control(g), []
-    if L.live_kill_path(g).exists():
-        out.append("全停止")
-    if (common_files(g) / C.KILL_ALL_FILE).exists():
-        out.append("PC 側の全体停止（フォワードのデモも動き出します）")
-    out += ["自動停止: " + halt_ja(g, h["reason"]) for h in L.halts(g)]
-    if ctl["pause"]:
-        out.append("新規だけの停止")
-    out += [f"休み: {window_text(g, w)}" for w in C.running(ctl, C.server_now(g, now_s))]
-    return out
-
-
-def resume_question(g: dict) -> str | None:
-    """The text over the 再開する button, or None when nothing is stopped."""
-    what = held(g)
-    if not what:
-        return None
-    text = "次を解除して、取引を再開します。\n" + "\n".join(f"・{x}" for x in what)
-    if L.live_kill_path(g).exists() or L.halts(g):
-        text += "\n損失の上限（週・月・最高値・開始時）は、再開した時点から数え直します。"
-    return text
-
-
 def resume(g: dict, who: str, root: Path | None = None) -> str:
     asked, what = time.time(), held(g)
     if not what:
@@ -434,7 +390,7 @@ def resume(g: dict, who: str, root: Path | None = None) -> str:
     if e.ok and ctl["id"] > int(num(e.status, "control")):
         e = C.wait_effect(g, C.CANCEL, ctl["id"], asked=asked)
     C.log_op(C.RESUME, "再開（解除: " + "、".join(re.split("[:（]", x)[0] for x in what) + "）", who, root, e.ok)
-    return _answer("▶ GOLD 本番を再開しました。", "解除しましたが、本番の EA がまだ再開していません。", e)
+    return _answer("▶ GOLD 本番を再開しました。" + still_held(g), "解除しましたが、本番の EA がまだ再開していません。", e)
 
 
 def pause(g: dict, on: bool, who: str, root: Path | None = None) -> str:
@@ -444,19 +400,26 @@ def pause(g: dict, on: bool, who: str, root: Path | None = None) -> str:
     if on:
         return _answer("⏸ GOLD 本番の新規エントリーを止めました。いまの建玉は、損切り・利確・EA の判断で決済されます。",
                        "新規停止の指示は出しましたが、まだ効いていません。", e)
-    return _answer("▶ GOLD 本番の新規エントリーを再開しました。", "解除しましたが、まだ効いていません。", e)
+    left = still_held(g)
+    return _answer(f"▶ GOLD 本番の新規の停止を解除しました。{left}" if left else "▶ GOLD 本番の新規エントリーを再開しました。",
+                   "解除しましたが、まだ効いていません。", e)
+
+
+def _rest_effect(g: dict, st: dict, asked: float, root: Path | None) -> tuple[C.Effect, str]:
+    """(did the EA take the rest that has just begun, when it is over with all that touch it)"""
+    end = C.utc_of(g, C.chain_end(st["windows"], C.server_now(g, asked)))
+    return C.wait_effect(g, C.REST, st["id"], asked=asked, limits=_limits(root), until=end), C.jst_day_text(end)
 
 
 def rest(g: dict, value: str, who: str, root: Path | None = None) -> str:
     label, seconds = REST[value]
     asked = time.time()
     end = C.next_day_utc_s(g) if seconds is None else asked + seconds
-    st = C.rest(g, end)
-    until = C.jst_text(g, C.server_now(g, end))
-    e = C.wait_effect(g, C.REST, st["id"], asked=asked)
-    C.log_op(C.REST, f"決済して {until} まで休み（{label}）", who, root, e.ok)
-    return _answer(f"💤 GOLD 本番の建玉を閉じ、{until} まで休みます。時刻になると自動で再開します（早めるときは「再開」）。",
-                   f"{until} まで休む指示は出しましたが、まだ終わっていません。", e)
+    e, until = _rest_effect(g, C.rest(g, end), asked, root)
+    C.log_op(C.REST, f"決済して {C.jst_text(g, C.server_now(g, end))} まで休み（{label}）", who, root, e.ok)
+    done = "💤 GOLD 本番の休みを受け付けました。" if e.waits else f"💤 GOLD 本番の建玉を閉じ、{until} まで休みます。"
+    after = after_rest(g) or ("" if e.waits else "時刻になると自動で再開します（早めるときは「再開」）。")
+    return _answer(done + after, f"{until} まで休む指示は出しましたが、まだ終わっていません。", e)
 
 
 def event(g: dict, start_utc_s: float, end_utc_s: float, name: str, who: str, root: Path | None = None) -> str:
@@ -464,10 +427,10 @@ def event(g: dict, start_utc_s: float, end_utc_s: float, name: str, who: str, ro
     st = C.add_window(g, start_utc_s, end_utc_s, name)
     a, b = C.server_now(g, start_utc_s), C.server_now(g, end_utc_s)
     begun = a <= C.server_now(g, asked)
-    e = C.wait_effect(g, C.REST if begun else C.EVENT, st["id"], asked=asked)
+    e = _rest_effect(g, st, asked, root)[0] if begun else C.wait_effect(g, C.EVENT, st["id"], asked=asked)
     text = window_text(g, {"from": a, "to": b, "name": name})
     C.log_op(C.EVENT, f"イベントを登録: {text}", who, root, e.ok)
-    return _answer(f"📅 GOLD 本番に登録しました: {text}。この間は建玉を閉じ、新規も出しません。",
+    return _answer(f"📅 GOLD 本番に登録しました: {text}。" + ("" if e.waits else "この間は建玉を閉じ、新規も出しません。"),
                    f"登録しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
@@ -478,11 +441,19 @@ def cancel(g: dict, value: str, who: str, root: Path | None = None) -> str:
     asked = time.time()
     e = C.wait_effect(g, C.CANCEL, C.cancel_window(g, a, b)["id"], asked=asked)
     C.log_op(C.CANCEL, f"予定を取り消し: {text}", who, root, e.ok)
-    return _answer(f"🗑 取り消しました: {text}", f"取り消しましたが（{text}）、本番の EA にはまだ届いていません。", e)
+    return _answer(f"🗑 取り消しました: {text}。{still_held(g)}",
+                   f"取り消しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
-def remove_question(key: str) -> str:
-    return f"`{key.partition('@')[0]}` を本番から外しますか？ すぐに建玉を閉じて止めます。戻すにはゲートからやり直しです。"
+def _from_where(root: Path | None) -> tuple[str, str]:
+    """(what a version is taken out of, what that means for it later): a rehearsal has its own books."""
+    return ("リハーサル", "外れるのはリハーサルの中だけで、本物の記録は変わりません。") if RH.running(root) else \
+        ("本番", "戻すにはゲートからやり直しです。")
+
+
+def remove_question(key: str, root: Path | None = None) -> str:
+    (name, _, version), (where, then) = key.partition("@"), _from_where(root)
+    return f"{version_ja(name, version)}を{where}から外しますか？ すぐに建玉を閉じて止めます。{then}"
 
 
 def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
@@ -493,8 +464,9 @@ def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
     with L.registry(root) as reg:
         st = reg.status(name, version)
         magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
+    which, (where, then) = version_ja(name, version), _from_where(root)
     if st not in L.LIVE_STATUSES or magic is None:
-        return f"`{name}` は本番にありません（いまの状態: {L.STATUS_JA.get(st, st)}）。"
+        return f"{which}は{where}にありません（いまの状態: {L.STATUS_JA.get(st, st)}）。"
     control_id, fault = 0, None
     try:
         control_id = C.stop_module(g, magic, name, version, why)["id"]
@@ -504,12 +476,20 @@ def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
     L.retire_by_human(name, version, person, why, root)
     if fault is not None:
         C.log_op(C.STOP, f"`{name}` を外す", who, root, False)
-        return (f"⚠ `{name}` を外す記録はしましたが、すぐには止められませんでした（{fault}）。次の GOLD ワーカー（15 分ごと、"
+        return (f"⚠ {which}を外す記録はしましたが、すぐには止められませんでした（{fault}）。次の GOLD ワーカー（15 分ごと、"
                 f"ゲート中はその後）で外れます。急ぐときは「本番を全停止」を押してください。")
     e = C.wait_effect(g, C.STOP, control_id, magic, asked=asked)
     C.log_op(C.STOP, f"`{name}` を外す", who, root, e.ok)
-    return _answer(f"⏹ GOLD `{name}` を本番から外しました。建玉は閉じ、新規も出しません。戻すにはゲートからやり直しです。",
-                   f"`{name}` を外す指示は出しましたが、まだ効いていません。", e)
+    return _answer(f"⏹ GOLD {which}を{where}から外しました。建玉は閉じ、新規も出しません。{then}",
+                   f"{which}を外す指示は出しましたが、まだ効いていません。", e)
+
+
+def promote_question(key: str, root: Path | None = None) -> str:
+    name, _, version = key.partition("@")
+    return f"{version_ja(name, version)}を本番に昇格します。" + (
+        "いまはリハーサル中なので、本物の記録に残すだけで、リハーサルには入りません。リハーサルが終わると、GOLD ワーカーが本番の EA に"
+        "組み込み、実際のお金で取引を始めます。" if RH.running(root) else
+        "15 分ごとの GOLD ワーカーが本番の EA に組み込み、実際のお金で取引を始めます。")
 
 
 def decide(g: dict, key: str, promote: bool, who: str, root: Path | None = None) -> str:
@@ -543,48 +523,14 @@ def decide(g: dict, key: str, promote: bool, who: str, root: Path | None = None)
     except Exception as e:      # noqa: BLE001
         log.exception("gold decision on %s not recorded", key)
         raise GoldRefused(f"確認か記録に失敗したので、昇格も見送りもしていません（{type(e).__name__}: {e}）") from e
+    which = version_ja(name, version)
     if not promote:
-        return f"⏭ GOLD `{name}` v{version} を見送りました（次の再生成でフォワードから外れます）。"
-    return (f"✅ GOLD `{name}` v{version} を本番に昇格しました。GOLD ワーカー（15 分ごと）が本番ホスト EA（GoldHostLive）に"
+        return f"⏭ GOLD {which}を見送りました（次の再生成でフォワードから外れます）。"
+    if RH.running(root):
+        return (f"✅ GOLD {which}を本番に昇格しました。いまはリハーサル中なので、本物の記録に残しただけで、リハーサルには入りません。"
+                "リハーサルが終わると、GOLD ワーカー（15 分ごと）が本番の EA に組み込みます。デモでのフォワードも続けます。")
+    return (f"✅ GOLD {which}を本番に昇格しました。GOLD ワーカー（15 分ごと）が本番ホスト EA（GoldHostLive）に"
             "組み込みます。本番ホストがポジションを持っている間は、決済されるまで待ちます。デモでのフォワードも続けます。")
-
-
-def start_restart_task() -> tuple[bool, str]:
-    from .post_merge import _ps
-
-    return _ps(f"$ErrorActionPreference='Stop'; Start-ScheduledTask -TaskName '{RESTART_TASK}'", timeout=60)
-
-
-def restart(g: dict, who: str, root: Path | None = None, starter: Callable[[], tuple[bool, str]] = start_restart_task,
-            clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> str:
-    """Close and start the live MT5 in the user's session, then wait until the EA writes its status again."""
-    asked = clock()
-
-    def end(ok: bool, text: str) -> str:
-        C.log_op("restart", "MT5 を再起動", who, root, ok)
-        return text
-    ok, out = starter()
-    if not ok:
-        return end(False, f"⚠ MT5 を再起動できませんでした。タスク `{RESTART_TASK}` を起動できません（PC で "
-                          f"`scripts\\install_gold_restart_task.ps1` を実行すると登録されます）。\n{out[-300:]}")
-    while True:
-        res = L.read_restart(root)
-        if res and res.get("done") and float(res.get("started") or 0) >= asked - 5:
-            break
-        if clock() - asked > RESTART_WAIT_S:
-            return end(False, "⚠ MT5 の再起動が終わりません。PC にログオンしていないと動きません（再起動のあとはログオンが必要です）。"
-                              + C.PHONE)
-        sleep(2.0)
-    if not res.get("ok"):
-        return end(False, f"⚠ MT5 を再起動できませんでした: {res.get('text', '')[:300]}\n{C.PHONE}")
-    t0 = clock()
-    while clock() - t0 <= LOADED_WAIT_S:
-        s = L.live_status(g)
-        if s is not None and num(s, "ts_utc") >= float(res["finished"]) - 5 and s.get("connected") == "1":
-            return end(True, f"🔄 本番の MT5 を再起動しました。EA は動いています（建玉 {C.position_count(s)} 件）。")
-        sleep(2.0)
-    return end(False, "⚠ MT5 は起動しましたが、本番の EA からまだ応答がありません。数分待っても戻らなければ、ログインと "
-                      f"GoldHostLive のチャートを確認してください。{C.PHONE}")
 
 
 def parse_event(when: str, minutes: str, now_s: float | None = None) -> tuple[float, float]:
@@ -629,7 +575,7 @@ def attempt(fn: Callable[..., str], *args) -> str:
         return f"できませんでした: {e}"
     except Exception as e:  # noqa: BLE001 - the human must hear that it did not work
         log.exception("gold operation %s failed", getattr(fn, "__name__", fn))
-        return f"⚠ 失敗しました（{type(e).__name__}: {e}）。{C.PHONE}"
+        return f"⚠ 失敗しました。{C.PHONE}{details_ja(f'{type(e).__name__}: {e}')}"
     finally:
         with _COUNTING:
             _AT_WORK[0] -= 1

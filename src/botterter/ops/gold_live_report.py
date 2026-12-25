@@ -179,17 +179,30 @@ def expected_text(r: dict) -> str:
 def module_text(r: dict, t: pd.DataFrame, label: str, trial_n: int) -> str:
     """One module: this period's result, the live total beside the expected range, the way left to the removal rule."""
     mine = t[t["magic"].astype("int64") == r["magic"]] if len(t) else t
+    name = P.name_ja(r["name"], r.get("tag"))
     if not r["trades"]:
-        return f"・`{r['name']}` 本番ではまだ決済なし"
+        return f"・{name} 本番ではまだ決済なし"
     now = [f"{label} {r_sum(mine):+.1f} R（{len(mine)} 回、{yen(money(mine))}）"] if len(mine) else []
-    out = [f"・`{r['name']}` " + "｜".join([*now, f"通算 {r['r']:+.1f} R（{r['trades']} 回）: {expected_text(r)}"])]
+    out = [f"・{name} " + "｜".join([*now, f"通算 {r['r']:+.1f} R（{r['trades']} 回）: {expected_text(r)}"])]
     if r["why"]:
         out.append(f"**外します**: {r['why']}")
     else:
-        out.append(f"外す基準まで {r['limit_r'] + r['dd_r']:.1f} R")
-        if (r.get("trial") or {}).get("state") == "trial":
-            out.append(f"試用 {r['trial']['closes']}/{trial_n} 回")
-    return "｜".join(out)
+        out += [P.trial_ja(r, trial_n), f"外す基準まで {r['limit_r'] + r['dd_now']:.1f} R"]
+    return "｜".join(filter(None, out))
+
+
+def removal_ja(g: dict, lim: dict) -> list[str]:
+    """When a version is taken off the live account (live.decide_live, the EA's trial), with the numbers in force."""
+    lv = g["live"]
+    return [
+        f"最初の {lim['live_trial_trades']} 回の決済は試用です。その損失（含み損も数えます）が残高の {lim['live_trial_loss_pct']:g}% に"
+        "達したら、EA がすぐに止めます。",
+        f"通算の R が最高点から、ゲートのテストでの最大の下落の {lv['remove_dd_mult']:g} 倍まで下がったら外します。多くても "
+        f"{lv['remove_dd_max_r']:g}R、1 回ごとの差が大きい版は {lv['remove_wide_max_r']:g}R です。",
+        f"決済 {lv['remove_check_from']} 回目と、その後 {lv['remove_check_every']} 回ごとに、通算がマイナスなら外します。",
+        f"バックテストどおりなら {g['forward']['remove_e_short']:g} 回に 1 回も起きないほど悪い成績なら外します。",
+        "フォワードのデモから外れたら、本番からも外します。",
+        "外した版を本番に戻すには、ゲートからやり直しです。"]
 
 
 def gone_modules(rows: list[dict], t: pd.DataFrame) -> list[str]:
@@ -301,13 +314,22 @@ def daily_text(snap: dict, rows: list[dict], skips: pd.DataFrame, ops: list[dict
     return "\n".join(out + [""] + [x for x in tail if x] + held[:3])
 
 
+def _balance_text(mine: list[dict], net: float) -> tuple[float, str]:
+    """(the balance these days began with, what it did meanwhile). Only money in or out is 入出金など: what else it moved
+    beside the period's trades (net) is a close of the time before that was booked late (2026-12-25)."""
+    one, end = mine[0], mine[-1]["balance"]
+    begin, other = one["balance"] - one["net"] - one["other"] - one["late"], sum(d["other"] for d in mine)
+    late = end - begin - net - other
+    beside = [f"入出金など {yen(other)}"] if other else []
+    beside += [f"前の期間の決済で記録が遅れた分 {yen(late)}"] if abs(late) >= 1 else []
+    return begin, f"残高 {begin:,.0f} 円 → **{end:,.0f} 円**" + (f"（{'、'.join(beside)}を含む）" if beside else "")
+
+
 def period_text(kind: str, a: date, b: date, snap: dict, days: list[dict], prefix: str = "live-") -> str:
     """The post of a week or a month (the days a .. b), over its chart."""
     trades, mine = snap["trades"], [d for d in days if a <= _day(d["day"]) <= b]
-    t, prev = between(trades, a, b), [d for d in days if _day(d["day"]) < a]
-    end = mine[-1]["balance"]
-    other = sum(d["other"] + d["late"] for d in mine)
-    begin = prev[-1]["balance"] if prev else end - money(t) - other
+    t = between(trades, a, b)
+    begin, balance = _balance_text(mine, money(t))
     week = kind == "week"
     title = f"週報　{a.month}/{a.day}〜{b.month}/{b.day}" if week else f"月報　{a.year}年{a.month}月"
     out = [f"{'📈' if week else '🗓'} **{_name(prefix)}の{title}**", head_line(t, begin)]
@@ -315,8 +337,7 @@ def period_text(kind: str, a: date, b: date, snap: dict, days: list[dict], prefi
         loss = -float(t.loc[t["net"] < 0, "net"].sum())
         pf = f"{float(t.loc[t['net'] > 0, 'net'].sum()) / loss:.2f}" if loss else "―"
         out[-1] += f"、PF {pf}"
-    out.append(f"残高 {begin:,.0f} 円 → **{end:,.0f} 円**" + (f"（入出金など {yen(other)} を含む）" if other else "")
-               + f"｜通算 {yen(money(between(trades, date(1970, 1, 1), b)))}")
+    out.append(f"{balance}｜通算 {yen(money(between(trades, date(1970, 1, 1), b)))}")
     if week:
         out.append("日ごと: " + "・".join(f"{WEEKDAY_JA[_day(d['day']).weekday()]} {d['net']:+,.0f}" for d in mine) + " 円")
     mods = [module_text(r, t, "今週" if week else "今月", int(snap["limits"]["live_trial_trades"])) for r in snap["rows"]]
@@ -332,18 +353,22 @@ def period_details(kind: str, a: date, b: date, g: dict, trades: pd.DataFrame, r
     out = [f"# {_name(prefix)}の{'週報' if kind == 'week' else '月報'} {a} 〜 {b}", "",
            "日付はサーバー時刻の 1 日（日本時間では、冬は 7 時、夏は 6 時に変わる）。", "",
            "## 日ごと", "", "| 日 | 損益（円） | R | 取引 | 勝ち | 入出金など（円） | 残高（円） |", "|---|---:|---:|---:|---:|---:|---:|"]
+    mine = [d for d in days if a <= _day(d["day"]) <= b]
     out += [f"| {day_ja(d['day'])} | {d['net']:+,.0f} | {d['r']:+.1f} | {d['trades']} | {d['wins']} | "
-            f"{d['other'] + d['late']:+,.0f} | {d['balance']:,.0f} |" for d in days if a <= _day(d["day"]) <= b]
+            f"{d['other']:+,.0f} | {d['balance']:,.0f} |" for d in mine]
+    out += [f"\n{day_ja(d['day'])}の残高には、それより前の日の決済で記録が遅れた分 {yen(d['late'])}が入っています。"
+            for d in mine if d["late"]]
     out += ["", "## モジュール（いま本番にあるもの）", "",
-            "| モジュール | 期間の R | 期間の取引 | 通算 R | 通算の取引 | 通算（円） | 想定 R（80% の幅） | 最高点からの下落 R | 外す基準 R | "
+            "| モジュール | 期間の R | 期間の取引 | 通算 R | 通算の取引 | 通算（円） | 想定 R（80% の幅） | 最高点からの下落 R（いま / 最大） | 外す基準 R | "
             "約定コスト（想定比） | デモとの差（R/回） |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for r in rows:
         x = t[t["magic"].astype("int64") == r["magic"]] if len(t) else t
         exp = "―" if r["expected_r"] is None or r["band_r"] is None else f"{r['expected_r']:+.1f} ± {r['band_r']:.1f}"
         cost = "―" if r["cost_ratio"] is None else f"{r['cost_ratio']:.2f}"
         gap = "―" if r["demo_gap_r"] is None else f"{r['demo_gap_r']:+.2f}（{r['demo_pairs']} 回）"
-        out.append(f"| {r['name']} | {r_sum(x):+.1f} | {len(x)} | {r['r']:+.1f} | {r['trades']} | {r['net']:+,.0f} | "
-                   f"{exp} | {r['dd_r']:.1f} | -{r['limit_r']:.1f} | {cost} | {gap} |")
+        name = r["name"] + (f"（版 {r['tag']}）" if r.get("tag") else "")
+        out.append(f"| {name} | {r_sum(x):+.1f} | {len(x)} | {r['r']:+.1f} | {r['trades']} | {r['net']:+,.0f} | "
+                   f"{exp} | {r['dd_now']:.1f} / {r['dd_r']:.1f} | -{r['limit_r']:.1f} | {cost} | {gap} |")
     out += ["", *gone_modules(rows, t)]
     if len(skips):
         out += ["", "## 見送り", "", "| モジュール | 理由 | 回数 |", "|---|---|---:|"]
@@ -409,8 +434,8 @@ def render(kind: str, a: date, b: date, root: Path, prefix: str = "live-", g: di
     trades, days = host_trades(g, prefix), read_days(root)
     png, md = (folder / f"{prefix}{kind}_{b}.{x}" for x in ("png", "md"))
     skips = between(host_skips(g, prefix), a, b, "time")
-    md.write_text(period_details(kind, a, b, g, trades, L.judge_live(g, root, trades=trades), days, skips, prefix),
-                  encoding="utf-8")
+    rows = P.tagged(L.judge_live(g, root, trades=trades))
+    md.write_text(period_details(kind, a, b, g, trades, rows, days, skips, prefix), encoding="utf-8")
     period_chart(kind, a, b, trades, days, root, png, prefix)
     return {"png": str(png), "md": str(md)}
 

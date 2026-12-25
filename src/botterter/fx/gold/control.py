@@ -18,7 +18,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -39,7 +39,11 @@ MAX_AHEAD_DAYS = 60
 MAX_WINDOW_H = 7 * 24
 MAX_WINDOWS = 24
 QUIET_S = 120                   # the server's clock stands still for this long: no ticks, the market is closed
+# New York + 7 h: the exchange's hours stand still on this clock all year. The server's shows them an hour earlier in
+# the weeks when US and EU summer time differ (Risk.mqh Clock)
+MARKET_CLOCK = "ny_close"
 JST = timezone(timedelta(hours=9))
+WEEKDAY_JA = "月火水木金土日"
 # operations: what the status file must show (_done)
 KILL, RESUME, PAUSE, UNPAUSE, REST, EVENT, CANCEL, STOP = (
     "kill", "resume", "pause", "unpause", "rest", "event", "cancel", "stop")
@@ -64,6 +68,47 @@ def quiet(g: dict, s: dict, now_s: float | None = None) -> bool:
     return server_now(g, now_s) - int(s.get("server_time") or 0) > QUIET_S
 
 
+def _weekend(day: int) -> bool:
+    return (day + 3) % 7 >= 5                  # days since 1970-01-01, a Thursday
+
+
+def _hours(limits: dict, day: int) -> tuple[int, int] | None:
+    """When the market opens and closes on a day (since 1970), in seconds of MARKET_CLOCK; None at the weekend."""
+    if _weekend(day):
+        return None
+    early = limits["early_closes"].get(str(date(1970, 1, 1) + timedelta(days=day)), "24:00")
+    begin = limits["daily_open_hour"] * 60 + limits["daily_open_minute"]
+    end = min(limits["daily_close_hour"] * 60 + limits["daily_close_minute"], int(early[:2]) * 60 + int(early[3:]))
+    return day * 86400 + begin * 60, day * 86400 + end * 60
+
+
+def in_hours(limits: dict, now_s: float) -> bool:
+    """Inside the trading hours of the limits: a weekday, between the daily open and the close of that day?"""
+    t = utc_to_server_s(int(now_s * 1000), MARKET_CLOCK)
+    h = _hours(limits, t // 86400)
+    return h is not None and h[0] <= t < h[1]
+
+
+def closed(g: dict, s: dict, limits: dict | None, now_s: float) -> bool:
+    """The market is closed: outside the trading hours, or without ticks when the status file was written (a holiday,
+    which the limits do not name). limits None: they cannot be read, only the ticks count."""
+    return quiet(g, s, float(s.get("ts_utc") or 0)) or (limits is not None and not in_hours(limits, now_s))
+
+
+def opens(limits: dict | None, now_s: float) -> float | None:
+    """When the closed market opens again (UTC s). None = not known: it is a holiday, or the day before was an early
+    close, which a holiday can follow."""
+    if limits is None or in_hours(limits, now_s):
+        return None
+    t = utc_to_server_s(int(now_s * 1000), MARKET_CLOCK)
+    day = t // 86400
+    while (h := _hours(limits, day)) is None or h[0] <= t:
+        day += 1
+    if str(date(1970, 1, 1) + timedelta(days=day - 1)) in limits["early_closes"]:
+        return None
+    return server_to_utc_ms(h[0] * 1000, MARKET_CLOCK) / 1000
+
+
 def utc_of(g: dict, server_s: float) -> float:
     return server_to_utc_ms(int(server_s) * 1000, g["server_time"]) / 1000
 
@@ -71,6 +116,12 @@ def utc_of(g: dict, server_s: float) -> float:
 def jst_text(g: dict, server_s: float) -> str:
     d = datetime.fromtimestamp(utc_of(g, server_s), tz=JST)
     return f"{d.month}/{d.day} {d:%H:%M}"
+
+
+def jst_day_text(utc_s: float) -> str:
+    """12/28（月）08:05"""
+    d = datetime.fromtimestamp(utc_s, tz=JST)
+    return f"{d.month}/{d.day}（{WEEKDAY_JA[d.weekday()]}）{d:%H:%M}"
 
 
 def read_control(g: dict) -> dict:
@@ -171,7 +222,7 @@ def rest(g: dict, end_utc_s: float, name: str = "決済して休む") -> dict:
 def next_day_utc_s(g: dict, now_s: float | None = None) -> float:
     """The start of the next weekday on the server clock (06:00 or 07:00 JST)."""
     d = server_now(g, now_s) // 86400 + 1
-    while (d + 3) % 7 >= 5:                    # 1970-01-01 was a Thursday
+    while _weekend(d):
         d += 1
     return utc_of(g, d * 86400)
 
@@ -238,6 +289,7 @@ class Effect:
     ok: bool
     text: str
     status: dict | None = None
+    waits: bool = False             # a rest that the EA has, in a closed market: `text` says what it will do
 
 
 def _done(s: dict, op: str, control_id: int, magic: int | None) -> bool:
@@ -263,7 +315,19 @@ def running(control: dict, server_s: float) -> list[dict]:
     return [w for w in control["windows"] if w["from"] <= server_s < w["to"]]
 
 
-PHONE = "急ぐときは、スマホの MT5 アプリの「トレード」で、本番口座の建玉を左にスワイプすると決済できます。"
+def chain_end(windows: list[dict], t: float) -> float | None:
+    """When the window that is on at t is over, with all that touch it ({from, to} on the clock of t); None: none is."""
+    end = None
+    for w in sorted(windows, key=lambda w: w["from"]):
+        if w["to"] > t and w["from"] <= (t if end is None else end):
+            end = max(w["to"], end or 0)
+    return end
+
+
+# what helps now, for a human with a phone. In a rehearsal the EA trades on another account than 本番 (2026-12-25)
+PHONE = ("急ぐときは、スマホの MT5 アプリで本番の口座（リハーサル中は 2 つ目のデモ口座）を開き、「トレード」で建玉を左にスワイプすると"
+         "決済できます。")
+AT_XM = "建玉の損切りと利確は XM のサーバーで効いています。"
 
 
 def _others(s: dict) -> str:
@@ -271,20 +335,44 @@ def _others(s: dict) -> str:
     return f"ほかに、EA が触らない手動などの建玉が {n} 件あります。" if n else ""
 
 
+def able(s: dict) -> bool:
+    """The EA can send orders: MT5 is connected and algo trading is on."""
+    return s.get("connected") == s.get("terminal_trade_allowed") == s.get("ea_trade_allowed") == "1"
+
+
+def _in_closed_market(s: dict, limits: dict | None, until: float | None, now: float) -> str:
+    """What a rest that the EA has will do: nothing can be closed or bought before the market opens."""
+    n, at = position_count(s), opens(limits, now)
+    end = "休みの終わり" if until is None else jst_day_text(until) + " "
+    text = "いま市場は閉まっています。"
+    if at is None:                             # a holiday: it may open after the rest is over
+        return text + (f"市場が {end}までに開いたら、EA が建玉 {n} 件を閉じ、{end}まで取引しません。開くのがそれよりあとなら、建玉はそのまま残ります。"
+                       if n else f"市場が開いても、{end}までは取引しません。")
+    if until is not None and until <= at:
+        return (f"{text}この休みは、市場が開く前に終わるので（休みは {end}まで、市場が開くのは {jst_day_text(at)}）、何も決済せず、"
+                f"取引も止めません。{f'建玉 {n} 件はそのまま残ります。' if n else ''}"
+                "市場が開いたあとも止めておくなら、新規の停止か全停止を使ってください。")
+    if n:
+        text += f"建玉 {n} 件は、{jst_day_text(at)} に市場が開いたら、EA が閉じます。そのあとも、"
+    else:
+        text += f"{jst_day_text(at)} に開いたあとも、"
+    return f"{text}{end}までは取引しません。"
+
+
 def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float) -> str:
     age = status_age_min(s, now)
     if s is None or age is None:
-        return f"本番の EA が動いていません（状態ファイルがありません）。{PHONE}"
+        return f"本番の EA が動いていません（状態ファイルがありません）。{AT_XM}{PHONE}"
     if int(float(s["ts_utc"])) < int(asked):
         return (f"本番の EA から {age * 60:.0f} 秒間応答がありません。MT5 が落ちているか、EA がチャートから外れています。"
-                f"起動すれば、そのときに効きます。{PHONE}")
+                f"起動すれば、そのときに効きます。{AT_XM}{PHONE}")
     if op not in (KILL, RESUME) and "control" not in s:
-        return "動いている本番 EA が古いビルドなので、この操作を受け取れません。「本番を全停止」は使えます。"
+        return "動いている本番 EA が古いビルドなので、この操作を受け取れません。「全停止」は使えます。"
     n = position_count(s)
     if s.get("connected") != "1":
-        return f"本番の MT5 が XM のサーバーにつながっていません（建玉 {n} 件）。つながれば効きます。{PHONE}"
-    if s.get("terminal_trade_allowed") != "1" or s.get("ea_trade_allowed") != "1":
-        return f"本番の MT5 で自動売買がオフなので、EA は注文を出せません（建玉 {n} 件）。{PHONE}"
+        return f"本番の MT5 が XM のサーバーにつながっていません（建玉 {n} 件）。つながれば効きます。{AT_XM}{PHONE}"
+    if not able(s):
+        return f"本番の MT5 で自動売買がオフなので、EA は注文も決済も出せません（建玉 {n} 件）。{AT_XM}{PHONE}"
     if op == RESUME and (common_files(g) / KILL_ALL_FILE).exists():
         return "PC 側の全体停止（`botterter fx gold kill`）が入ったままです。PC で `botterter fx gold kill --off` が要ります。"
     if n and op in (KILL, REST, STOP):
@@ -301,16 +389,22 @@ def why_open(g: dict, s: dict, now: float | None = None) -> str:
 
 def wait_effect(g: dict, op: str, control_id: int = 0, magic: int | None = None, wait_s: float = WAIT_S,
                 asked: float | None = None, clock: Callable[[], float] = time.time,
-                sleep: Callable[[float], None] = time.sleep) -> Effect:
-    """Wait until a status file written after the request (`asked`) shows its effect; else why it does not."""
+                sleep: Callable[[float], None] = time.sleep, *, limits: dict | None = None,
+                until: float | None = None) -> Effect:
+    """Wait until a status file written after the request (`asked`) shows its effect; else why it does not. limits and
+    until (its end, UTC s) belong to a rest: in a closed market it is done when the EA has it."""
     t0 = clock()
     asked = t0 if asked is None else asked
     while True:
         s = live_status(g)
         now = clock()
-        if s is not None and int(float(s.get("ts_utc") or 0)) >= int(asked) and _done(s, op, control_id, magic):
-            return Effect(True, f"本番の EA が {max(now - asked, 0):.0f} 秒で反映しました（建玉 {position_count(s)} 件）。"
-                                + _others(s), s)
+        if s is not None and int(float(s.get("ts_utc") or 0)) >= int(asked):
+            if op == REST and int(s.get("control") or 0) >= control_id and able(s) and closed(g, s, limits, now):
+                text = "本番の EA に届きました。" + _in_closed_market(s, limits, until, now) + _others(s)
+                return Effect(True, text, s, waits=True)
+            if _done(s, op, control_id, magic):
+                return Effect(True, f"本番の EA が {max(now - asked, 0):.0f} 秒で反映しました（建玉 {position_count(s)} 件）。"
+                                    + _others(s), s)
         if now - t0 >= wait_s:
             return Effect(False, _why_not(g, s, op, asked, now), s)
         sleep(POLL_S)
