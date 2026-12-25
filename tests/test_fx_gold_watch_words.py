@@ -22,7 +22,9 @@ from test_fx_gold_live import _fwd_status, _live_cfg, _status
 from botterter.agent import report as REP
 from botterter.agent import research as RES
 from botterter.fx.gold import cli
+from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
+from botterter.fx.gold import rehearse as RH
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.settings import paths
 from botterter.ops import gold_watch_ja as W
@@ -251,6 +253,42 @@ async def test_an_english_reason_of_the_records_is_told_in_japanese(root):
     assert taint == ("🚫 GOLD `gold_b` v0123ab は無効になりました。記録のないテストが見つかったためです。ゲートには出せません。"
                      "デモか本番で動いていれば、そこからも外します。\n詳細（英語）: tester journal 1.log: a run of GoldTest_gold_b "
                      "that botterter did not record")
+
+
+@pytest.mark.parametrize("rehearsal", [False, True])
+async def test_a_removal_by_the_rule_says_what_it_means_for_the_records(root, monkeypatch, rehearsal):
+    """A rehearsal has its own books (2026-12-26): the version stays on the demo, with its gate pass."""
+    w = _watch(root)
+    w.state["rehearsal"] = "r1" if rehearsal else None
+    monkeypatch.setattr(RH, "running", lambda root=None: {"modules": []} if rehearsal else None)
+    row = {"name": "gold_a", "version": "0441ab", "magic": 7, "r": -9.0, "trades": 9, "net": -9000.0,
+           "why": "通算の R が最高点から 9.0R 下がり、外す基準の 6.0R に達しました"}
+    monkeypatch.setattr(L, "judge_live", lambda g, root: [row])
+    monkeypatch.setattr(L, "stop_due", lambda g, rows: None)
+    monkeypatch.setattr(C, "read_control", lambda g: {"id": 5})
+    monkeypatch.setattr(C, "wait_effect", lambda *a: C.Effect(True, "本番の EA が 3 秒で反映しました。"))
+    await w._removals({})
+    text, = [e["text"] for e in _drain(w)]
+    where = "リハーサル" if rehearsal else "本番"
+    assert f"⛔ GOLD `gold_a` を{where}から外します: 通算の R" in text and "建玉を閉じ、新規も止めます。" in text
+    assert ("ゲートからやり直しです。" in text) != rehearsal
+    assert ("外れるのはリハーサルの中だけで、本物の記録は変わりません。" in text) == rehearsal
+
+
+@pytest.mark.parametrize("cpu, idle", [((100.0, 112.3), None), ((100.0,), 180.0)])
+async def test_a_run_left_out_says_why_in_japanese(root, monkeypatch, cpu, idle):
+    """The reason is written in English for the log (agent/research.py user_busy)."""
+    monkeypatch.setattr(RES, "_cli_claude_cpu_seconds", iter(cpu).__next__)
+    monkeypatch.setattr(RES, "_seconds_since_input", lambda: idle)
+    w = _watch(root)
+    f = root / "state" / "gold_agent_skips.jsonl"
+    f.parent.mkdir(exist_ok=True)
+    reasons = [RES.user_busy(sample_seconds=0), "Claude の利用上限の回復待ち（あと約 3.2 時間）"]
+    f.write_text("".join(json.dumps({"scheduled": NOW, "reason": x}) + "\n" for x in reasons), encoding="utf-8")
+    await w.check_agent_skips()
+    busy, limit = (e["text"] for e in _drain(w))
+    assert busy.endswith("の回をスキップしました（PC で Claude Code が使われていたため）。") and "CLI" not in busy
+    assert limit.endswith("の回をスキップしました（Claude の利用上限の回復待ち（あと約 3.2 時間））。")
 
 
 async def test_a_test_by_hand_says_that_the_phone_cannot_do_it(root, tmp_path):

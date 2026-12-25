@@ -87,7 +87,9 @@ def test_the_removal_rule_is_told_with_the_numbers_of_the_settings(live):
         assert words in text, words
     g["live"]["remove_dd_max_r"], lim = 11.0, {**lim, "live_trial_loss_pct": 7.5}
     text = "\n".join(LR.removal_ja(g, lim))
-    assert "11R" in text and "7.5%" in text and "15R" not in text
+    assert "11R" in text and "7.5%" in text and "15R" not in text and "ゲートからやり直し" in text
+    text = "\n".join(LR.removal_ja(g, lim, rehearsal=True))                            # its books are a copy (12-26)
+    assert "リハーサルの中だけ" in text and "ゲートからやり直し" not in text
 
 
 # ---------------------------------------------------------------- the day

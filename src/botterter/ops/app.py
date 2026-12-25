@@ -700,6 +700,8 @@ async def run_ops(settings: Settings) -> None:
 
     equity_watch = EquityWatch(settings, events)          # moomoo: posts to the equity channel only
     eq_runtime = EqRuntime(settings, events)              # moomoo paper (SIMULATE) and approved live (REAL)
+    if gold_app is not None:
+        gold_app.actions.eq_busy = eq_runtime.busy
     from .fx_watch import FxWatch
 
     fx_watch = FxWatch(settings, events)                  # MT5 / XM: posts to the FX channels only (reads files)

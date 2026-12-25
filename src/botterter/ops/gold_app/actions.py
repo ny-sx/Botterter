@@ -109,6 +109,7 @@ class Actions:
                  to_stop: Callable[[], dict] = P.settings_to_stop):
         """clock and to_stop (the settings for 本番を全停止) are given by tests and the preview only."""
         self.views, self.notifier, self.clock, self.to_stop = views, notifier, clock, to_stop
+        self.eq_busy: Callable[[float], bool] | None = None      # given by ops: a restart waits for the US stocks
         self.jobs: dict[str, dict] = {}
         self._pin_lock = asyncio.Lock()
 
@@ -176,8 +177,9 @@ class Actions:
                             "その間 EA は動きません。損切りと利確は XM のサーバーに残ります。", "再起動する")
             case "restart_ops":                             # after a merge, away from the PC (human request 2026-12-25)
                 store = af.AutofixStore(self.views.autofix)
-                return Plan(lambda: post_merge.ask_ops_restart(store), "PC の ops を再起動して、main に入っている新しいコードに"
-                            "切り替えます。1 分ほど、アプリと Discord の操作が使えません。EA と建玉には影響しません。",
+                return Plan(lambda: post_merge.ask_ops_restart(store, eq_busy=self.eq_busy),
+                            "PC の ops を再起動して、main に入っている新しいコードに切り替えます。1 分ほど、アプリと Discord の操作が"
+                            "使えません。EA と建玉には影響しません。",
                             "再起動する", account=False)
             case "promote" | "skip":
                 self._still_open("candidate", key)

@@ -218,3 +218,8 @@ def why_down(key: str, last_s: float) -> str:
     """The same for the worker and the forward demo."""
     nobody, _ = logged_off(last_s, time.time())
     return f"{nobody}ログオンすると、15 分ほどで動き始めます。{AT_PC}。" if nobody else HELPS[key]
+
+
+def skipped_ja(reason: str) -> str:
+    """Why a scheduled research run was left out: agent/research.py user_busy says it in English, for the log."""
+    return "PC で Claude Code が使われていたため" if reason.startswith("Claude Code CLI") else reason

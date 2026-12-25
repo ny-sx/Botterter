@@ -11,6 +11,7 @@ import pytest
 from gold_app_sample import IDEA, MODULES, NOW, build, write_status
 from gold_helpers import gold_cfg, make_root
 
+from botterter.agent.report import daily_report_path
 from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
 from botterter.fx.gold.registry import GoldRegistry
@@ -362,6 +363,21 @@ def test_the_reports_with_their_comments(world, v):
     assert r["text"].startswith("# GOLD EA") and "## 今日の流れ" in r["text"]
     assert (r["older"], r["newer"]) == (world.runs[4], world.runs[6]) and [c["id"] for c in r["comments"]] == [1]
     assert _json(v.report(world.runs[0]))["older"] is None and v.report("x") is None
+
+
+def test_what_went_wrong_in_a_run_is_told_once_and_in_japanese(world, v):
+    """Found 2026-12-26: the page had the runner's English at its top, over the same warning in Japanese."""
+    run, said = world.runs[3], "wiki のページがありません: wiki/fx_gold/gold_sample_next.md"
+    assert [r["warnings"] for r in v.reports()["reports"]].count(1) == 1
+    with_file = v.report(run)
+    ts = with_file["ts"]
+    daily_report_path(ts, world.root / "reports" / "fx_gold" / "daily").unlink()     # the runner could not write it
+    without = v.report(run)
+    for r in (with_file, without):
+        assert "warnings" not in r and r["text"].count(said) == 1 and "## 今日の流れ" in r["text"]
+        assert r["text"].index("要確認") < r["text"].index(said) < r["text"].index("詳細（英語）: wiki page missing")
+        assert r["text"].count("wiki page missing") == 1
+    assert "要確認" not in v.report(world.runs[2])["text"]
 
 
 def test_the_first_line_of_the_work():

@@ -456,7 +456,7 @@ def test_an_operation_begun_after_the_notice_is_waited_for_too(tmp_path, monkeyp
 def test_the_human_asks_for_the_restart_of_ops(tmp_path, monkeypatch):
     store, post, clock, msgs, restarted, _ = _setup(tmp_path, [], minute=11, cfg={"push": False, "restart": True})
     monkeypatch.setattr(pm, "start_error", lambda: None)
-    assert "20 分以内" in pm.ask_ops_restart(store, clock.t)
+    assert "ほかの処理を避けて、12:26 ごろに始めます。" in pm.ask_ops_restart(store, clock.t)
     _run(post, monkeypatch)
     assert not restarted                                                  # the hourly run first
     clock.t = _t(30)
@@ -468,6 +468,22 @@ def test_the_human_asks_for_the_restart_of_ops(tmp_path, monkeypatch):
     _run(post, monkeypatch)
     _run(post, monkeypatch)
     assert restarted == [1] and len(msgs) == 2 and "✅ ops を再起動しました（アプリからの操作）" in msgs[-1][1]
+
+
+def test_the_answer_says_when_the_restart_begins(tmp_path, monkeypatch):
+    """Found 2026-12-26: 「1〜2 分で始めます」 at 22:00, and the order window of the US stocks held it until 23:01."""
+    monkeypatch.setattr(pm, "start_error", lambda: None)
+    store, t = af.AutofixStore(tmp_path), _t(30)
+    asked = []
+
+    def eq_busy(now):
+        asked.append(now)
+        return now < t + 3600 + 45 * 60
+    assert "ほかの処理を避けて、14:26 ごろに始めます。" in pm.ask_ops_restart(store, t, eq_busy)  # 14:15, then the hourly run
+    assert asked and "1〜2 分で始めます。" in pm.ask_ops_restart(store, t)
+    assert "12:26 ごろに始めます。" in pm.ask_ops_restart(store, _t(4))                        # the hourly run is at hand
+    said = pm.ask_ops_restart(store, t, lambda now: True)                                          # never free: no time
+    assert "ほかの処理が終わってから始めます。" in said
 
 
 def test_a_wish_and_a_merged_fix_are_one_restart(tmp_path, monkeypatch):

@@ -451,14 +451,14 @@ def cancel(g: dict, value: str, who: str, root: Path | None = None) -> str:
                    f"取り消しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
-def _from_where(root: Path | None) -> tuple[str, str]:
+def from_where(root: Path | None) -> tuple[str, str]:
     """(what a version is taken out of, what that means for it later): a rehearsal has its own books."""
     return ("リハーサル", "外れるのはリハーサルの中だけで、本物の記録は変わりません。") if RH.running(root) else \
         ("本番", "戻すにはゲートからやり直しです。")
 
 
 def remove_question(key: str, root: Path | None = None) -> str:
-    (name, _, version), (where, then) = key.partition("@"), _from_where(root)
+    (name, _, version), (where, then) = key.partition("@"), from_where(root)
     return (f"{version_ja(name, version)}を{where}から外しますか？ すぐに新規を止め、建玉を閉じます（市場が閉まっていれば、開いたときに"
             f"閉じます）。{then}")
 
@@ -471,7 +471,7 @@ def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
     with L.registry(root) as reg:
         st = reg.status(name, version)
         magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
-    which, (where, then) = version_ja(name, version), _from_where(root)
+    which, (where, then) = version_ja(name, version), from_where(root)
     if st not in L.LIVE_STATUSES or magic is None:
         return f"{which}は{where}にありません（いまの状態: {L.STATUS_JA.get(st, st)}）。"
     control_id, fault = 0, None

@@ -58,7 +58,7 @@ from ..agent.report import daily_report_path, listed, warnings_ja
 from ..fx.gold.summaries import summary_line
 from .gold_report import SIDE_JA, gate_text, render_child, test_text
 from .gold_watch_ja import (  # noqa: F401 - silence: for the GOLD app
-    AT_PC, TOLD, broken_settings, day_limit_ja, silence, why_down, why_silent, worker_ja)
+    AT_PC, TOLD, broken_settings, day_limit_ja, silence, skipped_ja, why_down, why_silent, worker_ja)
 
 log = logging.getLogger(__name__)
 
@@ -235,7 +235,7 @@ class GoldWatch:
         self.state["runs_seen"] = len(lines)
 
     async def check_agent_skips(self) -> None:
-        await post_agent_skips(self, self.root / "state" / "gold_agent_skips.jsonl", "GOLD の研究")
+        await post_agent_skips(self, self.root / "state" / "gold_agent_skips.jsonl", "GOLD の研究", skipped_ja)
 
     async def check_gate(self) -> None:
         for r in _rows_after(self.db, "select * from gate_results where id > ? order by id", self.state["gate_id"]):
@@ -645,8 +645,10 @@ class GoldWatch:
         written (2026-12-25: that failure used up the one message)."""
         from ..fx.gold import control as C
         from ..fx.gold import live as L
+        from .gold_panel import from_where
 
         rows, failed = await asyncio.to_thread(L.judge_live, g, self.root), None
+        where, then = from_where(self.root)
         try:
             await asyncio.to_thread(L.stop_due, g, rows)         # it may wait for the control file's lock
         except (OSError, RuntimeError) as x:                     # tried again at the next check
@@ -664,9 +666,9 @@ class GoldWatch:
             except (OSError, RuntimeError) as x:
                 e = C.Effect(False, f"制御ファイルを読み書きできません（{type(x).__name__}）。2 分ごとにやり直します。{C.PHONE}")
             C.log_op(C.STOP, f"`{r['name']}` を外す（自動: {r['why']}）", "rule", self.root, e.ok)
-            await self.emit(f"⛔ GOLD `{r['name']}` を本番から外します: {r['why']}\n"
-                            f"通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）。建玉を閉じ、新規も止めます。戻すには"
-                            f"ゲートからやり直しです。\n{'' if e.ok else '⚠ まだ効いていません: '}{e.text}", kind="gold_live")
+            await self.emit(f"⛔ GOLD `{r['name']}` を{where}から外します: {r['why']}\n"
+                            f"通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）。建玉を閉じ、新規も止めます。{then}\n"
+                            f"{'' if e.ok else '⚠ まだ効いていません: '}{e.text}", kind="gold_live")
             self.state["live_stopped"].append(key)
             self._save()
 

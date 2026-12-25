@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+JST = timezone(timedelta(hours=9))
 STARTED = time.time()                    # this process's start: tells the restarted ops from the one that asked
 SERVICES = {"collector": "botterter-collector", "signals": "botterter-signals", "ops": "botterter-ops"}
 ORDER = ("collector", "fx", "signals", "ops")      # ops last: it ends this process
@@ -181,8 +183,20 @@ NOT_LOADED = "新しいコードか設定を読み込めず"
 NO_SERVICE = "ops が Windows のサービスとして動いていることを確かめられず"
 
 
-def ask_ops_restart(store: AutofixStore, now: float | None = None) -> str:
-    """The restart of ops for the human: queued for PostMerge, which does it at the next quiet minute."""
+def _begins(now: float, eq_busy: Callable[[float], bool] | None) -> str:
+    """When a restart asked for at `now` begins: PostMerge looks once a minute, and that look has to fall into a quiet
+    one, too. Shortly before the quiet ends it may still begin at once: told is the later time."""
+    for t in range(int(now), int(now) + 6 * 3600, 60):
+        if not (quiet_reason(t, eq_busy) or quiet_reason(t + 90, eq_busy)):
+            return "1〜2 分で始めます" if t == int(now) else \
+                f"ほかの処理を避けて、{datetime.fromtimestamp(t, JST):%H:%M} ごろに始めます"
+    return "ほかの処理が終わってから始めます"
+
+
+def ask_ops_restart(store: AutofixStore, now: float | None = None,
+                    eq_busy: Callable[[float], bool] | None = None) -> str:
+    """The restart of ops for the human: queued for PostMerge, which does it at the next quiet minute. eq_busy: as
+    PostMerge has it (the order windows of the US stocks, up to an hour each)."""
     why = start_error()
     if why:
         return f"再起動しません。{_runs_on(NOT_LOADED, why)}"
@@ -190,8 +204,7 @@ def ask_ops_restart(store: AutofixStore, now: float | None = None) -> str:
     with store.transaction() as d:
         r = d.setdefault("post_merge", {}).setdefault("restart", {}).setdefault("ops", {"fixes": [], "since": now})
         r.update(asked=True, domain="gold")
-    wait = "1〜2 分で始めます" if quiet_reason(now) is None else "ほかの処理を避けて、20 分以内に始めます"
-    return (f"🔄 ops の再起動を受け付けました。{wait}。ほかの操作の途中なら、その終わりを待ちます。"
+    return (f"🔄 ops の再起動を受け付けました。{_begins(now, eq_busy)}。ほかの操作の途中なら、その終わりを待ちます。"
             "終わったら、お知らせと Discord に出ます。")
 
 

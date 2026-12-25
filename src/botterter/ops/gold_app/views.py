@@ -18,7 +18,7 @@ from pathlib import Path
 import pandas as pd
 
 from ...agent import fixer
-from ...agent.report import GOLD_STATUS_JA, daily_report_path
+from ...agent.report import GOLD_STATUS_JA, daily_report_path, warnings_ja
 from ...fx.gold import comments
 from ...fx.gold import control as C
 from ...fx.gold import forward as F
@@ -125,7 +125,7 @@ class Views:
                 "paused": bool(snap["control"]["pause"]), "held": bool(P.held(g, snap["now"])),
                 "next_day": C.next_day_utc_s(g, snap["now"]),
                 "removable": [{"key": k, "name": n, "text": t} for k, n, t in P.module_options(snap)],
-                "removal": LR.removal_ja(g, snap["limits"]),
+                "removal": LR.removal_ja(g, snap["limits"], bool(snap["rehearsal"])),
                 "calendar": snap["calendar_at"] is not None, "health": P.health(snap) if s is not None else {}}
 
     @staticmethod
@@ -471,10 +471,10 @@ class Views:
         r = runs[i]
         try:
             text = daily_report_path(r["started"], paths(self.root).reports / "daily").read_text(encoding="utf-8")
-        except FileNotFoundError:
-            text = r.get("summary") or ""
+        except FileNotFoundError:                                # as the runner would have written it
+            text = "\n".join([*(["## ⚠ 要確認", *warnings_ja(r["warnings"]), ""] if r.get("warnings") else []),
+                              r.get("summary") or ""])
         return {"run_id": run_id, "ts": r["started"], "minutes": (r["finished"] - r["started"]) / 60, "text": text,
-                "warnings": r.get("warnings") or [],
                 "comments": [c for c in self._comments()
                              if run_id in (c["run_id"], *(a["run_id"] for a in c["answers"]))],
                 "older": runs[i - 1]["run_id"] if i else None,

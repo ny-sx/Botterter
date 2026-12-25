@@ -355,7 +355,7 @@ def test_ops_runs_with_and_without_the_app(tmp_path, monkeypatch, enabled):
 
     class Runtime:
         def __init__(self, *a, **kw):
-            self.hl, self._book, self.kill, self.busy = SimpleNamespace(limiter=None), None, None, None
+            self.hl, self._book, self.kill, self.busy = SimpleNamespace(limiter=None), None, None, object()
             self.events = next((x for x in a if isinstance(x, asyncio.Queue)), None)
             made.append((type(self).__name__, self.events, kw))
 
@@ -395,6 +395,8 @@ def test_ops_runs_with_and_without_the_app(tmp_path, monkeypatch, enabled):
             if len([x for x in logged if "警報" in x]) == 2 and (not enabled or apps[0].notifier.store.inbox()):
                 break
         assert next(kw["busy"] for name, _, kw in made if name == "AutofixWatch") is gold_panel.busy
+        eq_busy = next(kw["eq_busy"] for name, _, kw in made if name == "AutofixWatch")
+        assert eq_busy and (not enabled or apps[0].actions.eq_busy is eq_busy)           # its answer names the time
         drained = next(kw["drained"] for name, _, kw in made if name == "AutofixWatch")
         assert drained() is True
         next(events for name, events, _ in made if name == "Gold").put_nowait({"kind": "x", "text": "waits"})

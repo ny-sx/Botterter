@@ -191,7 +191,7 @@ def module_text(r: dict, t: pd.DataFrame, label: str, trial_n: int) -> str:
     return "｜".join(filter(None, out))
 
 
-def removal_ja(g: dict, lim: dict) -> list[str]:
+def removal_ja(g: dict, lim: dict, rehearsal: bool = False) -> list[str]:
     """When a version is taken off the live account (live.decide_live, the EA's trial), with the numbers in force."""
     lv = g["live"]
     return [
@@ -202,6 +202,7 @@ def removal_ja(g: dict, lim: dict) -> list[str]:
         f"決済 {lv['remove_check_from']} 回目と、その後 {lv['remove_check_every']} 回ごとに、通算がマイナスなら外します。",
         f"バックテストどおりなら {g['forward']['remove_e_short']:g} 回に 1 回も起きないほど悪い成績なら外します。",
         "フォワードのデモから外れたら、本番からも外します。",
+        "いまはリハーサル中なので、外れるのはリハーサルの中だけで、本物の記録は変わりません。" if rehearsal else
         "外した版を本番に戻すには、ゲートからやり直しです。"]
 
 
