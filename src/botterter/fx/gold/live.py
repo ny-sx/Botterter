@@ -52,13 +52,15 @@ import pandas as pd
 
 from ...child import background_window, fast_cores
 from . import rehearse as RH
+from .excluded import excluded_positions, without
 from .forward import (STATUS_JA, _dd_r, _e_short, _gate_summary, _magic_of, build_hash, entry_cost, host_trades,
                       install_host_sources, live_risk, render_host, server_date)
 from .gate import GoldRefused, research_lock_held, research_session
 from .mql import load_pinned
+from .old_years import gate_log
 from .registry import GoldRegistry
 from .settings import common_files, paths
-from .tester import LOG_DIR, CompileError, Launcher, TesterUnavailable, compile_expert
+from .tester import LOG_DIR, CompileError, Launcher, TesterUnavailable, compile_expert, grouped
 
 log = logging.getLogger(__name__)
 LIVE_EXPERT = "GoldHostLive"
@@ -735,6 +737,16 @@ def live_fit(trades: pd.DataFrame, balance: float, lim: dict) -> dict | None:
         return None
     return {"n": len(risk), "risk_pct": float(risk.median()), "largest_pct": float(risk.max()),
             "above": float((risk > lim["risk_per_trade_pct"] * (1 + 1e-9)).mean())}
+
+
+def by_side(reg: GoldRegistry, g: dict, name: str, version: str, root: Path | None = None) -> dict[str, dict]:
+    """This version's buys and sells apart (2026-12-25, after an external review: to weigh, no condition): "gate", its
+    chosen point before the holdout; "forward", the demo's trades its evaluation counts. {} for a part without trades."""
+    r = reg.gate_result(name, version)
+    magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
+    t = without(host_trades(g), excluded_positions(reg))
+    logs = {"gate": gate_log(reg, r, root) if r else [], "forward": known_risk(t[t["magic"] == magic]) if len(t) else t}
+    return {k: grouped(v, "side") if len(v) else {} for k, v in logs.items()}
 
 
 def retire_by_human(name: str, version: str, user_id, root: Path | None = None) -> str:
