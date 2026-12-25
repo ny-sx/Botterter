@@ -335,7 +335,7 @@ class AutofixWatch:
         # GOLD as well: nobody reads the HL channels while HL is stopped (2026-12-25)
         incident = Incident(lambda text: self._emit_each(("hl", "gold"), "alert", text, once=True),
                             "自動修正と判断待ちの処理", "自動修正と質問の投稿、マージのあとの push と再起動が止まります。"
-                            "本番の EA と建玉には影響しません", hard_grace_s=600)
+                            + post_merge.HARMLESS, hard_grace_s=600)
         while True:
             try:
                 await self.check()

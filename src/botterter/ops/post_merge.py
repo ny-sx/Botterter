@@ -73,7 +73,7 @@ def fx_task_command(execute: str, arguments: str) -> str | None:
 AT_PC = "PC での作業が要ります（スマホからはできません）"
 NOT_PUSHED = ("マージは済んでいて、PC の動作には影響しません。GitHub の控えが古いままになるだけなので、急ぎません。"
               f"控えの更新には {AT_PC}: `git push origin main`。")
-HARMLESS = "GOLD の EA と建玉には影響しません。"
+HARMLESS = "本番の EA と建玉には影響しません。"
 OPS_AGAIN = f"もう一度試すときは、アプリの「設定」にある ops の「再起動」を押してください。それでもだめなら、{AT_PC}"
 LABEL = {"collector": "データ収集（collector）", "signals": "シグナル（signals）", "ops": "ops", "fx": "FX 常駐タスク"}
 
@@ -171,7 +171,7 @@ def _runs_on(why: str, detail: str = "") -> str:
     """Behind 「再起動しません」, for someone who may be away from the PC."""
     return (f"{why}、アプリも Discord も戻らなくなるおそれがあるためです。\n"
             "いまの ops が、前のコードのまま動き続けます。アプリ・Discord・警報は今までどおり使えます。"
-            f"本番の EA と建玉にも影響しません。\n{OPS_AGAIN}。"
+            f"{HARMLESS}\n{OPS_AGAIN}。"
             "直る前に PC が再起動すると、アプリと Discord は止まるおそれがあります。"
             + (f"\n詳細: {detail}" if detail else ""))
 
@@ -500,8 +500,7 @@ class PostMerge:
             log.warning("ops not restarted: %s", why or "not under the service")
             said = _runs_on(NOT_LOADED, why) if why else _runs_on(NO_SERVICE)
             return await self.emit(dom, f"⚠ ops を再起動しません（{what}）。{said}")
-        await self.emit(dom, f"♻ ops を再起動します（{what}）。1 分ほど、アプリと Discord の操作が使えません。"
-                             "本番の EA と建玉には影響しません。")
+        await self.emit(dom, f"♻ ops を再起動します（{what}）。1 分ほど、アプリと Discord の操作が使えません。{HARMLESS}")
         while True:
             held = self._held()                                   # one begun since: its answer has to go out as well
             for _ in range(30):                                   # let the Discord client send the messages

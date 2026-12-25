@@ -202,7 +202,7 @@ def test_ops_not_under_service_is_not_exited(tmp_path, monkeypatch):
 def test_a_restart_of_ops_that_did_not_happen_is_told(tmp_path, monkeypatch):
     store, post, clock, msgs, _, _ = _setup(tmp_path, ["ops"], minute=30, cfg=RESTART)
     _run(post, monkeypatch)
-    assert "1 分ほど、アプリと Discord の操作が使えません" in msgs[-1][1] and "EA と建玉には影響しません" in msgs[-1][1]
+    assert "1 分ほど、アプリと Discord の操作が使えません" in msgs[-1][1] and pm.HARMLESS in msgs[-1][1]
     clock.t += 601                                                        # still this process
     _run(post, monkeypatch)
     assert "⚠ ops の再起動が終わりませんでした（自動修正 hl-1）" in msgs[-1][1] and "「再起動」" in msgs[-1][1]
@@ -215,7 +215,7 @@ def test_service_failure_reported(tmp_path, monkeypatch):
     _run(post, monkeypatch)
     assert "失敗" in msgs[-1][1] and "nssm restart botterter-collector" in msgs[-1][1]
     assert blocks(msgs[-1][1]) == ["Access denied"] and PC in msgs[-1][1]
-    assert "GOLD の EA と建玉には影響しません" in msgs[-1][1]
+    assert pm.HARMLESS in msgs[-1][1]
 
 
 def test_a_failed_fx_task_is_not_called_restarted(tmp_path, monkeypatch):
@@ -416,6 +416,19 @@ def test_an_operation_that_hangs_does_not_hold_ops_for_ever(tmp_path, monkeypatc
     _run(post, monkeypatch)
     assert restarted == [1] and clock.t - before < 60                     # not another seven minutes after the notice
     assert "still running" in caplog.text
+
+
+def test_an_operation_begun_while_the_new_code_is_tried_comes_first(tmp_path, monkeypatch):
+    """The check may take two minutes on a busy PC: no notice then, and the restart stays in the queue."""
+    at_work = []
+
+    class Runner(FakeRunner):
+        def start_error(self):
+            at_work.append(1)
+    store, post, _, msgs, restarted, _ = _setup(tmp_path, ["ops"], minute=30, runner=Runner(), cfg=RESTART)
+    post.busy = lambda: bool(at_work)
+    _run(post, monkeypatch)
+    assert at_work and not restarted and not msgs and "ops" in store.load()["post_merge"]["restart"]
 
 
 def test_an_operation_begun_after_the_notice_is_waited_for_too(tmp_path, monkeypatch):

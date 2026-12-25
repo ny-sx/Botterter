@@ -258,7 +258,7 @@ def test_a_fault_of_the_watch_is_told_where_the_human_looks(repo, tmp_path, monk
     assert "gold-6" in post["text"] and store.load()["proposals_seen"] == 1
     assert "domain" not in hl and gold["domain"] == "gold" and hl["text"] == gold["text"]
     assert gold["kind"] == "alert" and gold["once"] and "disk full" in gold["text"]
-    assert "本番の EA と建玉には影響しません" in gold["text"]
+    assert post_merge.HARMLESS in gold["text"]
 
 
 def test_ops_does_not_restart_in_the_middle_of_a_merge(repo, tmp_path, monkeypatch):

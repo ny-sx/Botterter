@@ -82,7 +82,7 @@ def test_the_ops_monitor_runs_the_backup_once_a_day_and_alerts_on_failures(monke
     hl, gold = events.get_nowait(), events.get_nowait()                        # the HL channels are not read now
     assert "domain" not in hl and gold["domain"] == "gold" and hl["text"] == gold["text"] and events.empty()
     assert gold["kind"] == "alert" and gold["once"] and "x.sqlite: locked" in gold["text"]
-    assert "EA・建玉には影響しません" in gold["text"] and "明日また自動で試します" in gold["text"]
+    assert "EA と建玉には影響しません" in gold["text"] and "明日また自動で試します" in gold["text"]
     m.state["backup_ts"] = 0                                                  # the next day, a little earlier
     asyncio.run(app.Monitor.check_backup(m))
     assert "RuntimeError: disk gone" in events.get_nowait()["text"] and events.get_nowait()["domain"] == "gold"

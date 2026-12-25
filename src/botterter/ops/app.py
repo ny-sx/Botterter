@@ -15,6 +15,7 @@ from ..config import PROJECT_ROOT, Settings
 from ..pipeline.registry import Registry
 from .alerts import Incidents, clean_text, duration, explain, service_paused
 from .paper import PaperLedger, PaperRuntime
+from .post_merge import AT_PC, HARMLESS
 from .protected import KillSwitch, SecretsUnavailable, load_secrets
 
 log = logging.getLogger(__name__)
@@ -538,7 +539,6 @@ class Monitor:
             return
         self.state["backup_ts"] = time.time()
         from .backup import backup_state
-        from .post_merge import AT_PC
 
         what = "で、写せなかったファイルがあります"
         try:
@@ -547,8 +547,8 @@ class Monitor:
             log.exception("state backup failed")
             what, why = "に失敗しました", explain(e)
         for where in ({}, {"domain": "gold"}) if why else ():     # the HL channels are not read now (2026-12-25)
-            await self.emit("alert", f"⚠ 記録（state/）の毎日のバックアップ{what}。いまの取引・EA・建玉には影響しません。"
-                                     f"明日また自動で試します。何日も続くときは、{AT_PC}。\n詳細: {why}", once=True, **where)
+            await self.emit("alert", f"⚠ 記録（state/）の毎日のバックアップ{what}。{HARMLESS}明日また自動で試します。"
+                                     f"何日も続くときは、{AT_PC}。\n詳細: {why}", once=True, **where)
 
     async def check_tca(self) -> None:
         """Once a day: measured fills vs the cost model -> reports/tca.md (survey #8). Runs here because the paper and
@@ -658,7 +658,7 @@ async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay
                                  {"domain": "gold"} if name.startswith("gold") else {})})
             if name in GOLD_NEEDS:
                 await events.put({"kind": "alert", "domain": "gold", "text":
-                                  f"{text}\nそれまで、{GOLD_NEEDS[name]}。本番の EA と建玉には影響しません。"})
+                                  f"{text}\nそれまで、{GOLD_NEEDS[name]}。{HARMLESS}"})
         await asyncio.sleep(delay)
         delay = min(max_delay, delay * 2)
 
