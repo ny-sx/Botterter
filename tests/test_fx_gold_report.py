@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -161,6 +162,31 @@ def test_the_japanese_explanation_of_a_module(root, text, want):
     if text is not None:
         (root / "strategies" / "gold" / "details_ja.yaml").write_text(text, encoding="utf-8")
     assert list(written_details("gold_a", root).items()) == list(want.items())
+
+
+def test_the_texts_are_parsed_again_only_when_the_file_changed(root, monkeypatch, caplog):
+    """A page of the app asks for every module's line, and the files grow with each research run."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from botterter.fx.gold import summaries as S
+
+    f, parsed, real = root / "strategies" / "gold" / "summaries_ja.yaml", [], S.yaml.safe_load
+    monkeypatch.setattr(S.yaml, "safe_load", lambda text: parsed.append(text) or real(text))
+    f.write_text("gold_a: 一つ目\ngold_b: 二つ目\n", encoding="utf-8")
+    with ThreadPoolExecutor(4) as pool:                      # the pages are made in threads
+        got = list(pool.map(lambda i: S.written_summary("gold_a" if i % 2 else "gold_b", root), range(80)))
+    assert got == ["二つ目", "一つ目"] * 40 and len(parsed) <= 4
+    before = len(parsed)
+    assert S.written_details("gold_a", root) == {} and S.written_summary("gold_a", root) and len(parsed) == before
+    old = f.stat()
+    f.write_text("gold_a: 三つ目\ngold_b: 二つ目\n", encoding="utf-8")         # as long as before
+    os.utime(f, ns=(old.st_atime_ns, old.st_mtime_ns + 1_000_000))
+    assert S.written_summary("gold_a", root) == "三つ目" and len(parsed) == before + 1
+    f.write_text("a: [", encoding="utf-8")
+    assert [S.written_summary("gold_a", root) for _ in range(5)] == [None] * 5
+    assert len(parsed) == before + 2 and caplog.text.count("cannot be read") == 1                    # nor the log
+    f.unlink()
+    assert S.written_summary("gold_a", root) is None
 
 
 @pytest.mark.parametrize("summary, tier, needs", [
