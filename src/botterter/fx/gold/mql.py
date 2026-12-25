@@ -129,9 +129,9 @@ def strip_code(text: str) -> str:
 
 
 def hidden_code_problems(text: str, code: str) -> list[str]:
-    """What the compiler may read in another way than this lint (code = strip_code output). (2026-12-25) A line end that
-    only one of the two sees (a lone carriage return) turns code into a comment here, a backslash joins two lines (also
-    two of a comment), and an invisible character can stand in front of a preprocessor line."""
+    """What the compiler may read in another way than this lint (code = strip_code output). (2026-12-25) Tried: MetaEditor
+    ends a // comment at a lone carriage return and compiles what follows, here it was the rest of the comment. It takes
+    no other odd character for a line end and joins no lines at a backslash; no module needs those either."""
     text = text.replace("\r\n", "\n")
     for i, c in enumerate(text):
         if c not in "\t\n" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp"):
