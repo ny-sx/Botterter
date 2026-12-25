@@ -264,6 +264,26 @@ async def test_the_first_answer_waits_for_the_finger(site, device):
     assert ops(s) == ["kill"]
 
 
+async def test_the_click_may_come_a_moment_after_the_finger_has_left(site):
+    """As iOS sends it. The answer of the PC in between took the button away."""
+    s = site
+    async with s.tab() as t:
+        await says(t, "稼働中", where=STATE)
+        s.silent, s.go = {"/api/me"}, asyncio.Event()
+        await t.open(f"{s.url}/")
+        await says(t, "つないでいます", where=STATE)
+        await t.js("(() => { const e = window.pressed = document.querySelector('.halt'); const touch = (kind) => "
+                   "e.dispatchEvent(new PointerEvent(kind, {bubbles: true})); touch('pointerdown'); "
+                   "setTimeout(() => { touch('pointerup'); setTimeout(() => { window.there = e.isConnected; e.click(); }"
+                   ", 250); }, 600); })()")
+        s.silent = set()
+        s.go.set()
+        await says(t, "済みました", where=BARS)
+        assert await t.js("window.there")
+        await says(t, "稼働中", where=STATE)
+    assert ops(s) == ["kill"]
+
+
 async def test_the_first_answer_does_not_move_what_is_being_read(site):
     """The positions of the last time are read while the PC is asked: the page jumped back to its top."""
     s = site
@@ -313,8 +333,9 @@ async def test_a_first_start_into_an_error_has_全停止_too(site):
 @pytest.mark.parametrize("fault", ["broken", "silent"])
 async def test_questions_that_do_not_come_do_not_hide_the_state(site, fault):
     setattr(site, fault, {"/api/todo"})
-    async with site.tab(fast=True) as t:
-        assert "稼働中" in await says(t, "答えが要るものを、いま読めません", "損失の上限まで")
+    async with site.tab() as t:
+        await t.until(f"{TEXT}.includes('答えが要るものを、いま読めません')", 7)      # sooner than the page gives up
+        assert "稼働中" in await says(t, "損失の上限まで")
 
 
 async def test_a_pc_that_went_silent_says_so_on_every_page(site):
@@ -983,6 +1004,25 @@ async def test_a_new_version_waits_for_the_end_of_a_comment(site, tmp_path, monk
         await t.js(f"{text}.value = ''; {text}.dispatchEvent(new Event('input')); location.hash = '#/live'")
         await t.until(f"{VERSION} !== {old!r}")
         await says(t, "稼働中")
+
+
+async def test_a_comment_that_was_begun_is_not_interrupted_by_a_refresh(site):
+    """The app is taken up again, asks the PC, and the human types: the answer took the keyboard away."""
+    s = site
+    text = "document.querySelector('form textarea')"
+    async with s.tab(path="#/reports") as t:
+        await t.until(f"Boolean({text})")
+        await t.js(f"window.first = {text}")
+        s.silent, s.go = {"/api/reports"}, asyncio.Event()
+        await t.js("(() => { const n = Date.now; Date.now = () => n() + 60e3; "
+                   "document.dispatchEvent(new Event('visibilitychange')); })()")
+        await t.js(f"{text}.focus()")
+        await t.type("見本の")
+        s.silent = set()
+        s.go.set()
+        await asyncio.sleep(0.8)
+        await t.type("質問")
+        assert await t.js(f"window.first === {text} && document.activeElement === {text} && {text}.value") == "見本の質問"
 
 
 async def test_a_page_that_does_not_load_says_how_to_stop(site):
