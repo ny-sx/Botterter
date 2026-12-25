@@ -124,6 +124,13 @@ async def test_stopping_needs_one_press_and_starting_again_the_question_and_the_
     assert r.status == 409 and "止まっていません" in r.json["error"]
 
 
+async def test_a_resume_with_nothing_to_lift_says_what_holds_the_account(site, monkeypatch):
+    real = L.live_status
+    monkeypatch.setattr(L, "live_status", lambda g: {**real(g), "day_halted": "1"})
+    r = await site.act("resume")
+    assert r.status == 409 and "1 日の損失の上限" in r.json["error"] and "止まっていません" not in r.json["error"]
+
+
 async def test_what_is_lifted_is_what_was_on_the_screen(site):
     """Between the question and the press the account was stopped for another reason: that one is asked too."""
     s = site
@@ -223,6 +230,9 @@ async def test_a_question_says_what_still_holds_the_account(site, monkeypatch):
     monkeypatch.setattr(C, "in_hours", lambda limits, now: False)
     q = (await s.act("cancel", key=key("決済して休む"))).json["question"]
     assert "いまの休みが終わり、市場が開くと取引できるようになります。" in q
+    L.kill_live(s.g, True)
+    r = await s.act("unpause")
+    assert r.status == 409 and r.json["error"].startswith("新規だけの停止は、入っていません。ただし、まだ取引しません。")
 
 
 # ---------------------------------------------------------------- the modules

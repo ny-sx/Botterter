@@ -23,11 +23,12 @@ from botterter.fx.gold import live as L
 from botterter.fx.gold import releases as R
 from botterter.fx.gold.gate import GoldRefused
 from botterter.fx.gold.registry import GoldRegistry
-from botterter.ops import gold_faults as GF
 from botterter.fx.gold.settings import load_gold_limits
+from botterter.ops import gold_faults as GF
 from botterter.ops import gold_panel as P
 
 LIM = load_gold_limits(ROOT)
+IN_HOURS = C.in_hours
 
 
 class LiveEa(threading.Thread):
@@ -240,6 +241,20 @@ def test_a_rest_in_a_closed_market_is_told_as_taken(tmp_path, root, monkeypatch)
         assert text.startswith("📅") and "この間は建玉を閉じ" not in text and "市場は閉まっています" in text
 
 
+def test_a_rest_says_nothing_of_positions_that_nobody_closes(tmp_path, root):  # noqa: F811
+    """(2026-12-25) 「建玉なし・新規なし」 also stood there while the EA was silent, or could not close."""
+    cfg, g = _live_cfg(tmp_path, root)
+    C.rest(g, time.time() + 3600)
+    line = lambda: _state(_snap(cfg, g, root), "まで休み")                                         # noqa: E731
+    _status(g, ts_utc=str(int(time.time()) - 1200), positions="2")
+    assert "効いているかは分かりません" in line() and "建玉" not in line()
+    for off in ({"connected": "0"}, {"terminal_trade_allowed": "0"}):
+        _status(g, positions="2", server_time=str(C.server_now(g)), **off)
+        assert "建玉 2 件をまだ閉じられません・新規なし" in line()
+    _status(g, server_time=str(C.server_now(g)))
+    assert "建玉なし・新規なし" in line()
+
+
 def test_a_broken_limits_file_holds_up_no_rest(tmp_path, root):  # noqa: F811
     _, g = _live_cfg(tmp_path, root)
     (root / "config" / "fx_gold_risk_limits.yaml").write_text("news_before_min: [", encoding="utf-8")
@@ -298,7 +313,7 @@ def test_a_module_that_cannot_be_stopped_at_once_is_still_recorded(tmp_path, roo
         raise C.ControlBusy("held")
     monkeypatch.setattr(C, "stop_module", busy)
     text = P.remove(g, f"{m.name}@{m.version}", "discord:42", root)
-    assert text.startswith("⚠") and "本番を全停止" in text
+    assert text.startswith("⚠") and "本番を全停止" in text and text.endswith("\n詳細（英語）: held")
     with GoldRegistry(root=root) as reg:
         assert reg.status(m.name, m.version) == "retired"
 
@@ -336,7 +351,7 @@ def test_the_restart_runs_in_the_users_task_and_waits_for_the_ea(tmp_path, root)
     for raw, said in (("FAILED the live terminal did not close within 90 s (pid 4): not restarted", "閉じられなかった"),
                       ("FAILED the live terminal was started 3 times and does not run (x)", "立ち上がりませんでした"),
                       ("FAILED OSError(5)", "再起動できませんでした")):
-        text = ended(raw)                                                  # Japanese first, what helps, the raw text last
+        text = ended(raw)                                       # Japanese first, what helps, the raw text last
         assert text.index(said) < text.index(again) < text.index(f"\n詳細（英語）: {raw}"), text
         assert text.startswith("⚠") and "スマホの MT5 アプリ" in text and C.read_ops(root)[-1]["ok"] is False
     assert "XM のサーバー" in ended("FAILED the live terminal was started 3 times and does not run (x)")
@@ -350,6 +365,7 @@ def test_the_restart_runs_in_the_users_task_and_waits_for_the_ea(tmp_path, root)
     text = P.restart(g, "x", root, lambda: (True, ""), **quick_)                                        # no answer
     assert "終わりません" in text and again in text and "ログオン" in text
     text = P.restart(g, "x", root, lambda: (False, "no such task"), **quick_)
+    assert "何もしていません" not in text                      # a call that did not come back may have started it
     assert "install_gold_restart_task.ps1" in text and again in text and text.endswith("\n詳細（英語）: no such task")
     text = P.restart(g, "x", root, lambda: (False, "タスクがありません"), **quick_)
     assert text.endswith("\n詳細: タスクがありません")
@@ -464,6 +480,14 @@ def test_two_versions_of_a_name_are_told_apart(tmp_path, root):  # noqa: F811
     assert opts[f"gold_slow@{one.version}"] == f"版 {one.version[:4]}、通算 +0.0R（0 回）"
     assert opts[f"gold_other@{other.version}"] == f"版 {other.version[:4]}、昇格済み、組み込み待ち"
     assert P.tags([("a", "1111x"), ("a", "1111x"), ("b", "2222x")]) == {("a", "1111x"): "", ("b", "2222x"): ""}
+
+
+def test_the_panel_promises_no_effect_that_the_ea_cannot_give(tmp_path, root):  # noqa: F811
+    """Under 「自動売買がオフ … 「全停止」でも建玉を閉じられません」 its last line said 「すぐ効きます」."""
+    cfg, g = _live_cfg(tmp_path, root)
+    _status(g, terminal_trade_allowed="0")
+    text = P.panel_text(_snap(cfg, g, root))
+    assert "「全停止」でも建玉を閉じられません" in text and "すぐ効きます" not in text and "確認なし" in text
 
 
 def test_the_trial_is_named_only_while_it_goes_on():
@@ -671,6 +695,51 @@ def test_the_days_loss_limit_is_named_after_an_operation_too(tmp_path, root):  #
         L.kill_live(g, True)
         assert f"1 日の損失の上限（{until} まで）" in P.resume_question(g)
         assert "残っている停止: 1 日の損失の上限" in P.resume(g, "discord:42", root)
+
+
+def test_a_resume_that_lifts_nothing_says_what_ends_by_itself(tmp_path, root):  # noqa: F811
+    """(2026-12-25) 「GOLD 本番は止まっていません」 was the answer while the day's loss limit held it."""
+    _, g = _live_cfg(tmp_path, root)
+    assert "再開するものはありません" in P.nothing_to_lift(g)
+    now = C.server_now(g)
+    _status(g, server_time=str(now), day_halted="1")
+    until = C.jst_day_text(C.next_day_utc_s(g))
+    for text in (P.nothing_to_lift(g), P.resume(g, "discord:42", root)):
+        assert "止まっていません" not in text and f"1 日の損失の上限（{until} まで）" in text and "自動で" in text
+    _status(g, server_time=str(now), news_window="1", next_news_to=str(now + 600))
+    assert "指標の時間帯の休み" in P.nothing_to_lift(g)
+    _status(g, server_time=str(now - 7200), news_window="1", next_news_to=str(now - 600))      # an old status file
+    assert "止まっていません" in P.nothing_to_lift(g)
+
+
+def test_a_release_window_holds_the_account_too(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    with LiveEa(g, news_window="1", next_news_to=str(C.server_now(g) + 600)):
+        P.pause(g, True, "discord:42", root)
+        text = P.pause(g, False, "discord:42", root)
+    assert text.startswith("▶") and "ただし、まだ取引しません。残っている停止: 指標の時間帯の休み。" in text
+
+
+def test_a_pause_beside_a_stop_does_not_speak_of_open_positions(tmp_path, root):  # noqa: F811
+    _, g = _live_cfg(tmp_path, root)
+    with LiveEa(g):
+        assert "いまの建玉は、損切り・利確・EA の判断で決済されます" in P.pause(g, True, "discord:42", root)
+        P.kill(g, "discord:42", root=root)
+        text = P.pause(g, True, "discord:42", root)
+    assert text.startswith("⏸") and "ほかの停止も続いています: 全停止。" in text and "いまの建玉は" not in text
+
+
+def test_an_event_in_a_closed_market_closes_nothing(tmp_path, root, monkeypatch):  # noqa: F811
+    """A Saturday's event: the positions of Friday stay."""
+    _, g = _live_cfg(tmp_path, root)
+    monkeypatch.setattr(C, "in_hours", IN_HOURS)
+    today, said = int(time.time() // 86400), {}
+    sat = next(d for d in range(today + 7, today + 14) if (d + 3) % 7 == 5) * 86400 + 12 * 3600      # noon in UTC
+    with LiveEa(g, [(78001, "buy")]):
+        for name, a, b in (("G7", sat, sat + 3600), ("月曜まで", sat, sat + 2 * 86400), ("金曜から", sat - 86400, sat)):
+            said[name] = P.event(g, a, b, name, "discord:42", root)
+    assert "この間は市場が閉まっているので、建玉はそのまま残ります" in said["G7"] and "建玉を閉じ" not in said["G7"]
+    assert all("この間は建玉を閉じ、新規も出しません" in said[x] for x in ("月曜まで", "金曜から"))
 
 
 def _added(g):

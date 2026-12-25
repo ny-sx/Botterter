@@ -109,6 +109,11 @@ def opens(limits: dict | None, now_s: float) -> float | None:
     return server_to_utc_ms(h[0] * 1000, MARKET_CLOCK) / 1000
 
 
+def shut(limits: dict | None, a: float, b: float) -> bool:
+    """The market is closed from a to b (UTC s), as far as that is known."""
+    return limits is not None and not in_hours(limits, a) and b <= (opens(limits, a) or 0)
+
+
 def utc_of(g: dict, server_s: float) -> float:
     return server_to_utc_ms(int(server_s) * 1000, g["server_time"]) / 1000
 
@@ -364,7 +369,8 @@ def _why_not(g: dict, s: dict | None, op: str, asked: float, now: float) -> str:
     if s is None or age is None:
         return f"本番の EA が動いていません（状態ファイルがありません）。{AT_XM}{PHONE}"
     if int(float(s["ts_utc"])) < int(asked):
-        return (f"本番の EA から {age * 60:.0f} 秒間応答がありません。MT5 が落ちているか、EA がチャートから外れています。"
+        ago = f"{age * 60:.0f} 秒" if age < 3 else f"{age:.0f} 分"
+        return (f"本番の EA から {ago}間応答がありません。MT5 が落ちているか、EA がチャートから外れています。"
                 f"起動すれば、そのときに効きます。{AT_XM}{PHONE}")
     if op not in (KILL, RESUME) and "control" not in s:
         return "動いている本番 EA が古いビルドなので、この操作を受け取れません。「全停止」は使えます。"

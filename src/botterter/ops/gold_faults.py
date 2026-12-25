@@ -102,9 +102,9 @@ def restart(g: dict, who: str, root: Path | None = None, starter: Callable[[], t
         return end(False, f"⚠ MT5 を再起動できません。{nobody}{NEEDS_PC}{C.PHONE}")
     ok, out = starter()
     if not ok:
-        return end(False, f"⚠ MT5 を再起動できませんでした。再起動のタスクが動かないので、MT5 には何もしていません。{AGAIN}"
-                          f"それでもだめなら、{NEEDS_PC}`scripts\\install_gold_restart_task.ps1` を実行すると、タスク "
-                          f"`{RESTART_TASK}` を登録し直せます。{C.PHONE}{details_ja(out)}")
+        return end(False, f"⚠ MT5 を再起動できませんでした。再起動のタスクを起動できません。{AGAIN}それでもだめなら、{NEEDS_PC}"
+                          f"`scripts\\install_gold_restart_task.ps1` を実行すると、タスク `{RESTART_TASK}` を登録し直せます。"
+                          f"{C.AT_XM}{C.PHONE}{details_ja(out)}")
     while True:
         res = L.read_restart(root)
         if res and res.get("done") and float(res.get("started") or 0) >= asked - 5:

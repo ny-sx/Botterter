@@ -146,11 +146,11 @@ class Actions:
             case "resume":
                 question = P.resume_question(g)
                 if question is None:
-                    raise Refused(409, "GOLD 本番は止まっていません。再開するものはありません。")
+                    raise Refused(409, P.nothing_to_lift(g))
                 return Plan(lambda: P.resume(g, who, root), question, "再開する", pin=True)
             case "unpause":
                 if not C.read_control(g)["pause"]:
-                    raise Refused(409, "新規エントリーは止まっていません。")
+                    raise Refused(409, "新規だけの停止は、入っていません。" + P.still_held(g))
                 left = P.still_held(g, P.PAUSED)
                 return Plan(lambda: P.pause(g, False, who, root),
                             f"新規の停止を解除します。{left}" if left else "新規エントリーを再開します。",

@@ -161,6 +161,21 @@ def test_the_market_is_closed_outside_the_hours_of_the_limits(tmp_path, root, no
     assert not C.closed(g, s, None, now)                                       # limits that cannot be read: the ticks
 
 
+def test_a_whole_window_can_lie_in_a_closed_market():
+    lim, at = load_gold_limits(ROOT), lambda *a: datetime(*a, tzinfo=C.JST).timestamp()
+    assert C.shut(lim, at(2027, 1, 9, 12), at(2027, 1, 11, 8)) and not C.shut(None, 0, 1)
+    assert not C.shut(lim, at(2027, 1, 9, 12), at(2027, 1, 11, 9))                          # Monday opens at 08:05
+    assert not C.shut(lim, at(2027, 1, 8, 12), at(2027, 1, 9, 12))                          # Friday is open
+    assert not C.shut(lim, at(2026, 12, 25, 6), at(2026, 12, 25, 7))                        # when it opens is not known
+
+
+def test_a_long_silence_is_told_in_minutes(tmp_path):
+    g = {"server_time": "ny_close"}
+    s = {"ts_utc": "1000", "positions": "0"}
+    assert "90 秒間応答がありません" in C._why_not(g, s, C.PAUSE, 2000, 1090)
+    assert "200 分間応答がありません" in C._why_not(g, s, C.PAUSE, 2000, 13000)
+
+
 def test_a_market_without_ticks_is_closed_on_a_weekday_too(tmp_path, root):
     """A holiday: the limits do not name it, so nobody knows when it opens. An old status file says nothing."""
     _, g = _live_cfg(tmp_path, root)

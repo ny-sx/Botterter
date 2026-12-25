@@ -43,8 +43,8 @@ from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
 from .gold_faults import details_ja, restart, why
 from .gold_holds import (  # noqa: F401 - what holds the account; others take them from here
-    PAUSED, RESTING, STOPPED_ALL, UNREAD, after_rest, halt_ja, held, num, resume_question, states, still_held, stopped,
-    unread_at_rest, window_text)
+    PAUSED, RESTING, STOPPED_ALL, UNREAD, after_rest, halt_ja, held, nothing_to_lift, num, remaining, resume_question,
+    states, still_held, stopped, unread_at_rest, window_text)
 
 log = logging.getLogger(__name__)
 EVERY_S = 120                    # how often the panel is looked at
@@ -334,7 +334,7 @@ def panel_text(snap: dict) -> str:
     tail = [""] + _agenda_lines(snap)
     if s is not None:
         tail.append("MT5: " + "・".join(f"{k} {'**NG**' if v == 'NG' else v}" for k, v in health(snap).items()))
-    tail.append("-# 「本番を全停止」は確認なしですぐ効きます。損切りと利確は XM のサーバーにあり、PC が落ちても残ります")
+    tail.append("-# 「本番を全停止」は確認なしで、すぐ EA に指示を出します。損切りと利確は XM のサーバーにあり、PC が落ちても残ります")
     body = head + ([""] + _position_lines(snap) if s is not None else [])
     for keep in range(len(mods), -1, -1):
         part = ([f"**モジュール {len(mods)} 本**"] + mods[:keep] + ([f"・ほか {len(mods) - keep} 本"] if keep < len(mods)
@@ -379,7 +379,7 @@ def kill(g: dict, who: str, asked: float | None = None, root: Path | None = None
 def resume(g: dict, who: str, root: Path | None = None) -> str:
     asked, what = time.time(), held(g)
     if not what:
-        return "GOLD 本番は止まっていません。"
+        return nothing_to_lift(g)
     now, ctl = C.server_now(g), C.read_control(g)
     if ctl["pause"]:
         ctl = C.set_pause(g, False)
@@ -400,8 +400,10 @@ def pause(g: dict, on: bool, who: str, root: Path | None = None) -> str:
     e = C.wait_effect(g, op, C.set_pause(g, on)["id"], asked=asked)
     C.log_op(op, "新規だけ停止" if on else "新規の停止を解除", who, root, e.ok)
     if on:
-        return _answer("⏸ GOLD 本番の新規エントリーを止めました。いまの建玉は、損切り・利確・EA の判断で決済されます。",
-                       "新規停止の指示は出しましたが、まだ効いていません。", e)
+        beside = remaining(g, PAUSED)
+        return _answer("⏸ GOLD 本番の新規エントリーを止めました。" + (
+            f"ほかの停止も続いています: {'、'.join(beside)}。" if beside else
+            "いまの建玉は、損切り・利確・EA の判断で決済されます。"), "新規停止の指示は出しましたが、まだ効いていません。", e)
     left = still_held(g)
     return _answer(f"▶ GOLD 本番の新規の停止を解除しました。{left}" if left else "▶ GOLD 本番の新規エントリーを再開しました。",
                    "解除しましたが、まだ効いていません。", e)
@@ -432,7 +434,9 @@ def event(g: dict, start_utc_s: float, end_utc_s: float, name: str, who: str, ro
     e = _rest_effect(g, st, asked, root)[0] if begun else C.wait_effect(g, C.EVENT, st["id"], asked=asked)
     text = window_text(g, {"from": a, "to": b, "name": name})
     C.log_op(C.EVENT, f"イベントを登録: {text}", who, root, e.ok)
-    return _answer(f"📅 GOLD 本番に登録しました: {text}。" + ("" if e.waits else "この間は建玉を閉じ、新規も出しません。"),
+    then = ("" if e.waits else "この間は市場が閉まっているので、建玉はそのまま残ります。"
+            if C.shut(_limits(root), start_utc_s, end_utc_s) else "この間は建玉を閉じ、新規も出しません。")
+    return _answer(f"📅 GOLD 本番に登録しました: {text}。{then}",
                    f"登録しましたが（{text}）、本番の EA にはまだ届いていません。", e)
 
 
@@ -478,8 +482,8 @@ def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
     L.retire_by_human(name, version, person, why, root)
     if fault is not None:
         C.log_op(C.STOP, f"`{name}` を外す", who, root, False)
-        return (f"⚠ {which}を外す記録はしましたが、すぐには止められませんでした（{fault}）。次の GOLD ワーカー（15 分ごと、"
-                f"ゲート中はその後）で外れます。急ぐときは「本番を全停止」を押してください。")
+        return (f"⚠ {which}を外す記録はしましたが、すぐには止められませんでした。次の GOLD ワーカー（15 分ごと、ゲート中は"
+                f"その後）で外れます。急ぐときは「本番を全停止」を押してください。{details_ja(str(fault))}")
     e = C.wait_effect(g, C.STOP, control_id, magic, asked=asked)
     C.log_op(C.STOP, f"`{name}` を外す", who, root, e.ok)
     return _answer(f"⏹ GOLD {which}を{where}から外しました。建玉は閉じ、新規も出しません。{then}",
@@ -690,7 +694,7 @@ async def handle(bot: Any, interaction: discord.Interaction, action: str, key: s
     if action == "goldresume":
         q = resume_question(g)
         if q is None:
-            return await interaction.response.send_message("GOLD 本番は止まっていません。再開するものはありません。", ephemeral=True)
+            return await interaction.response.send_message(nothing_to_lift(g), ephemeral=True)
         view = ConfirmView(bot, "再開する", "goldresumeyes", interaction.id, style="success")
         return await interaction.response.send_message(q, view=view, ephemeral=True)
     if action == "goldpick":

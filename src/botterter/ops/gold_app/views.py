@@ -144,12 +144,11 @@ class Views:
     @staticmethod
     def _live_module(r: dict, limits: dict) -> dict:
         trial = r["trial"] or {}
-        return {"name": r["name"], "version": r["version"], "tag": r["tag"], "r": r["r"], "net": r["net"],
-                "trades": r["trades"],
-                "wins": r["wins"], "why": r["why"], "left_r": r["limit_r"] + r["dd_now"], "limit_r": r["limit_r"],
-                "since": r["since"], "expected": LR.expected_text(r) if r["trades"] else None,
+        return {**{k: r[k] for k in ("name", "version", "tag", "r", "net", "trades", "wins", "why", "limit_r", "since",
+                                     "trial_left")},
+                "left_r": r["limit_r"] + r["dd_now"], "expected": LR.expected_text(r) if r["trades"] else None,
                 "trial": [trial["closes"], int(limits["live_trial_trades"])]
-                if trial.get("state") == "trial" else None, "trial_left": r["trial_left"],
+                if trial.get("state") == "trial" else None,
                 "trial_limit": None if r["trial_left"] is None else trial["limit"]}
 
     def _on_live(self, g: dict) -> dict[tuple[str, str], dict]:
@@ -499,10 +498,9 @@ class Views:
                          "gain": float(x.loc[x["net"] > 0, "net"].sum()) if len(x) else 0.0,
                          "loss": float(x.loc[x["net"] < 0, "net"].sum()) if len(x) else 0.0,
                          "balance": b.get("balance"), "other": b.get("other", 0.0)})
-        modules = [{"name": r["name"], "version": r["version"], "tag": r["tag"], "r": r["r"], "net": r["net"],
-                    "trades": r["trades"],
-                    "wins": r["wins"], "expected": LR.expected_text(r) if r["trades"] else None,
-                    "cost": r["cost_ratio"], "demo_gap": r["demo_gap_r"], "why": r["why"]}
+        modules = [{**{k: r[k] for k in ("name", "version", "tag", "r", "net", "trades", "wins", "why")},
+                    "expected": LR.expected_text(r) if r["trades"] else None, "cost": r["cost_ratio"],
+                    "demo_gap": r["demo_gap_r"]}
                    for r in P.tagged(L.judge_live(g, self.root, now, t))]
         return {"rehearsal": bool(RH.running(self.root)), "today": str(today), "days": days, "modules": modules,
                 "trades": self._trades(g, t) if len(t) else []}
