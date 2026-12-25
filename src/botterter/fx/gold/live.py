@@ -507,6 +507,11 @@ def build_host(g: dict, root: Path | None = None, launcher: Launcher | None = No
         except TesterUnavailable as e:
             return f"FAILED the live host was not compiled (the old build keeps running, tried again every run): {e}"
         new_keys = {(e["name"], e["version"]) for e in entries}
+        # the end of a research run removes the records written meanwhile, and with host_live.json written nothing would
+        # write them again: a module without its live_entered is never judged for the removal (2026-12-25). A rehearsal
+        # has books of its own.
+        if kind == "live" and new_keys != prev_keys and research_lock_held(root):
+            return "a gold research run began while the live host was compiled: it is built and recorded after the run"
         for e in entries:
             if (e["name"], e["version"]) not in prev_keys:
                 reg.forward_event(e["name"], e["version"], "live_entered",

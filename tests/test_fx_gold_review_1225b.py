@@ -27,6 +27,7 @@ from botterter.ops import gold_report as GR
 
 from gold_helpers import ROOT, FakeLauncher, gold_cfg, make_root, module_text, write_agent_journal, write_module
 from test_fx_gold_lane import FakeBridge
+from test_fx_gold_live import _approved, _live_cfg
 
 
 @pytest.fixture
@@ -358,3 +359,25 @@ def test_the_profile_ends_where_the_research_data_end(tmp_path, monkeypatch):
                                   "src/botterter/ops/gold_watch.py"])
 def test_the_fixer_only_proposes_changes_of_evidence_worker_and_live_removal(path):
     assert (ROOT / path).exists() and not path_allowed(path)
+
+
+# ---------------------------------------------------------------- 9. a research run that begins during the live build
+def test_the_live_records_wait_for_a_research_run_that_begins_during_the_build(tmp_path, root, monkeypatch):
+    monkeypatch.setattr(L, "nonportable_pids", lambda term: [])
+    lock = paths(root).research_lock
+
+    class Slow(FakeLauncher):
+        def compile(self, *a):
+            lock.write_text("run", encoding="utf-8")
+            return super().compile(*a)
+
+    cfg, g = _live_cfg(tmp_path, root)
+    m = _approved(root)
+    out = L.update_live_host(g, root, launcher=Slow(root, tmp_path / "common"))
+    with GoldRegistry(root=root) as reg:                   # what the run's end would remove is not there yet
+        assert reg.status(m.name, m.version) == "approved", out
+    assert L.live_state(root) is None and "after the run" in out
+    lock.unlink()
+    assert "1 modules" in L.update_live_host(g, root, launcher=FakeLauncher(root, tmp_path / "common"))
+    with GoldRegistry(root=root) as reg:
+        assert reg.status(m.name, m.version) == "live"
