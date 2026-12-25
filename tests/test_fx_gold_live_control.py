@@ -410,8 +410,9 @@ def test_the_way_left_to_the_removal_counts_from_where_the_version_is_now(tmp_pa
     """(2026-12-25) The screens counted from the deepest fall so far: a version at its best stood 3 R from the end."""
     _, g, _m, magic, start, _ = _live_version(tmp_path, root)
     t = _live_trades(magic, start, 3, 0.0).head(8)
-    row = lambda rs, s=None: L.judge_live(g, root, trades=t.head(len(rs)).assign(r=rs), demo=pd.DataFrame(),  # noqa: E731
-                                          status=s or {})[0]
+
+    def row(rs):
+        return L.judge_live(g, root, trades=t.head(len(rs)).assign(r=rs), demo=pd.DataFrame(), status={})[0]
     assert (row([2.0, -6.0, 1.0])["dd_r"], row([2.0, -6.0, 1.0])["dd_now"]) == (-6.0, -5.0)
     assert (row([2.0, -6.0, 9.0])["dd_r"], row([2.0, -6.0, 9.0])["dd_now"]) == (-6.0, 0.0)              # a new best
     assert row([-1.0, -1.0])["dd_now"] == -2.0 and row([])["dd_now"] == 0.0                         # the start counts

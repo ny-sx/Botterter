@@ -490,7 +490,7 @@ class Views:
                          "wins": int((x["net"] > 0).sum()) if len(x) else 0,
                          "gain": float(x.loc[x["net"] > 0, "net"].sum()) if len(x) else 0.0,
                          "loss": float(x.loc[x["net"] < 0, "net"].sum()) if len(x) else 0.0,
-                         "balance": b.get("balance"), "other": b.get("other", 0.0) + b.get("late", 0.0)})
+                         "balance": b.get("balance"), "other": b.get("other", 0.0)})
         modules = [{"name": r["name"], "version": r["version"], "r": r["r"], "net": r["net"], "trades": r["trades"],
                     "wins": r["wins"], "expected": LR.expected_text(r) if r["trades"] else None,
                     "cost": r["cost_ratio"], "demo_gap": r["demo_gap_r"], "why": r["why"]}

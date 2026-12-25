@@ -14,6 +14,7 @@ from gold_helpers import gold_cfg, make_root
 from botterter.fx.gold import control as C
 from botterter.fx.gold import live as L
 from botterter.fx.gold.registry import GoldRegistry
+from botterter.ops import gold_live_report as LR
 from botterter.ops import gold_panel as P
 from botterter.ops.gold_app.server import clean
 from botterter.ops.gold_app.views import LEVEL, Views, lead
@@ -370,6 +371,14 @@ def test_the_results_day_by_day(world, v):
     assert days[-1]["net"] == pytest.approx(live["nets"]["今日"], abs=1)
     assert sum(x["net"] for x in days if x["day"] >= "2026-12-14") == pytest.approx(live["nets"]["今週"], abs=1)
     assert {m["name"] for m in d["modules"]} == {"gold_sample_trend", "gold_sample_level"} and d["rehearsal"] is False
+
+
+def test_only_money_in_or_out_is_no_result(tmp_path):
+    """(2026-12-25) A close that reached the log a day late was shown as 入出金."""
+    w = build(tmp_path)
+    rows = LR.read_days(w.root)
+    LR.write_days([{**rows[-1], "other": 50000.0, "late": -900.0}], w.root)
+    assert next(d for d in Views(**w.views).results()["days"] if d["day"] == rows[-1]["day"])["other"] == 50000.0
 
 
 def test_an_empty_lane_gives_empty_screens(tmp_path):
