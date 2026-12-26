@@ -7,20 +7,20 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 | # | Item | State | Size |
 |---|---|---|---|
-| 1 | 本番: next stop in the first line | open | small |
-| 2 | 本番: order 建玉, 損失の上限, 予定, 戦略, MT5 | open | small |
-| 3 | 本番: five strategies and 「ほか n 本」, most urgent first | open | small |
-| 4 | 本番: the bar only when half or less is left | open | small |
-| 5 | 本番: 「今日は新規なし」 for a strategy at its own daily limit | open | medium |
+| 1 | 本番: next stop in the first line | done | small |
+| 2 | 本番: order 建玉, 損失の上限, 予定, 戦略, MT5 | done | small |
+| 3 | 本番: five strategies and 「ほか n 本」, most urgent first | done | small |
+| 4 | 本番: the bar only when half or less is left | done | small |
+| 5 | 本番: 「今日は新規なし」 for a strategy at its own daily limit | done | medium |
 | 6 | 本番: 「想定より悪い」 without alarm colour | done | nothing to do |
-| 7 | 本番・成績: press the whole row, the running version | partly | small |
-| 8 | 成績: today / this week per strategy, sorted, 外した戦略 | open | medium |
-| 9 | 本番以外: 「更新できません」 under the title | partly | small |
-| 10 | フォワード totals and curve: leave out the excluded trades | open | small |
-| 11 | ゲート: 「選んだ設定・全期間」 and apart from the figures of the verdict | open | small |
-| 12 | 終わった戦略: right group, with its end | open | medium |
-| 13 | 今朝の集計, and R first with the account's size | open | medium |
-| 14 | 取引: dates on closes, unknown risk, 300 newest | open | small |
+| 7 | 本番・成績: press the whole row, the running version | done | small |
+| 8 | 成績: today / this week per strategy, sorted, 外した戦略 | done | medium |
+| 9 | 本番以外: 「更新できません」 under the title | done | small |
+| 10 | フォワード totals and curve: leave out the excluded trades | done | small |
+| 11 | ゲート: 「選んだ設定・全期間」 and apart from the figures of the verdict | done | small |
+| 12 | 終わった戦略: right group, with its end | done | medium |
+| 13 | 今朝の集計, and R first with the account's size | done | medium |
+| 14 | 取引: dates on closes, unknown risk, 300 newest | done | small |
 
 ## 1. 本番: next stop in the first line
 
