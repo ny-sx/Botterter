@@ -440,12 +440,16 @@ the 日報 and the reviews (commit 817bc14).
   logged on after a reboot, or MT5 is down), algo trading off, disconnected for longer than ~2 minutes (MT5 drops for
   5-35 s about once a day), no calendar, a demo login; a position still open 2 minutes into a release window or a rest;
   the EA's next window more than an hour away from the collected calendar's. Each is told once, and once when it is over.
+  (since 2026-12-26, human decision) A connection lost in XM's weekly maintenance is not told, for either host: Saturdays
+  10:05-10:40 on the server's clock (17:05-17:40 JST, in summer 16:05-16:40); still lost after it, it is
+  (`control.maintenance`).
 - **Results** (`ops/gold_live_report.py`): after every server day (Friday's on Saturday morning), week and month:
   JPY, % and R, deposits and withdrawals apart, room to the limits, every module against its gate, costs, the demo's same
   signals, skips, operations, the next releases; `state/fx/gold/live_daily.jsonl`.
 - **Heartbeat** (human decision 2026-12-24): ops calls `HEALTHCHECK_URL_GOLD` every 2 minutes while the live EA answers
-  and is connected; healthchecks.io tells the human when the calls stop. Nothing but the call is sent. No auto-logon and
-  no remote desktop (human decision): after a reboot a human logs on, then the worker starts the terminals.
+  and is connected (or XM is in its weekly maintenance, since 2026-12-26); healthchecks.io tells the human when the
+  calls stop. Nothing but the call is sent. No auto-logon and no remote desktop (human decision): after a
+  reboot a human logs on, then the worker starts the terminals.
 - **Rehearsal** (`fx/gold/rehearse.py`, `botterter fx gold live --rehearse`): the live code with every forward version on a
   demo account of its own, with a copy of the registry; required before the first deposit (checklist in the runbook).
 - **Checked before the merge** (2026-12-24, real ticks). (1) Two gated modules in the tester with the framework before and

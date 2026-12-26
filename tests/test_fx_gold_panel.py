@@ -86,6 +86,7 @@ class LiveEa(threading.Thread):
 def quick(monkeypatch):
     monkeypatch.setattr(C, "POLL_S", 0.02)
     monkeypatch.setattr(C, "in_hours", lambda limits, now: True)        # also when the tests run at the weekend
+    monkeypatch.setattr(C, "maintenance", lambda g, now: False)
     monkeypatch.setattr("botterter.ops.pc_state.user_logged_on", lambda: True)
     monkeypatch.setattr("botterter.ops.pc_state.boot_time", lambda now_s=None: None)
     monkeypatch.setattr(P, "settings", lambda: (_ for _ in ()).throw(AssertionError("the test must give the settings")))
@@ -936,12 +937,16 @@ def test_a_calendar_not_read_yet_in_a_closed_market_is_no_fault(tmp_path, root):
 
 def test_a_calendar_from_before_the_weekend_is_no_fault_until_gold_trades(tmp_path, root, at):  # noqa: F811
     """(2026-12-26) On a Monday the server's clock runs again with the currencies, an hour before gold; the EA reads the
-    calendar at gold's first tick, and what it read on Friday is too old by then."""
+    calendar at gold's first tick, and what it read on Friday is too old by then. Nor is it a fault while XM is not
+    connected on a Saturday (its weekly maintenance)."""
     cfg, g = _live_cfg(tmp_path, root)
-    for utc, fault in (((2026, 12, 27, 22, 6), False), ((2026, 12, 27, 23, 4), False), ((2026, 12, 27, 23, 6), True)):
-        _ea(g, at(*utc), news_ok="0")
+    for utc, on, fault in (((2026, 12, 26, 8, 27), "0", False), ((2026, 12, 27, 22, 6), "1", False),
+                           ((2026, 12, 27, 23, 4), "1", False), ((2026, 12, 27, 23, 6), "1", True),
+                           ((2026, 12, 27, 23, 6), "0", True)):
+        _ea(g, at(*utc), news_ok="0", connected=on)
         text = P.panel_text(_snap(cfg, g, root))
-        assert ("カレンダー **NG**" in text) == fault == ("カレンダー 開場待ち" not in text), utc
+        assert ("カレンダー **NG**" in text) == fault == ("カレンダー 開場待ち" not in text), (utc, on)
+        assert ("つながっていません" in text) == (on == "0")
 
 
 def test_what_leaves_a_rehearsal_does_not_leave_the_real_account(tmp_path, root):  # noqa: F811
@@ -1282,6 +1287,12 @@ def test_the_heartbeat_is_sent_only_while_the_live_ea_answers(tmp_path, root, mo
         _status(g, **kw)
         asyncio.run(w.check_heartbeat())
     assert len(calls) == 1                                                   # silence is the message
+    monkeypatch.setattr(C, "maintenance", lambda g, now: True)               # XM's weekly one: the PC and MT5 run
+    asyncio.run(w.check_heartbeat())
+    _status(g, ts_utc=str(int(time.time()) - 1200), connected="0")
+    asyncio.run(w.check_heartbeat())
+    assert len(calls) == 2
+    monkeypatch.setattr(C, "maintenance", lambda g, now: False)
     _status(g)
     answer[0] = OSError("no network")
     asyncio.run(w.check_heartbeat())

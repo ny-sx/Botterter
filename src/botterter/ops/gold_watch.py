@@ -34,7 +34,8 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
                                                          DISCORD_CHANNEL_GOLD_RESULTS: ops/gold_live_report.py
 - HEALTHCHECK_URL_GOLD (2026-12-24, human decision)      called every 2 minutes while the live EA answers and is
                                                          connected: healthchecks.io tells the human when that stops
-                                                         (the PC, the network, ops or MT5 is down)
+                                                         (the PC, the network, ops or MT5 is down); also called in
+                                                         XM's weekly maintenance (2026-12-26)
 - config/fx.yaml, config/fx_gold_risk_limits.yaml        (2026-12-25) one that cannot be read; the checks go on with
                                                          the last settings that could be
 The words of the faults, what helps against them and their end: ops/gold_watch_ja.py.
@@ -427,13 +428,14 @@ class GoldWatch:
         from ..fx.gold import live as L
 
         s = next(iter(L.read_statuses(g, "forward")), None)
-        await self._host_answers("fwd", s, max(float(g["live"]["stale_min"]), 10.0), "alert",   # a new build: a restart
+        stale_min = max(float(g["live"]["stale_min"]), 10.0)                # a new build: a restart
+        await self._host_answers(g, "fwd", s, stale_min, "alert",
                                  lambda: why_down("fwd_stale", float((s or {}).get("ts_utc") or 0)))
 
-    async def _host_answers(self, host: str, s: dict | None, stale_min: float, kind: str,
+    async def _host_answers(self, g: dict, host: str, s: dict | None, stale_min: float, kind: str,
                             why: Callable[[], str]) -> bool:
         """The faults that the status file of a host EA (live | fwd) shows. False: the EA is silent."""
-        from ..fx.gold.control import in_hours
+        from ..fx.gold.control import in_hours, maintenance
         from ..fx.gold.live import status_age_min
         from .gold_panel import limits_now
 
@@ -441,7 +443,10 @@ class GoldWatch:
         silent = s is None or age is None or age > stale_min
         await self._tell(f"{host}_stale", silent, kind, why=why() if silent else "",
                          what="状態ファイルがありません" if age is None else f"状態が {age:.0f} 分更新されていません")
-        lost = self._lasts(f"{host}_conn", not silent and s.get("connected") != "1", CONN_LOST_S)
+        off = not silent and s.get("connected") != "1"
+        if off and f"{host}_conn" not in self.state["alerted"] and maintenance(g, time.time()):
+            off = False                             # counted from its end on; what was told before goes on
+        lost = self._lasts(f"{host}_conn", off, CONN_LOST_S)
         if silent:
             return False
         lim = limits_now(self.root)
@@ -618,7 +623,7 @@ class GoldWatch:
             return                                  # the live host was never built: nothing to watch yet
         await self._removals(g)
         s = L.live_status(g)
-        if not await self._host_answers("live", s, float(g["live"]["stale_min"]), "gold_live",
+        if not await self._host_answers(g, "live", s, float(g["live"]["stale_min"]), "gold_live",
                                         lambda: why_silent(s, time.time())):
             return
         lim = limits_now(self.root)
@@ -641,12 +646,15 @@ class GoldWatch:
         g = self._gold_settings()
         if not self.heartbeat_url or g is None:
             return
+        from ..fx.gold import control as C
         from ..fx.gold import live as L
 
         s = L.live_status(g)
         age = L.status_age_min(s)
-        if s is None or age is None or age > float(g["live"]["stale_min"]) or s.get("connected") != "1":
+        if s is None or age is None or age > float(g["live"]["stale_min"]):
             return                                  # silence is the message
+        if s.get("connected") != "1" and not C.maintenance(g, time.time()):
+            return
         try:
             answer = await asyncio.to_thread(ping, self.heartbeat_url)
         except OSError as e:                        # no network: the other side notices by itself

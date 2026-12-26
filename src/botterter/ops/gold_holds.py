@@ -87,8 +87,10 @@ def day_stop(g: dict, s: dict | None, limits: dict | None, now: float) -> float 
 def unread_at_rest(snap: dict) -> bool:
     """The EA reads the calendar at a tick of gold. Until the market opens one that was just started has read none, and
     after a weekend what it read is too old: news_ok=0 is no fault then (2026-12-25; 2026-12-26: nor in the hour before
-    the opening, when its clock already runs)."""
-    return snap["closed"] and snap["status"].get("news_ok") == "0"
+    the opening, when its clock already runs; 2026-12-26: nor at the weekend while XM is not connected, when only the
+    trading hours tell that the market is closed)."""
+    shut = snap["limits"] is not None and not C.in_hours(snap["limits"], snap["now"])
+    return (snap["closed"] or shut) and snap["status"].get("news_ok") == "0"
 
 
 def stopped(snap: dict) -> bool:

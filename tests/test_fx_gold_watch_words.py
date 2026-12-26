@@ -33,7 +33,7 @@ from botterter.ops.gold_app.text import REHEARSAL, sign
 from botterter.ops.gold_watch import GoldWatch
 
 NOW = 1_800_000_000.0
-IN_HOURS = C.in_hours
+IN_HOURS, MAINTENANCE = C.in_hours, C.maintenance
 JAPANESE = re.compile("[ぁ-んァ-ヶ一-龠]")
 
 
@@ -46,7 +46,8 @@ def root(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def at_the_pc(monkeypatch):
-    """No question to Windows: somebody is logged on, MT5 runs as it should. The market is open."""
+    """No question to Windows: somebody is logged on, MT5 runs as it should. The market is open, XM at work."""
+    monkeypatch.setattr(C, "maintenance", lambda g, now: False)
     monkeypatch.setattr(C, "in_hours", lambda limits, now: True)
     monkeypatch.setattr(pc_state, "user_logged_on", lambda: True)
     monkeypatch.setattr(pc_state, "boot_time", lambda now=None: NOW)
@@ -376,6 +377,44 @@ def test_a_fault_and_its_end_are_told_once_each(tmp_path, root, key, bad, parts,
     end = told()
     assert len(end) == 1 and end[0]["text"].startswith("✅ GOLD") and over in end[0]["text"]
     assert end[0]["kind"] == first[0]["kind"] and key not in w.state["alerted"] and told() == []
+
+
+@pytest.mark.parametrize("host", ["live", "fwd"])
+@pytest.mark.parametrize("told_before", [False, True])
+def test_xms_weekly_maintenance_is_no_lost_connection(tmp_path, root, monkeypatch, host, told_before):
+    """(2026-12-26, human decision) Every Saturday XM's servers are down until about 17:35 JST. Told only when the
+    connection is still missing after 17:40; one that was lost and told before is not said to be back."""
+    g, w, build = _hosts(tmp_path, root)
+    g["server_time"] = "eet"
+    monkeypatch.setattr(C, "maintenance", MAINTENANCE)
+
+    def told(hour: int, minute: int, connected: str) -> list[str]:
+        now = calendar.timegm((2027, 1, 2, hour - 9, minute, 0))               # a Saturday, JST
+        monkeypatch.setattr(time, "time", lambda: float(now))
+        for name, status in (("live", lambda **kw: _status(g, build=build, **kw)),
+                             ("fwd", lambda **kw: _fwd_status(g, **kw))):
+            status(ts_utc=str(now), connected=connected if name == host else "1")
+        asyncio.run(w._host_answers(g, host, next(iter(L.read_statuses(g, "live" if host == "live" else "forward"))),
+                                    10.0, "alert", lambda: ""))
+        return [e["text"] for e in _drain(w)]
+    if told_before:
+        assert told(17, 0, "0") == [] and len(told(17, 2, "0")) == 1
+    for minute in (6, 20, 22, 38):
+        assert told(17, minute, "0") == []
+    if told_before:
+        assert ["つながりました" in t for t in told(17, 39, "1")] == [True]
+        return
+    assert told(17, 40, "0") == []
+    assert ["接続していません" in t for t in told(17, 42, "0")] == [True]
+    assert ["つながりました" in t for t in told(17, 44, "1")] == [True]
+
+
+@pytest.mark.parametrize("utc, during", [
+    ((2026, 12, 26, 8, 4), False), ((2026, 12, 26, 8, 5), True), ((2026, 12, 26, 8, 39), True),
+    ((2026, 12, 26, 8, 40), False), ((2026, 12, 25, 8, 20), False), ((2026, 12, 27, 8, 20), False),
+    ((2027, 7, 3, 7, 5), True), ((2027, 7, 3, 8, 20), False)])                 # summer: an hour earlier in Japan
+def test_the_hours_of_xms_weekly_maintenance(utc, during):
+    assert MAINTENANCE({"server_time": "eet"}, calendar.timegm((*utc, 0))) == during
 
 
 @pytest.mark.parametrize("host", ["live", "fwd"])
