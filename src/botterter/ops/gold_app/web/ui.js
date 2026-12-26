@@ -224,10 +224,43 @@ export function progress(name, have, need, text) {
 }
 
 // ---------------------------------------------------------------- over the page
-/** A sheet: from below on a phone, in the middle on a PC. body(close) gives its content. */
+const SETTLE_MS = 450;
+let tap = {x: 0, y: 0, at: 0};                        // the last click
+let bared = {at: -SETTLE_MS, what: "*", ms: 0};       // when something else came under the finger
+/** Something else lies there from now on: what of it takes no second tap, when that comes within ms of the first. */
+export const uncover = (what = "*", ms = 2000) => { bared = {at: performance.now(), what, ms}; };
+const away = (box) => {
+  uncover();
+  box.remove();
+};
+/** The second tap of a double tap is not meant for what came under the finger by the first: the cross of a long sheet
+ *  stands over 全停止, a question in お知らせ where its page has 対応しない; neither asks (2026-12-26, in the sample). */
+addEventListener("click", (e) => {
+  if (!e.detail) return;                              // a key, not a finger
+  const now = performance.now();
+  const again = now - tap.at < bared.ms && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 40;
+  tap = {x: e.clientX, y: e.clientY, at: now};
+  if (again && now - bared.at < SETTLE_MS && e.target.closest?.(bared.what)) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+
+/** A sheet: from below on a phone, in the middle on a PC. body(close) gives its content. The second tap of a double tap
+ *  on what opened it is no answer (it closed all positions on 2026-12-25, in the sample). */
 export function sheet(title, body) {
-  const box = h("dialog", {class: "sheet", "aria-label": title, onclose: () => box.remove(),
-    onclick: (e) => { if (e.target === box) box.close(); }});          // beside it
+  const since = performance.now();
+  let from = null;                                    // where the finger or the mouse went down
+  const box = h("dialog", {class: "sheet", "aria-label": title, onclose: () => away(box),
+    onpointerdown: (e) => { from = e.target; },
+    onclick: (e) => {                                 // beside it; what was typed is not lost by that
+      if (e.target !== box || from !== box) return;
+      if (box.querySelector("input, textarea")) document.activeElement?.blur();
+      else box.close();
+    }});
+  box.addEventListener("click", (e) => {
+    if (performance.now() - since < SETTLE_MS) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
   box.append(h("div", {class: "sheet-in"},
     h("header", {}, h("h2", {}, title), h("button", {class: "round", type: "button", "aria-label": "閉じる",
       onclick: () => box.close()}, icon("cross"))), body(() => box.close()), h("p", {class: "wrong", role: "alert"})));
@@ -237,20 +270,51 @@ export function sheet(title, body) {
 }
 
 const GLYPH = {good: "check", fault: "alert", stop: "alert", info: "alert"};
+/** It goes after a while in which it could be read: a sheet lies over it, a phone sleeps. */
+function fade(box) {
+  let left = Math.min(12000, 3000 + 100 * box.textContent.length);
+  const tick = setInterval(() => {
+    if (document.visibilityState === "visible" && !document.querySelector("dialog[open]")) left -= 500;
+    if (left > 0 && box.isConnected) return;
+    clearInterval(tick);
+    box.remove();
+  }, 500);
+}
+
 /** A message above the tabs, on whatever page. level "wait": it stays until end(level, text); a good one goes after a
- *  while, any other when it is closed. text: a string or an element. */
-export function say(level, text) {
+ *  while, any other when it is closed. text: a string or an element. end() takes it away. of: what it is about; it
+ *  takes the place of what was said of that before. Of a long text the beginning stands there, and the whole in a
+ *  sheet: two failed restarts of MT5 lay over 全停止. */
+export function say(level, text, of = "") {
   const box = h("div", {class: "bar"});
-  const end = (l, t) => {
-    const off = h("button", {type: "button", "aria-label": "閉じる", onclick: () => box.remove()}, icon("cross"));
-    box.className = `bar ${l}`;
-    box.replaceChildren(l === "wait" ? h("i", {class: "spin", "aria-hidden": "true"}) : icon(GLYPH[l]), h("div", {}, t),
-      l === "wait" ? "" : off);
-    if (l === "good") setTimeout(() => box.remove(), Math.min(12000, 3000 + 100 * box.textContent.length));
-  };
-  end(level, text);
   const all = document.getElementById("bars");
+  const end = (l, t) => {
+    if (!l) {
+      box.remove();
+      return;
+    }
+    const words = h("div", {class: "words"}, t);
+    const whole = () => {
+      away(box);
+      sheet("結果", () => h("div", {}, t));
+    };
+    box.className = `bar ${l}`;
+    if (l === "wait") {
+      box.replaceChildren(h("i", {class: "spin", "aria-hidden": "true"}), h("div", {}, words));
+      return;
+    }
+    box.replaceChildren(icon(GLYPH[l]), h("div", {}, words), h("button", {class: "off", type: "button",
+      "aria-label": "閉じる", onclick: () => away(box)}, icon("cross")));
+    if (words.scrollHeight > words.clientHeight + 2) {
+      words.after(h("button", {class: "whole", type: "button", onclick: whole}, "続きを読む"));
+    }
+    if (l === "good") fade(box);
+  };
+  box.dataset.of = of;
   all.append(box);
-  while (all.children.length > 3) all.firstChild.remove();
+  end(level, text);
+  const over = [...all.children].filter((b) => b !== box && !b.classList.contains("wait"));
+  const again = of ? over.filter((b) => b.dataset.of === of) : [];
+  for (const b of [...again, ...over.filter((x) => !again.includes(x)).slice(0, -1)]) b.remove();
   return end;
 }

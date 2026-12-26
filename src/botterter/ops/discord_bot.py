@@ -472,6 +472,7 @@ class OpsBot(discord.Client):
         async def gold_app(interaction: discord.Interaction, remove_all: bool = False):
             if not self.is_admin(interaction):
                 return await interaction.response.send_message("権限がありません", ephemeral=True)
+            address = self.gold_app.address() if self.gold_app is not None else None         # before they are removed
             if self.gold_app is None:
                 text = "GOLD のアプリはオフです（`config/settings.yaml` の `gold_app.enabled`）。"
             elif remove_all:
@@ -482,6 +483,8 @@ class OpsBot(discord.Client):
                 text = (f"📱 GOLD アプリのコード: **{code[:4]} {code[4:]}**\n10 分間有効で、1 回だけ使えます。新しい端末の登録か、"
                         "暗証番号の変更で入れてください。\n⚠ iPhone では、先に「ホーム画面に追加」をして、追加したアプリの中で"
                         "登録します。")
+            if address:
+                text += f"\nアプリのアドレス: <{address}>（新しい端末では、Tailscale をオンにしてから開きます）"
             await interaction.response.send_message(text, ephemeral=True)
 
         @self.tree.command(name="registry", description="戦略レジストリ", guild=g)

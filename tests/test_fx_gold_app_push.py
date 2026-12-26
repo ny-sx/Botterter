@@ -19,6 +19,7 @@ from botterter.ops.gold_app import fan as FAN
 from botterter.ops.gold_app import notify as N
 from botterter.ops.gold_app import push as PU
 from botterter.ops.gold_app.store import CATEGORIES, Store
+from botterter.ops.gold_app.text import plain, words
 
 NOW = 1_800_000_000.0
 KEYS = {"p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
@@ -75,11 +76,30 @@ def test_the_message_is_declarative_plain_and_small_enough():
     text = "🚦 **GOLD ゲート** `gold_x`\n-# 小さい字\n\n\n> 引用\n" + "あ" * 3000
     raw = PU.payload("ゲートの結果", text, "https://pc.example.ts.net/#/inbox/7", 3)
     d = json.loads(raw)
-    assert d["web_push"] == 8030 and set(d) == {"web_push", "notification"}
+    assert d["web_push"] == 8030 and set(d) == {"web_push", "notification", "app_badge"}
     n = d["notification"]
-    assert (n["title"], n["navigate"], n["app_badge"]) == ("ゲートの結果", "https://pc.example.ts.net/#/inbox/7", "3")
+    assert (n["title"], n["navigate"]) == ("ゲートの結果", "https://pc.example.ts.net/#/inbox/7")
+    assert d["app_badge"] == n["app_badge"] == "3"                       # iOS 26 reads the outer one, iOS 18 the other
     assert n["body"].startswith("GOLD ゲート gold_x\n小さい字\n引用\nあ") and n["body"].endswith("…")
     assert len(PU.encrypt(raw, **KEYS)) <= 4096                          # Apple takes 4 KB
+
+
+def test_only_the_first_sign_goes_and_a_list_still_says_what_failed():
+    """A gate's conditions (gold_report.gate_text): the app strips pictures, and the sign alone says what failed."""
+    post = ("❌ **GOLD ゲート** 不合格\n✅ 取引の回数\n❌ 最終確認期間\n- ✖️ 直近の窓\n☑️ 記録\n⭕ ログ\n> ✔ 引用\n⚠ 参考: 値動き\n"
+            "表 | ✅ | ❌")
+    assert words(post) == ("**GOLD ゲート** 不合格\n✓ 取引の回数\n✗ 最終確認期間\n- ✗ 直近の窓\n✓ 記録\n○ ログ\n> ✓ 引用\n参考: 値動き\n"
+                           "表 | ✓ | ✗")
+    assert plain(post).splitlines()[:3] == ["GOLD ゲート 不合格", "✓ 取引の回数", "✗ 最終確認期間"]
+    assert words("- ✅ 1 行だけ") == "- 1 行だけ" and words("🧪 リハーサル: ⚠ 本番の EA") == "リハーサル: 本番の EA"
+
+
+@pytest.mark.parametrize("post,shown", [
+    ("push に失敗しました。\n```error\nfatal: no route```", "push に失敗しました。\nerror\nfatal: no route"),
+    ("変更: ```失敗したテスト\n1 failed```\n`gold_x` を **確認**", "変更: 失敗したテスト\n1 failed\ngold_x を 確認"),
+    ("理由:\n```\nHTTP 500\n```\nもう一度押してください", "理由:\nHTTP 500\nもう一度押してください")])
+def test_a_fence_takes_no_line_of_the_text_with_it(post, shown):
+    assert plain(post) == shown
 
 
 def test_the_push_services_certificates_are_checked_and_known():
@@ -228,6 +248,33 @@ async def test_an_event_goes_to_the_inbox_and_to_the_devices_that_want_it(world)
     assert note["navigate"] == "https://pc.example.ts.net/#/inbox/1" and note["app_badge"] == "1"
     assert [(x["category"], x["ref"]) for x in w.n.store.inbox()] == [("test", "test/3"), ("live", None)]
     assert not _said(w)
+
+
+@pytest.mark.parametrize("text,title", [
+    ("⛔ GOLD 本番が自動停止しました", "本番の警報"), ("🛑 GOLD 本番を全停止しました", "本番の警報"),
+    ("⚠ GOLD 本番の EA の応答がありません", "本番の警報"), ("🧪 リハーサル: ⚠ GOLD 本番の MT5 がサーバーに接続していません", "本番の警報"),
+    ("✅ GOLD 本番の EA が戻りました", "本番のお知らせ"), ("🧪 リハーサル: ✅ GOLD 本番の EA が戻りました", "本番のお知らせ"),
+    ("▶ GOLD 本番を再開しました", "本番のお知らせ"), ("💤 GOLD 本番の建玉を閉じ、休みます", "本番のお知らせ"),
+    ("GOLD 本番は止まっていません", "本番のお知らせ")])
+async def test_good_news_does_not_ring_as_an_alarm(world, text, title):
+    """Until 2026-12-25 the end of a fault was titled 本番の警報 like its beginning."""
+    await _deliver(world, text)
+    assert world.sent[0][1]["title"] == title and world.sent[0][2]                    # and it still arrives at once
+
+
+@pytest.mark.parametrize("text, category, title", [
+    ("⚠ GOLD の自動処理（ワーカー）が 75 分動いていません", "fault", "故障・警告"),
+    ("🚫 GOLD `gold_a` は無効になりました", "fault", "故障・警告"),
+    ("✅ GOLD の自動処理（ワーカー）が、また動いています", "fault", "お知らせ"),
+    ("ℹ GOLD のデモ用の MT5 が動いていなかったので、ワーカーが起動しました", "fault", "お知らせ"),
+    ("✅ 合格", "gate", "ゲートの結果")])
+async def test_the_end_of_a_fault_is_not_titled_as_one(world, text, category, title):
+    await _deliver(world, text, category)
+    assert world.sent[0][1]["title"] == title
+
+
+def test_the_live_account_has_one_switch_for_both_titles():
+    assert next(n for k, n, _ in CATEGORIES if k == "live") == "本番の警報・動き"       # one switch in the settings for both
 
 
 async def test_the_same_alert_again_and_again_is_one_entry(world):

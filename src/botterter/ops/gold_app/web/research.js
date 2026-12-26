@@ -1,7 +1,7 @@
 // 研究: the 日報 of the research runs, and the human's comments for the next one.
 import {inline, md} from "./md.js";
 import {api, upload} from "./net.js";
-import {ago, clock, day, empty, h, icon, item, line, list, more, notice, num, press, say, small, stamp} from "./ui.js";
+import {ago, clock, day, empty, h, icon, item, line, list, more, num, press, say, small, stamp} from "./ui.js";
 
 const MAX_IMAGES = 4;                                 // as on the PC (actions.py)
 const LONG_SIDE = 2000;                               // px of an image as it is sent: a chart stays readable
@@ -106,7 +106,7 @@ export async function report({args: [run], again}) {
     d.newer && h("a", {href: `#/report/${d.newer}`}, "次の日報", icon("next")));
   return h("div", {class: "read"},
     h("section", {class: "group top"}, h("h2", {class: "title"}, `${day(d.ts)} ${clock(d.ts)}`),
-      small(`研究の時間 ${num(d.minutes)} 分　実行 ID ${run}`), d.warnings.map((w) => notice("fault", w))),
+      small(`研究の時間 ${num(d.minutes)} 分　実行 ID ${run}`)),
     h("article", {class: "paper"}, md(body(d.text))),
     h("section", {class: "group"}, h("h2", {}, "コメント"), d.comments.map((c) => comment(c)),
       composer(run, "この日報にコメントする", again)), turn);

@@ -105,7 +105,7 @@ def test_a_slow_pass_has_days_and_closes_of_its_own():
     assert [FW.tier_needs(t, FW.rules_for(False, G["forward"])) for t in FW.TIERS] == [(10, 20), (20, 30), (40, 60)]
     row = {**OK, "slow": True, "days": 40, "closes": 12, "live_closes": 12, "calendar_days": 56}
     ev, why = FW.decide(row, G)
-    assert ev == "alarm" and why.startswith("標準・取引が少ない戦略: 40 days, 12 closes")
+    assert ev == "alarm" and why.startswith("標準・取引が少ない戦略: 40 営業日・決済 12 回")
     assert FW.decide({**row, "slow": False}, G) == (None, "")                      # 30 closes for the others
     assert FW.decide({**row, "closes": 11}, G) == FW.decide({**row, "days": 39}, G) == (None, "")
     weak = {**row, "tier": "weak", "days": 60, "closes": 18, "live_closes": 18}
@@ -116,7 +116,7 @@ def test_a_slow_pass_gets_more_time_and_is_never_removed_early():
     row = {**OK, "slow": True, "days": 85, "closes": 5, "live_closes": 5, "r": -2.0, "live_r": -2.0, "unseen_t": 0.4}
     assert FW.decide({**row, "calendar_days": 179}, G, full=True) == (None, "")
     ev, why = FW.decide({**row, "calendar_days": 180}, G)
-    assert ev == "removed" and "after 180 days" in why
+    assert ev == "removed" and why.startswith("180 日たっても本番候補になりませんでした")
     assert FW.decide({**row, "slow": False, "calendar_days": 120}, G)[0] == "removed"
     assert FW.decide({**row, "dd_r": -21.0}, G)[0] == "removed"                    # a large drawdown counts for all
 

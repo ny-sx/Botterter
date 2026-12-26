@@ -40,9 +40,12 @@ log = logging.getLogger(__name__)
 
 DOMAIN_TAG = {"hl": None, "eq": "moomoo", "fx": "mt5", "gold": "gold"}
 DOMAIN_JA = {"hl": "HL", "eq": "株", "fx": "FX", "gold": "GOLD"}
+RESULT_JA = {"tests_failed": "テストに通りませんでした", "rejected_policy": "触れてはいけないファイルを変えていました",
+             "error": "途中でエラーになりました"}
 LOCK = PROJECT_ROOT / "state" / "agent.lock"
 LOCK_MAX_AGE_H = 6
 STORE_LOCK = threading.RLock()            # the Merge / Discard buttons run in threads, the watch in the event loop
+MERGING = threading.Lock()                # one merge at a time, and no restart of ops in the middle of it
 
 
 def _runtime_dir() -> Path:
@@ -119,30 +122,40 @@ class AutofixStore:
         return [k for k, v in self.load()["pins"].items() if v.get("status") == "pending"]
 
 
+def _settled(fix_id: str, pin: dict) -> str:
+    """Why there is nothing left to merge or to discard."""
+    done = {"merged": "マージ", "discarded": "破棄"}.get(pin.get("status"))
+    return f"自動修正 `{fix_id}` は" + (f"既に{done}済みです。" if done else "見つかりません。")
+
+
 def merge(fix_id: str, user_id: int | str, store: AutofixStore | None = None) -> str:
     """user_id here and below: a Discord user's id, or app:<device id> of the GOLD app."""
-    store = store or AutofixStore()
+    with MERGING:
+        return _merge(fix_id, user_id, store or AutofixStore())
+
+
+def _merge(fix_id: str, user_id: int | str, store: AutofixStore) -> str:
     with STORE_LOCK:
         pin = dict(store.load()["pins"].get(fix_id) or {})
-    if not pin:
-        return f"自動修正 {fix_id} は見つかりません"
     if pin.get("status") != "pending":
-        return f"自動修正 {fix_id} は既に {pin.get('status')} です"
+        return _settled(fix_id, pin)
     if _lock_held():
         return "研究エージェントの実行中です。終わってから（通常 10〜90 分）もう一度押してください。"
     r = _git(["diff", "--name-only", f"{pin['base']}..{pin['sha']}"])
     files = [x for x in _out(r).splitlines() if x] if r.returncode == 0 else None
     if files is None:
-        return f"コミット {pin['sha'][:12]} を読めません: {_out(r)[:300]}"
+        return f"マージしていません。コミット {pin['sha'][:12]} を読めないためです。{post_merge.fenced(_out(r)[:300])}"
     bad = fixer.policy_violations(files)
     if bad or sorted(files) != sorted(pin["files"]):
-        return f"マージを中止しました: 変更ファイルが投稿時と違うか、人間所有のファイルを含みます（{bad or files}）"
+        return (f"マージを中止しました。変えるファイルが投稿したときと違うか、自動修正が触れてはいけないファイルを含みます: "
+                f"{', '.join(bad or files)}")
     by = f"on Discord by {user_id}" if isinstance(user_id, int) else f"in the GOLD app by {user_id}"
     r = _git(["merge", "--no-ff", "--no-edit", "-m", f"auto-fix {fix_id} (merged {by})", pin["sha"]], timeout=300)
     if r.returncode != 0:
         _git(["merge", "--abort"])
-        return (f"マージできませんでした（main と衝突、または未コミットの変更があります）。main は元のままです。\n"
-                f"```{_out(r)[:800]}```")
+        return ("マージできませんでした。main の新しい変更とぶつかるか、PC にコミットしていない変更があるためです。"
+                "main は元のままで、動いているものに影響はありません。あとでもう一度押しても同じなら、"
+                f"{post_merge.AT_PC}。{post_merge.fenced(_out(r)[:800])}")
     head = _out(_git(["rev-parse", "--short", "HEAD"]))
     _git(["branch", "-D", f"autofix/{fix_id}"])
     # what keeps old code: path rules, plus the modules this (ops) process has imported
@@ -158,9 +171,9 @@ def merge(fix_id: str, user_id: int | str, store: AutofixStore | None = None) ->
 def discard(fix_id: str, user_id: int | str, store: AutofixStore | None = None) -> str:
     store = store or AutofixStore()
     with store.transaction() as d:
-        pin = d["pins"].get(fix_id)
-        if pin is None or pin.get("status") != "pending":
-            return f"自動修正 {fix_id} は保留中ではありません"
+        pin = d["pins"].get(fix_id) or {}
+        if pin.get("status") != "pending":
+            return _settled(fix_id, pin)
         pin.update(status="discarded", discarded_by=user_id, discarded_at=time.time())
     _git(["branch", "-D", f"autofix/{fix_id}"])
     _append_outcome({"type": "fix", "id": fix_id, "status": "discarded", "user": user_id})
@@ -187,6 +200,10 @@ def close_decision(key: str, status: str, user_id: int | str, answer: str | None
     msg = f"☑ 判断項目 `{key}` を「{fixer.decided_text(item)}」で閉じました。"
     if before is not None and before != fixer.decided_text(item):
         msg += f"（前の答え「{before}」から変更）"
+    if "gold" in (item.get("domains") or []):            # nobody carries an answer out until a session at the PC does
+        msg += "\nGOLD の研究は、次の回からこの答えに従います。"
+        if item.get("answer"):
+            msg += "入れ替え・設定・コードの変更など、PC での作業が要るものは、まだ行われていません。"
     return msg
 
 
@@ -203,13 +220,16 @@ def pick_decision(key_idx: str, user_id: int | str) -> str:
 class AutofixWatch:
     def __init__(self, settings: Settings, events: asyncio.Queue, store: AutofixStore | None = None,
                  eq_busy: Callable[[float], bool] | None = None, on_ops_restart: Callable[[], None] | None = None,
-                 runner: post_merge.Runner | None = None, drained: Callable[[], bool] | None = None):
-        """drained: every message is with the Discord client (default: `events` is empty); ops restarts only then."""
+                 runner: post_merge.Runner | None = None, drained: Callable[[], bool] | None = None,
+                 busy: Callable[[], bool] | None = None):
+        """drained: every message is with the Discord client (default: `events` is empty); ops restarts only then.
+        busy: an operation is being done (gold_panel.busy); ops waits for its end."""
         self.s = settings
         self.events = events
         self.store = store or AutofixStore()
         self.post = post_merge.PostMerge(self.store, self._emit_post, runner=runner, eq_busy=eq_busy,
-                                         on_ops_restart=on_ops_restart, drained=drained or events.empty)
+                                         on_ops_restart=on_ops_restart, drained=drained or events.empty,
+                                         busy=lambda: MERGING.locked() or (busy is not None and busy()))
         d = self.store.load()
         if d.get("proposals_seen") is None:          # first start: everything recorded so far is new (the feature
             d["proposals_seen"] = 0                   # started 2026-12-19, so there is no backlog to flood with)
@@ -228,13 +248,21 @@ class AutofixWatch:
         await self.events.put(ev)
 
     async def _emit_post(self, domain: str, text: str) -> None:
-        await self._emit(domain, "autofix", text)       # no key: no buttons, the channel the Merge click was in
+        """No key: no buttons, the channel the Merge click was in. In the GOLD app what failed is a fault."""
+        if domain == "gold" and text.startswith("⚠"):
+            return await self._emit(domain, "alert", text, once=True)
+        await self._emit(domain, "autofix", text)
+
+    async def _emit_each(self, domains: tuple[str, ...], kind: str, text: str, **extra) -> None:
+        for domain in domains:
+            await self._emit(domain, kind, text, **extra)
 
     async def check(self) -> None:
+        failed = None
         try:
             await self.post.step()               # push / restarts after merges (before new posts: ops may exit)
-        except Exception:
-            log.exception("post-merge step failed")
+        except Exception as e:                   # noqa: BLE001 - the new posts still go out, then run() tells it
+            failed = e
         # under the lock throughout (events.put on the unbounded queue never waits, git diff is synchronous)
         with self.store.transaction() as d:
             recs = fixer._read_jsonl(fixer.PROPOSALS)
@@ -257,6 +285,8 @@ class AutofixWatch:
                 await self._emit(dom, "decision", text, key=k)
                 posted.add(k)
             d["decisions_posted"] = sorted(posted)
+        if failed:
+            raise failed
 
     async def _post_proposal(self, rec: dict, d: dict) -> None:
         dom, fid = rec.get("domain", "hl"), rec["id"]
@@ -266,14 +296,13 @@ class AutofixWatch:
         lines = [f"🔧 {label} の日報の懸念の自動修正 `{fid}`"]
         lines += [f"・{'直した' if i.get('fixed') else '未対応'}: **{i.get('title', '')}** — {i.get('summary', '')}"
                   for i in bugs]
-        lines += [f"・提案のみ（人間所有のコード）: **{i.get('title', '')}** — {i.get('summary', '')}" for i in prot]
+        lines += [f"・提案だけ（自動では直さないコード）: **{i.get('title', '')}** — {i.get('summary', '')}" for i in prot]
         lines += [f"⚠ {w}" for w in rec.get("warnings", [])]
         status = rec.get("status")
         if status != "proposed":
-            if status in ("tests_failed", "rejected_policy", "error"):
-                lines.append(f"結果: **{status}**（マージ候補なし）")
-                if rec.get("tests", {}).get("tail"):
-                    lines.append(f"```{rec['tests']['tail'][-800:]}```")
+            if status in RESULT_JA:
+                lines.append(f"結果: {RESULT_JA[status]}。マージの候補はなく、今のコードは変わっていません。"
+                             + post_merge.fenced((rec.get("tests", {}).get("tail") or "")[-800:]))
             if len(lines) > 1:
                 await self._emit(dom, "daily" if dom != "hl" else "alert", "\n".join(lines))
             return
@@ -282,7 +311,8 @@ class AutofixWatch:
         files = [x for x in _out(r).splitlines() if x] if r.returncode == 0 else []
         bad = fixer.policy_violations(files)
         if r.returncode != 0 or bad or not files:
-            lines.append(f"結果: **検証失敗**（{bad or _out(r)[:200] or '変更なし'}）。マージ候補にしません。")
+            why = ", ".join(bad) or (_out(r)[:200] if r.returncode else "変更なし")
+            lines.append(f"結果: 投稿の前の確かめに通りませんでした（{why}）。マージの候補はなく、今のコードは変わっていません。")
             return await self._emit(dom, "alert" if dom == "hl" else "daily", "\n".join(lines))
         diff = _out(_git(["diff", f"{rec['base']}..{rec['sha']}"], timeout=300))
         stat = _out(_git(["diff", "--stat", f"{rec['base']}..{rec['sha']}"]))
@@ -291,19 +321,21 @@ class AutofixWatch:
         dpath.write_text(diff, encoding="utf-8")
         d["pins"][fid] = {"sha": rec["sha"], "base": rec["base"], "files": files, "domain": dom,
                           "status": "pending", "posted_at": time.time()}
-        hints = restart_hints(files, frozenset(sys.modules))
-        lines += [f"テスト: 全件合格。変更: ```{stat[-900:]}```",
+        hints, off = post_merge.leave_stopped(restart_hints(files, frozenset(sys.modules)), self.post.runner)
+        lines += [f"テスト: 全件合格。変更:{post_merge.fenced(stat[-900:])}",
                   f"コミット `{rec['sha'][:12]}`（差分は添付）。"
                   + (f" マージ後に再起動: {', '.join(post_merge.LABEL[h] for h in hints)}"
                      f"（{'自動' if post_merge.config(self.s)['restart'] else '手動'}）。" if hints else "")
-                  + " 内容を確認して Merge / Discard を押してください。"]
+                  + off + " 内容を確認して Merge / Discard を押してください。"]
         await self._emit(dom, "autofix", "\n".join(lines), key=fid, file=str(dpath))
 
     async def run(self) -> None:
         from .alerts import Incident
 
-        incident = Incident(lambda text: self._emit("hl", "alert", text, once=True), "日報の懸念の自動修正の監視",
-                            "Merge ボタンや判断待ちの投稿、マージ後の push が遅れます", hard_grace_s=600)
+        # GOLD as well: nobody reads the HL channels while HL is stopped (2026-12-25)
+        incident = Incident(lambda text: self._emit_each(("hl", "gold"), "alert", text, once=True),
+                            "自動修正と判断待ちの処理", "自動修正と質問の投稿、マージのあとの push と再起動が止まります。"
+                            + post_merge.HARMLESS, hard_grace_s=600)
         while True:
             try:
                 await self.check()

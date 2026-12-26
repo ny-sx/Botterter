@@ -5,6 +5,7 @@ export class Unreachable extends Error {
   constructor(reached) {
     super(reached ? "PC にはつながりましたが、アプリが動いていません。再起動中なら、1 分ほどで戻ります。"
       : "PC につながりません。この端末の Tailscale がオンか、確かめてください。オンなら、PC か回線が止まっています。");
+    this.reached = reached;
   }
 }
 
@@ -35,8 +36,8 @@ async function ask(path, options) {
   }
   try {
     d = await r.json();
-  } catch {                                           // Tailscale answers in the app's place while ops is down
-    throw new Unreachable(true);
+  } catch {                                           // Tailscale answers in the app's place while ops is down: 502.
+    throw new Unreachable(!r.ok);                     // An answer that was cut off on its way is the line's fault
   }
   const version = r.headers.get("X-Version");
   if (version && version !== LOADED) newer = version;

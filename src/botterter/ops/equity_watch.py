@@ -16,6 +16,7 @@ import json
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from ..config import PROJECT_ROOT, Settings
@@ -43,8 +44,9 @@ def _max_id(db: Path, table: str, key: str) -> int:
         con.close()
 
 
-async def post_agent_skips(watch, path: Path, label: str) -> None:
-    """Post each new skipped research run of a domain (state/<domain>_agent_skips.jsonl) once."""
+async def post_agent_skips(watch, path: Path, label: str, words: Callable[[str], str] = str) -> None:
+    """Post each new skipped research run of a domain (state/<domain>_agent_skips.jsonl) once. words: the reason for
+    the human (the runner writes it for the log)."""
     lines = _lines(path)
     for line in lines[watch.state["skips_seen"]:]:
         try:
@@ -52,7 +54,7 @@ async def post_agent_skips(watch, path: Path, label: str) -> None:
         except json.JSONDecodeError:
             continue
         when = time.strftime("%m/%d %H:%M", time.localtime(k.get("scheduled", 0)))
-        await watch.emit(f"⏭ {label} {when} の回をスキップしました（{k.get('reason', '?')}）。")
+        await watch.emit(f"⏭ {label} {when} の回をスキップしました（{words(k.get('reason', '?'))}）。")
     watch.state["skips_seen"] = len(lines)
 
 

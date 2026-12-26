@@ -24,17 +24,19 @@ import unicodedata
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 
 from ...agent import fixer
 from ...fx.gold import comments
 from ...fx.gold import control as C
 from ...fx.gold import live as L
+from ...fx.gold import rehearse as RH
 from .. import autofix_watch as af
 from .. import gold_panel as P
 from .. import post_merge
 from .notify import Notifier
-from .text import words
+from .text import REHEARSAL, words
 from .views import Views
 
 log = logging.getLogger(__name__)
@@ -107,6 +109,7 @@ class Actions:
                  to_stop: Callable[[], dict] = P.settings_to_stop):
         """clock and to_stop (the settings for 本番を全停止) are given by tests and the preview only."""
         self.views, self.notifier, self.clock, self.to_stop = views, notifier, clock, to_stop
+        self.eq_busy: Callable[[float], bool] | None = None      # given by ops: a restart waits for the US stocks
         self.jobs: dict[str, dict] = {}
         self._pin_lock = asyncio.Lock()
 
@@ -132,7 +135,7 @@ class Actions:
 
     def plan(self, op: str, d: dict, who: str) -> Plan:
         g, root, key = self.views.settings()[1], self.views.root, str(d.get("key") or "")
-        name = key.partition("@")[0]
+        name, _, version = key.partition("@")
         match op:
             case "pause":
                 return Plan(lambda: P.pause(g, True, who, root))
@@ -142,38 +145,49 @@ class Actions:
                 start, end, what = _event(d)
                 return Plan(lambda: P.event(g, start, end, what, who, root))
             case "resume":
-                question = P.resume_question(g)
+                question = P.resume_question(g, root)
                 if question is None:
-                    raise Refused(409, "GOLD 本番は止まっていません。再開するものはありません。")
+                    raise Refused(409, P.nothing_to_lift(g, root))
                 return Plan(lambda: P.resume(g, who, root), question, "再開する", pin=True)
             case "unpause":
                 if not C.read_control(g)["pause"]:
-                    raise Refused(409, "新規エントリーは止まっていません。")
-                return Plan(lambda: P.pause(g, False, who, root), "新規エントリーを再開します。", "再開する", pin=True)
+                    raise Refused(409, "新規だけの停止は、入っていません。" + P.still_held(g, root))
+                left = P.still_held(g, root, P.PAUSED)
+                return Plan(lambda: P.pause(g, False, who, root),
+                            f"新規の停止を解除します。{left}" if left else "新規エントリーを再開します。",
+                            "解除する" if left else "再開する", pin=True)
             case "cancel":
                 w = next((w for w in C.read_control(g)["windows"] if f"{w['from']}-{w['to']}" == key), None)
                 if w is None:
                     raise Refused(409, "その予定は、もうありません。")
-                then = "いまの休みが終わり、すぐに取引できるようになります。" if w["from"] <= C.server_now(g) else \
-                    "この時間も、ふだんどおり取引します。"
+                on, left = w["from"] <= C.server_now(g), P.still_held(g, root, P.RESTING + P.window_text(g, w))
+                if left:
+                    then = ("いまの休みが終わります。" if on else "この時間の休みがなくなります。") + left
+                elif on:
+                    begins = "市場が開くと" if P.market_closed(g, root) else "すぐに"
+                    then = f"いまの休みが終わり、{begins}取引できるようになります。"
+                else:
+                    then = "この時間も、ふだんどおり取引します。"
                 return Plan(lambda: P.cancel(g, key, who, root), f"{P.window_text(g, w)} を取り消します。{then}",
                             "取り消す", pin=True)
             case "remove":
-                return Plan(lambda: P.remove(g, key, who, root), P.remove_question(key), "外す", ends=True)
+                return Plan(lambda: P.remove(g, key, who, root), P.remove_question(key, root), "外す", ends=True)
             case "restart":
+                early = ("いまは 1 日の損失の上限で止まっています。起動し直すと、EA が今日の損失を数え直すので、今日のうちに取引を"
+                         "再開することがあります。" if P.day_limit_until(g, root) else "")
                 return Plan(lambda: P.restart(g, who, root), "本番の MT5 を閉じて、起動し直します。終わるまで 2〜4 分かかり、"
-                            "その間 EA は動きません。損切りと利確は XM のサーバーに残ります。", "再起動する")
+                            f"その間 EA は動きません。損切りと利確は XM のサーバーに残ります。{early}", "再起動する")
             case "restart_ops":                             # after a merge, away from the PC (human request 2026-12-25)
                 store = af.AutofixStore(self.views.autofix)
-                return Plan(lambda: post_merge.ask_ops_restart(store), "PC の ops を再起動して、main に入っている新しいコードに"
-                            "切り替えます。1 分ほど、アプリと Discord の操作が使えません。EA と建玉には影響しません。",
+                return Plan(lambda: post_merge.ask_ops_restart(store, eq_busy=self.eq_busy),
+                            "PC の ops を再起動して、main に入っている新しいコードに切り替えます。1 分ほど、アプリと Discord の操作が"
+                            "使えません。EA と建玉には影響しません。",
                             "再起動する", account=False)
             case "promote" | "skip":
                 self._still_open("candidate", key)
                 on = op == "promote"
-                return Plan(lambda: P.decide(g, key, on, who, root),
-                            f"`{name}` を本番に昇格します。15 分ごとの GOLD ワーカーが本番の EA に組み込み、実際のお金で取引を始めます。"
-                            if on else f"`{name}` を見送ります。デモのフォワードからも外れます。",
+                return Plan(lambda: P.decide(g, key, on, who, root), P.promote_question(key, root)
+                            if on else f"{P.version_ja(name, version)}を見送ります。デモのフォワードからも外れます。",
                             "本番に昇格" if on else "見送る", pin=on, ends=not on, ref=f"module/{key}")
             case "merge" | "discard":
                 self._still_open("fix", key)
@@ -218,8 +232,11 @@ class Actions:
         return {"id": job["id"]}
 
     async def _work(self, job: dict, plan: Plan, device: dict) -> None:
-        text = await asyncio.to_thread(P.attempt, plan.work)
-        job.update(done=True, ok=text.startswith(WORKED), text=text)
+        text = await asyncio.to_thread(P.attempt, plan.work, account=plan.account and not plan.ref)
+        ok = text.startswith(WORKED)
+        if plan.account and not plan.ref and RH.running(self.views.root):     # ref: 昇格 / 見送る, in the real books
+            text = REHEARSAL + text
+        job.update(done=True, ok=ok, text=text)
         if plan.ref and job["ok"]:
             self.notifier.store.answered(plan.ref)
         with suppress(TimeoutError):
@@ -251,7 +268,7 @@ class Actions:
                 raise Refused(403, "暗証番号がまだありません。設定の画面で決めてください。")
             tries, until = json.loads(store.meta("pin_tries") or "[0, 0]")
             if self.clock() < until:
-                raise Refused(403, f"暗証番号が続けて違ったので、あと {(until - self.clock()) / 60:.0f} 分は使えません。"
+                raise Refused(403, f"暗証番号が続けて違ったので、あと {ceil((until - self.clock()) / 60)} 分は使えません。"
                                    "急ぐときは、Discord の操作パネルを使ってください。")
             salt, want = (bytes.fromhex(x) for x in kept.split(":"))
             if secrets.compare_digest(await asyncio.to_thread(_scrypt, digits(typed), salt), want):
@@ -263,8 +280,8 @@ class Actions:
         if not locked:
             raise Refused(403, f"暗証番号が違います（あと {PIN_TRIES - tries} 回で、{PIN_LOCK_S // 60} 分間使えなくなります）")
         await self.notifier.tell(f"⚠ GOLD アプリの端末「{device['name']}」で、暗証番号が {PIN_TRIES} 回続けて違いました。"
-                                 f"{PIN_LOCK_S // 60} 分間使えなくしています。自分でなければ、`/gold_app` の `remove_all` で"
-                                 "すべての端末を解除してください。")
+                                 f"{PIN_LOCK_S // 60} 分間使えなくしています。自分でなければ、アプリの設定の「登録した端末」で解除するか、"
+                                 "Discord で `/gold_app` を `remove_all: True` で実行してください（すべての端末を解除します）。")
         raise Refused(403, f"暗証番号が違います。{PIN_LOCK_S // 60} 分間使えなくしました。")
 
     # ---- comments

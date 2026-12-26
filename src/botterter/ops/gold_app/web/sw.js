@@ -1,35 +1,24 @@
 // The app's service worker: it keeps the pages for when the PC cannot be reached, and shows the notifications.
 // The figures (/api/) are never kept here: the live screen keeps its last state itself and says how old it is.
-const CACHE = "gold-app";
-const SHELL = ["/", "/app.css", "/app.js", "/ui.js", "/md.js", "/net.js", "/act.js", "/charts.js", "/live.js",
-  "/results.js", "/strategy.js", "/lane.js", "/research.js", "/inbox.js", "/settings.js", "/manifest.webmanifest",
-  "/icon-180.png", "/icon-192.png", "/icon-512.png"];
-const PATIENCE_MS = 4000;                             // then the kept page is shown,
-const SILENT_MS = 20000;                              // and for so long the other files are not asked for either
-let silentSince = -SILENT_MS;
+const CACHE = "gold-app-{{version}}";                 // the pages of one version: an update comes whole or not at all
+const SHELL = ["/", "/app.css", "/late.js", "/app.js", "/ui.js", "/md.js", "/net.js", "/act.js", "/charts.js",
+  "/live.js", "/results.js", "/strategy.js", "/lane.js", "/research.js", "/inbox.js", "/settings.js",
+  "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png"];
 
-self.addEventListener("install", (e) => e.waitUntil(
-  caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
-self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("install", (e) => {
+  // The figures go past this worker where the browser can do that (Chrome): asked for each of them it was never at
+  // rest, and a new one had to wait up to 5 minutes for its turn. Safari changes them between two requests.
+  e.addRoutes?.({condition: {urlPattern: "/api/*"}, source: "network"});
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((p) => new Request(p, {cache: "reload"}))))
+    .then(() => self.skipWaiting()));
+});
+self.addEventListener("activate", (e) => e.waitUntil(caches.keys()
+  .then((all) => Promise.all(all.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+  .then(() => self.clients.claim())));
 
 async function page(request) {
-  const cache = await caches.open(CACHE);
-  const kept = await cache.match(request, {ignoreSearch: true});
-  if (kept && performance.now() - silentSince < SILENT_MS) return kept;
-  try {
-    // by its address: a request to open a page cannot be repeated with options of our own
-    const r = await fetch(request.url, {credentials: "same-origin", cache: "no-cache",
-      signal: AbortSignal.timeout(kept ? PATIENCE_MS : 20000)});
-    if (r.ok) {
-      await cache.put(request.url, r.clone());
-      return r;
-    }
-    return kept ?? r;                                 // Tailscale's own error page while ops is down
-  } catch (e) {
-    silentSince = performance.now();
-    if (kept) return kept;
-    throw e;
-  }
+  const kept = await (await caches.open(CACHE)).match(request, {ignoreSearch: true});
+  return kept ?? fetch(request);
 }
 
 self.addEventListener("fetch", (e) => {

@@ -25,6 +25,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
+from botterter.agent.report import warnings_ja
 from botterter.fsutil import replace_atomic
 from botterter.fx.gold import comments
 from botterter.fx.gold import control as C
@@ -268,6 +269,7 @@ def build(tmp: Path, now_s: float = NOW) -> SimpleNamespace:
         clock[0] = now_s
         _live(world)
         _papers(world, clock)
+        _watched(world)
     world.views = {"root": root, "settings": lambda: (cfg, g), "autofix": root / "autofix", "clock": lambda: now_s}
     return world
 
@@ -379,6 +381,14 @@ def _live(w: SimpleNamespace) -> None:
     write_status(g, w.now, *w.account, w.positions)
 
 
+def _watched(w: SimpleNamespace) -> None:
+    """The demo's EA and the worker run, and the watch found nothing wrong with them."""
+    st = w.root / "state"
+    for p, x in ((st / "gold_watch.json", {"alerted": {}}), (st / "fx" / "gold" / "host_fwd.json", {}),
+                 (st / "fx" / "gold" / "worker_status.json", {})):
+        p.write_text(json.dumps(x), encoding="utf-8")
+
+
 def _papers(w: SimpleNamespace, clock: list[float]) -> None:
     """日報, comments, the questions for the human and a fix that waits."""
     out, path = [], w.root / "state" / "gold_agent_runs.jsonl"
@@ -391,13 +401,14 @@ def _papers(w: SimpleNamespace, clock: list[float]) -> None:
         out.append({"run_id": run, "started": ts, "finished": ts + 2400 + 60 * k,
                     "strategies": [{"name": "gold_sample_next", "version": "x"}] if k == 6 else [],
                     "candidates_touched": {"gold_tests": k},
-                    "warnings": ["テスト回数の上限に達しました"] if k == 3 else [],
+                    "warnings": ["wiki page missing: wiki/fx_gold/gold_sample_next.md"] if k == 3 else [],
                     "summary": REPORT.format(day=f"{day:%Y-%m-%d}", run=run, n=14 + k, gates=int(k == 6),
                                              answer=answer)})
         f = w.root / "reports" / "fx_gold" / "daily" / f"{day:%Y-%m-%d_%H%M}.md"
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(f"# GOLD EA（MT5 / XM KIWAMI極）日報 {day:%Y-%m-%d %H:%M}（実行ID `{run}`）\n\n## エージェントの報告\n\n"
-                     f"{out[-1]['summary']}\n## 検証結果（自動集計）\n\n_ゲートで検証した戦略はありません_\n", encoding="utf-8")
+        checks = ["## ⚠ 要確認", *warnings_ja(out[-1]["warnings"]), "", ""] if out[-1]["warnings"] else []
+        f.write_text(f"# GOLD EA（MT5 / XM KIWAMI極）日報 {day:%Y-%m-%d %H:%M}（実行ID `{run}`）\n\n" + "\n".join(checks)
+                     + f"## エージェントの報告\n\n{out[-1]['summary']}\n## 検証結果（自動集計）\n\n_ゲートで検証した戦略はありません_\n", encoding="utf-8")
     path.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in out), encoding="utf-8")
     w.runs = [x["run_id"] for x in out]
     comments.record_post("900", w.runs[4], "daily", w.root)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -70,37 +71,75 @@ def _jst(iso: str | None) -> str:
         return iso
 
 
-def _warning_ja(w: str) -> str:
-    """Plain Japanese for the runner's fixed warnings (equity and FX 日報)."""
-    import re
+# the runner's fixed warnings (agent/research.py) in plain Japanese, for the equity, FX and GOLD 日報 and the GOLD posts.
+# {0}, {1}: the groups. Each must stay true: a failed review is not done again, a rejected version leaves the demo
+_WARNINGS_JA = (
+    (r"agent exit=(\S+) subtype=\S+ api_error=429", "研究エージェントが Claude の利用上限で途中終了しました（終了コード {0}）"),
+    (r"agent exit=(\S+) subtype=\S+ api_error=\S+", "研究エージェントがエラーで途中終了しました（終了コード {0}）"),
+    (r"agent timed out and was killed", "研究エージェントが制限時間を超えたため停止しました"),
+    (r"Claude の利用上限に達したため、この回は途中で終了しました: (?P<en>.*)。次の (\S+) 時間の定時実行は自動でスキップします",
+     "Claude の利用上限に達したため、この回は途中で終わりました。次の {1} 時間の定時実行は見送ります"),
+    (r"could not read \S+: .*", "研究が書いた日報のファイルを読めませんでした。日報の本文が短いか、ないことがあります"),
+    (r"PROTECTED FILES CHANGED \(restored (.*), quarantined (.*)\)",
+     "保護されたファイルが変更されていたため、元に戻しました（戻したもの: {0}。よけたもの: {1}）"),
+    (r"APPEND-ONLY RECORDS CHANGED .*", "追記専用の記録が変更されていたため、元に戻しました"),
+    (r"(\S+) passed the gate but its re-validation ended in an error twice -> not judged, run the gate again \((.*)\)",
+     "{0} はゲートに合格しましたが、再検証が2回ともエラーで未判定です。ゲートの再実行が必要です（{1}）"),
+    (r"(\S+) reached paper but FAILED re-validation -> rejected", "{0} はゲートに合格しましたが、再検証で不合格になりました"),
+    (r"(\S+) was written but never recorded through the gate", "{0} は作成されましたが、ゲートを通していません"),
+    (r"(\S+) was written but never run through `botterter fx gold test`",
+     "{0} は作成されましたが、テスターで一度も試していません"),
+    (r"wiki page missing: (\S+)", "wiki のページがありません: {0}"),
+    (r"(\S+) rejected by the independent reviewer: (.*)", "{0} は独立レビューで却下されました（{1}）"),
+    (r"(\S+)@(\S+) rejected by the independent reviewer \(removed from the forward host\): .*",
+     "`{0}` v{1} は独立レビューで却下されました。デモのフォワードでは動かしません。本番の取引には影響しません"),
+    (r"review of (\S+)@(\S+) failed: .*", "`{0}` v{1} の独立レビューが終わりませんでした。判定は付いていません"),
+    (r"review of (\S+) failed: .*", "{0} の独立レビューが終わりませんでした。判定は付いていません"),
+    (r"GOLD RECORDS WRITTEN DURING THE RESEARCH RUN REMOVED: (\S+) rows of (\S+) .*",
+     "研究の間に書き込まれた GOLD の記録（{1}）{0} 行を取り消しました。アプリと Discord での答えは残っています"),
+    (r"gold_answers.json is not JSON: .*",
+     "コメントへの回答の一覧を読めませんでした。コメントは未回答のまま残り、次の GOLD の研究が答えます"),
+    (r"research/gold_answers.json names unknown comment ids (.*)",
+     "研究が、存在しないコメント（{0}）に答えました。その分は記録していません"),
+    (r"TAINTED \([^)]*\): ([^\s:]+) ?([^:]*).*",
+     "`{0}` {1} は無効になりました。記録のないテストが見つかったためです。フォワードのデモか本番の口座で動いていれば、そこからも"
+     "外します"),
+    (r"tester journal scan failed: .*", "記録のないテストがないかを調べられませんでした。PC の自動処理が、もう一度調べます"),
+)
+_TABLES_JA = {"gate_results": "ゲートの結果", "forward_events": "フォワードの出入り", "forward_slots": "フォワードの枠",
+              "approvals": "昇格の答え"}
 
-    m = re.match(r"agent exit=(\S+) subtype=(\S+) api_error=(\S+)", w)
-    if m:
-        why = "Claude の利用上限" if m.group(3) == "429" else "エラー"
-        return f"研究エージェントが{why}で途中終了しました（終了コード {m.group(1)}）"
-    if w == "agent timed out and was killed":
-        return "研究エージェントが制限時間を超えたため停止しました"
-    m = re.match(r"(\S+) passed the gate but its re-validation ended in an error twice -> not judged, "
-                 r"run the gate again \((.*)\)$", w, flags=re.S)
-    if m:
-        return f"{m.group(1)} はゲートに合格しましたが、再検証が2回ともエラーで未判定です。ゲートの再実行が必要です（{m.group(2)}）"
-    m = re.match(r"(\S+) was written but never recorded through the gate", w)
-    if m:
-        return f"{m.group(1)} は作成されましたが、ゲートを通していません"
-    m = re.match(r"(\S+) was written but never run through `botterter fx gold test`", w)
-    if m:
-        return f"{m.group(1)} は作成されましたが、テスターで一度も試していません"
-    m = re.match(r"wiki page missing: (\S+)", w)
-    if m:
-        return f"wiki のページがありません: {m.group(1)}"
-    m = re.match(r"(\S+) rejected by the independent reviewer: (.*)", w)
-    if m:
-        return f"{m.group(1)} は独立レビューで却下されました（{m.group(2)}）"
-    if w.startswith("PROTECTED FILES CHANGED"):
-        return "保護されたファイルが変更されていたため、元に戻しました（" + w.split("(", 1)[-1]
-    if w.startswith("APPEND-ONLY RECORDS CHANGED"):
-        return "追記専用の記録が変更されていたため、元に戻しました（" + w.split("(", 1)[-1]
-    return w
+
+def in_japanese(raw: str, table: tuple, names: dict[str, str]) -> tuple[str, str] | None:
+    """(the Japanese of the first pattern of `table` that fits all of `raw`, the English to show behind it: all of it,
+    or the pattern's group "en"). A group is shown by its name in `names`, a Python list by its items."""
+    def shown(x: str) -> str:
+        if x.startswith("["):
+            return "、".join(re.sub(r"""[\[\]'"]""", "", x).split(", ")) or "なし"
+        return names.get(x, x)
+
+    for pattern, text in table:
+        if m := re.fullmatch(pattern, raw, flags=re.S):
+            return text.format(*map(shown, m.groups())), m.groupdict().get("en", raw)
+    return None
+
+
+def listed(said: list[tuple[str, str]]) -> list[str]:
+    """[(Japanese, the English behind it)] as the lines of a list, the English under it (human decision 2026-12-25)."""
+    english = " / ".join(" ".join(en.split())[:300] for _, en in said if en)
+    return [f"- {ja}" for ja, _ in said] + (["", f"詳細（英語）: {english[:1500]}"] if english else [])
+
+
+def _warning_ja(w: str) -> tuple[str, str]:
+    if said := in_japanese(w, _WARNINGS_JA, _TABLES_JA):
+        return said
+    if re.search("[ぁ-ん]", w):
+        return w, ""
+    return "説明を用意していない警告です。内容は英語の詳細にあります", w
+
+
+def warnings_ja(warnings: list[str]) -> list[str]:
+    return listed([_warning_ja(w) for w in warnings])
 
 
 def _eq_pipeline_lines() -> list[str]:
@@ -170,8 +209,6 @@ def _gold_pipeline_lines() -> list[str]:
 
 def _fx_pipeline_lines() -> list[str]:
     """FX facts for the FX 日報 (never in the HL or equity one)."""
-    import re
-
     from ..fx.gate import registry
 
     by_status: dict[str, int] = {}
@@ -223,7 +260,7 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
              "gold": "GOLD EA（MT5 / XM KIWAMI極）日報"}.get(domain, "日報")
     lines = [f"# {title} {day}（{'実行ID' if ja else 'agent run'} `{rec.run_id}`）", ""]
     if rec.warnings:
-        lines += ["## ⚠ 要確認", *[f"- {_warning_ja(w) if ja else w}" for w in rec.warnings], ""]
+        lines += ["## ⚠ 要確認", *(warnings_ja(rec.warnings) if ja else [f"- {w}" for w in rec.warnings]), ""]
     summary = rec.summary.strip()
     if ja and summary and len(summary) < 200 and ("limit" in summary.lower() and "hit" in summary.lower()):
         summary = "_（Claude の利用上限に達したため、報告を書く前に終了しました）_"

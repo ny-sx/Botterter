@@ -18,18 +18,34 @@ PARTS = ("why", "entry", "exit", "weak")
 MAX_LEN = 120
 FAMILY_JA = {"gold_breakout": "ブレイクアウト", "gold_reversion": "逆張り", "gold_session": "時間帯", "gold_trend": "順張り",
              "gold_pattern": "値動きの形", "gold_other": "その他"}
+_KEPT: dict[Path, tuple[tuple[int, int], object]] = {}      # file -> (its time and size, what it says)
+
+
+def _parsed(p: Path) -> object:
+    try:
+        return yaml.safe_load(p.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as e:
+        log.warning("%s cannot be read: %s", p.name, e)
+        return None
 
 
 def _entry(file: str, name: str, root: Path | None) -> object:
-    """What a file says about a module, or None. A broken file must stop neither a post nor a page."""
+    """What a file says about a module, or None. A broken file must stop neither a post nor a page.
+
+    (2026-12-25) Parsed again only when the file changed: a page of the app asks up to 70 times, and each time took 4 ms
+    for 40 modules. The pages run in threads: at worst two of them parse the same file."""
+    p = paths(root).strategies / file
     try:
-        d = yaml.safe_load((paths(root).strategies / file).read_text(encoding="utf-8"))
+        st = p.stat()
+        kept = _KEPT.get(p)
+        if kept is None or kept[0] != (st.st_mtime_ns, st.st_size):
+            kept = _KEPT[p] = (st.st_mtime_ns, st.st_size), _parsed(p)
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+    except OSError as e:
         log.warning("%s cannot be read: %s", file, e)
         return None
-    return d.get(name) if isinstance(d, dict) else None
+    return kept[1].get(name) if isinstance(kept[1], dict) else None
 
 
 def written_summary(name: str, root: Path | None = None) -> str | None:

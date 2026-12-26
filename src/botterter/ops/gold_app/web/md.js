@@ -6,6 +6,10 @@ const MODULE = /^gold_[a-z0-9_]+(@[0-9a-f]{6,})?$/;
 
 export const code = (t) => MODULE.test(t) ? h("a", {class: "mod", href: `#/module/${t}`}, t) : h("code", {}, t);
 
+/** A version of a module by its name; with the version's tag where two versions of it stand side by side. */
+export const named = (m) => [h("a", {class: "mod", href: `#/module/${m.name}${m.version ? `@${m.version}` : ""}`},
+  m.name), m.tag && h("small", {}, ` 版 ${m.tag}`)];
+
 export function inline(text) {
   const out = [];
   let at = 0;

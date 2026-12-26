@@ -711,7 +711,7 @@ def test_a_long_gate_run_is_not_a_dead_worker(tmp_path, root):
     os.utime(lock, (time.time() - 86400,) * 2)                  # a dead process's lock does not hide it
     w.state["alerted"].clear()
     assert len(look(90)) == 1
-    assert look(5) == [] and len(look(90)) == 1                 # it ran again and died again: told again
+    assert ["また動いています" in t for t in look(5)] == [True] and len(look(90)) == 1        # and it died again
 
 
 def test_the_framework_adopts_a_position_with_its_stop_and_logs_skips_per_module():
@@ -728,7 +728,13 @@ def test_the_framework_adopts_a_position_with_its_stop_and_logs_skips_per_module
         assert f'"{reason}"' in fw, reason
 
 
-def test_the_watch_alerts_on_an_unread_calendar_only_when_it_lasts(tmp_path, root):
+@pytest.fixture
+def open_market(monkeypatch):
+    """Also when the tests run at the weekend: a fault is not confirmed while gold does not trade."""
+    monkeypatch.setattr("botterter.fx.gold.control.in_hours", lambda limits, now: True)
+
+
+def test_the_watch_alerts_on_an_unread_calendar_only_when_it_lasts(tmp_path, root, open_market):
     """The EA writes news_ok=0 before its first calendar read (a restart, the first tick after a weekend)."""
     from botterter.ops.gold_watch import GoldWatch
 
@@ -760,7 +766,7 @@ def test_the_watch_alerts_on_an_unread_calendar_only_when_it_lasts(tmp_path, roo
     assert alerts(t0 + 400360, "0") == 1                                    # a new failure after a recovery
 
 
-def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root):
+def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root, open_market):
     """Rehearsal 2026-12-25: without the USDJPY rate no lot size can be computed, and every signal is skipped. One read
     is normal (the terminal loads the rate after its start); a build from before that day has no price_ok line."""
     from botterter.ops.gold_watch import GoldWatch
@@ -793,11 +799,11 @@ def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root):
     assert sum("本番の EA" in t for t in first) == 1 and sum("フォワード用の EA" in t for t in first) == 1
     assert told(720, price_ok="0") == []
     over = told(840, price_ok="1")
-    assert len(over) == 1 and over[0].startswith("✅ GOLD 本番の EA")
+    assert [t[:14] for t in over] == ["✅ GOLD 本番の EA が"[:14], "✅ GOLD フォワード用の EA"[:14]]
     assert told(960, price_ok="0") == [] and len(told(1080, price_ok="0")) == 2   # a new failure after a recovery
 
 
-def test_the_live_calendar_alert_also_needs_a_second_read(tmp_path, root):
+def test_the_live_calendar_alert_also_needs_a_second_read(tmp_path, root, open_market):
     from botterter.ops.gold_watch import GoldWatch
 
     cfg, g = _live_cfg(tmp_path, root)

@@ -28,7 +28,7 @@ KEEP_DAYS = 365
 
 # what a device is notified of: (key, its name in the app, a phone's first choice). A PC starts with everything off,
 # or each notification would ring twice
-CATEGORIES = (("live", "本番の警報", True), ("todo", "答えが要るもの", True), ("result", "本番の成績", True),
+CATEGORIES = (("live", "本番の警報・動き", True), ("todo", "答えが要るもの", True), ("result", "本番の成績", True),
               ("research", "研究の日報", True), ("gate", "ゲートの結果", True), ("fault", "故障・警告", True),
               ("test", "バックテスト", False), ("forward", "フォワードの状況", False),
               ("modules", "戦略の一覧", False))
@@ -66,13 +66,13 @@ class Store:
             db.execute("insert or replace into meta (key, value) values (?, ?)", (key, value))
 
     # ---- devices
-    def add_device(self, name: str, phone: bool, now_s: float | None = None) -> str:
-        """Register a device; the token for its cookie, which is not kept."""
+    def add_device(self, name: str, phone: bool, now_s: float | None = None, origin: str | None = None) -> str:
+        """Register a device; the token for its cookie, which is not kept. origin: the app's address there."""
         token, now = secrets.token_urlsafe(32), time.time() if now_s is None else now_s
         with self._db() as db:
-            db.execute("insert into devices (name, phone, token_hash, created, seen, prefs_json) values "
-                       "(?, ?, ?, ?, ?, ?)", (name, int(phone), _hash(token), now, now,
-                                              json.dumps({k: phone and first for k, _, first in CATEGORIES})))
+            db.execute("insert into devices (name, phone, token_hash, created, seen, origin, prefs_json) values "
+                       "(?, ?, ?, ?, ?, ?, ?)", (name, int(phone), _hash(token), now, now, origin,
+                                                 json.dumps({k: phone and first for k, _, first in CATEGORIES})))
         return token
 
     @staticmethod

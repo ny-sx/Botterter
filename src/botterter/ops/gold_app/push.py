@@ -107,10 +107,12 @@ class Vapid:
 
 
 def payload(title: str, text: str, url: str, badge: int) -> bytes:
+    """badge is in there twice: iOS reads the number for the icon in the notification up to version 18, from 26 on only
+    outside of it (WebKit bugs 293457 and 297907)."""
     body = plain(text)
     note = {"title": title, "lang": "ja", "dir": "ltr", "navigate": url, "silent": False, "app_badge": str(badge),
             "body": body if len(body) <= MAX_BODY else body[:MAX_BODY - 1] + "…"}
-    return json.dumps({"web_push": 8030, "notification": note}, ensure_ascii=False).encode()
+    return json.dumps({"web_push": 8030, "notification": note, "app_badge": str(badge)}, ensure_ascii=False).encode()
 
 
 @cache
