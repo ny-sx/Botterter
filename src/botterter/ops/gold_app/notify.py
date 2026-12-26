@@ -18,13 +18,14 @@ from ..protected import RUNTIME_DIR
 from .fan import describe
 from .push import GONE, Vapid, payload, send
 from .store import CATEGORIES, Store
-from .text import sign
+from .text import in_app, sign
 
 log = logging.getLogger(__name__)
 RETRY_S = (5, 30, 120)                      # waits after a failed attempt
 TEST_S = 10                                 # a test notification comes so much later: time to lock the phone
 TITLE = {key: name for key, name, _ in CATEGORIES}
 ALARM = ("⚠", "🛑", "⛔", "🔔")              # what a post about a fault or a stop begins with
+GOOD = ("✅", "ℹ", "♻", "⬆", "🔄", "🗑")     # its end, or the answer to a press
 URGENT = ("live", "todo", "fault")          # these wake a phone that saves power
 
 
@@ -32,7 +33,7 @@ def title(category: str, text: str) -> str:
     """(2026-12-25) the end of a fault and the answer to a press do not ring as an alarm."""
     if category == "live":
         return "本番の警報" if sign(text) in ALARM else "本番のお知らせ"
-    return "お知らせ" if category == "fault" and sign(text) in ("✅", "ℹ") else TITLE[category]
+    return "お知らせ" if category == "fault" and sign(text) in GOOD else TITLE[category]
 
 
 class Notifier:
@@ -66,12 +67,13 @@ class Notifier:
             return
         d = describe({**ev, "text": text})
         item = self.store.add(**d, now_s=self.clock())
-        self.outbox.put_nowait({"id": item, "category": d["category"], "text": d["text"]})
+        if not ev.get("quiet"):                     # what went as it should only stands in the inbox
+            self.outbox.put_nowait({"id": item, "category": d["category"], "text": d["text"]})
 
     async def tell(self, text: str) -> None:
         """About the app itself: on Discord, and in the inbox without a notification."""
         await self.say.put({"kind": "gold_live", "domain": "gold", "text": text})
-        self.store.add("fault", text, now_s=self.clock())
+        self.store.add("fault", text, "page/settings", now_s=self.clock())
 
     def idle(self) -> bool:
         """Every notification was sent or given up (ops restarts after a merge only then)."""
@@ -92,16 +94,20 @@ class Notifier:
                     "text": "テスト通知です。これが見えれば、本番の警報もこの端末に届きます。"}, ())
         self.spawn(go())
 
-    async def done(self, text: str, device: dict, account: bool, shown: bool) -> None:
-        """The outcome of an operation from the app: on Discord, in the inbox, and about the account on the devices too,
-        but not on the one whose page has it already (shown)."""
+    async def done(self, text: str, device: dict, account: bool, shown: bool, ok: bool = True,
+                   ref: str | None = None) -> None:
+        """The outcome of an operation from the app: on Discord and in the inbox. About the account, or when it did not
+        work (2026-12-26: a merge that failed was silent), on the devices too, but not on the one whose page has it
+        already (shown). ref: what was answered."""
         await self.say.put({"kind": "gold_live" if account else "autofix", "domain": "gold",
                             "text": f"アプリ（{device['name']}）から: {text}"})
-        category = "live" if account else "research"
+        answer = ok and (ref or "").startswith("decision/")
+        category = "live" if account else "research" if answer else "fault"
+        text = in_app(text, ours=True)
         item = self.store.add(category, text, now_s=self.clock())
         if shown:
             self.store.mark_read(item)
-        if account:
+        if account or not ok:
             self.outbox.put_nowait({"id": item, "category": category, "text": text,
                                     "but": device["id"] if shown else None})
 

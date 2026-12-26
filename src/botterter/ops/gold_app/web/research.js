@@ -1,7 +1,7 @@
 // 研究: the 日報 of the research runs, and the human's comments for the next one.
 import {inline, md} from "./md.js";
-import {api, upload} from "./net.js";
-import {ago, clock, day, empty, h, icon, item, line, list, more, num, press, say, small, stamp} from "./ui.js";
+import {api, reason, upload} from "./net.js";
+import {ago, clock, empty, h, icon, item, line, list, more, num, press, say, small, stamp, when} from "./ui.js";
 
 const MAX_IMAGES = 4;                                 // as on the PC (actions.py)
 const LONG_SIDE = 2000;                               // px of an image as it is sent: a chart stays readable
@@ -70,26 +70,46 @@ function composer(run, hint, again) {
     press(go)({currentTarget: send}).then(change);
   }}, shown, box, h("div", {class: "tools"}, h("label", {class: "round"}, icon("image"), pick), send));
   box.addEventListener("input", change);
-  pick.addEventListener("change", () => add().catch((e) => say("fault", e.message)));
+  pick.addEventListener("change", () => add().catch((e) => say("fault", reason(e))));
   requestAnimationFrame(change);                      // its height, once it is on the page
   return form;
 }
 
 // ---------------------------------------------------------------- the 日報
+/** What the runs do: now, next, and the last one if it was left out. */
+function runs(x) {
+  if (!x) return null;
+  const took = x.minutes?.map((m) => num(m));
+  const long = took && `最近は ${took[0] === took[1] ? took[0] : took.join("〜")} 分`;
+  const now = {running: () => [h("b", {}, "研究中です"), `（${clock(x.since)} から${long ? `。${long}` : ""}）`],
+    waiting: () => [h("b", {}, "研究は、PC が空くのを待っています"), x.since && `（${clock(x.since)} から）`],
+    after: () => [h("b", {}, "研究の後片づけ中です")]}[x.state]?.();
+  return h("section", {class: "group top"}, now && h("p", {}, now),
+    x.at && h(now ? "small" : "p", {}, "次の研究は ", h(now ? "span" : "b", {}, when(x.at)), " から",
+      !now && long && h("small", {}, `（${long}）`)),
+    x.skipped && small(`${stamp(x.skipped.ts)} の研究は見送りました（${x.skipped.why}）。`));
+}
+
+const work = (w) => item(null, h("p", {}, inline(w.title)), h("p", {class: "small"}, inline(w.text)),
+  h("p", {class: "small"}, `${w.kind === "decision" ? "あなたの答え" : "自動修正からの提案"}　${stamp(w.ts)}`));
+
 export async function reports({again}) {
   const d = await api("reports");
   const row = (r) => item(`#/report/${r.run_id}`,
-    line(h("b", {}, `${day(r.ts)} ${clock(r.ts)}`), h("small", {}, ago(r.ts))),
+    line(h("b", {}, when(r.ts)), h("small", {}, ago(r.ts))),
     r.lead && h("p", {class: "clamp"}, r.lead),
     h("p", {class: "small"}, `テスト ${r.tests} 回`, r.gates.length > 0 && `　ゲート依頼 ${r.gates.length} 本`,
       r.comments > 0 && `　コメント ${r.comments} 件`, r.warnings > 0 && `　警告 ${r.warnings} 件`));
-  return h("div", {class: "cols wide-left"},
+  return h("div", {}, runs(d.next), h("div", {class: "cols wide-left"},
     h("div", {}, list("日報", d.reports.length ? more("reports", d.reports, 5, (xs) => h("div", {}, xs.map(row)))
       : empty("研究の日報は、まだありません"))),
-    h("div", {}, h("section", {class: "group"}, h("h2", {}, "研究へのコメント"),
+    h("div", {}, d.work.length > 0 && [list(`PC での作業待ち ${d.work.length} 件`,
+      more("work", d.work, 5, (xs) => h("div", {}, xs.map(work)))),
+    small("PC の Claude が、作業を終えたときに消します。あなたが押すものはありません。")],
+    h("section", {class: "group"}, h("h2", {}, "研究へのコメント"),
       composer("", "試してほしいこと、気づいたこと", again),
       d.comments.length ? more("comments", d.comments, 5, (xs) => h("div", {}, xs.map((c) => comment(c, true))))
-        : small("コメントは、次の研究が必ず読んで日報で答えます。"))));
+        : small("コメントは、次の研究が必ず読んで日報で答えます。")))));
 }
 
 /** The 日報 without its title lines: the page has its own. */
@@ -105,8 +125,8 @@ export async function report({args: [run], again}) {
     d.older ? h("a", {href: `#/report/${d.older}`}, icon("back"), "前の日報") : h("span", {}),
     d.newer && h("a", {href: `#/report/${d.newer}`}, "次の日報", icon("next")));
   return h("div", {class: "read"},
-    h("section", {class: "group top"}, h("h2", {class: "title"}, `${day(d.ts)} ${clock(d.ts)}`),
-      small(`研究の時間 ${num(d.minutes)} 分　実行 ID ${run}`)),
+    h("section", {class: "group top"}, h("h2", {class: "title"}, when(d.ts)),
+      small(`研究の時間 ${num(d.minutes)} 分`)),
     h("article", {class: "paper"}, md(body(d.text))),
     h("section", {class: "group"}, h("h2", {}, "コメント"), d.comments.map((c) => comment(c)),
       composer(run, "この日報にコメントする", again)), turn);

@@ -36,7 +36,7 @@ from .. import autofix_watch as af
 from .. import gold_panel as P
 from .. import post_merge
 from .notify import Notifier
-from .text import REHEARSAL, words
+from .text import in_app, REHEARSAL, words
 from .views import Views
 
 log = logging.getLogger(__name__)
@@ -148,14 +148,14 @@ class Actions:
                 question = P.resume_question(g, root)
                 if question is None:
                     raise Refused(409, P.nothing_to_lift(g, root))
-                return Plan(lambda: P.resume(g, who, root), question, "再開する", pin=True)
+                return Plan(lambda: P.resume(g, who, root), question, "取引を再開する", pin=True)
             case "unpause":
                 if not C.read_control(g)["pause"]:
                     raise Refused(409, "新規だけの停止は、入っていません。" + P.still_held(g, root))
                 left = P.still_held(g, root, P.PAUSED)
                 return Plan(lambda: P.pause(g, False, who, root),
                             f"新規の停止を解除します。{left}" if left else "新規エントリーを再開します。",
-                            "解除する" if left else "再開する", pin=True)
+                            "新規の停止を解除する" if left else "新規を再開する", pin=True)
             case "cancel":
                 w = next((w for w in C.read_control(g)["windows"] if f"{w['from']}-{w['to']}" == key), None)
                 if w is None:
@@ -169,41 +169,46 @@ class Actions:
                 else:
                     then = "この時間も、ふだんどおり取引します。"
                 return Plan(lambda: P.cancel(g, key, who, root), f"{P.window_text(g, w)} を取り消します。{then}",
-                            "取り消す", pin=True)
+                            "休みを終える" if on else "予定を取り消す", pin=True)
             case "remove":
-                return Plan(lambda: P.remove(g, key, who, root), P.remove_question(key, root), "外す", ends=True)
+                return Plan(lambda: P.remove(g, key, who, root), P.remove_question(key, root),
+                            f"{P.from_where(root)[0]}から外す", ends=True)
             case "restart":
                 early = ("いまは 1 日の損失の上限で止まっています。起動し直すと、EA が今日の損失を数え直すので、今日のうちに取引を"
                          "再開することがあります。" if P.day_limit_until(g, root) else "")
                 return Plan(lambda: P.restart(g, who, root), "本番の MT5 を閉じて、起動し直します。終わるまで 2〜4 分かかり、"
-                            f"その間 EA は動きません。損切りと利確は XM のサーバーに残ります。{early}", "再起動する")
+                            f"その間 EA は動きません。損切りと利確は XM のサーバーに残ります。{early}", "MT5 を再起動する")
             case "restart_ops":                             # after a merge, away from the PC (human request 2026-12-25)
                 store = af.AutofixStore(self.views.autofix)
                 return Plan(lambda: post_merge.ask_ops_restart(store, eq_busy=self.eq_busy),
-                            "PC の ops を再起動して、main に入っている新しいコードに切り替えます。1 分ほど、アプリと Discord の操作が"
-                            "使えません。EA と建玉には影響しません。",
-                            "再起動する", account=False)
+                            "アプリの本体（PC の ops）を再起動して、新しい版に切り替えます。始まってから 1 分ほど、アプリと Discord の"
+                            "操作が使えません。EA と建玉には影響しません。",
+                            "アプリの本体を再起動する", account=False)
             case "promote" | "skip":
                 self._still_open("candidate", key)
                 on = op == "promote"
                 return Plan(lambda: P.decide(g, key, on, who, root), P.promote_question(key, root)
-                            if on else f"{P.version_ja(name, version)}を見送ります。デモのフォワードからも外れます。",
+                            if on else f"{P.version_ja(name, version)}を見送ります。デモのフォワードからも外れ、この版はもう候補に"
+                            "戻りません。迷うときは、答えずに閉じておけます。"
+                            + ("リハーサル中でも、本物の記録に残ります。" if RH.running(root) else ""),
                             "本番に昇格" if on else "見送る", pin=on, ends=not on, ref=f"module/{key}")
             case "merge" | "discard":
-                self._still_open("fix", key)
+                fix = self._still_open("fix", key)["title"].removesuffix("を取り込みますか？")
                 store = af.AutofixStore(self.views.autofix)
                 if op == "merge":
-                    return Plan(lambda: af.merge(key, who, store), f"自動修正 `{key}` を main にマージします。本番のコードが変わります。",
-                                "Merge", pin=True, account=False, ref=f"fix/{key}")
-                return Plan(lambda: af.discard(key, who, store), f"自動修正 `{key}` を破棄します。同じ修正は、もう作られません。",
-                            "Discard", ends=True, account=False, ref=f"fix/{key}")
+                    return Plan(lambda: af.merge(key, who, store), f"{fix}を取り込みます。PC で動くプログラムが変わります。",
+                                "取り込む", pin=True, account=False, ref=f"fix/{key}")
+                return Plan(lambda: af.discard(key, who, store), f"{fix}を取り込みません。同じ修正は、もう作られません。",
+                            "取り込まない", ends=True, account=False, ref=f"fix/{key}")
             case "answer":
                 return Plan(self._answer(key, d, who), account=False, ref=f"decision/{key}")
         raise Refused(400, "この操作はありません")
 
-    def _still_open(self, kind: str, key: str) -> None:
-        if all((t["kind"], t["key"]) != (kind, key) for t in self.views.todo()):
+    def _still_open(self, kind: str, key: str) -> dict:
+        found = next((t for t in self.views.todo() if (t["kind"], t["key"]) == (kind, key)), None)
+        if found is None:
             raise Refused(409, "この質問には、もう答えが出ています。")
+        return found
 
     def _answer(self, key: str, d: dict, who: str) -> Callable[[], str]:
         """判断待ちへの回答: one of the options, own words, or 不要. A later answer replaces an earlier one."""
@@ -236,12 +241,12 @@ class Actions:
         ok = text.startswith(WORKED)
         if plan.account and not plan.ref and RH.running(self.views.root):     # ref: 昇格 / 見送る, in the real books
             text = REHEARSAL + text
-        job.update(done=True, ok=ok, text=text)
+        job.update(done=True, ok=ok, text=in_app(text, ours=True))
         if plan.ref and job["ok"]:
             self.notifier.store.answered(plan.ref)
         with suppress(TimeoutError):
             await asyncio.wait_for(job["shown"].wait(), SHOWN_S)
-        await self.notifier.done(text, device, plan.account, job["shown"].is_set())
+        await self.notifier.done(text, device, plan.account, job["shown"].is_set(), ok, plan.ref)
 
     def outcome(self, job_id: str) -> dict:
         job = self.jobs.get(job_id)

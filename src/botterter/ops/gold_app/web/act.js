@@ -4,14 +4,15 @@
 // where one is needed; the PC does it only if that is still the question. The outcome stands above the tabs, on
 // whatever page the human is by then.
 import {inline, md} from "./md.js";
-import {api, post, Refused, Unreachable} from "./net.js";
+import {api, CHECK, ours, post, reason, Refused, Unreachable} from "./net.js";
 import {fold, h, icon, press, say, sheet, small} from "./ui.js";
+import {behind, promotion} from "./weigh.js";
 
 const LATE_MS = 5000;                                 // 全停止 without an answer: the other ways to stop are shown
 const PATIENCE_MS = 6 * 60e3;                         // of silence; MT5 needs 2 to 4 minutes to start again
 const STOP_PATIENCE_MS = 90e3;                        // the EA has closed everything within a minute
 const WAITING = {kill: "停止の指示を出しました。全部決済されるのを待っています", restart: "MT5 を再起動しています（2〜4 分）",
-  restart_ops: "新しいコードを確かめています", merge: "マージしています", discard: "記録しています", answer: "記録しています",
+  restart_ops: "新しい版を確かめています", merge: "取り込んでいます", discard: "記録しています", answer: "記録しています",
   promote: "記録しています", skip: "記録しています"};
 const sleep = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
@@ -37,7 +38,7 @@ export function howToStop(e) {
   return h("div", {},
     e?.reached && h("p", {}, "アプリが動いていません。その間も、EA は取引を続けます。"),
     h("ol", {},
-      !e && way("登録した端末のアプリで、「本番」のいちばん上にある赤い「全停止」を押します。確認なしで、すぐ全部決済して止まります。"),
+      !e && way("登録した端末のアプリで、「本番」にある赤い「全停止」を押します。確認なしで、すぐ全部決済して止まります。"),
       !e?.reached && way("Discord で ", h("code", {}, "/gold_stop"), " を実行します。これも確認なしで、すぐ止まります。"),
       way(e?.reached ? "" : "どちらも返事をしないとき（PC か回線が落ちているとき）は、",
         "スマホの MT5 アプリで、EA が取引している口座（リハーサル中は 2 つ目のデモ口座）を開き、「トレード」で建玉の行を左にスワイプして閉じます。"),
@@ -84,7 +85,7 @@ export async function stopAll() {
     } else if (mine !== last || arrived > before) end();
     else {
       end("fault", "全停止が届いたか分かりません。");
-      otherWays(e.message, e);
+      otherWays(reason(e, CHECK), e);
     }
   }
 }
@@ -112,7 +113,7 @@ async function follow(op, id, end = say("wait", "", op)) {
       left -= Math.min(Date.now() - from, 21e3);      // a phone that slept meanwhile did not wait
       if (e instanceof Unreachable && left > 0) continue;
       const known = op === "kill" ? "停止の指示は PC に届いていますが、全部決済されたかは、まだ分かりません。" : "";
-      const text = `${known}${e.message}${e instanceof Refused ? "" : "結果は、つながったあとに「お知らせ」で確かめてください。"}`;
+      const text = `${known}${reason(e, CHECK)}${e instanceof Refused || !ours(e) ? "" : "結果は、つながったあとに「お知らせ」で確かめてください。"}`;
       end("fault", text);
       if (known) otherWays(text, e);
       break;
@@ -149,8 +150,8 @@ function ask(d, q, begun) {
         text.replaceChildren(md(q.question));
         wrong.textContent = "状況が変わりました。もう一度確かめてください。";
       } catch (err) {
-        if (wrong.isConnected) wrong.textContent = err.message;
-        else say("fault", err.message, d.op);         // the sheet was closed while the PC was asked
+        if (wrong.isConnected) wrong.textContent = reason(err, CHECK);
+        else say("fault", reason(err, CHECK), d.op);         // the sheet was closed while the PC was asked
       }
       if (pin) pin.value = "";
       go.disabled = false;
@@ -181,7 +182,7 @@ function answers(t, begun) {
     return h("div", {class: "pair"}, button("見送る", "", {op: "skip"}), button("本番に昇格", "strong", {op: "promote"}));
   }
   if (t.kind === "fix") {
-    return h("div", {class: "pair"}, button("Discard", "", {op: "discard"}), button("Merge", "strong", {op: "merge"}));
+    return h("div", {class: "pair"}, button("取り込まない", "", {op: "discard"}), button("取り込む", "strong", {op: "merge"}));
   }
   return h("div", {class: "options"},
     t.options.map((o, i) => button(o, "option", {op: "answer", option: i})),
@@ -190,14 +191,18 @@ function answers(t, begun) {
       h("button", {class: "text", type: "button", onclick: to({op: "answer", option: "drop"})}, "対応しない")));
 }
 
-const KIND = {candidate: "本番への昇格", fix: "自動修正", decision: "判断待ち"};
+const KIND = {candidate: "本番への昇格", fix: "自動修正", decision: "質問"};
 /** The buttons of a question, under the post that asked it. */
 export const reply = (t, begun) => h("div", {class: "ask"},
   t.answer && h("p", {class: "answer"}, icon("check"), h("span", {}, "いまの答え: ", inline(t.answer))),
   t.answer ? fold(`again:${t.ref}`, "答えを変える", () => answers(t, begun)) : answers(t, begun));
 
 /** A question over the page: its evidence, its buttons and where more is written. */
-export const question = (t) => sheet(KIND[t.kind], (close) => h("div", {}, h("h3", {}, inline(t.title)),
-  t.text && md(t.text), reply(t, close),
-  t.ref.startsWith("module/") && h("a", {class: "big", href: `#/${t.ref}`}, "この戦略を見る"),
-  t.kind === "fix" && t.post && h("a", {class: "big", href: `#/inbox/${t.post}`}, "変更の中身を見る")));
+export async function question(t) {
+  const d = await behind(t);
+  sheet(KIND[t.kind], (close) => h("div", {}, h("h3", {}, inline(t.title)), t.note && small(t.note),
+    d && promotion(d), t.text && (d ? fold(`why:${t.key}`, "くわしい根拠", () => md(t.text)) : md(t.text)), reply(t, close),
+    t.kind === "decision" && t.post && small("押すと、すぐに決まります。あとで、お知らせから変えられます。"),
+    t.ref.startsWith("module/") && h("a", {class: "big", href: `#/${t.ref}`}, "この戦略を開く"),
+    t.kind === "fix" && t.post && h("a", {class: "big", href: `#/inbox/${t.post}`}, "変更の中身を見る")));
+}

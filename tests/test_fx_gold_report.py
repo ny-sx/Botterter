@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -202,9 +203,17 @@ def test_a_gate_pass_says_its_evidence_tier(root, monkeypatch, summary, tier, ne
     monkeypatch.setattr(settings, "load_gold_settings", lambda cfg=None, root=None: {"forward": fw})
     r = {"name": "gold_a", "version": "v1", "passed": 1, "summary_json": json.dumps(summary), "checks_json": None}
     text = R.gate_text(r, root)
-    assert f"**合格（{tier}）**" in text and needs in text
+    assert text.startswith(f"✅ **GOLD ゲート 合格（{tier}）** `gold_a`\n") and needs in text
     failed = R.gate_text({**r, "passed": 0}, root)
-    assert "❌ **不合格**" in failed and tier not in failed and "本番候補まで" not in failed
+    assert failed.startswith("❌ **GOLD ゲート 不合格** `gold_a`\n") and tier not in failed and "本番候補まで" not in failed
+
+
+def test_the_texts_behind_a_post_are_kept_as_long_as_the_post(tmp_path):
+    for name, days in (("a.md", 100), ("b.md", 366), ("a.png", 15), ("b.png", 13)):
+        (f := tmp_path / name).write_text("x")
+        os.utime(f, (time.time() - days * 86400,) * 2)
+    R.prune(tmp_path)
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["a.md", "b.png"]
 
 
 def test_a_gate_pass_is_told_without_a_tier_when_the_settings_cannot_be_read(root, monkeypatch):
@@ -214,4 +223,4 @@ def test_a_gate_pass_is_told_without_a_tier_when_the_settings_cannot_be_read(roo
         raise ValueError("fx.yaml")
     monkeypatch.setattr(settings, "load_gold_settings", broken)
     text = R.gate_text({"name": "gold_a", "version": "v1", "passed": 1, "summary_json": "{}", "checks_json": None}, root)
-    assert "✅ **合格** →" in text and "本番候補まで" not in text
+    assert text.startswith("✅ **GOLD ゲート 合格** `gold_a`\n") and "本番候補まで" not in text

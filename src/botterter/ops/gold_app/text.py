@@ -11,7 +11,26 @@ _PICTURE = ("(?:[\U0001F000-\U0001FAFF\u2600-\u2604\u2607-\u2712\u2714-\u2716\u2
 _FIRST = re.compile(rf"^([ \t>#*・-]*){_PICTURE}[ \t　]*")
 _CELL = {"✅": "✓", "☑": "✓", "✔": "✓", "❌": "✗", "✖": "✗", "⭕": "○"}      # what is said by the sign alone
 _MARK = re.compile("([✅☑✔❌✖⭕])\uFE0F?")
+_R = re.compile(r"(?<=\d)R(?![A-Za-z0-9])")
+_MINUTES = re.compile(r"(\d+)\.\d分")
 _REST = re.compile(rf"{_PICTURE}[ \t　]*|[\uFE0E\uFE0F\u20E3]")
+# What a post says to a reader on Discord -> what is there in the app (2026-12-26). Only the app's copy is changed.
+IN_APP = (
+    ("下のボタンで選んでください（どれでもなければ「その他」で答えを書けます）", "下のボタンで選んでください（どれでもなければ「ほかの答えを書く」）"),
+    ("下のボタンで閉じてください（答えを残すときは「その他」）", "「解決済みにする」で閉じてください（答えを残すときは「ほかの答えを書く」）"),
+    ("この投稿に返信すると、", "日報の画面でコメントを書くと、"),
+    ("GOLD 本番の操作パネルを更新できていません", "Discord の操作パネルを更新できていません"),
+    ("内容を確認して Merge / Discard を押してください", "取り込むかどうかを選んでください"),
+    ("を main にマージしました", "を取り込みました"),
+    ("マージできませんでした", "取り込めませんでした"),
+    ("マージしていません。", "取り込んでいません。"),
+    ("マージを中止しました", "取り込みを中止しました"),
+    ("を破棄しました", "は取り込みません"),
+    ("☑ 判断項目 ", "☑ 質問 "),
+)
+# our own posts and answers call a strategy a module; what an AI wrote is left alone, so only those go through this
+_MODULE = ("モジュール", "戦略")
+_ASKED = re.compile(r"^❓ 人間の判断待ち `[^`]*` \[[^\]]*\]\n")          # the question itself is the next line
 REHEARSAL = "🧪 リハーサル: "        # in front of what is told about the live account while a rehearsal runs
 
 
@@ -25,11 +44,28 @@ def sign(text: str) -> str:
     return m[0].rstrip("\uFE0E\uFE0F\u200D\u20E3") if m else ""
 
 
+def in_app(text: str, ours: bool = False) -> str:
+    """A post or an answer in the app's own words, before it is kept. ours: no word of it is an AI's."""
+    text = _ASKED.sub("❓ ", text)
+    if ours:
+        text = text.replace(*_MODULE)
+    for there, here in IN_APP:
+        text = text.replace(there, here)
+    return text
+
+
+def level(text: str) -> str | None:
+    """How serious a post is, for the colour of its mark: stop, fault or nothing."""
+    return "stop" if sign(text) in ("🛑", "⛔") else "fault" if sign(text) in ("⚠", "🚫", "📵") else None
+
+
 def words(text: str) -> str:
     """Without emoji. The one that a text begins with goes with the space behind it: its line says the same in words.
     After that ✅ and ❌ become ✓ and ✗, which are not pictures: in a table, and in a list, where the sign alone says
-    which condition failed (2026-12-25)."""
+    which condition failed (2026-12-25). A figure stands apart from its R, and minutes have no decimals: the posts
+    and the records write both without a space."""
     text = _FIRST.sub(r"\1", text)
+    text = _MINUTES.sub(r"\1 分", _R.sub(" R", text))
     return _REST.sub("", _MARK.sub(lambda m: _CELL[m[1]], text))
 
 

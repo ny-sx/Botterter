@@ -265,7 +265,8 @@ def test_what_failed_after_a_merge_is_a_fault_in_the_gold_app():
         return events.get_nowait()
     failed, done = asyncio.run(go("gold", "⚠ x")), asyncio.run(go("gold", "♻ x"))
     assert (failed["kind"], describe(failed)["category"], failed["once"]) == ("alert", "fault", True)
-    assert (done["kind"], describe(done)["category"]) == ("autofix", "research")
+    assert (done["kind"], describe(done)["category"], done["quiet"]) == ("autofix", "fault", True)
+    assert asyncio.run(go("hl", "♻ x")) == {"kind": "autofix", "text": "♻ x"}
     assert asyncio.run(go("hl", "⚠ x"))["kind"] == "autofix"               # the channel the Merge click was in
 
 
@@ -467,7 +468,7 @@ def test_the_human_asks_for_the_restart_of_ops(tmp_path, monkeypatch):
     post.started = clock.t + 20
     _run(post, monkeypatch)
     _run(post, monkeypatch)
-    assert restarted == [1] and len(msgs) == 2 and "✅ ops を再起動しました（アプリからの操作）" in msgs[-1][1]
+    assert restarted == [1] and len(msgs) == 2 and "✅ アプリの本体（ops）を再起動しました（アプリからの操作）" in msgs[-1][1]
 
 
 def test_the_answer_says_when_the_restart_begins(tmp_path, monkeypatch):

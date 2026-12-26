@@ -971,10 +971,10 @@ def rules_ja(g: dict) -> list[str]:
         return "、".join(f"{TIER_JA[t]} {tier_needs(t, f)[0]} 日・{tier_needs(t, f)[1]} 回" for t in TIERS)
     return ["**本番候補になる条件**",
             f"- 営業日と決済の回数: {needs(fw)}",
-            f"- 取引が少ない戦略（ゲートのホールドアウトで {gt['slow_holdout_min_trades']}〜"
+            f"- 取引が少ない戦略（ゲートの最終確認期間で {gt['slow_holdout_min_trades']}〜"
             f"{int(gt['holdout_min_trades']) - 1} 回）: {needs(slow)}",
-            f"- 強さ t が {fw['min_unseen_t']:g} 以上（研究が見ていない取引、つまりゲートのホールドアウトとフォワードの合計で計算）",
-            f"- R がプラス、下落がゲートの想定内、コストがテスターの {fw['max_cost_ratio']:g} 倍以内、バックテストを大きく"
+            f"- 強さ t が {fw['min_unseen_t']:g} 以上（研究が見ていない取引、つまりゲートの最終確認期間とフォワードの合計で計算）",
+            f"- R がプラス、下落がゲートの想定内、コストがバックテストの {fw['max_cost_ratio']:g} 倍以内、バックテストを大きく"
             "下回っていない",
             f"- 調べるのは、必要な営業日に達した日と、その後 {fw['look_every_days']} 営業日ごと。回数・R・t は、残高 "
             f"{float(g['tester']['deposit']):,.0f} 円の本番でも取れる取引で数えます",
@@ -996,7 +996,7 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
              f"{lim['forward_risk_per_trade_pct']:g}%、モジュールごとの 1 日の損失上限は "
              f"{lim['forward_module_daily_loss_pct']:g}% で、全モジュール共有の上限はありません", "",
              *rules_ja(g), "",
-             "強さ t の値はここには出しません（ホールドアウトの結果が分かってしまうため）。本番では、最初の決済の一定回数が"
+             "強さ t の値はここには出しません（最終確認期間の結果が分かってしまうため）。本番では、最初の決済の一定回数が"
              f"試用期間で、同時に動かすのは {g['live']['max_modules']} 本までです", "",
              "見送り: エントリーのシグナルが出たのに入らなかった回数（2026-12-23 から記録）。「共有口座」は、ほかの"
              "モジュールのせいで見送った分（同時リスクの上限、口座全体の 1 日の損失上限）で、共有の上限をなくした "
@@ -1041,7 +1041,7 @@ def warnings_ja(r: dict, fw: dict) -> list[str]:
     if gdd is not None and gdd < 0 and r["dd_r"] < gdd:
         out.append(f"下落 {r['dd_r']:.1f}R（ゲートでは {gdd:.1f}R）")
     if r.get("cost_ratio") is not None and r["cost_ratio"] > float(fw["max_cost_ratio"]):
-        out.append(f"コストがテスターの {r['cost_ratio']:.1f} 倍")
+        out.append(f"コストがバックテストの {r['cost_ratio']:.1f} 倍")
     if r.get("skips_shared"):
         out.append(f"ほかの戦略のために見送り {r['skips_shared']} 回")
     return out

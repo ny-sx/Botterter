@@ -56,7 +56,7 @@ async def site(tmp_path, monkeypatch):
 
             async def call(method, path, **kw):
                 async with client.request(method, path, headers=head, **kw) as r:
-                    return SimpleNamespace(status=r.status, json=await r.json())
+                    return SimpleNamespace(status=r.status, headers=r.headers, json=await r.json())
 
             async def act(op, **d):
                 return await call("POST", "/api/act", json={"op": op, **d})
@@ -110,7 +110,7 @@ async def test_stopping_needs_one_press_and_starting_again_the_question_and_the_
     (kind, text), = _said(s)
     assert kind == "gold_live" and text.startswith("アプリ（iPhone）から: 🛑 GOLD 本番を全停止しました")
     q = await s.act("resume")
-    assert "・全停止" in q.json["question"] and q.json["button"] == "再開する"
+    assert "・全停止" in q.json["question"] and q.json["button"] == "取引を再開する"
     assert (q.json["pin"], q.json["has_pin"]) == (True, False) and L.live_kill_path(s.g).exists()
     r = await s.act("resume", read=q.json["question"], pin=PIN)
     assert r.status == 403 and "設定の画面で決めて" in r.json["error"]                                # there is none yet
@@ -220,7 +220,7 @@ async def test_a_question_says_what_still_holds_the_account(site, monkeypatch):
                             if w["name"] == name)
     q = (await s.act("unpause")).json
     assert q["question"].startswith("新規の停止を解除します。ただし、まだ取引しません。残っている停止: 全停止、休み: ")
-    assert q["button"] == "解除する"
+    assert q["button"] == "新規の停止を解除する"
     q = (await s.act("cancel", key=key("決済して休む"))).json["question"]
     assert "いまの休みが終わります。ただし、まだ取引しません。残っている停止: 全停止、新規だけの停止。" in q
     q = (await s.act("cancel", key=key("FRB 議長"))).json["question"]
@@ -258,12 +258,13 @@ async def test_a_candidate_is_promoted_with_the_pin_and_skipped_without(site):
     q = (await s.act("promote", key=key)).json
     assert "実際のお金で取引を始めます" in q["question"] and q["pin"] and "リハーサル" not in q["question"]
     assert f"`gold_sample_pool`（版 {key.split('@')[1][:4]}）を本番に昇格します" in q["question"]
-    assert (await s.act("skip", key=key)).json["pin"] is False
+    skip = (await s.act("skip", key=key)).json
+    assert skip["pin"] is False and "もう候補に戻りません" in skip["question"] and "リハーサル" not in skip["question"]
     r = await s.end(await s.act("promote", key=key, read=q["question"], pin=PIN))
     assert r["ok"] and "本番に昇格しました" in r["text"] and "リハーサル" not in r["text"]
     with GoldRegistry(root=s.root) as reg:
         assert reg.status(*key.split("@")) == "approved" and str(reg.approval(*key.split("@"))["user_id"]) == "app:1"
-    assert s.store.inbox(category="todo")[0]["read"]                                # its post waits for nothing now
+    assert s.store.inbox(categories=["todo"])[0]["read"]                                # its post waits for nothing now
     for op in ("promote", "skip"):
         assert (await s.act(op, key=key)).status == 409
     assert (await s.act("promote", key="gold_sample_trend@x")).status == 409
@@ -286,6 +287,12 @@ def rehearsal(site):
     """The live build rehearses: its books are a copy, on the second demo account."""
     write_json(RH.folder(site.root) / RH.MARK, RH._open_books(site.root))
     return site
+
+
+async def test_passing_over_a_candidate_counts_also_from_within_a_rehearsal(rehearsal):
+    s = rehearsal
+    key = f"gold_sample_pool@{s.w.versions['gold_sample_pool']}"
+    assert "リハーサル中でも、本物の記録に残ります" in (await s.act("skip", key=key)).json["question"]
 
 
 async def test_an_answer_about_the_account_says_that_it_is_a_rehearsal(rehearsal):
@@ -357,13 +364,30 @@ async def test_a_decision_is_answered_and_can_be_changed(site):
     assert (await s.act("answer", key="hl-other", option=0)).status == 404                  # another domain's question
 
 
+async def test_a_question_answered_on_discord_does_not_wait_in_the_app(site, monkeypatch):
+    """Its post stayed unread, and the number on the bell with it (until 2026-12-26)."""
+    s = site
+    refs = {t["kind"]: t["ref"] for t in s.app.views.todo()}
+    for ref in (*refs.values(), "decision/unknown", "broken"):
+        s.store.add("todo", "?", ref)
+    first = (await s.call("GET", "/api/todo")).headers["X-Unread"]
+    assert int(first) == len(refs) + 2                                                      # nothing without proof
+    rows = {x["ref"]: x for x in (await s.call("GET", "/api/inbox?category=main")).json}
+    assert {r for r, x in rows.items() if x["open"]} == set(refs.values())
+    af.close_decision(QUESTION, "resolved", 42, answer="22 時まで")
+    with monkeypatch.context() as m:
+        m.setattr(fixer, "load_decisions", lambda *a: {"items": {}})                        # just being written
+        assert (await s.call("GET", "/api/todo")).headers["X-Unread"] == first
+    assert int((await s.call("GET", "/api/todo")).headers["X-Unread"]) == int(first) - 1
+
+
 async def test_a_fix_is_merged_with_the_pin_and_discarded_after_a_question(site):
     s = site
     s.app.actions.set_pin(PIN)
     q = (await s.act("discard", key=FIX)).json
     assert q["ends"] and not q["pin"]
     q, r = await _confirmed(s, "merge", PIN, key=FIX)
-    assert q["pin"] and "本番のコードが変わります" in q["question"]
+    assert q["pin"] and "PC で動くプログラムが変わります" in q["question"]
     r = await s.end(r)
     pins = af.AutofixStore(s.app.views.autofix).load()["pins"]
     assert r["ok"] and (pins[FIX]["status"], pins[FIX]["by"]) == ("merged", "app:1")
@@ -401,7 +425,7 @@ async def test_ops_is_restarted_after_one_question(site):
     asked = af.AutofixStore(s.app.views.autofix).load()["post_merge"]["restart"]["ops"]
     assert asked["asked"] and asked["domain"] == "gold"
     (kind, text), = _said(s)
-    assert kind == "autofix" and "アプリ（iPhone）から: 🔄 ops の再起動" in text
+    assert kind == "autofix" and "アプリ（iPhone）から: 🔄 アプリの本体（ops）の再起動" in text
 
 
 # ---------------------------------------------------------------- the receipt and where the outcome is told

@@ -10,7 +10,7 @@ import json
 import secrets
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -29,9 +29,12 @@ KEEP_DAYS = 365
 # what a device is notified of: (key, its name in the app, a phone's first choice). A PC starts with everything off,
 # or each notification would ring twice
 CATEGORIES = (("live", "本番の警報・動き", True), ("todo", "答えが要るもの", True), ("result", "本番の成績", True),
-              ("research", "研究の日報", True), ("gate", "ゲートの結果", True), ("fault", "故障・警告", True),
+              ("research", "研究の知らせ", True), ("gate", "ゲートの結果", True), ("fault", "アプリ・故障", True),
               ("test", "バックテスト", False), ("forward", "フォワードの状況", False),
               ("modules", "戦略の一覧", False))
+
+
+FIRST = [key for key, _, first in CATEGORIES if first]
 
 
 def _hash(token: str) -> str:
@@ -138,12 +141,13 @@ class Store:
             return int(db.execute("insert into inbox (ts, category, text, ref, file) values (?, ?, ?, ?, ?)",
                                   (now, category, text, ref, file)).lastrowid)
 
-    def inbox(self, before: int | None = None, category: str | None = None, limit: int = 40) -> list[dict]:
+    def inbox(self, before: int | None = None, categories: Collection[str] = (), limit: int = 40) -> list[dict]:
+        """The newest first; categories: only these kinds."""
         where, args = ["1"], []
         if before is not None:
             where, args = where + ["id < ?"], args + [before]
-        if category:
-            where, args = where + ["category = ?"], args + [category]
+        if categories:
+            where, args = where + [f"category in ({', '.join('?' * len(categories))})"], args + [*categories]
         with self._db() as db:
             return [dict(r) for r in db.execute(f"select * from inbox where {' and '.join(where)} order by id desc "
                                                 "limit ?", (*args, limit))]
@@ -160,6 +164,12 @@ class Store:
                            (ref,)).fetchone()
         return dict(r) if r else None
 
+    def unread_questions(self) -> list[str]:
+        """What the unread posts of 答えが要るもの are about."""
+        with self._db() as db:
+            return [r["ref"] for r in db.execute("select distinct ref from inbox where category = 'todo' and read = 0 "
+                                                 "and ref is not null")]
+
     def answered(self, ref: str) -> None:
         """The posts of a question that has its answer now need not be read any more."""
         with self._db() as db:
@@ -173,7 +183,7 @@ class Store:
     def counted(device: dict) -> list[str]:
         """What counts as unread on a device: what it is notified of; on a PC with everything off, a phone's kinds."""
         on = [k for k, v in device["prefs"].items() if v]
-        return on or [k for k, _, first in CATEGORIES if first and not device["phone"]]
+        return on or ([] if device["phone"] else list(FIRST))
 
     def unread(self, device: dict) -> int:
         """The number on the app's icon."""

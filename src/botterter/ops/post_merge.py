@@ -80,6 +80,13 @@ OPS_AGAIN = f"もう一度試すときは、アプリの「設定」にある op
 LABEL = {"collector": "データ収集（collector）", "signals": "シグナル（signals）", "ops": "ops", "fx": "FX 常駐タスク"}
 
 
+APP = "アプリの本体（ops）"            # its name for the one who pressed 再起動 in the app; the other domains know it as ops
+
+
+def _named(r: dict) -> str:
+    return APP if r.get("asked") and r.get("domain") == "gold" else "ops "
+
+
 def fenced(text: str) -> str:
     """A program's own words as a block below the text ("" if it said nothing). The fences are lines of their own:
     the app drops what stands next to one."""
@@ -204,7 +211,7 @@ def ask_ops_restart(store: AutofixStore, now: float | None = None,
     with store.transaction() as d:
         r = d.setdefault("post_merge", {}).setdefault("restart", {}).setdefault("ops", {"fixes": [], "since": now})
         r.update(asked=True, domain="gold")
-    return (f"🔄 ops の再起動を受け付けました。{_begins(now, eq_busy)}。ほかの操作の途中なら、その終わりを待ちます。"
+    return (f"🔄 {APP}の再起動を受け付けました。{_begins(now, eq_busy)}。ほかの操作の途中なら、その終わりを待ちます。"
             "終わったら、お知らせと Discord に出ます。")
 
 
@@ -395,9 +402,9 @@ class PostMerge:
             if not r:
                 return
             if r["at"] < self.started:
-                text = f"✅ ops を再起動しました（{_for(r)}）。新しいコードで動いています。"
+                text = f"✅ {_named(r)}を再起動しました（{_for(r)}）。新しいコードで動いています。"
             elif self.clock() - r["at"] > 600:
-                text = (f"⚠ ops の再起動が終わりませんでした（{_for(r)}）。前のコードのまま動いています。{OPS_AGAIN}: "
+                text = (f"⚠ {_named(r)}の再起動が終わりませんでした（{_for(r)}）。前のコードのまま動いています。{OPS_AGAIN}: "
                         f"`nssm restart {SERVICES['ops']}`。")
             else:
                 return
@@ -519,8 +526,8 @@ class PostMerge:
         if why or not under:
             log.warning("ops not restarted: %s", why or "not under the service")
             said = _runs_on(NOT_LOADED, why) if why else _runs_on(NO_SERVICE)
-            return await self.emit(dom, f"⚠ ops を再起動しません（{what}）。{said}")
-        await self.emit(dom, f"♻ ops を再起動します（{what}）。1 分ほど、アプリと Discord の操作が使えません。{HARMLESS}")
+            return await self.emit(dom, f"⚠ {_named(r)}を再起動しません（{what}）。{said}")
+        await self.emit(dom, f"♻ {_named(r)}を再起動します（{what}）。1 分ほど、アプリと Discord の操作が使えません。{HARMLESS}")
         while True:
             held = self._held()                                   # one begun since: its answer has to go out as well
             for _ in range(30):                                   # let the Discord client send the messages

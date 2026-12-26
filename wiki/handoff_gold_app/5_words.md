@@ -7,21 +7,21 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 | # | Item | State | Size |
 |---|---|---|---|
-| 1 | 名前: 答えが要るもの | partly | small |
-| 2 | 名前: 戦略（モジュール） | open | medium |
-| 3 | 名前: 設定（パラメータ） | open | small |
-| 4 | 名前: 最終確認期間（ホールドアウト） | open | small |
-| 5 | 名前: アプリの本体（ops） | open | medium |
+| 1 | 名前: 答えが要るもの | done | small |
+| 2 | 名前: 戦略（モジュール） | done | medium |
+| 3 | 名前: 設定（パラメータ） | done | small |
+| 4 | 名前: 最終確認期間（ホールドアウト） | done | small |
+| 5 | 名前: アプリの本体（ops） | done | medium |
 | 6 | 名前: アドレス（住所） | done | nothing to do |
-| 7 | 名前: 時間切れ | open | small |
-| 8 | 取り込む / 取り込まない | open | medium |
-| 9 | ことばの意味 in 使い方 | open | medium |
-| 10 | 今日 begins at 7 (summer 6) | open | small |
-| 11 | 確認の画面の題名 = ボタン | partly | small |
-| 12 | あとで、お知らせから変えられます | open | small |
-| 13 | この端末を解除 | open | small |
-| 14 | 再起動の説明 (長いと 20 分) | partly | small |
-| 15 | 日付・時刻・空白の書き方 | open | large |
+| 7 | 名前: 時間切れ | done | small |
+| 8 | 取り込む / 取り込まない | done | medium |
+| 9 | ことばの意味 in 使い方 | done | medium |
+| 10 | 今日 begins at 7 (summer 6) | done | small |
+| 11 | 確認の画面の題名 = ボタン | done | small |
+| 12 | あとで、お知らせから変えられます | done | small |
+| 13 | この端末を解除 | done | small |
+| 14 | 再起動の説明 (長いと 20 分) | done | small |
+| 15 | 日付・時刻・空白の書き方 | done | large |
 
 ## 1. 名前: 答えが要るもの
 

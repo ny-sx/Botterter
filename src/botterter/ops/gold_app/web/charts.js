@@ -1,7 +1,7 @@
 // The charts, drawn as SVG at the width they have on the screen. Each shows one series, so none needs a legend; a
 // finger, the mouse or the arrow keys read single values, and the same figures are in the table below each chart. Blue
 // is a profit and red a loss, as everywhere; a running total has the colour of where it stands now.
-import {fold, h, num, pnl, s, short, table} from "./ui.js";
+import {fold, h, isoDay, num, pnl, s, short, table} from "./ui.js";
 
 const AXIS = 22;                                      // the band of the labels below a plot
 const TOP = 26;                                       // room for the figure at the end of a line
@@ -83,7 +83,16 @@ function reader(svg, n, nearest, show, hide) {
 
 function frame(width, height, label, lo, hi) {
   const marks = ticks(lo, hi, 4);
-  const [y0, y1] = [marks[0], marks.at(-1)];
+  let [y0, y1] = [marks[0], marks.at(-1)];
+  const tiny = 0.15 * (marks[1] - marks[0]);          // not a whole empty step for a small dip below 0, or above it
+  if (lo < 0 && -lo < tiny) {
+    marks.shift();
+    y0 = lo;
+  }
+  if (hi > 0 && hi < tiny) {
+    marks.pop();
+    y1 = hi;
+  }
   const left = Math.max(...marks.map((v) => short(v).length)) * 6.6 + 10;
   const y = (v) => TOP + (height - TOP - AXIS) * (1 - (v - y0) / (y1 - y0 || 1));
   const svg = s("svg", {width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": label,
@@ -127,12 +136,23 @@ export function curve(id, {title, note, points, band}) {
     const x = (t) => left + 4 + (right - left - 4) * (t - at[0]) / (at.at(-1) - at[0]);
     const line = points.map((p, i) => `${i ? "L" : "M"}${x(at[i]).toFixed(1)} ${y(values[i]).toFixed(1)}`).join("");
     const end = y(values.at(-1));
+    // the figure stands above the last part of the line, or below its end when the line comes down from far above
+    const edge = right - 90;
+    const way = points.map((_, i) => [x(at[i]), y(values[i])]);
+    const first = way.findIndex(([px]) => px >= edge);
+    const seen = way.slice(first).map((p) => p[1]);
+    if (first > 0) {
+      const [[ax, ay], [bx, by]] = way.slice(first - 1, first + 1);
+      seen.push(ay + (by - ay) * (edge - ax) / (bx - ax));
+    }
+    const [near, deep] = [Math.min(...seen), Math.max(...seen)];
+    const figureAt = near < end - 40 && deep <= end + 6 && end + 22 < height - AXIS ? end + 20 : near - 10;
     const from = band && Date.parse(band.from);
     if (band && from < at.at(-1)) {
       const bx = Math.max(left, x(from));
       svg.prepend(s("rect", {x: bx, y: TOP, width: right - bx, height: height - TOP - AXIS, class: "band"}));
       // its name stands away from the end of the line and the figure there
-      const by = end < height / 2 ? height - AXIS - 6 : TOP + 12;
+      const by = figureAt < height / 2 ? height - AXIS - 6 : TOP + 12;
       if (right - bx > 80) svg.append(s("text", {x: bx + 5, y: by, class: "tick"}, band.text));
     }
     let free = -Infinity;
@@ -142,8 +162,6 @@ export function curve(id, {title, note, points, band}) {
       free = px;
       svg.append(s("text", {x: px, y: height - 5, class: "tick", "text-anchor": "middle"}, text));
     }
-    // the figure stands above the end, or below it when the line comes down from above
-    const falls = points.some((_, i) => x(at[i]) > right - 90 && y(values[i]) < end - 14) && end + 22 < height - AXIS;
     svg.classList.add(values.at(-1) < 0 ? "neg" : "pos");
     const fade = `fade${fades += 1}`;
     const [far, zero] = [values.at(-1) < 0 ? y(lo) : y(hi), y(0)];
@@ -154,7 +172,7 @@ export function curve(id, {title, note, points, band}) {
       s("path", {d: line + ground, fill: `url(#${fade})`}),
       s("path", {d: line, class: "line"}),
       s("circle", {cx: x(at.at(-1)), cy: end, r: 4, class: "mark"}),
-      s("text", {x: right, y: end + (falls ? 20 : -10), class: "end", "text-anchor": "end"},
+      s("text", {x: right, y: figureAt, class: "end", "text-anchor": "end"},
         `${num(values.at(-1), 0, true)} 円`));
     const cross = s("line", {y1: TOP, y2: height - AXIS, class: "cross", visibility: "hidden"});
     const dot = s("circle", {r: 4, class: "mark", visibility: "hidden"});
@@ -166,7 +184,7 @@ export function curve(id, {title, note, points, band}) {
       dot.setAttribute("cx", x(at[i]));
       dot.setAttribute("cy", y(values[i]));
       const p = points[i];
-      place(tip, x(at[i]), width, [`${num(p[1], 0, true)} 円`, `${num(p[2], 1, true)} R`, p[0].replaceAll("-", "/")]);
+      place(tip, x(at[i]), width, [`${num(p[1], 0, true)} 円`, `${num(p[2], 1, true)} R`, isoDay(p[0])]);
     };
     const nearest = (px) => at.reduce((best, t, i) => Math.abs(x(t) - px) < Math.abs(x(at[best]) - px) ? i : best, 0);
     reader(svg, points.length, nearest, show, () => {
@@ -176,7 +194,7 @@ export function curve(id, {title, note, points, band}) {
     return svg;
   };
   return figure(id, {title, note, draw, head: ["日", "累計", "R"], numeric: [1, 2],
-    rows: () => points.toReversed().map((p) => [p[0].replaceAll("-", "/"), pnl(p[1]), pnl(p[2], "R")])});
+    rows: () => points.toReversed().map((p) => [isoDay(p[0]), pnl(p[1]), pnl(p[2], "R")])});
 }
 
 /** A column with a round end at the value and a square foot on the zero line. */

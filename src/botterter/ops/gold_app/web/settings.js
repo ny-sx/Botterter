@@ -2,7 +2,7 @@
 // device.
 import {act, howToStop} from "./act.js";
 import {inline} from "./md.js";
-import {api, post} from "./net.js";
+import {api, post, reason} from "./net.js";
 import {ago, card, chip, fold, h, notice, press, say, sheet, small} from "./ui.js";
 
 const APPLE = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent)
@@ -52,7 +52,7 @@ function pushCard(me, again) {
       said.textContent = done;
       if (done === "") await again();
     } catch (err) {
-      said.textContent = err.message;
+      said.textContent = reason(err);
     }
     e.target.disabled = false;
   };
@@ -83,10 +83,11 @@ function pushCard(me, again) {
         try {
           await post("device", {prefs: {[c.key]: on}});                // this one only: the page may be an old one
           me.prefs[c.key] = on;
+          me.counted = (await api("me")).counted;                      // what 大事なもの and the bell go by
           said.textContent = "保存しました";
         } catch (err) {
           e.target.checked = !on;
-          said.textContent = err.message;
+          said.textContent = reason(err);
         }
       }})))),
     h("button", {class: "pill", type: "button", onclick: act(test, "10 秒後に届きます。画面をロックして待ってください。")},
@@ -119,7 +120,7 @@ function choosePin(me, again) {
         say("good", "暗証番号を決めました。");
         await again();
       } catch (err) {
-        wrong.textContent = err.message;
+        wrong.textContent = reason(err);
       }
       go.disabled = false;
     }}, field(pin), field(same), code && field(code), wrong, go);
@@ -130,11 +131,12 @@ const pinCard = (me, again) => card("暗証番号", h("div", {class: "row middle
   h("p", {}, me.pin ? "決めてあります" : "まだありません"),
   h("button", {class: `pill ${me.pin ? "" : "strong"}`, type: "button", onclick: () => choosePin(me, again)},
     me.pin ? "変える" : "決める")),
-small("再開・昇格・Merge など、取引を動かす側の操作で使います。止める操作には要りません。5 回続けて間違えると、15 分間使えなくなります。"));
+small("再開・昇格・自動修正の取り込みなど、取引を動かす側の操作で使います。止める操作には要りません。5 回続けて間違えると、15 分間使えなくなります。"));
 
 // ---------------------------------------------------------------- the devices
 function removeDevice(d, again) {
-  sheet("登録を解除", (close) => {
+  const name = d.me ? "この端末を解除する" : "登録を解除する";
+  sheet(name, (close) => {
     const go = async () => {
       await post("device/remove", {id: d.id});
       close();
@@ -143,8 +145,9 @@ function removeDevice(d, again) {
         location.reload();
       } else await again();
     };
-    return h("div", {}, h("p", {}, `「${d.name}」の登録を解除します。その端末では、もうアプリを見られなくなります。`),
-      h("button", {class: "big danger", type: "button", onclick: press(go)}, "解除する"));
+    return h("div", {}, h("p", {}, `「${d.name}」の登録を解除します。その端末では、もうアプリを見られなくなります。`,
+      d.me && "もう一度使うには、Discord の /gold_app が出す新しいコードが要ります。"),
+      h("button", {class: "big danger", type: "button", onclick: press(go)}, name));
   });
 }
 
@@ -154,7 +157,8 @@ function devicesCard(me, devices, again) {
     h("div", {}, h("p", {}, d.name, " ", d.me && chip("この端末")),
       h("p", {class: "small"}, `最後に使ったのは ${ago(d.seen)}　通知 ${d.push ? "オン" : "オフ"}`),
       d.push_error && notice("fault", `通知を送れていません: ${d.push_error}`)),
-    h("button", {class: "pill", type: "button", onclick: () => removeDevice(d, again)}, "解除"));
+    h("button", {class: "pill", type: "button", onclick: () => removeDevice(d, again)},
+      d.me ? "この端末を解除" : "解除"));
   return card("登録した端末", devices.map(row),
     small("端末を足すには、その端末の Tailscale をオンにして、ブラウザで",
       address ? [" ", h("code", {}, address), " "] : "このアプリのアドレス",
@@ -163,37 +167,50 @@ function devicesCard(me, devices, again) {
     small("覚えのない端末があれば、「解除」を押してください。"));
 }
 
-const opsCard = () => card("アプリの更新", h("div", {class: "row middle"}, h("p", {}, "PC の ops を再起動"),
+const opsCard = () => card("アプリの更新", h("div", {class: "row middle"}, h("p", {}, "アプリの本体（PC の ops）を再起動"),
   h("button", {class: "pill", type: "button", onclick: press(() => act({op: "restart_ops"}))}, "再起動")),
-small("アプリを直したあと、新しい画面に切り替えるときに使います。1 分ほどで戻ります。EA の取引は止まりません。"));
+small("アプリを直したあと、新しい画面に切り替えるときに使います。始まるまで、ふつうは 20 分まで待ちます（時刻は、押したあとに出ます）。始まれば 1 分ほどで戻ります。EA の取引は止まりません。"));
 
 const HELP = [
-  ["画面の見かた", ["**本番**: いちばん上に、今の状態と赤い「全停止」。その下に、答えを待っている質問、残高、操作のボタン、損失の上限までの余裕、建玉。見ている間は 15 秒ごとに新しくなります。",
-    "**成績**: 本番の日・週・月の損益と、取引の一覧です。",
-    "**戦略**: 全部の戦略を、本番・候補・フォワード・待ち・テスト・終了の段階に分けて並べます。押すと、ねらいと入る条件、これまでの成績が見られます。Discord やお知らせでは「モジュール」と書かれることがあります。",
-    "**フォワード**: デモ口座で確かめている戦略の成績と、本番候補になるまでの進み具合です。本番に上げた戦略は「戦略」にあります。",
+  ["画面の見かた", ["**本番**: いちばん上に、今の状態と次に止まる時刻。その下に、残高、操作のボタン（左端の赤い丸が「全停止」）、答えが要るもの、建玉、損失の上限までの余裕、予定、戦略。PC では、答えが要るものが残高の上に並び、異常や質問があるときは「全停止」がいちばん上にも出ます。見ている間は 15 秒ごとに新しくなります。",
+    "**成績**: 本番の日・週・月の損益と、戦略ごとの成績、取引の一覧です。外した戦略の成績も残ります。",
+    "**戦略**: 全部の戦略を、本番・候補・フォワード・待ち・テスト・終了の段階に分けて並べます。押すと、ねらいと入る条件、これまでの成績、独立レビュー（別の AI による検査）が見られます。昇格の質問には、そこからも答えられます。",
+    "**フォワード**: デモ口座で確かめている戦略の成績と、本番候補になるまでの進み具合です。合計は今の値、戦略ごとの数字は朝の集計です。本番に上げた戦略は「戦略」にあります。",
     "**バックテスト**: 過去の値動きでの成績です。研究 AI の探索テストと、合否を決めるゲートがあります。",
-    "**研究**: 研究 AI の日報です。日報ごとにコメントを書けて、次の研究が答えます。",
-    "**お知らせ**（右上のベル）: Discord の GOLD チャンネルに届くものが、全部ここにも届きます。1 年分残ります。",
+    "**研究**: 研究 AI の日報です。次の研究の時刻と、日報が見られます。日報ごとにコメントを書けて、次の研究が答えます。「PC での作業待ち」は、あなたの答えや自動修正の提案のうち、PC での作業がまだのものです。PC の Claude が、終えたときに消します。",
+    "**お知らせ**（右上のベル）: Discord の GOLD チャンネルに届くものが、全部ここにも届きます。開くと「大事なもの」（この端末に通知する種類）が並び、「すべて」や種類ごとにも見られます。「未回答」は、あなたの答えを待っている質問です。1 年分残ります。",
     "いま開いているタブをもう一度押すと、新しい内容を読み込みます。"]],
-  ["操作の決まり", ["**確認なし**: 全停止、新規を止める、決済して休む、イベントの登録、判断待ちへの回答。",
-    "**確認 1 回**: 戦略を外す、見送る、Discard、MT5 の再起動、ops の再起動。",
-    "**確認と暗証番号**: 再開、新規の再開、休み・予定の取り消し、本番に昇格、Merge。",
+  ["操作の決まり", ["**確認なし**: 全停止、新規を止める、決済して休む、イベントの登録、質問への回答。",
+    "**確認 1 回**: 戦略を外す、見送る、自動修正を取り込まない、MT5 の再起動、アプリの本体の再起動。",
+    "**確認と暗証番号**: 再開、新規の再開、休み・予定の取り消し、本番に昇格、自動修正の取り込み。",
     "結果は、画面と Discord の両方に出ます。発注と決済をするのは、今までどおり EA だけです。"]],
-  ["R とは", ["1 回の取引で「負けたら失う額」を 1 とした単位です。+2 R なら、賭けた額の 2 倍の利益です。口座の大きさが違っても比べられます。"]],
+  ["ことばの意味", (t) => [
+    `**強さ t**: 利益が偶然でない確かさの目安です。${t ? `${t.min_unseen_t} 以上が` : "決まった値以上が"}本番候補の条件です。`,
+    `**強い・標準・弱い合格**: ゲートの結果の確かさです。弱いほど、デモで長く確かめます${t
+      ? `（営業日と決済: 強い ${t.tiers.strong.join(" 日・")} 回、標準 ${t.tiers.standard.join(" 日・")} 回、弱い ${
+        t.tiers.weak.join(" 日・")} 回。取引が少ない戦略は別の決まり）` : ""}。`,
+    "**最終確認期間**: 研究 AI に見せずに取っておいた、いちばん新しい期間です。",
+    "**想定の範囲内**: ゲートの成績どおりなら、10 回に 8 回はこの幅に入ります。",
+    "**外す基準**: 通算の最高点からの下落がここまで来たら、自動で本番から外れます。",
+    `**試用**: 本番に入って最初の${t ? ` ${t.trial_trades} 回です。損失が残高の ${t.trial_loss_pct}% に` : "取引です。損失が決まった枠に"
+    }達したら、自動で外れます。`,
+    "**PF**: 利益の合計 ÷ 損失の合計です。1 を超えるとプラスです。",
+    "**R**: 1 回の取引で「負けたら失う額」を 1 とした単位です。+2 R なら、賭けた額の 2 倍の利益です。口座の大きさが違っても比べられます。",
+    "Discord では、「取り込む」は Merge、「取り込まない」は Discard、「戦略」はモジュールと書いてあります。"]],
   ["つながらないとき", ["iPhone の Tailscale アプリを開き、オンになっているか見ます。ほかの VPN を使っている間は、Tailscale は使えません。",
-    "「アプリが動いていません」と出たら、PC の ops サービスが止まっているか、再起動中です。その間も EA は取引を続けます。",
+    "「アプリが動いていません」と出たら、PC で動くアプリの本体が止まっているか、再起動中です。その間も EA は取引を続けます。",
     "通知は、Tailscale がオフでも届きます。"]],
   ["端末をなくしたとき", ["ほかの端末のこの画面で「解除」を押すか、Discord で `/gold_app` を `remove_all: True` で実行します。その場で見られなくなります。"]],
 ];
 
 export async function settings({me, again}) {
-  const devices = await api("devices");
+  // the figures of ことばの意味 are not worth a page that does not open
+  const [devices, terms] = await Promise.all([api("devices"), api("terms").catch(() => null)]);
   return h("div", {class: "cols"},
     h("div", {}, pushCard(me, again), pinCard(me, again), devicesCard(me, devices, again), opsCard()),
     h("div", {}, card("使い方", fold("help:stop", "本番を止めるとき", howToStop, false),
       HELP.map(([title, lines]) => fold(`help:${title}`, title, () => h("ul", {},
-        lines.map((l) => h("li", {}, inline(l))))))),
+        (typeof lines === "function" ? lines(terms) : lines).map((l) => h("li", {}, inline(l))))))),
     small("このアプリは自宅の PC で動いていて、あなたの端末からだけ開けます。")));
 }
 
@@ -215,7 +232,7 @@ export function register({again}) {
       location.hash = PHONE ? "#/settings" : "#/live";
       await again();
     } catch (err) {
-      said.textContent = err.message;
+      said.textContent = reason(err);
       send.disabled = false;
     }
   }}, h("ol", {}, h("li", {}, "Discord で ", h("code", {}, "/gold_app"), " を実行します。8 桁のコードが、あなただけに見えます（10 分間有効）。"),

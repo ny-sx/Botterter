@@ -7,14 +7,14 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 | # | Item | State | Size |
 |---|---|---|---|
-| 1 | お知らせ: 大事なもの first, chip 未回答 | open | medium |
-| 2 | お知らせ: the filter when it is opened from the bell | open | small |
-| 3 | buttons on alerts; names that exist only on Discord | partly | medium |
-| 4 | right categories | open | small |
-| 5 | failures of a merge or a restart ring, success is quiet | partly | small |
-| 6 | the gate's verdict in the first line | open | small |
-| 7 | attachments kept for a year | open | small |
-| 8 | questions answered on Discord become read; すべて既読 | open | medium |
+| 1 | お知らせ: 大事なもの first, chip 未回答 | done | medium |
+| 2 | お知らせ: the filter when it is opened from the bell | done | small |
+| 3 | buttons on alerts; names that exist only on Discord | done | medium |
+| 4 | right categories | done | small |
+| 5 | failures of a merge or a restart ring, success is quiet | done | small |
+| 6 | the gate's verdict in the first line | done | small |
+| 7 | attachments kept for a year | done | small |
+| 8 | questions answered on Discord become read; すべて既読 | done | medium |
 
 ## 1. お知らせ: 大事なもの first, chip 未回答
 

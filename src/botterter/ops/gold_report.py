@@ -3,7 +3,8 @@
 - `test_text` / `gate_text`: the message, from the registry row alone (used in the ops process: no pandas, no plots).
 - `render`: the chart (PNG) and the details (Markdown, Japanese), from the trade lists in state/fx/gold/runs/. It runs in
   a child process (`python -m botterter.ops.gold_report test|gate <row id> --root <root>`): matplotlib and the trade
-  lists stay out of the ops service's memory. Output: state/fx/gold/charts/, removed after KEEP_DAYS.
+  lists stay out of the ops service's memory. Output: state/fx/gold/charts/, the pictures are
+  removed after KEEP_DAYS, the texts, which the GOLD app shows, after KEEP_TEXT_DAYS.
 
 A gate chart shows the holdout, so everything here stays under state/ (hidden from research runs) and `main` refuses to
 run in a research session. The research runs' own reports (reports/fx_gold/tests/, gate/) are not touched.
@@ -26,9 +27,10 @@ from ..fx.gold.summaries import summary_line
 
 log = logging.getLogger(__name__)
 KEEP_DAYS = 14
+KEEP_TEXT_DAYS = 365             # as long as the GOLD app keeps the post (gold_app/store.py)
 RENDER_TIMEOUT_S = 120
 
-STATUS_JA = {"failed": "実行失敗", "error": "エラー", "timeout": "時間切れ", "compile_error": "コンパイルエラー",
+STATUS_JA = {"failed": "実行失敗", "error": "エラー", "timeout": "時間内に終わらず", "compile_error": "コンパイルエラー",
              "aborted": "中断"}
 REASON_JA = {"tp": "利確", "sl": "損切り", "time": "保有時間の上限", "news": "指標発表の前", "manage": "EA の判断（建値など）",
              "eod": "日次の終了", "friday": "週末の前", "signal": "反対シグナル", "reverse": "ドテン",
@@ -80,7 +82,7 @@ def test_text(r, root: Path | None = None) -> str:
     who = f"研究 `{r['research_run']}`" if r["research_run"] else "手動"
     head = f"🧪 **GOLD バックテスト** `{r['name']}`\n{summary_line(r['name'], root)}"
     cond = [f"-# 期間 {r['from_date']} 〜 {r['to_date']}｜{res.get('symbol') or '?'}｜{who}｜v{r['version']}",
-            f"-# パラメータ: {params_text(r['params_json'])}"]
+            f"-# 設定: {params_text(r['params_json'])}"]
     if r["status"] != "done":
         why = message_ja(res.get("message") or "")
         return "\n".join([head, f"⚠️ **結果なし: {STATUS_JA.get(r['status'], '')}（{r['status']}）** {why}".rstrip(), *cond])
@@ -185,9 +187,11 @@ def _tier(s: dict, root: Path | None) -> tuple[str, str]:
 def gate_text(r, root: Path | None = None) -> str:
     need, shown, s = split_checks(r)
     tier, needs = _tier(s, root) if r["passed"] else ("", "")
-    passed = "✅ **合格" + (f"（{tier}）" if tier else "") + "** → フォワード用ホスト EA（KIWAMI デモ）に組み込みます"
-    lines = [f"🚦 **GOLD ゲート** `{r['name']}`", summary_line(r["name"], root),
-             passed if r["passed"] else "❌ **不合格**"]
+    # the verdict first: a notification shows two or three lines (2026-12-26)
+    verdict = "✅ **GOLD ゲート 合格" + (f"（{tier}）" if tier else "") if r["passed"] else "❌ **GOLD ゲート 不合格"
+    lines = [f"{verdict}** `{r['name']}`", summary_line(r["name"], root)]
+    if r["passed"]:
+        lines.append("フォワード用ホスト EA（KIWAMI デモ）に組み込みます")
     if needs:
         lines.append(needs)
     if need:
@@ -200,7 +204,7 @@ def gate_text(r, root: Path | None = None) -> str:
     else:
         lines.append(f"-# v{r['version']}")
     if s.get("params"):
-        lines.append(f"-# 採用パラメータ: {params_text(s['params'])}")
+        lines.append(f"-# 選んだ設定: {params_text(s['params'])}")
     if r["passed"]:
         lines.append("-# 独立レビューは次の GOLD 研究で行います")
     return "\n".join(lines)
@@ -398,20 +402,20 @@ def gate_chart(r, s: dict, t, points: list[list], root: Path, out: Path) -> None
                           wspace=0.28)
     start, end = s["window"]
     _head(fig, f"{r['name']}　{'合格' if r['passed'] else '不合格'}",
-          f"ゲート　{start} 〜 {end}　採用パラメータ: {params_text(s.get('params'))}")
-    _equity(fig.add_subplot(gs[0, :]), t, start, end, "累積損益（円、採用パラメータで全期間）", s["holdout_start"])
+          f"ゲート　{start} 〜 {end}　選んだ設定: {params_text(s.get('params'))}")
+    _equity(fig.add_subplot(gs[0, :]), t, start, end, "累積損益（円、選んだ設定で全期間）", s["holdout_start"])
     folds, dep, decides = s["folds"], float(s["deposit"]), deciding_folds(s) + [True]
     labels = [f"{pd.Timestamp(f['test_start']):%y/%m}〜{pd.Timestamp(f['test_end']):%y/%m}" for f in folds] + \
         ["最終確認"]
     labels = [f"{a}\n{'【合否】' if d else '参考'}" for a, d in zip(labels, decides)]
-    _bars(fig.add_subplot(gs[1, :]), "検証区間ごとの損益（円、区間ごとに直前までのデータで選んだパラメータ）", labels,
+    _bars(fig.add_subplot(gs[1, :]), "検証区間ごとの損益（円、区間ごとに直前までのデータで選んだ設定）", labels,
           [f["test_return"] * dep for f in folds] + [s["holdout_net"]], solid=decides, value_labels=True)
     _month_bars(fig.add_subplot(gs[2, 0]), t, start, end)
     ax = fig.add_subplot(gs[2, 1])
     if len(points) > 1 and all(points):
         names = _grid_labels(s["grid"])
         names[s["chosen"]] += "\n【採用】"
-        _bars(ax, "パラメータごとの損益（円、全期間）", names, [sum(float(x["net"] or 0) for x in p) for p in points])
+        _bars(ax, "設定ごとの損益（円、全期間）", names, [sum(float(x["net"] or 0) for x in p) for p in points])
         ax.tick_params(axis="x", labelsize=10 if len(points) <= 4 else 8)
     else:
         _hour_bars(ax, t)
@@ -443,7 +447,7 @@ def test_details(r, t, deposit: float) -> str:
     res = json.loads(r["result_json"] or "{}")
     lines = [f"# GOLD バックテスト {r['name']} v{r['version']}", "",
              f"- 期間: {r['from_date']} 〜 {r['to_date']}（終了日は含まない）、銘柄 {res.get('symbol') or '?'}",
-             f"- パラメータ: {params_text(r['params_json'])}", f"- テスター実行: {r['run_id']}"]
+             f"- 設定: {params_text(r['params_json'])}", f"- テスター実行: {r['run_id']}"]
     skips = {k[5:]: v for k, v in (res.get("summary") or {}).items() if k.startswith("skip_") and v not in ("0", "")}
     if skips:
         lines.append("- フレームワークが見送ったエントリー: " + "、".join(f"{k} {v}" for k, v in skips.items()))
@@ -454,17 +458,17 @@ def gate_details(r, s: dict, t, points: list[list], root: Path) -> str:
     need, shown, _ = split_checks(r)
     lines = [f"# GOLD ゲート {r['name']} v{r['version']}: {'合格' if r['passed'] else '不合格'}", "",
              f"- 期間: {s['window'][0]} 〜 {s['window'][1]}、最終確認期間は {s['holdout_start']} から",
-             f"- 採用パラメータ: {params_text(s.get('params'))}（最終確認期間より前のデータで選択）", "",
+             f"- 選んだ設定: {params_text(s.get('params'))}（最終確認期間より前のデータで選択）", "",
              "| 項目 | 合否に使う | 結果 |", "|---|---|---|"]
     lines += [f"| {check_text(k, m, s)} | {'はい' if u else '参考'} | {'達成' if ok else '未達'} |"
               for u, rows in ((True, need), (False, shown)) for k, ok, m in rows]
-    lines += ["", "| 検証区間 | パラメータ | 取引 | 損益（円） |", "|---|---|---:|---:|"]
+    lines += ["", "| 検証区間 | 設定 | 取引 | 損益（円） |", "|---|---|---:|---:|"]
     lines += [f"| {f['test_start'][:10]} 〜 {f['test_end'][:10]} | {params_text(f['params'])} | {f['test_trades']} | "
               f"{f['test_return'] * float(s['deposit']):+,.0f} |" for f in s["folds"]]
     lines += ["", f"- 検証期間すべて: {yen(s['oos_net'])}、{rr(s['oos_r'])}、最大ドローダウン {yen(s['oos_max_dd_jpy'])}・"
                   f"{rr(s['oos_max_dd_r'])}、年率シャープ {s['oos_sharpe']:.2f}、1 日 {s['trades_per_day']:.2f} 回",
-              "", "## 採用パラメータの全期間", *_stats_md(t, float(s["deposit"])),
-              "", "| パラメータ | 取引 | 損益（円） | MT5 レポート |", "|---|---:|---:|---|"]
+              "", "## 選んだ設定の全期間", *_stats_md(t, float(s["deposit"])),
+              "", "| 設定 | 取引 | 損益（円） | MT5 レポート |", "|---|---:|---:|---|"]
     for p, runs in zip(s["grid"], points):
         html = "、".join(str(f) if (f := _csv(root, x["run_id"]).with_name(f"gold_{x['run_id']}.htm")).exists() else "―"
                          for x in runs)
@@ -485,9 +489,10 @@ def _trades(root: Path, run_ids: list[str]):
     return pd.concat(parts, ignore_index=True).sort_values("close_time", kind="stable").reset_index(drop=True)
 
 
-def prune(folder: Path, days: float = KEEP_DAYS) -> None:
+def prune(folder: Path) -> None:
     for f in folder.glob("*.*"):
         try:
+            days = KEEP_TEXT_DAYS if f.suffix == ".md" else KEEP_DAYS
             if f.is_file() and time.time() - f.stat().st_mtime > days * 86400:
                 f.unlink()
         except OSError:

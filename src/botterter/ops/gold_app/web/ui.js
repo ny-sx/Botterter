@@ -2,6 +2,7 @@
 //
 // Every text goes into the page as a text node. Nothing in this app turns a string into HTML: 日報 and reviews are
 // written by an AI that has also read web pages.
+import {CHECK, reason} from "./net.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -93,13 +94,15 @@ export const day = (ts) => `${DAY.format(ts * 1000)}（${WEEKDAY.format(ts * 100
 export const stamp = (ts) => none(ts) ? "—" : `${DAY.format(ts * 1000)} ${clock(ts)}`;
 /** A day of the trade server ("2026-12-16"): 12/16（水）. */
 export const serverDay = (iso) => `${SERVER_DAY.format(Date.parse(iso))}（${SERVER_WEEKDAY.format(Date.parse(iso))}）`;
+/** A day with its time: 12/28（月）08:05, as the posts write it. */
+export const when = (ts) => `${day(ts)}${clock(ts)}`;
 export const isoDay = (iso) => iso ? iso.replaceAll("-", "/").replace(/\/0/g, "/") : "—";
 
 export function ago(ts, now = Date.now() / 1000) {
   if (none(ts)) return "—";
   const m = Math.max(0, Math.round((now - ts) / 60));
   if (now - ts < -90) return `${stamp(ts)}`;
-  return m < 1 ? "たった今" : m < 60 ? `${m} 分前` : m < 48 * 60 ? `${Math.floor(m / 60)} 時間前` : `${Math.floor(m / 1440)} 日前`;
+  return m < 1 ? "たった今" : m < 60 ? `${m} 分前` : m < 24 * 60 ? `${Math.floor(m / 60)} 時間前` : `${Math.floor(m / 1440)} 日前`;
 }
 
 // ---------------------------------------------------------------- pieces of a page
@@ -132,9 +135,9 @@ export const press = (f) => async (e) => {
     await f(button);
   } catch (err) {
     if (wrong?.isConnected) {
-      wrong.textContent = err.message;
+      wrong.textContent = reason(err, CHECK);
       wrong.scrollIntoView({block: "nearest"});
-    } else say("fault", err.message);
+    } else say("fault", reason(err, CHECK));
   }
   button.disabled = false;
 };
@@ -180,8 +183,8 @@ export function table(head, rows, numeric = []) {
       h("tbody", {}, rows.map((r) => h("tr", {}, r.map(cell("td")))))));
 }
 
-/** The first n of many, with a button for the rest; all of them once it was pressed. */
-export function more(id, items, n, draw) {
+/** The first n of many, with a button for the rest; all of them once it was pressed. unit: what they are counted in. */
+export function more(id, items, n, draw, unit = "件") {
   const key = `more:${id}`;
   const box = h("div", {}, draw(opened.get(key) ? items : items.slice(0, n)));
   if (items.length > n && !opened.get(key)) {
@@ -189,7 +192,7 @@ export function more(id, items, n, draw) {
       opened.set(key, true);
       box.replaceChildren(draw(items));
     };
-    box.append(h("button", {class: "text", type: "button", onclick: all}, `ほか ${items.length - n} 件を表示`));
+    box.append(h("button", {class: "text", type: "button", onclick: all}, `ほか ${items.length - n} ${unit}を表示`));
   }
   return box;
 }
