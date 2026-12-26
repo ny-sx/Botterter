@@ -2,7 +2,7 @@
 // The figures (/api/) are never kept here: the live screen keeps its last state itself and says how old it is.
 const CACHE = "gold-app-{{version}}";                 // the pages of one version: an update comes whole or not at all
 const SHELL = ["/", "/app.css", "/late.js", "/app.js", "/ui.js", "/md.js", "/net.js", "/act.js", "/charts.js",
-  "/live.js", "/results.js", "/strategy.js", "/lane.js", "/research.js", "/inbox.js", "/settings.js",
+  "/live.js", "/results.js", "/strategy.js", "/lane.js", "/research.js", "/weigh.js", "/inbox.js", "/settings.js",
   "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (e) => {

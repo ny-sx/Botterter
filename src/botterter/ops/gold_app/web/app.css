@@ -268,6 +268,10 @@ a.mod { color: inherit; font-weight: 600; text-decoration: underline; text-under
 .facts > div:first-child { padding-top: 0; border-top: 0; }
 .facts dt { flex: none; color: var(--ink2); }
 .facts dd { text-align: right; }
+.facts .under { display: block; color: var(--ink2); }
+.weigh > .small { margin: 10px 0 0; }
+.weigh > .notice { margin: 12px 0 0; }
+.weigh + .fold, .weigh + .ask { margin-top: 14px; }
 .track { height: 4px; overflow: hidden; border-radius: 2px; background: var(--fill); }
 .track i { display: block; height: 100%; border-radius: 2px;
   background: color-mix(in srgb, var(--ink) 46%, var(--card)); }

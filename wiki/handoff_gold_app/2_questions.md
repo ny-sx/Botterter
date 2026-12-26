@@ -7,13 +7,13 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 | # | Item | State | Size |
 |---|---|---|---|
-| 1 | 昇格の質問: facts, fold, buttons, 見送る | partly | medium |
-| 2 | 戦略・昇格の質問: 独立レビュー and 2018〜2023 | open | medium |
-| 3 | 自動修正の質問: a title instead of a number | open | small |
-| 4 | フォワード: 強い合格, 次の判定まで, demo EA | partly | small |
-| 5 | 研究: the next run in one line | open | medium |
-| 6 | 研究: PC での作業待ち | open | medium |
-| 7 | バックテスト: one heading per day | open | small |
+| 1 | 昇格の質問: facts, fold, buttons, 見送る | done | medium |
+| 2 | 戦略・昇格の質問: 独立レビュー and 2018〜2023 | done | medium |
+| 3 | 自動修正の質問: a title instead of a number | done | small |
+| 4 | フォワード: 強い合格, 次の判定まで, demo EA | done | small |
+| 5 | 研究: the next run in one line | done | medium |
+| 6 | 研究: PC での作業待ち | done | medium |
+| 7 | バックテスト: one heading per day | done | small |
 
 ## 1. 昇格の質問: facts, fold, buttons, 見送る
 
@@ -112,7 +112,7 @@ Data: answers = Views.decisions() (views.py:177; state/autofix/decisions.json: s
 2) views.reports(): pc: [{kind, key, title, text, ts}] = resolved gold decisions with an answer + protected items of domain gold, both without a done record.
 3) research.js: list「PC での作業待ち n 件」, hidden when empty.
 4) Sample: add an answered decision and a protected proposal.
-How an entry is closed is a suggestion, not decided: ask the human first (section 5 of the main page).
+Decided by the human on 2026-12-26: Claude at the PC closes an entry by the command.
 
 **Tests.** The same exact equality, tests/test_fx_gold_app_views.py:447. New tests needed for the done record.
 

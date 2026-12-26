@@ -48,6 +48,7 @@ class Shown(Views):
         super().__init__(**kw)
         self.over: dict = {}
         self.laid: dict = {}                                            # the same over 成績
+        self.tested: list[dict] = []                                    # instead of the tests of バックテスト
         self.no_questions = False
         self.rehearsal, self.host, self.why = False, None, None         # why: a version has to leave the account
 
@@ -66,6 +67,10 @@ class Shown(Views):
     def module(self, key: str) -> dict | None:
         d = super().module(key)
         return {**d, "rehearsal": self.rehearsal, "live": d["live"] and {**d["live"], "why": self.why}}
+
+    def backtests(self) -> dict:
+        d = super().backtests()
+        return {**d, "tests": self.tested or d["tests"]}
 
     def forward(self) -> dict:
         d = super().forward()
@@ -483,8 +488,8 @@ async def test_全停止_is_the_first_of_the_operations_and_there_without_scroll
     where something else pushes the operations down."""
     s = site
     s.views.no_questions = True
-    seen = ("[...document.querySelectorAll('#main .halt, #main .quick.all')].filter((e) => e.checkVisibility()).map((e) => {"
-            "const r = e.getBoundingClientRect(); return [e.className.trim(), r.top, r.bottom]; })")
+    seen = ("[...document.querySelectorAll('#main .halt, #main .quick.all')].filter((e) => e.checkVisibility())"
+            ".map((e) => {const r = e.getBoundingClientRect(); return [e.className.trim(), r.top, r.bottom]; })")
     info = [{"level": "info", "text": "指標カレンダーは、市場が開いたときに EA が読みます"}]
     async with s.tab(device=device) as t:
         await says(t, "稼働中")
@@ -1128,7 +1133,7 @@ async def test_the_live_page_has_what_is_nearest_to_its_end_first(site):
         await tap(t, "ほか 5 本を表示")
         await says(t, "gold_m8")
         await t.js("[...document.querySelectorAll('a.item')].find((e) => e.innerText.includes('gold_m0')).click()")
-        await t.until("location.hash === '#/module/gold_m0@000000000000'")       # the version that runs, anywhere on the row
+        await t.until("location.hash === '#/module/gold_m0@000000000000'")    # the version that runs, all of the row
 
 
 async def test_a_trade_over_midnight_has_both_days_and_no_made_up_r(site):
@@ -1176,9 +1181,54 @@ async def test_two_versions_of_a_name_can_be_told_apart(site):
         assert said.count("版 0441") == 2
 
 
+async def test_a_promotion_is_weighed_by_a_table_before_its_buttons(site):
+    """The figures that decide stood in one long sentence, and the strategy's page had no buttons at all."""
+    s = site
+    s.app.notifier.store.add("todo", "本番口座に昇格しますか？\n長い根拠の文", s.views.todo()[0]["ref"])
+    facts = ("デモの損益", "1 回のリスク", "本番の枠", "いま 2 本", "懸念あり", "重い指摘 1 件", "2018 年 7 月〜2023 年", "見送る", "本番に昇格")
+    async with s.tab() as t:
+        await tap(t, "gold_sample_pool")
+        said = await says(t, *facts, "くわしい根拠", where="document.querySelector('dialog[open]').innerText")
+        assert "長い根拠の文" not in said and said.index("デモの損益") < said.rindex("本番に昇格")
+        await asyncio.sleep(0.6)                                            # a sheet takes nothing at first
+        await t.js("document.querySelector('dialog[open] summary').click()")
+        await says(t, "長い根拠の文", where="document.querySelector('dialog[open]').innerText")
+        await tap(t, "見送る")
+        await says(t, "済みました", where=BARS)
+        await t.js("location.hash = '#/' + " + repr(s.views.todo()[0]["ref"]))
+        said = await says(t, *facts, "独立レビュー", "指摘の中身 2 件")
+        assert "上位 3 か月" not in said
+        s.broken.add("/api/" + s.views.todo()[0]["ref"])                    # the figures fail: the question stays
+        await t.js("location.hash = '#/live'")
+        await tap(t, "gold_sample_pool")
+        said = await says(t, "長い根拠の文", "本番に昇格", where="document.querySelector('dialog[open]').innerText")
+        assert "本番の枠" not in said
+    assert ops(s) == ["skip"]
+
+
+async def test_the_tests_of_one_day_have_one_heading(site):
+    real = site.views.backtests()
+    day = {t["name"]: NOW - (i // 2) * 86400 for i, t in enumerate(real["tests"])}           # two strategies on one day
+    site.views.tested = [{**t, "ts": day[t["name"]]} for t in real["tests"]]
+    async with site.tab("#/backtests") as t:
+        await says(t, "探索テスト")
+        heads = await t.js("[...document.querySelectorAll('#main h2')].map((e) => e.innerText)")
+        assert len(heads) > 1 and all(a != b for a, b in zip(heads, heads[1:])), heads
+        assert await t.js("[...document.querySelectorAll('#main section')]"
+                          ".some((e) => e.querySelectorAll('.card').length > 1)")
+
+
+async def test_the_research_page_says_when_the_next_run_is_and_what_waits_at_the_pc(site, monkeypatch):
+    monkeypatch.setattr("botterter.ops.gold_app.asks.WORK_FROM", 0.0)
+    async with site.tab("#/reports") as t:
+        said = await says(t, "次の研究は 12/17（木） 01:00 から", "PC での作業待ち 2 件", "gold_sample_level に入れ替える")
+        assert said.index("次の研究は") < said.index("日報", said.index("次の研究は"))
+
+
 async def test_the_forward_page_says_when_the_demo_does_not_trade(site):
     async with site.tab("#/forward") as t:
-        assert "フォワードの EA" not in await says(t, "デモの損益")
+        said = await says(t, "デモの損益", "フォワードの EA: OK", "強い合格", "の判定まで あと 2 営業日", "合格の強い順")
+        assert said.count("営業日\n") >= 3 and "あと 0" not in said
         site.views.host = {"name": "フォワードの EA", "word": "NG", "text": "応答がありません。フォワードの取引が止まっています。"}
         await t.js("location.hash = '#/live'")
         await says(t, "稼働中")

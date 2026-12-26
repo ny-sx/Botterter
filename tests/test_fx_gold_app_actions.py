@@ -258,7 +258,8 @@ async def test_a_candidate_is_promoted_with_the_pin_and_skipped_without(site):
     q = (await s.act("promote", key=key)).json
     assert "実際のお金で取引を始めます" in q["question"] and q["pin"] and "リハーサル" not in q["question"]
     assert f"`gold_sample_pool`（版 {key.split('@')[1][:4]}）を本番に昇格します" in q["question"]
-    assert (await s.act("skip", key=key)).json["pin"] is False
+    skip = (await s.act("skip", key=key)).json
+    assert skip["pin"] is False and "もう候補に戻りません" in skip["question"] and "リハーサル" not in skip["question"]
     r = await s.end(await s.act("promote", key=key, read=q["question"], pin=PIN))
     assert r["ok"] and "本番に昇格しました" in r["text"] and "リハーサル" not in r["text"]
     with GoldRegistry(root=s.root) as reg:
@@ -286,6 +287,12 @@ def rehearsal(site):
     """The live build rehearses: its books are a copy, on the second demo account."""
     write_json(RH.folder(site.root) / RH.MARK, RH._open_books(site.root))
     return site
+
+
+async def test_passing_over_a_candidate_counts_also_from_within_a_rehearsal(rehearsal):
+    s = rehearsal
+    key = f"gold_sample_pool@{s.w.versions['gold_sample_pool']}"
+    assert "リハーサル中でも、本物の記録に残ります" in (await s.act("skip", key=key)).json["question"]
 
 
 async def test_an_answer_about_the_account_says_that_it_is_a_rehearsal(rehearsal):

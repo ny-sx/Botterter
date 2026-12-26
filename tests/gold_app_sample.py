@@ -32,6 +32,7 @@ from botterter.fx.gold import control as C
 from botterter.fx.gold import forward as F
 from botterter.fx.gold import gate as G
 from botterter.fx.gold import live as L
+from botterter.fx.gold import old_years
 from botterter.fx.gold.mql import load_module, pin_module
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.tester import TRADE_COLS, RunResult, trade_stats, weekdays
@@ -192,7 +193,8 @@ def write_status(g: dict, now_s: float, balance: float, week: float, month: floa
          "terminal_trade_allowed": "1", "ea_trade_allowed": "1",
          "modules": "2", "positions": len(positions), "pos": pos, "other_positions": "0", "balance": balance,
          "equity": balance + floating, "start_balance": START, "peak": max(START, balance + 2100),
-         "day_start_equity": balance - 900, "day_start_balance": balance - 900, "week_net": week, "month_net": month, "killed": "0", "halt": "",
+         "day_start_equity": balance - 900, "day_start_balance": balance - 900,
+          "week_net": week, "month_net": month, "killed": "0", "halt": "",
          "news_ok": "1", "price_ok": "1", "control": C.read_control(g)["id"],
          "trial": "78002:12:2310.00:30000.00:trial", **over, "end": "1"}
     p = L.host_dir(g) / "status_123456.txt"
@@ -270,7 +272,8 @@ def build(tmp: Path, now_s: float = NOW) -> SimpleNamespace:
         _live(world)
         _papers(world, clock)
         _watched(world)
-    world.views = {"root": root, "settings": lambda: (cfg, g), "autofix": root / "autofix", "clock": lambda: now_s}
+    world.views = {"root": root, "settings": lambda: (cfg, g), "autofix": root / "autofix", "clock": lambda: now_s,
+                   "task": lambda: {"running": False, "next": now_s + 7800, "last": now_s - 9 * 3600 - 640}}
     return world
 
 
@@ -425,11 +428,39 @@ def _papers(w: SimpleNamespace, clock: list[float]) -> None:
         "gold-sample-question": {"domains": ["gold"], "status": "open", "question": "金曜の夜の新規を、何時まで許しますか？",
                                  "options": ["今のまま（22 時まで）", "20 時まで", "金曜の夜は入らない"],
                                  "detail": "直近 1 年の金曜 20 時以降の取引は 41 回、-3.2R でした。"},
+        "gold-sample-answered": {"domains": ["gold"], "status": "resolved", "question": "重なる 2 本のうち、どちらを残しますか？",
+                                 "answer": "(a) gold_sample_level に入れ替える", "closed_at": w.now - 5 * 3600},
         "hl-other": {"domains": ["hl"], "status": "open", "question": "GOLD ではない質問"}}}, ensure_ascii=False),
         encoding="utf-8")
+    lines = lambda *rows: "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows)             # noqa: E731
+    (w.root / "state" / "autofix" / "proposals.jsonl").write_text(lines(
+        {"id": "gold-20261215-160013", "domain": "gold", "status": "no_change", "finished": w.now - 21 * 3600,
+         "items": [
+            {"kind": "info", "title": "新しい懸念なし"},
+            {"kind": "protected", "title": "テスト報告に R で数えた PF を足す",
+             "summary": "人間が管理するファイルなので、提案だけです。"}]},
+        {"id": "gold-20261216-040012", "domain": "gold", "status": "proposed", "finished": w.now - 9 * 3600, "items": [
+            {"kind": "bug", "fixed": False, "title": "まだ直していない不具合"},
+            {"kind": "bug", "fixed": True, "title": "期間の終わりの日が 1 日ずれていた"},
+            {"kind": "bug", "fixed": True, "title": "取引のない日を数えていた"}]}), encoding="utf-8")
+    pool = ("gold_sample_pool", w.versions["gold_sample_pool"])
+    (w.root / "state" / "reviews.jsonl").write_text(lines(
+        {"domain": "gold", "name": "@".join(pool), "started": w.now - 31 * DAY, "verdict": "concern",
+         "summary": "ゲートの結果を無効にする欠陥は見つかりませんでした。利益は、値動きの大きい月に偏っています。", "issues": [
+             {"severity": "high", "title": "利益が 3 つの月に集中している", "evidence": "上位 3 か月を除くと、1 回平均は +0.02R です。"},
+             {"severity": "low", "title": "コスト耐性は十分", "evidence": "スプレッドを 2 倍にしても、プラスのままです。"}]},
+        {"domain": "hl", "name": "@".join(pool), "started": w.now, "verdict": "reject", "summary": "GOLD ではない検査"}),
+        encoding="utf-8")
+    with GoldRegistry(root=w.root) as reg:
+        reg.forward_event(*pool, old_years.EVENT, {
+            "seen": {"n": 310, "avg_r": 0.05, "t": 0.9,
+                     "years": {"2018": [60, 0.02], "2019": [120, -0.01], "2020": [130, 0.11]}},
+            "hidden": {"n": 330, "avg_r": 0.03, "t": 0.6,
+                       "years": {"2021": [110, 0.04], "2022": [110, -0.02], "2023": [110, 0.07]}},
+            "cost": 1.0})
     (w.root / "autofix").mkdir()
     (w.root / "autofix" / "autofix_pins.json").write_text(json.dumps({"pins": {
-        "gold-20261216-040012": {"status": "pending", "domain": "gold",
+        "gold-20261216-040012": {"status": "pending", "domain": "gold", "posted_at": w.now - 8.9 * 3600,
                                  "files": ["src/botterter/fx/gold/screen.py", "tests/test_fx_gold_screen.py"]},
         "eq-1": {"status": "pending", "domain": "eq", "files": ["x.py"]}}}), encoding="utf-8")
 
@@ -452,7 +483,7 @@ def posts(w: SimpleNamespace) -> list[tuple[float, dict]]:
         ev(9.6, "gold_candidate", f"🔔 GOLD `gold_sample_pool` がフォワードで本番候補の条件を満たしました: {w.asked['gold_sample_pool']}\n"
            "本番口座に昇格しますか？"
            "（昇格すると GOLD ワーカーが本番ホスト EA に自動で組み込みます。発注するのは EA で、損失上限・指標停止・停止ボタンが効きます。最初の決済 30 回は"
-           "試用期間で、その損失が残高の 10% に達したら自動で外します）\n研究が見ていない取引（ゲートのホールドアウトとフォワード）の合計の強さは t = 2.6 です。\n"
+           "試用期間で、その損失が残高の 10% に達したら自動で外します）\n研究が見ていない取引（ゲートの最終確認期間とフォワード）の合計の強さは t = 2.6 です。\n"
            "残高 311,480 円なら、1 回のリスクは残高の 0.9% ほどです（中央値）。\n本番は今 2 本です（上限 3 本）。", strategy=pool),
         ev(8.4, "daily", f"📓 GOLD の研究 `{w.runs[-1]}` 完了（46.0分）\n探索テスト 6 回、ゲート依頼: `gold_sample_next` vx\n"
            "この投稿に返信すると、その内容は次の GOLD 研究が読んで答えます。", run_id=w.runs[-1]),
@@ -475,7 +506,9 @@ def isolated(w: SimpleNamespace, patch: Callable[[object, str, object], None]) -
     from botterter.ops import autofix_watch as af
     from botterter.ops import gold_panel as P
     from botterter.ops import post_merge
+    from botterter.ops.gold_app import asks
 
+    patch(asks, "WORK_FROM", 0.0)                           # the made-up days are before it
     at = w.root / "state" / "autofix"
     for name, path in (("DECISIONS", at / "decisions.json"), ("DECISIONS_MD", w.root / "reports" / "decisions.md"),
                        ("AUTOFIX_DIR", at), ("OUTCOMES", at / "outcomes.jsonl")):

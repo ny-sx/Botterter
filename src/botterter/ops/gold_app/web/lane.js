@@ -14,21 +14,28 @@ export const verdict = (passed, tier) => h("span", {class: `verdict ${passed ? "
 /** The yen of the demo are those of its account, not of the real one: R can be compared. */
 export const demoAccount = (a) => a && `デモ口座 ${short(a.balance)}円、1 回のリスク ${a.risk_pct} %`;
 
+/** When the demo decides about a version next, counted from the last morning. */
+export const nextLook = (x) => x.due_days > x.days
+  ? `${x.first ? "最初" : "次"}の判定まで あと ${x.due_days - x.days} 営業日` : "判定は、次の朝の集計で出ます";
+
 export async function forward() {
   const d = await api("forward");
-  if (!d.groups.length) return card(null, empty("デモで確認中の戦略は、まだありません"));
+  const down = d.host?.word === "NG" && notice("fault", h("b", {}, `${d.host.name}: `), d.host.text);
+  const host = d.host && !down && small(`${d.host.name}: ${d.host.word}`);
+  if (!d.groups.length) return h("div", {}, down || host, card(null, empty("デモで確認中の戦略は、まだありません")));
   return h("div", {},
-    d.host?.word === "NG" && notice("fault", h("b", {}, `${d.host.name}: `), d.host.text),
+    down,
     h("section", {class: "group top"}, h("p", {class: "label"}, "デモの損益（確認中の戦略の合計）"), heroPnl(d.r, "R"),
       h("p", {class: "small"}, pnl(d.net), `　決済 ${num(d.trades)} 回`,
-        d.today.trades > 0 && ["　今日 ", pnl(d.today.net)]), small(demoAccount(d.demo_account))),
+        d.today.trades > 0 && ["　今日 ", pnl(d.today.net)]), small(demoAccount(d.demo_account)), host),
     h("div", {class: "cols"},
       h("div", {}, card(null, curve("forward", {title: "累計の損益（デモ、円）", points: d.curve})
           ?? empty("グラフは 2 日目から出ます"),
         small(`枠 ${d.slots[0]} / ${d.slots[1]} 本`),
         fold("rules", "本番候補になる条件・デモから外れる条件", () => md(d.rules.join("\n"))))),
       h("div", {}, d.evaluated && h("p", {class: "small lead"}, `戦略ごとの成績と進み具合は、朝の集計（${stamp(d.evaluated)}）です。`),
-        d.groups.map((g) => list(`${g.title} ${g.items.length} 本`, g.items.map(onDemo))))));
+        d.groups.map((g) => list(`${g.title} ${g.items.length} 本`, g.items.map(onDemo))),
+        small("合格の強い順、同じ強さなら R の大きい順です。目標の日数と回数は、合格の強さで違います。"))));
 }
 
 const goal = (name, have, need, digits) => {
@@ -43,6 +50,7 @@ function onDemo(m) {
   const x = m.demo;
   return item(`#/module/${m.name}@${m.version}`, line(h("b", {}, m.name), x ? pnl(x.r, "R", "b") : chip(m.status_ja)),
     m.summary && h("p", {class: "small clamp"}, m.summary),
+    m.tier && line([PASSED[m.tier], m.slow && "・取引が少ない戦略"], x && m.status === "forward" && nextLook(x), "small"),
     x && m.status === "forward" && h("div", {class: "goals"}, goal("営業日", x.days, x.due_days, 0),
       goal("決済", x.closes, x.need_closes, 0), goal("強さ t", x.t, x.need_t, 1)),
     x && x.warnings.map((w) => notice("fault", w)));
@@ -73,12 +81,19 @@ function tests(d) {
     if (blocks.at(-1)?.[0].name === t.name) blocks.at(-1).push(t);
     else blocks.push([t]);
   }
-  const block = (ts) => h("section", {class: "group"},
-    h("h2", {}, ts[0].ts ? day(ts[0].ts) : "日時の記録なし"),
-    h("div", {class: "card list"}, h("a", {class: "item head", href: `#/module/${ts[0].name}@${ts[0].version}`}, h("b", {}, ts[0].name),
+  const block = (ts) => h("div", {class: "card list"}, h("a", {class: "item head", href: `#/module/${ts[0].name}@${ts[0].version}`}, h("b", {}, ts[0].name),
       ts[0].summary && h("p", {class: "small clamp"}, ts[0].summary)),
-    more(`block:${ts[0].id}`, ts, 4, (xs) => h("div", {}, xs.map((t) => testRow(t))))));
-  return h("div", {}, more("blocks", blocks, 12, (xs) => h("div", {}, xs.map(block))),
+    more(`block:${ts[0].id}`, ts, 4, (xs) => h("div", {}, xs.map((t) => testRow(t)))));
+  const when = (ts) => ts[0].ts ? day(ts[0].ts) : "日時の記録なし";
+  const days = (xs) => {                              // one heading for the neighbours of one day
+    const of = [];
+    for (const ts of xs) {
+      if (of.at(-1)?.name === when(ts)) of.at(-1).blocks.push(ts);
+      else of.push({name: when(ts), blocks: [ts]});
+    }
+    return of.map((x) => h("section", {class: "group"}, h("h2", {}, x.name), x.blocks.map(block)));
+  };
+  return h("div", {}, more("blocks", blocks, 12, (xs) => h("div", {}, days(xs))),
     d.tests.length < d.count && small(`新しいほうから ${d.tests.length} 回分です。前のものは、それぞれの戦略の画面にあります。`));
 }
 

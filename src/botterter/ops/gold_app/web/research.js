@@ -76,6 +76,23 @@ function composer(run, hint, again) {
 }
 
 // ---------------------------------------------------------------- the 日報
+/** What the runs do: now, next, and the last one if it was left out. */
+function runs(x) {
+  if (!x) return null;
+  const took = x.minutes?.map((m) => num(m));
+  const long = took && `最近は ${took[0] === took[1] ? took[0] : took.join("〜")} 分`;
+  const now = {running: () => [h("b", {}, "研究中です"), `（${clock(x.since)} から${long ? `。${long}` : ""}）`],
+    waiting: () => [h("b", {}, "研究は、PC が空くのを待っています"), x.since && `（${clock(x.since)} から）`],
+    after: () => [h("b", {}, "研究の後片づけ中です")]}[x.state]?.();
+  return h("section", {class: "group top"}, now && h("p", {}, now),
+    x.at && h(now ? "small" : "p", {}, "次の研究は ", h(now ? "span" : "b", {}, `${day(x.at)} ${clock(x.at)}`), " から",
+      !now && long && h("small", {}, `（${long}）`)),
+    x.skipped && small(`${stamp(x.skipped.ts)} の研究は見送りました（${x.skipped.why}）。`));
+}
+
+const work = (w) => item(null, h("p", {}, inline(w.title)), h("p", {class: "small"}, inline(w.text)),
+  h("p", {class: "small"}, `${w.kind === "decision" ? "あなたの答え" : "自動修正からの提案"}　${stamp(w.ts)}`));
+
 export async function reports({again}) {
   const d = await api("reports");
   const row = (r) => item(`#/report/${r.run_id}`,
@@ -83,13 +100,16 @@ export async function reports({again}) {
     r.lead && h("p", {class: "clamp"}, r.lead),
     h("p", {class: "small"}, `テスト ${r.tests} 回`, r.gates.length > 0 && `　ゲート依頼 ${r.gates.length} 本`,
       r.comments > 0 && `　コメント ${r.comments} 件`, r.warnings > 0 && `　警告 ${r.warnings} 件`));
-  return h("div", {class: "cols wide-left"},
+  return h("div", {}, runs(d.next), h("div", {class: "cols wide-left"},
     h("div", {}, list("日報", d.reports.length ? more("reports", d.reports, 5, (xs) => h("div", {}, xs.map(row)))
       : empty("研究の日報は、まだありません"))),
-    h("div", {}, h("section", {class: "group"}, h("h2", {}, "研究へのコメント"),
+    h("div", {}, d.work.length > 0 && [list(`PC での作業待ち ${d.work.length} 件`,
+      more("work", d.work, 5, (xs) => h("div", {}, xs.map(work)))),
+    small("PC の Claude が、作業を終えたときに消します。あなたが押すものはありません。")],
+    h("section", {class: "group"}, h("h2", {}, "研究へのコメント"),
       composer("", "試してほしいこと、気づいたこと", again),
       d.comments.length ? more("comments", d.comments, 5, (xs) => h("div", {}, xs.map((c) => comment(c, true))))
-        : small("コメントは、次の研究が必ず読んで日報で答えます。"))));
+        : small("コメントは、次の研究が必ず読んで日報で答えます。")))));
 }
 
 /** The 日報 without its title lines: the page has its own. */

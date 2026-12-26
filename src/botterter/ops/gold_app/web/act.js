@@ -6,6 +6,7 @@
 import {inline, md} from "./md.js";
 import {api, post, Refused, Unreachable} from "./net.js";
 import {fold, h, icon, press, say, sheet, small} from "./ui.js";
+import {behind, promotion} from "./weigh.js";
 
 const LATE_MS = 5000;                                 // 全停止 without an answer: the other ways to stop are shown
 const PATIENCE_MS = 6 * 60e3;                         // of silence; MT5 needs 2 to 4 minutes to start again
@@ -197,7 +198,10 @@ export const reply = (t, begun) => h("div", {class: "ask"},
   t.answer ? fold(`again:${t.ref}`, "答えを変える", () => answers(t, begun)) : answers(t, begun));
 
 /** A question over the page: its evidence, its buttons and where more is written. */
-export const question = (t) => sheet(KIND[t.kind], (close) => h("div", {}, h("h3", {}, inline(t.title)),
-  t.text && md(t.text), reply(t, close),
-  t.ref.startsWith("module/") && h("a", {class: "big", href: `#/${t.ref}`}, "この戦略を見る"),
-  t.kind === "fix" && t.post && h("a", {class: "big", href: `#/inbox/${t.post}`}, "変更の中身を見る")));
+export async function question(t) {
+  const d = await behind(t);
+  sheet(KIND[t.kind], (close) => h("div", {}, h("h3", {}, inline(t.title)), t.note && small(t.note),
+    d && promotion(d), t.text && (d ? fold(`why:${t.key}`, "くわしい根拠", () => md(t.text)) : md(t.text)), reply(t, close),
+    t.ref.startsWith("module/") && h("a", {class: "big", href: `#/${t.ref}`}, "この戦略を見る"),
+    t.kind === "fix" && t.post && h("a", {class: "big", href: `#/inbox/${t.post}`}, "変更の中身を見る")));
+}

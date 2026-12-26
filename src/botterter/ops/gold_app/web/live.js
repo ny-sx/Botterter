@@ -74,7 +74,7 @@ function page(d, todo, {quiet, again, setup: lacks = null, old = null}) {
 /** What waits for an answer; each opens with its evidence and its buttons. */
 const asks = (todo) => h("section", {class: "group asks"}, h("h2", {}, `要対応 ${todo.length} 件`),
   h("div", {class: "card list"}, todo.map((t) => h("button", {class: "item", type: "button",
-    onclick: () => question(t)}, dot("new"), h("span", {}, t.title.replaceAll("`", "")), icon("next")))));
+    onclick: press(() => question(t))}, dot("new"), h("span", {}, t.title.replaceAll("`", "")), icon("next")))));
 
 // ---------------------------------------------------------------- the state, with 全停止 beside it
 const lit = (level, ...text) => h("p", {class: "light"}, dot(level), h("span", {}, text));

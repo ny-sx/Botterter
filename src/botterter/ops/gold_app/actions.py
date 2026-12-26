@@ -187,23 +187,27 @@ class Actions:
                 self._still_open("candidate", key)
                 on = op == "promote"
                 return Plan(lambda: P.decide(g, key, on, who, root), P.promote_question(key, root)
-                            if on else f"{P.version_ja(name, version)}を見送ります。デモのフォワードからも外れます。",
+                            if on else f"{P.version_ja(name, version)}を見送ります。デモのフォワードからも外れ、この版はもう候補に"
+                            "戻りません。迷うときは、答えずに閉じておけます。"
+                            + ("リハーサル中でも、本物の記録に残ります。" if RH.running(root) else ""),
                             "本番に昇格" if on else "見送る", pin=on, ends=not on, ref=f"module/{key}")
             case "merge" | "discard":
-                self._still_open("fix", key)
+                fix = self._still_open("fix", key)["title"].removesuffix("をマージしますか？")
                 store = af.AutofixStore(self.views.autofix)
                 if op == "merge":
-                    return Plan(lambda: af.merge(key, who, store), f"自動修正 `{key}` を main にマージします。本番のコードが変わります。",
+                    return Plan(lambda: af.merge(key, who, store), f"{fix}を main にマージします。本番のコードが変わります。",
                                 "Merge", pin=True, account=False, ref=f"fix/{key}")
-                return Plan(lambda: af.discard(key, who, store), f"自動修正 `{key}` を破棄します。同じ修正は、もう作られません。",
+                return Plan(lambda: af.discard(key, who, store), f"{fix}を破棄します。同じ修正は、もう作られません。",
                             "Discard", ends=True, account=False, ref=f"fix/{key}")
             case "answer":
                 return Plan(self._answer(key, d, who), account=False, ref=f"decision/{key}")
         raise Refused(400, "この操作はありません")
 
-    def _still_open(self, kind: str, key: str) -> None:
-        if all((t["kind"], t["key"]) != (kind, key) for t in self.views.todo()):
+    def _still_open(self, kind: str, key: str) -> dict:
+        found = next((t for t in self.views.todo() if (t["kind"], t["key"]) == (kind, key)), None)
+        if found is None:
             raise Refused(409, "この質問には、もう答えが出ています。")
+        return found
 
     def _answer(self, key: str, d: dict, who: str) -> Callable[[], str]:
         """判断待ちへの回答: one of the options, own words, or 不要. A later answer replaces an earlier one."""

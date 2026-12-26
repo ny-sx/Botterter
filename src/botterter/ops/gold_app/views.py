@@ -36,6 +36,7 @@ from .. import gold_live_report as LR
 from .. import gold_panel as P
 from .. import gold_report as GR
 from ..autofix_watch import AutofixStore
+from . import asks, schedule
 
 # フォワード: what the demo has to show something about. Live versions run on there too, to compare the fills
 # (forward.ACTIVE), but the human looks for them in 戦略 (2026-12-25)
@@ -102,9 +103,12 @@ def lead(text: str) -> str:
 
 class Views:
     def __init__(self, root: Path | None = None, settings: Callable[[], tuple[dict, dict]] = P.settings,
-                 autofix: Path | None = None, clock: Callable[[], float] = time.time):
-        """All given by tests and the preview only; autofix: the folder of the pending fixes."""
+                 autofix: Path | None = None, clock: Callable[[], float] = time.time,
+                 task: Callable[[], dict | None] | None = None):
+        """All given by tests and the preview only; autofix: the folder of the pending fixes; task: what Windows says of
+        the scheduled research (schedule.Schedule)."""
         self.root, self.settings, self.autofix, self.clock = root, settings, autofix, clock
+        self.task = task or (schedule.Schedule() if root is None else lambda: None)
         self.base = paths(root).root
 
     # ---- 本番
@@ -146,7 +150,8 @@ class Views:
         return {**p, "name": name, "version": version, "tag": snap["tags"].get((name, version), ""),
                 "time": C.utc_of(snap["g"], p["time"])}
 
-    def _live_modules(self, g: dict, rows: list[dict], limits: dict, s: dict | None, trades: pd.DataFrame) -> list[dict]:
+    def _live_modules(self, g: dict, rows: list[dict], limits: dict, s: dict | None,
+                      trades: pd.DataFrame) -> list[dict]:
         full = self._full_today(g, limits, s, trades)
         return [{**self._live_module(r, limits), "day_full": r["magic"] in full} for r in rows]
 
@@ -198,7 +203,8 @@ class Views:
                                 "ref": f"module/{name}@{version}"})
         for fid, pin in AutofixStore(self.autofix).load()["pins"].items():
             if pin.get("status") == "pending" and pin.get("domain") == "gold":
-                out.append({"kind": "fix", "key": fid, "title": f"自動修正 `{fid}` をマージしますか？", "options": [],
+                out.append({"kind": "fix", "key": fid, "title": f"{asks.fix_title(self.base, fid, pin)}をマージしますか？",
+                            "note": f"番号 {fid}", "options": [],
                             "text": "変えるファイル:\n" + "\n".join(f"- `{f}`" for f in pin["files"]), "ref": f"fix/{fid}"})
         return out + [self._decision(key, item) for key, item in self.decisions()["items"].items()
                       if "gold" in (item.get("domains") or []) and item.get("status", "open") == "open"]
@@ -405,6 +411,9 @@ class Views:
             asked = next((c["ts"] for c in calls if c["version"] == version), None)
             approval = reg.approval(name, version)
             left_out = [x for x in excluded_positions(reg).values() if (x["name"], x["version"]) == (name, version)]
+            old_years, ask = asks.years_before(reg, name, version), None
+            if item["status"] == "candidate":
+                ask = asks.promotion(reg, g, self.root, name, version)
         details = written_details(name, self.root)
         head = self._header(name, version)
         steps = [{"ts": asked, "text": "ゲートに送った"}] if asked else []
@@ -421,7 +430,9 @@ class Views:
                 "live": self._on_live(g).get((name, version)), "rehearsal": bool(RH.running(self.root)),
                 "evaluated": self._evaluated(), "demo_account": self._demo_account(g),
                 "left_out": {"trades": len(left_out), "net": sum(float(x["net"]) for x in left_out)},
-                "steps": sorted(steps, key=lambda x: x["ts"]),
+                "steps": sorted(steps, key=lambda x: x["ts"]), "old_years": old_years, "ask": ask,
+                "review": asks.review(self.base, name, version),
+                "question": self.question(f"module/{name}@{version}") if item["status"] == "candidate" else None,
                 "result": self._gate(res) if res else None, "demo_trades": self._demo_trades(g, magic),
                 "tests": [self._test_row(r) for r in sorted(tests, key=lambda r: -r["id"])],
                 "versions": [v for v in dict.fromkeys(reversed(known)) if v != version]}
@@ -433,7 +444,7 @@ class Views:
 
     @staticmethod
     def _trades(g: dict, t: pd.DataFrame) -> list[dict]:
-        """The newest first. r None: a position that the EA took over with an unknown risk has no R (live.known_risk)."""
+        """The newest first. r None: a position taken over with an unknown risk has no R (live.known_risk)."""
         t = t.sort_values("close_time", ascending=False, kind="stable").head(MAX_TRADES)
         return [{"name": x.module, "version": x.version, "side": GR.SIDE_JA.get(x.side, x.side), "lots": x.lots,
                  "net": x.net, "r": x.r if x.risk_money > 0 else None,
@@ -534,7 +545,9 @@ class Views:
                              "lead": lead(r.get("summary") or ""), "warnings": len(r.get("warnings") or []),
                              "comments": sum(c["run_id"] == r["run_id"] for c in said)}
                             for r in reversed(self._runs())],
-                "comments": said}
+                "comments": said, "work": asks.waiting_work(self.base),
+                "next": schedule.research(self.root, self.task(), self._runs(),
+                                          _lines(self.base / "state" / "gold_agent_skips.jsonl"))}
 
     def report(self, run_id: str) -> dict | None:
         runs = self._runs()
@@ -582,20 +595,21 @@ class Views:
             return {**{k: r[k] for k in ("name", "version", "r", "net", "trades", "wins", "why")},
                     "tag": tag[r["name"], r["version"]],
                     "spans": {k: {"net": LR.money(x), "trades": len(x)} for k, x in late.items()}}
-        modules = [{**row(r, own[r["magic"]]), "expected": LR.expected_text(r) if r["trades"] else None, "cost": r["cost_ratio"],
-                    "demo_gap": r["demo_gap_r"]} for r in rows]
+        modules = [{**row(r, own[r["magic"]]), "expected": LR.expected_text(r) if r["trades"] else None,
+                    "cost": r["cost_ratio"], "demo_gap": r["demo_gap_r"]} for r in rows]
         return {"rehearsal": bool(RH.running(self.root)), "today": str(today), "days": days,
                 "modules": sorted(modules, key=lambda m: -m["net"]),
                 "gone": sorted(({**row(r, r["own"]), "ended": r["ended"]} for r in gone), key=lambda m: -m["net"]),
                 "trades": self._trades(g, t) if len(t) else []}
 
     def _gone(self, t: pd.DataFrame) -> list[dict]:
-        """t: the trades that no version on the account counts, by version: of those that were taken off it (`ended`) and,
-        in a rehearsal, of an earlier one. Without them the list of the strategies does not add up to the total."""
+        """t: the trades that no version on the account counts, by version: of those that were taken off it (`ended`)
+        and, in a rehearsal, of an earlier one. Without them the list of the strategies does not add up to the total."""
         out = []
         with L.registry(self.root) as reg:
             for (_, name, version), x in t.groupby(["magic", "module", "version"]) if len(t) else ():
-                end = next((e for e in reversed(reg.forward_events(name, version)) if e["event"] == "live_retired"), None)
+                events = reversed(reg.forward_events(name, version))
+                end = next((e for e in events if e["event"] == "live_retired"), None)
                 why = _load(end["detail_json"]).get("why") if end else None
                 out.append({"own": x, "name": name, "version": version, "net": LR.money(x), "r": LR.r_sum(x),
                             "trades": len(x), "wins": int((x["net"] > 0).sum()), "why": why and F.reason_ja(why),

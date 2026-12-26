@@ -74,7 +74,7 @@ GOLD アプリは、本人が iPhone と PC で使う自分専用のアプリで
 | 段 | 中身（付録の節） | 項目のページ | 状態 |
 |---|---|---|---|
 | 1 | 数字の正しさ、本番・成績・フォワード・戦略の並び（E、D） | [1_pages.md](handoff_gold_app/1_pages.md) | 済（2026-12-26） |
-| 2 | 質問、独立レビュー、研究の画面（D） | [2_questions.md](handoff_gold_app/2_questions.md) | まだ |
+| 2 | 質問、独立レビュー、研究の画面（D） | [2_questions.md](handoff_gold_app/2_questions.md) | 済（2026-12-26） |
 | 3 | お知らせ（F） | [3_inbox.md](handoff_gold_app/3_inbox.md) | まだ |
 | 4 | 見た目（H） | [4_looks.md](handoff_gold_app/4_looks.md) | まだ |
 | 5 | 言葉（G） | [5_words.md](handoff_gold_app/5_words.md) | まだ |
@@ -104,7 +104,7 @@ GOLD アプリは、本人が iPhone と PC で使う自分専用のアプリで
   頼んだ再起動の答え（「ops」→「アプリの本体（ops）」）。HL・株・FX にも届く文（`autofix_watch.py`、`post_merge.py` のほかの文、`app.py`、`fixer.py`）は変えない。
 
 本人に聞くこと（その項目まで来たら、1 つずつ）:
-1. **「PC での作業待ち」の消し方**（2 段目）。案: PC の Claude が作業を終えたときに、コマンドで消す。ほかの案: 本人がアプリで「済んだ」を押す。
+1. 「PC での作業待ち」の消し方（2 段目）: 答えは「PC の Claude が、作業を終えたときに消す」（2026-12-26）。
 2. **PC の画面の、いちばん上の状態の枠の幅**（4 段目）。今の 720 px か、中身と同じ幅か。画像を 2 枚並べて選んでもらう。
 
 ## 6. 報告のしかた

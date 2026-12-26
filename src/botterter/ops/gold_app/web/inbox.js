@@ -2,6 +2,7 @@
 import {reply} from "./act.js";
 import {md} from "./md.js";
 import {api, post} from "./net.js";
+import {behind, promotion} from "./weigh.js";
 import {ago, card, clock, day, dot, empty, h, icon, item, line, list, press, small} from "./ui.js";
 
 let category = "";
@@ -71,13 +72,14 @@ function target(ref) {
 
 export async function post1({args: [id], me}) {
   const x = await api(`inbox/${id}`);
+  const d = await behind(x.question);
   const to = target(x.ref);
   const kind = (l) => /^\+(?!\+\+)/.test(l) ? "added" : /^-(?!--)/.test(l) ? "gone" : null;
   const kinds = me.categories.find((c) => c.key === x.category);
   return h("div", {class: "read"},
     small(kinds?.name ?? "お知らせ", `　${day(x.ts)} ${clock(x.ts)}（${ago(x.ts)}）`),
     h("article", {class: "card"}, md(x.text)),
-    x.question && h("div", {class: "card"}, reply(x.question)),
+    x.question && h("div", {class: "card"}, x.question.note && small(x.question.note), d && promotion(d), reply(x.question)),
     x.category === "todo" && !x.question && small("この質問には、もう答えが出ています。"),
     to && h("a", {class: "big", href: to[0]}, `${to[1]}を開く`),
     x.file && card("添付", /^(diff|---|\+\+\+|@@)/m.test(x.file)

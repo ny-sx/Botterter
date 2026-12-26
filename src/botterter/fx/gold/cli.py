@@ -18,6 +18,8 @@
                        setup), evaluate the live versions and show the live status
   live --rehearse      (2026-12-24, before money is deposited) every forward version in the live terminal, logged in
                        to a demo account; --params live_week_loss_pct=0.1 tries out a limit; --off ends it
+  done <key>           (2026-12-26) what the app lists under PC での作業待ち (an answer of the human, a proposal of the fixer)
+                       is carried out, or needs nothing; without a key: the list
   resume               lift the live kill switch and the live host's halts (Discord 再開 does the same)
   restart-live         close the live MT5 gracefully and start it again (the task behind MT5 を再起動 on Discord)
   comments             rewrite reports/fx_gold/comments.md
@@ -46,9 +48,9 @@ from .tester import Launcher
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
-           "exclude", "live", "resume", "restart-live", "comments", "kill", "history", "screen")
+           "exclude", "live", "resume", "restart-live", "comments", "kill", "history", "screen", "done")
 OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "exclude", "live", "resume", "restart-live",
-                  "kill")
+                  "kill", "done")
 
 
 def _need(arg: str | None, usage: str) -> str:
@@ -322,6 +324,10 @@ def run(args, cfg: dict) -> None:
         elif action == "exclude":
             from .excluded import exclude
             print(exclude(_need(arg2, "exclude <position id>[,<position id>...]"), g, root))
+        elif action == "done":
+            from ...ops.gold_app.asks import close_work, waiting_work
+            waiting = [] if arg2 else [f"{w['key']}: {w['title']} | {w['text']}" for w in waiting_work(root)]
+            print(close_work(root, arg2) if arg2 else "\n".join(waiting) or "nothing is waiting")
         elif action == "live" and getattr(args, "rehearse", False):
             from .rehearse import end, start
             if getattr(args, "off", False):

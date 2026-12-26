@@ -1,12 +1,14 @@
 // 戦略: every strategy by how far it has come, and the page of one: what it is about, and all of its results.
+import {reply} from "./act.js";
 import {columns, curve} from "./charts.js";
-import {demoAccount, PASSED, stats, testRow, verdict} from "./lane.js";
+import {demoAccount, nextLook, PASSED, stats, testRow, verdict} from "./lane.js";
 import {toGo} from "./live.js";
 import {inline, md} from "./md.js";
 import {api} from "./net.js";
 import {trade} from "./results.js";
 import {card, chip, empty, fold, h, heroPnl, icon, isoDay, item, line, list, more, notice, num, pnl, progress, short,
   small, stamp, table} from "./ui.js";
+import {promotion, review} from "./weigh.js";
 
 const TIER = {strong: "good", standard: "", weak: "low"};
 const LONG = {test: 4, out: 4};                       // how many of the many that need no look any more
@@ -78,8 +80,10 @@ export async function strategy({args: [key]}) {
       h("p", {class: "chips"}, chip(d.status_ja), d.tier_ja && chip(d.tier_ja, TIER[d.tier]),
         [d.timeframe, d.family, d.overnight && "夜またぎあり", d.slow && "取引が少ない戦略"].map((x) => x && chip(x))),
       about(d)),
+    d.question && card("本番に昇格しますか？", promotion(d), reply(d.question)),
     h("div", {class: "cols"},
-      h("div", {}, d.live && liveCard(d.live, d.rehearsal), d.demo && demoCard(id, d), d.result && gate(id, d.result)),
+      h("div", {}, d.live && liveCard(d.live, d.rehearsal), d.demo && demoCard(id, d), d.result && gate(id, d.result, d.old_years),
+        (d.review || d.result?.passed) && review(id, d.review)),
       h("div", {},
         card("これまで", d.steps.length ? h("ol", {class: "steps"}, d.steps.map(step))
           : empty("まだゲートに送っていません")),
@@ -125,7 +129,7 @@ function demoCard(id, d) {
       progress("営業日", x.days, x.due_days, `${x.days} / ${x.due_days} 日`),
       progress("決済", x.closes, x.need_closes, `${x.closes} / ${x.need_closes} 回`),
       progress("強さ t（研究が見ていない取引）", x.t, x.need_t, `${num(x.t, 2)} / ${num(x.need_t, 1)}`),
-      small(`${x.first ? "最初" : "次"}の判定は、${x.due_days} 営業日目の朝です。`)],
+      small(nextLook(x))],
     small(`いちばん大きい下落 ${num(x.dd_r, 1)} R（ゲートでは ${num(x.gate_dd_r, 1)} R）`),
     x.warnings.map((w) => notice("fault", w)),
     t && fold(`fills:${id}`, `取引 ${t.count} 件`, () => [more(`fills:${id}`, t.trades, 20,
@@ -135,7 +139,7 @@ function demoCard(id, d) {
 
 const check = (c) => h("li", {class: c.ok ? "yes" : "no"}, icon(c.ok ? "check" : "cross"),
   h("span", {}, inline(c.text)));
-function gate(id, r) {
+function gate(id, r, before) {
   const need = r.checks.filter((c) => c.used);
   const shown = r.checks.filter((c) => !c.used);
   const part = (f) => ({label: f.final ? "最終" : isoDay(f.from).slice(5), value: f.net, trades: f.trades, pale: !f.used,
@@ -157,5 +161,6 @@ function gate(id, r) {
       small("合否は、上の項目で決まります。設定は、最終確認期間より前のデータで選びました。",
         "円は、いつも 0.01 ロットで取引したときの額です。"), stats(`gate:${id}`, r.stats)],
     r.grid.length > 0 && fold(`grid:${id}`, `試した設定 ${r.grid.length} 通り`,
-      () => table(["設定", "損益", "取引"], r.grid.map(tried), [1, 2])));
+      () => table(["設定", "損益", "取引"], r.grid.map(tried), [1, 2])),
+    before && small(before));
 }
