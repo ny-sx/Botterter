@@ -604,9 +604,10 @@ def test_a_rest_before_the_opening_is_no_delay_until_gold_trades(tmp_path, root,
 
 
 @pytest.mark.parametrize("by", ["全停止", "自動停止"])
-def test_a_position_that_stays_open_under_a_stop_is_told(tmp_path, root, by):
+def test_a_position_that_stays_open_under_a_stop_is_told(tmp_path, root, monkeypatch, by):
     """(2026-12-26) Only a rest and a release window were looked at. Under a stop nobody heard of it, and the alert of
     an automatic one said that everything was closed."""
+    monkeypatch.setattr(C, "opened", lambda limits, now: 0.0)           # long ago, also when the tests run at 08:06
     g, w, build = _hosts(tmp_path, root)
 
     def tick(**kw) -> list[str]:

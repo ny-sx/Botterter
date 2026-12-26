@@ -728,7 +728,13 @@ def test_the_framework_adopts_a_position_with_its_stop_and_logs_skips_per_module
         assert f'"{reason}"' in fw, reason
 
 
-def test_the_watch_alerts_on_an_unread_calendar_only_when_it_lasts(tmp_path, root):
+@pytest.fixture
+def open_market(monkeypatch):
+    """Also when the tests run at the weekend: a fault is not confirmed while gold does not trade."""
+    monkeypatch.setattr("botterter.fx.gold.control.in_hours", lambda limits, now: True)
+
+
+def test_the_watch_alerts_on_an_unread_calendar_only_when_it_lasts(tmp_path, root, open_market):
     """The EA writes news_ok=0 before its first calendar read (a restart, the first tick after a weekend)."""
     from botterter.ops.gold_watch import GoldWatch
 
@@ -758,12 +764,6 @@ def test_the_watch_alerts_on_an_unread_calendar_only_when_it_lasts(tmp_path, roo
         assert alerts(t0 + s, "0") == 0
     assert alerts(t0 + 400120, "1") == 0 and alerts(t0 + 400240, "0") == 0
     assert alerts(t0 + 400360, "0") == 1                                    # a new failure after a recovery
-
-
-@pytest.fixture
-def open_market(monkeypatch):
-    """Also when the tests run at the weekend: a fault is not confirmed while gold does not trade."""
-    monkeypatch.setattr("botterter.fx.gold.control.in_hours", lambda limits, now: True)
 
 
 def test_the_watch_alerts_when_a_host_cannot_price_a_stop(tmp_path, root, open_market):

@@ -1177,7 +1177,9 @@ def _told(w, events, part):
     return [e["text"] for e in _drain(events) if part in e["text"]]
 
 
-def test_a_position_left_open_in_a_window_is_told_and_a_normal_close_is_not(tmp_path, root):  # noqa: F811
+def test_a_position_left_open_in_a_window_is_told_and_a_normal_close_is_not(tmp_path, root,  # noqa: F811
+                                                                            monkeypatch):
+    monkeypatch.setattr(C, "opened", lambda limits, now: 0.0)           # long ago, also when the tests run at 08:06
     _, g, m, magic, _, _ = _live_version(tmp_path, root)
     w, events = _watch(g, root)
     now = C.server_now(g)
