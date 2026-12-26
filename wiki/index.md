@@ -48,6 +48,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [world_survey_20261225](fx_gold/world_survey_20261225.md) — 2026-12-25 (interactive, human-approved plan), GOLD: what the world's sources claim about gold (papers, banks, forums in ten languages) and eleven ideas from outside gold's own prices, all dropped; data warnings (calendar forecasts, XM hourly clock)
 - [prereg_20261225](fx_gold/prereg_20261225.md) — 2026-12-25, GOLD: the rules and pass lines of those ideas, committed before any was measured; a form to reuse
 - [other_markets_20261225](fx_gold/other_markets_20261225.md) — 2026-12-25 (interactive), GOLD: the rules of gold_slow_pool and gold_week_stretch on 49 other markets: no better than random timing, so their profit is gold's own or luck; "moves last for days" is not a general mechanism and no reason for a new idea
+- [xm_symbols_20261226](fx_gold/xm_symbols_20261226.md) — 2026-12-26 (interactive): which other XM markets fit the GOLD setup: JP225 and US100 cost nearly as little as gold, but the fast GOLD rules earn nothing on US100, US500, USDJPY, EURUSD and silver, even before costs
 - [gold_level_break_vol_x](fx_gold/gold_level_break_vol_x.md) — 2026-12-23 (interactive), exits of gold_level_break_vol (stop 1.0 / target 3, stop 1.5 / target 6); Python M1 looked +30-45 % better, tester 2026-03-24..09-23 worse (+7.0 R / +8.8 R vs +14.8 R): not gated
 
 ## Methods
