@@ -160,6 +160,14 @@ def test_a_stopped_account_is_told_by_its_level_not_by_a_picture(tmp_path):
     assert d["states"][0]["text"].startswith("**全停止中**")
 
 
+def test_the_loss_limit_of_the_day_is_a_fault_not_a_planned_stop(tmp_path):
+    """Planned stops are grey in the app since 2026-12-26: this one must not look like them."""
+    w = build(tmp_path)
+    write_status(w.g, w.now, 250000.0, 0.0, 0.0, day_halted="1")
+    states = _json(Views(**w.views).live())["states"]
+    assert [x["level"] for x in states if "1 日の損失の上限に達しました" in x["text"]] == ["fault"]
+
+
 def test_every_state_of_the_account_has_a_level():
     used = set(re.findall(r'\(f?"(\W)", ', inspect.getsource(P.states)))
     assert used and used <= set(LEVEL), used - set(LEVEL)

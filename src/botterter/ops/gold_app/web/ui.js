@@ -2,6 +2,7 @@
 //
 // Every text goes into the page as a text node. Nothing in this app turns a string into HTML: 日報 and reviews are
 // written by an AI that has also read web pages.
+import {CHECK, reason} from "./net.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -132,9 +133,9 @@ export const press = (f) => async (e) => {
     await f(button);
   } catch (err) {
     if (wrong?.isConnected) {
-      wrong.textContent = err.message;
+      wrong.textContent = reason(err, CHECK);
       wrong.scrollIntoView({block: "nearest"});
-    } else say("fault", err.message);
+    } else say("fault", reason(err, CHECK));
   }
   button.disabled = false;
 };

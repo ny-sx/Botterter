@@ -1,7 +1,7 @@
 // 本番: the real account, or the rehearsal while one runs: its state, what waits for an answer, and the operations.
 import {act, howToStop, question, stopAll} from "./act.js";
-import {inline, named, page as pageOf, plain} from "./md.js";
-import {api, Unreachable} from "./net.js";
+import {inline, named, page as pageOf, plain, wrapped} from "./md.js";
+import {api, ours, Unreachable} from "./net.js";
 import {silent} from "./settings.js";
 import {card, clock, day, dot, empty, fold, h, hero, icon, item, line, list, meter, more, notice, num, pnl, press,
   scarce, sheet, small, stamp, tiles, yen} from "./ui.js";
@@ -52,7 +52,9 @@ function page(d, todo, {quiet, again, setup: lacks = null, old = null}) {
   const why = old?.error;
   const same = JSON.stringify([{...d, now: 0, age_min: 0}, todo, lacks?.[0], old && [d.now, why?.message]]);
   if (quiet && same === document.getElementById("main").firstElementChild?.same) {
-    document.getElementById("asof")?.replaceChildren(...asOf(d));                    // only the clock goes on
+    const at = document.getElementById("asof");       // only the clock goes on
+    at?.replaceChildren(...asOf(d));
+    at?.setAttribute("aria-label", asOfSaid(d));
     return null;
   }
   const lost = why instanceof Unreachable;            // the PC does not even answer: nothing can be sent
@@ -97,10 +99,12 @@ function stale(error, d, again, asked) {
   const lost = error instanceof Unreachable;
   return h("section", {class: "state stop"},
     lit("stop", h("b", {}, lost ? "つながりません" : "今の状態を読めません")),
-    h("p", {}, lost ? error.message : "PC の中でエラーが起きています。「全停止」は使えます。ほかの操作は、効かないことがあります。"),
+    h("p", {}, lost ? error.message : ours(error)
+      ? "PC の中でエラーが起きています。「全停止」は使えます。ほかの操作は、効かないことがあります。"
+      : "PC からは届きましたが、この画面を作れませんでした。アプリの不具合です。「全停止」は使えます。"),
     d && [h("p", {}, kept), where(d)],
     fold("stop-ways", lost ? "全停止も届かないとき" : "全停止が効かないとき", () => h("div", {}, howToStop(error),
-      !lost && small(`PC からの答え: ${error.message}`))),
+      !lost && small(ours(error) ? `PC からの答え: ${error.message}` : `不具合の内容: ${error.message}`))),
     h("div", {class: "state-foot"}, h("button", {class: "text", type: "button", onclick: again && press(again)},
       "もう一度つなぐ"), halt()));
 }
@@ -108,6 +112,18 @@ function stale(error, d, again, asked) {
 const asOf = (d) => [clock(d.now), d.why ? " に確認" : " 現在",            // why: the first line says how old it is
   !d.why && (d.age_min === null || d.age_min >= 1.5)
     ? `・EA の応答は${d.age_min === null ? "なし" : ` ${num(d.age_min)} 分前`}` : "", icon("refresh")];
+
+const asOfSaid = (d) => `${asOf(d).slice(0, -1).join("")}。押すと新しくします`;
+/** The sign on the button turns while the PC is asked, long enough to be seen. A second press asks again. */
+const turning = (again) => async (e) => {
+  const button = e.currentTarget;
+  button.classList.add("asking");
+  try {
+    await Promise.all([again(), new Promise((done) => { setTimeout(done, 400); })]);
+  } finally {
+    button.classList.remove("asking");
+  }
+};
 
 /** When the account is without a position next, windows that touch each other as one; not what goes on from the window
  *  that is on now. Without the calendar nothing is said: it would look as if nothing else came. */
@@ -126,7 +142,8 @@ function nextStop(d) {
 
 /** What holds trading, the most serious first, and the way out of it; a quiet line while it trades. */
 function state(d, again, asked) {
-  const at = h("button", {class: "asof", id: "asof", type: "button", "aria-label": "新しくする", onclick: again}, asOf(d));
+  const at = h("button", {class: "asof", id: "asof", type: "button", "aria-label": asOfSaid(d),
+    onclick: turning(again)}, asOf(d));
   const near = (d.account?.room ?? []).filter((r) => r.left > 0 && scarce(r.left, r.whole));
   const holds = d.states.filter((x) => x.level !== "info");
   const infos = d.states.filter((x) => x.level === "info").map((x) => small(inline(x.text)));
@@ -137,7 +154,9 @@ function state(d, again, asked) {
   if (!holds.length && !near.length) {
     return h("section", {class: "state calm"}, h("div", {}, says, infos, at), halt(!asked), nextStop(d), where(d));
   }
-  return h("section", {class: `state ${holds[0]?.level ?? "fault"}`}, says,
+  // a stop that was planned is grey, but not with a limit near
+  const level = near.length && ["hold", "rest", undefined].includes(holds[0]?.level) ? "fault" : holds[0].level;
+  return h("section", {class: `state ${level}`}, says,
     near.length > 0 && lit("fault", h("b", {}, "損失の上限が近づいています"), "（",
       near.map((r) => `${r.name} あと ${yen(r.left)}`).join("、"), "）"), infos,
     d.why && h("p", {}, d.why),
@@ -149,7 +168,7 @@ function state(d, again, asked) {
 
 function balance(a, at) {
   const part = (v) => pnl(a.balance > v ? 100 * v / (a.balance - v) : null, "%");
-  return h("section", {class: "group top"}, h("p", {class: "label"}, `残高${at}`), hero(a.balance),
+  return h("section", {class: "group top money"}, h("p", {class: "label"}, `残高${at}`), hero(a.balance),
     h("p", {class: "small"}, "含み損益 ", pnl(a.equity - a.balance), `　有効証拠金 ${yen(a.equity)}`),
     h("div", {class: "card"}, tiles(Object.entries(a.nets).map(([name, v]) => [name, pnl(v), part(v)]))));
 }
@@ -213,7 +232,7 @@ const windows = (d) => pick("休み・予定を取り消す", ["取り消すも�
     `${r.name || "時刻指定"}${r.on ? "・いま休み中" : ""}`, () => act({op: "cancel", key: r.key})]));
 
 function others(d) {
-  const known = d.removable.map((m) => ["remove", m.name, m.text, () => act({op: "remove", key: m.key})]);
+  const known = d.removable.map((m) => ["remove", wrapped(m.name), m.text, () => act({op: "remove", key: m.key})]);
   pick("その他の操作", [], [
     ["event", "イベントを登録", "決めた時間だけ建玉を閉じ、新規も出しません", async () => event(d)],
     d.rests.length > 0 && ["undo", "休み・予定を取り消す", `${d.rests.length} 件`, async () => windows(d)],

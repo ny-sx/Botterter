@@ -1,6 +1,6 @@
 // 研究: the 日報 of the research runs, and the human's comments for the next one.
 import {inline, md} from "./md.js";
-import {api, upload} from "./net.js";
+import {api, reason, upload} from "./net.js";
 import {ago, clock, day, empty, h, icon, item, line, list, more, num, press, say, small, stamp} from "./ui.js";
 
 const MAX_IMAGES = 4;                                 // as on the PC (actions.py)
@@ -70,7 +70,7 @@ function composer(run, hint, again) {
     press(go)({currentTarget: send}).then(change);
   }}, shown, box, h("div", {class: "tools"}, h("label", {class: "round"}, icon("image"), pick), send));
   box.addEventListener("input", change);
-  pick.addEventListener("change", () => add().catch((e) => say("fault", e.message)));
+  pick.addEventListener("change", () => add().catch((e) => say("fault", reason(e))));
   requestAnimationFrame(change);                      // its height, once it is on the page
   return form;
 }

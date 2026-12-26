@@ -4,14 +4,16 @@ import {ago, h, table} from "./ui.js";
 const INLINE = /`([^`]+)`|\*\*(.+?)\*\*|<t:(\d+)(?::\w)?>|\[([^\]]+)\]\((https?:[^)\s]+)\)/g;
 const MODULE = /^gold_[a-z0-9_]+(@[0-9a-f]{6,})?$/;
 
-export const code = (t) => MODULE.test(t) ? h("a", {class: "mod", href: `#/module/${t}`}, t) : h("code", {}, t);
+/** A strategy's name breaks after its _ when the line is too narrow, not anywhere. */
+export const wrapped = (t) => t.split(/(?<=_)/).flatMap((x, i) => i ? [h("wbr"), x] : [x]);
+export const code = (t) => MODULE.test(t) ? h("a", {class: "mod", href: `#/module/${t}`}, wrapped(t)) : h("code", {}, t);
 
 const tag = (m) => m.tag && h("small", {}, ` 版 ${m.tag}`);
 export const page = (m) => `#/module/${m.name}${m.version ? `@${m.version}` : ""}`;
 /** A version of a module by its name; with the version's tag where two versions of it stand side by side. */
-export const named = (m) => [h("a", {class: "mod", href: page(m)}, m.name), tag(m)];
+export const named = (m) => [h("a", {class: "mod", href: page(m)}, wrapped(m.name)), tag(m)];
 /** The same without a link, for an entry that is one as a whole. */
-export const plain = (m) => [h("b", {}, m.name), tag(m)];
+export const plain = (m) => [h("b", {}, wrapped(m.name)), tag(m)];
 
 export function inline(text) {
   const out = [];

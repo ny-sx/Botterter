@@ -70,12 +70,11 @@ export async function results() {
       Math.abs(other) >= 1 && small("このほかの入出金: ", yen(other))),
     h("div", {class: "cols"},
       h("div", {}, card(null, curve("results", {title: "累計の損益", points}) ?? empty("グラフは 2 日目から出ます")),
-        card(null, tabs("results", by))),
-      h("div", {}, list("戦略ごと", d.modules.map(module), d.modules.length === 0 && empty("まだありません")),
+        card(null, tabs("results", by)), list("戦略ごと", d.modules.map(module), d.modules.length === 0 && empty("まだありません")),
         [["外した戦略", before.filter((m) => m.ended)], ["前のリハーサル", before.filter((m) => !m.ended && d.rehearsal)],
           ["今は本番にない戦略", before.filter((m) => !m.ended && !d.rehearsal)]]
-          .map(([title, ms]) => ms.length > 0 && list(title, ms.map(module))),
-        list("取引", d.trades.length ? more("trades", d.trades, 12, (xs) => h("div", {}, xs.map((t) => trade(t))))
+          .map(([title, ms]) => ms.length > 0 && list(title, ms.map(module)))),
+      h("div", {}, list("取引", d.trades.length ? more("trades", d.trades, 12, (xs) => h("div", {}, xs.map((t) => trade(t))))
           : empty("まだありません"), d.trades.length < trades && small(`新しいほうから ${d.trades.length} 件です。`)),
         small("PF = 利益の合計 ÷ 損失の合計。1 日の区切りは、日本時間の 7 時（夏は 6 時）です。"))));
 }

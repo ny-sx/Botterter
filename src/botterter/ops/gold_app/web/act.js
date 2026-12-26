@@ -4,7 +4,7 @@
 // where one is needed; the PC does it only if that is still the question. The outcome stands above the tabs, on
 // whatever page the human is by then.
 import {inline, md} from "./md.js";
-import {api, post, Refused, Unreachable} from "./net.js";
+import {api, CHECK, ours, post, reason, Refused, Unreachable} from "./net.js";
 import {fold, h, icon, press, say, sheet, small} from "./ui.js";
 import {behind, promotion} from "./weigh.js";
 
@@ -85,7 +85,7 @@ export async function stopAll() {
     } else if (mine !== last || arrived > before) end();
     else {
       end("fault", "全停止が届いたか分かりません。");
-      otherWays(e.message, e);
+      otherWays(reason(e, CHECK), e);
     }
   }
 }
@@ -113,7 +113,7 @@ async function follow(op, id, end = say("wait", "", op)) {
       left -= Math.min(Date.now() - from, 21e3);      // a phone that slept meanwhile did not wait
       if (e instanceof Unreachable && left > 0) continue;
       const known = op === "kill" ? "停止の指示は PC に届いていますが、全部決済されたかは、まだ分かりません。" : "";
-      const text = `${known}${e.message}${e instanceof Refused ? "" : "結果は、つながったあとに「お知らせ」で確かめてください。"}`;
+      const text = `${known}${reason(e, CHECK)}${e instanceof Refused || !ours(e) ? "" : "結果は、つながったあとに「お知らせ」で確かめてください。"}`;
       end("fault", text);
       if (known) otherWays(text, e);
       break;
@@ -150,8 +150,8 @@ function ask(d, q, begun) {
         text.replaceChildren(md(q.question));
         wrong.textContent = "状況が変わりました。もう一度確かめてください。";
       } catch (err) {
-        if (wrong.isConnected) wrong.textContent = err.message;
-        else say("fault", err.message, d.op);         // the sheet was closed while the PC was asked
+        if (wrong.isConnected) wrong.textContent = reason(err, CHECK);
+        else say("fault", reason(err, CHECK), d.op);         // the sheet was closed while the PC was asked
       }
       if (pin) pin.value = "";
       go.disabled = false;

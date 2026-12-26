@@ -1234,6 +1234,65 @@ async def test_the_inbox_opens_with_what_matters_and_keeps_a_choice_on_the_way_b
         await t.until("document.querySelector('.badge').hidden")
 
 
+async def test_a_fault_of_the_pages_own_code_is_told_in_japanese(site):
+    site.views.laid = {"days": None}
+    async with site.tab("#/results") as t:
+        said = await says(t, "表示できません", "この画面を作れませんでした。アプリの不具合です", "もう一度")
+        assert said.index("アプリの不具合です") < said.index("null")           # what the PC's Claude needs stands below
+
+
+async def test_the_refresh_button_shows_that_it_asks_and_says_the_time(site):
+    s = site
+    async with s.tab() as t:
+        await says(t, "稼働中", where=STATE)
+        label = await t.js("document.getElementById('asof').getAttribute('aria-label')")
+        assert "現在" in label and label.endswith("押すと新しくします")
+        s.silent = {"/api/live"}
+        await t.js("document.getElementById('asof').click()")
+        await asyncio.sleep(0.6)
+        assert await t.js("document.getElementById('asof').className") == "asof asking"
+        s.silent = set()
+        s.go.set()
+        await t.until("document.getElementById('asof').className === 'asof'")
+
+
+async def test_small_buttons_are_large_enough_for_a_finger(site):
+    high = ("(x) => { const r = document.querySelector(x).getBoundingClientRect();"
+            " return Math.round(Math.min(r.width, r.height)); }")
+    async with site.tab() as t:
+        await says(t, "稼働中", where=STATE)
+        assert await t.js(f"({high})('#asof')") >= 44
+        await tap(t, "新規を止める")
+        await says(t, "済みました", where=BARS)
+        assert await t.js(f"({high})('.bar .off')") >= 44
+        await t.js("location.hash = '#/reports'")
+        await t.until("Boolean(document.querySelector('a.item[href^=\"#/report/\"]'))")
+        await t.js("document.querySelector('a.item[href^=\"#/report/\"]').click()")
+        await t.until("Boolean(document.querySelector('.turn a'))")
+        assert await t.js("document.querySelector('.turn a').getBoundingClientRect().height") >= 44
+
+
+@pytest.mark.parametrize("page", ["live", "backtests", "inbox", "forward"])
+async def test_title_and_content_begin_at_one_edge_on_the_pc(site, page):
+    async with site.tab(f"#/{page}", device="pc") as t:
+        await t.until("Boolean(document.querySelector('#main .card'))")
+        left = "(x) => document.querySelector(x).getBoundingClientRect().left"
+        assert abs(await t.js(f"({left})('#main .card')") - await t.js("document.getElementById('back').hidden ? "
+                   f"({left})('#title') : ({left})('#back')")) <= 6
+
+
+async def test_the_figure_at_the_end_of_a_curve_does_not_lie_on_it(site):
+    covered = """[...document.querySelectorAll('.plot svg')].filter((v) => v.querySelector('.end')).map((v) => {
+      const box = v.querySelector('.end').getBBox(), line = v.querySelector('path.line'), n = line.getTotalLength();
+      return Array.from({length: 400}, (_, i) => line.getPointAtLength(n * i / 399)).filter((p) =>
+        p.x > box.x && p.x < box.x + box.width && p.y > box.y + 3 && p.y < box.y + box.height - 3).length; })"""
+    for page in ("results", "forward", *(t["ref"] for t in site.views.todo() if t["kind"] == "candidate")):
+        async with site.tab(f"#/{page}") as t:
+            await t.until("Boolean(document.querySelector('.plot svg .end'))")
+            found = await t.js(covered)
+            assert found and not any(found), (page, found)
+
+
 async def test_the_tests_of_one_day_have_one_heading(site):
     real = site.views.backtests()
     day = {t["name"]: NOW - (i // 2) * 86400 for i, t in enumerate(real["tests"])}           # two strategies on one day

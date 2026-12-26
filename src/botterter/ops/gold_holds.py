@@ -153,7 +153,7 @@ def states(snap: dict) -> list[tuple[str, str]]:
             out.append(("⚠", "損失額を円に換算できない（ドル円のレートが無い）ので、新規を見送っています"))
         until, n = day_stop(g, s, snap["limits"], now), C.position_count(s)
         if until is not None:
-            out.append(("⏸", "**1 日の損失の上限に達しました**。EA が建玉をすべて閉じ、"
+            out.append(("⚠", "**1 日の損失の上限に達しました**。EA が建玉をすべて閉じ、"
                              + (f"新規を {C.jst_day_text(until)} まで止めています" if until > now
                                 else "新規を止めています。市場が開くと、新規も再開します")
                              + (f"（まだ閉じられていない建玉が {n} 件あります）" if n else "")))

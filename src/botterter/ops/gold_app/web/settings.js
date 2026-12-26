@@ -2,7 +2,7 @@
 // device.
 import {act, howToStop} from "./act.js";
 import {inline} from "./md.js";
-import {api, post} from "./net.js";
+import {api, post, reason} from "./net.js";
 import {ago, card, chip, fold, h, notice, press, say, sheet, small} from "./ui.js";
 
 const APPLE = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent)
@@ -52,7 +52,7 @@ function pushCard(me, again) {
       said.textContent = done;
       if (done === "") await again();
     } catch (err) {
-      said.textContent = err.message;
+      said.textContent = reason(err);
     }
     e.target.disabled = false;
   };
@@ -87,7 +87,7 @@ function pushCard(me, again) {
           said.textContent = "保存しました";
         } catch (err) {
           e.target.checked = !on;
-          said.textContent = err.message;
+          said.textContent = reason(err);
         }
       }})))),
     h("button", {class: "pill", type: "button", onclick: act(test, "10 秒後に届きます。画面をロックして待ってください。")},
@@ -120,7 +120,7 @@ function choosePin(me, again) {
         say("good", "暗証番号を決めました。");
         await again();
       } catch (err) {
-        wrong.textContent = err.message;
+        wrong.textContent = reason(err);
       }
       go.disabled = false;
     }}, field(pin), field(same), code && field(code), wrong, go);
@@ -216,7 +216,7 @@ export function register({again}) {
       location.hash = PHONE ? "#/settings" : "#/live";
       await again();
     } catch (err) {
-      said.textContent = err.message;
+      said.textContent = reason(err);
       send.disabled = false;
     }
   }}, h("ol", {}, h("li", {}, "Discord で ", h("code", {}, "/gold_app"), " を実行します。8 桁のコードが、あなただけに見えます（10 分間有効）。"),

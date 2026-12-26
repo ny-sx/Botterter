@@ -3,12 +3,12 @@ import {howToStop, onDone, stopAll} from "./act.js";
 import {inbox, post1} from "./inbox.js";
 import {backtests, forward, test} from "./lane.js";
 import {lastLive, live} from "./live.js";
-import {api, newer, onUnread, Refused, Unreachable} from "./net.js";
+import {api, newer, onUnread, ours, Refused, Unreachable} from "./net.js";
 import {report, reports} from "./research.js";
 import {results} from "./results.js";
 import {keepPush, register, settings} from "./settings.js";
 import {strategies, strategy} from "./strategy.js";
-import {card, h, icon, press, say, stamp, uncover} from "./ui.js";
+import {card, h, icon, press, say, small, stamp, uncover} from "./ui.js";
 
 const TABS = [["live", "本番"], ["results", "成績"], ["strategies", "戦略"], ["forward", "フォワード"],
   ["backtests", "バックテスト"], ["reports", "研究"]];
@@ -61,7 +61,9 @@ onUnread((n) => {
 /** Instead of a page that could not be made; 本番 shows its last state then (lastLive). */
 function problem(e) {
   const lost = e instanceof Unreachable;
-  return h("div", {class: "read"}, card(lost ? "つながりません" : "表示できません", h("p", {}, e.message),
+  const [said, raw] = ours(e) ? e.message.split("詳細: ")
+    : ["この画面を作れませんでした。アプリの不具合です。「もう一度」で直らなければ、PC での作業が要ります。", e.message];
+  return h("div", {class: "read"}, card(lost ? "つながりません" : "表示できません", h("p", {}, said), raw && small(raw),
     h("button", {class: "big strong", type: "button", onclick: () => show()}, "もう一度")),
   lost && card("本番を止めるとき", h("button", {class: "big danger", type: "button", onclick: press(stopAll)},
     icon("stop"), "全停止"), howToStop(e)));
@@ -161,7 +163,8 @@ async function show({quiet = false, asked = false} = {}) {
         if (quiet && !(asked && main.firstElementChild?.failed)) {         // the next refresh tries again
           if ((old || asked) && mine === turn) {
             if (asked) aged = aged?.();               // it may have been closed: each press gets its answer
-            aged ??= say("fault", `${e instanceof Unreachable ? "PC につながりません" : "PC の中でエラーが起きています"}。これは ${
+            aged ??= say("fault", `${e instanceof Unreachable ? "PC につながりません"
+              : ours(e) ? "PC の中でエラーが起きています" : "アプリの不具合で、画面を作り直せません"}。これは ${
               stamp(shownAt / 1000)} の内容です。`);
           }
           return;
@@ -215,7 +218,7 @@ document.addEventListener("click", (e) => {
   if (a.hash.slice(1) !== shown || a.hash !== location.hash) return;
   e.preventDefault();                                 // the tab that is open: what is new, from the top
   me = null;
-  scrollTo({top: 0, behavior: "smooth"});
+  scrollTo({top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
   show({quiet: true, asked: true});
 });
 addEventListener("scroll", () => {

@@ -3,7 +3,7 @@ import {reply} from "./act.js";
 import {columns, curve} from "./charts.js";
 import {demoAccount, nextLook, PASSED, stats, testRow, verdict} from "./lane.js";
 import {toGo} from "./live.js";
-import {inline, md} from "./md.js";
+import {inline, md, wrapped} from "./md.js";
 import {api} from "./net.js";
 import {trade} from "./results.js";
 import {card, chip, empty, fold, h, heroPnl, icon, isoDay, item, line, list, more, notice, num, pnl, progress, short,
@@ -11,6 +11,7 @@ import {card, chip, empty, fold, h, heroPnl, icon, isoDay, item, line, list, mor
 import {promotion, review} from "./weigh.js";
 
 const TIER = {strong: "good", standard: "", weak: "low"};
+const STATUS = {live: "good", "gate failed": "bad"};
 const LONG = {test: 4, out: 4};                       // how many of the many that need no look any more
 
 // ---------------------------------------------------------------- all of them
@@ -51,7 +52,7 @@ const FIGURES = {
     m.live && [`${rehearsal ? "リハーサル" : "本番"} ${m.live.trades} 回（${m.live.wins} 勝）`, pnl(m.live.net)],
     m.demo && [`デモ ${m.demo.trades} 回`, pnl(m.demo.r, "R")]],
   forward: (m) => [m.demo ? pnl(m.demo.r, "R", "b") : chip("これから"),
-    m.demo && [`${PASSED[m.tier] ?? "合格"}　デモ ${m.demo.trades} 回`, pnl(m.demo.net)],
+    m.demo && [`${PASSED[m.tier] ?? "合格"}　デモ ${m.demo.trades} 回`],
     m.live && [`リハーサル ${m.live.trades} 回`, pnl(m.live.r, "R")]],
   next: (m) => [chip(m.status_ja), [`${date(m.ts)} にゲートへ`]],
   test: (m) => [h("small", {}, `テスト ${m.tests} 回`),
@@ -63,7 +64,7 @@ FIGURES.candidate = FIGURES.forward;
 
 function entry(m, key, rehearsal) {
   const [main, ...lines] = FIGURES[key](m, rehearsal);
-  return item(`#/module/${m.name}@${m.version}`, line(h("b", {}, m.name), main),
+  return item(`#/module/${m.name}@${m.version}`, line(h("b", {}, wrapped(m.name)), main),
     m.summary && h("p", {class: "small clamp"}, m.summary),
     lines.filter(Boolean).map(([left, right]) => line(left, right, "small")));
 }
@@ -76,14 +77,14 @@ export async function strategy({args: [key]}) {
     x.why && h("small", {}, inline(x.why)));
   const rows = (xs) => h("div", {}, xs.map((t) => testRow(t, d.version)));
   return h("div", {},
-    h("section", {class: "group top"}, h("h2", {class: "title"}, d.name), d.summary && h("p", {}, d.summary),
-      h("p", {class: "chips"}, chip(d.status_ja), d.tier_ja && chip(d.tier_ja, TIER[d.tier]),
-        [d.timeframe, d.family, d.overnight && "夜またぎあり", d.slow && "取引が少ない戦略"].map((x) => x && chip(x))),
+    h("section", {class: "group top"}, h("h2", {class: "title"}, wrapped(d.name)), d.summary && h("p", {}, d.summary),
+      h("p", {class: "chips"}, chip(d.status_ja, STATUS[d.status]), d.tier_ja && chip(d.tier_ja, TIER[d.tier]),
+        [d.family, d.overnight && "夜またぎあり", d.slow && "取引が少ない戦略"].map((x) => x && chip(x))),
       about(d)),
     d.question && card("本番に昇格しますか？", promotion(d), reply(d.question)),
-    h("div", {class: "cols"},
-      h("div", {}, d.live && liveCard(d.live, d.rehearsal), d.demo && demoCard(id, d), d.result && gate(id, d.result, d.old_years),
-        (d.review || d.result?.passed) && review(id, d.review)),
+    h("div", {class: d.result ? "cols trio" : "cols"},
+      h("div", {}, d.live && liveCard(d.live, d.rehearsal), d.demo && demoCard(id, d)),
+      d.result && h("div", {}, gate(id, d.result, d.old_years), (d.review || d.result.passed) && review(id, d.review)),
       h("div", {},
         card("これまで", d.steps.length ? h("ol", {class: "steps"}, d.steps.map(step))
           : empty("まだゲートに送っていません")),
@@ -119,7 +120,7 @@ function demoCard(id, d) {
   return card("デモの成績",
     heroPnl(x.r, "R"),
     h("p", {class: "small"}, pnl(x.net), `　${x.trades} 回　${isoDay(x.since)} から`,
-      x.today.trades > 0 && ["　今日 ", pnl(x.today.net)]),
+      x.today.trades > 0 && ["　", h("span", {class: "whole"}, "今日 ", pnl(x.today.net))]),
     small(d.evaluated && `朝の集計（${stamp(d.evaluated)}）　`, demoAccount(d.demo_account)),
     d.left_out.trades > 0 && small(`ほかに強制決済 ${d.left_out.trades} 回（集計外、`, pnl(d.left_out.net), "）"),
     d.status === "candidate" && small("本番候補の条件を満たして、昇格するかどうかの答えを待っています。"),
@@ -137,8 +138,12 @@ function demoCard(id, d) {
     t.trades.length < t.count && small(`新しいほうから ${t.trades.length} 件です。`)].filter(Boolean)));
 }
 
-const check = (c) => h("li", {class: c.ok ? "yes" : "no"}, icon(c.ok ? "check" : "cross"),
-  h("span", {}, inline(c.text)));
+/** A condition: its name, and what was measured under it. */
+function check(c) {
+  const [, name, value] = c.text.match(/^(.*?): (.*)$/s) ?? [null, c.text, ""];
+  return h("li", {class: c.ok ? "yes" : "no"}, icon(c.ok ? "check" : "cross"), h("div", {},
+    h("p", {}, h("span", {class: "sr"}, c.ok ? "合格 " : "不合格 "), inline(name)), value && small(inline(value))));
+}
 function gate(id, r, before) {
   const need = r.checks.filter((c) => c.used);
   const shown = r.checks.filter((c) => !c.used);

@@ -7,30 +7,30 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 | # | Item | State | Size |
 |---|---|---|---|
-| 1 | 色: planned stops blue-grey, ochre only for faults | open | small |
-| 2 | 色: progress bars grey, green when reached | open | small |
+| 1 | 色: planned stops blue-grey, ochre only for faults | done | small |
+| 2 | 色: progress bars grey, green when reached | done | small |
 | 3 | 色: お知らせ, a mark only for alarms and stops | done | small |
-| 4 | 色: state chip of a strategy, demo results in one unit | open | small |
-| 5 | PC: left edges of title and content | open | small |
-| 6 | PC: column lengths | open | small |
-| 7 | PC: widths of buttons and boxes | partly | small |
-| 8 | Leftover: state box on the PC narrower than the content | open | small |
-| 9 | グラフ: titles clear | open | small |
-| 10 | グラフ: the end figure does not lie on the line | open | small |
-| 11 | グラフ: no empty step for a tiny dip below 0 | open | small |
+| 4 | 色: state chip of a strategy, demo results in one unit | done | small |
+| 5 | PC: left edges of title and content | done | small |
+| 6 | PC: column lengths | done | small |
+| 7 | PC: widths of buttons and boxes | done | small |
+| 8 | Leftover: state box on the PC narrower than the content | done | small |
+| 9 | グラフ: titles clear | done | small |
+| 10 | グラフ: the end figure does not lie on the line | done | small |
+| 11 | グラフ: no empty step for a tiny dip below 0 | done | small |
 | 12 | 読みやすさ: time beside old figures when there is no connection | done | nothing to do |
-| 13 | 読みやすさ: gate conditions in two lines | open | small |
-| 14 | 読みやすさ: 日報, sizes of headings and the table that goes on | open | small |
-| 15 | 読みやすさ: no break inside a word on a small iPhone | open | medium |
-| 16 | 読みやすさ: dark, the chosen segment | open | small |
-| 17 | 押しやすさ: small buttons to 44 px | open | small |
-| 18 | 押しやすさ: no menu on a long press | open | small |
-| 19 | 押しやすさ: 更新 turns while it asks | open | small |
-| 20 | reduced motion | open | small |
-| 21 | 読み上げ: time, verdicts, the refresh button | open | small |
-| 22 | hole above the button in forms without a PIN | open | small |
-| 23 | Leftover: a lone 「す。」 at a line end | open | small |
-| 24 | Leftover: English error text under 「表示できません」 | open | small |
+| 13 | 読みやすさ: gate conditions in two lines | done | small |
+| 14 | 読みやすさ: 日報, sizes of headings and the table that goes on | done | small |
+| 15 | 読みやすさ: no break inside a word on a small iPhone | done | medium |
+| 16 | 読みやすさ: dark, the chosen segment | done | small |
+| 17 | 押しやすさ: small buttons to 44 px | done | small |
+| 18 | 押しやすさ: no menu on a long press | done | small |
+| 19 | 押しやすさ: 更新 turns while it asks | done | small |
+| 20 | reduced motion | done | small |
+| 21 | 読み上げ: time, verdicts, the refresh button | done | small |
+| 22 | hole above the button in forms without a PIN | done | small |
+| 23 | Leftover: a lone 「す。」 at a line end | done | small |
+| 24 | Leftover: English error text under 「表示できません」 | done | small |
 
 Not in the approved text of H (appendix of the main page): the dots of これまで in item 2, and items 4, 20, 22, 23 and 24. They come from the review. Build them last, name each one in the report, and drop what the human does not want.
 

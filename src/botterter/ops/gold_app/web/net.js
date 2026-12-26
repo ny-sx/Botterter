@@ -17,6 +17,17 @@ export class Refused extends Error {
   }
 }
 
+/** A sentence for the human; what else goes wrong is a fault of the pages' own code, in English. */
+export const ours = (e) => e instanceof Unreachable || e instanceof Refused || e.constructor === Error;
+const SLIP = "アプリの不具合で、最後までできませんでした。";
+/** Why something did not work, for the human. after: what to do when nobody knows how far it came. */
+export function reason(e, after = "") {
+  if (ours(e)) return e.message;
+  console.error(e);
+  return SLIP + after;
+}
+export const CHECK = "操作が効いたかどうかは、「本番」のいちばん上の状態と「お知らせ」で確かめてください。";
+
 const LOADED = document.querySelector("meta[name=version]").content;
 /** The version of the pages on the PC, once it is another one than what runs here (ops was updated). */
 export let newer = null;

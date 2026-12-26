@@ -1,7 +1,7 @@
 // フォワード (what the demo account has to decide about) and バックテスト (tests and gates on past prices), with the page
 // of one test.
 import {columns, curve} from "./charts.js";
-import {md} from "./md.js";
+import {md, wrapped} from "./md.js";
 import {api} from "./net.js";
 import {card, chip, day, empty, fold, h, heroPnl, icon, isoDay, item, line, list, more, notice, num, percent, pnl,
   short, small, stamp, table, tabs, tiles} from "./ui.js";
@@ -23,6 +23,11 @@ export async function forward() {
   const down = d.host?.word === "NG" && notice("fault", h("b", {}, `${d.host.name}: `), d.host.text);
   const host = d.host && !down && small(`${d.host.name}: ${d.host.word}`);
   if (!d.groups.length) return h("div", {}, down || host, card(null, empty("デモで確認中の戦略は、まだありません")));
+  const lead = d.evaluated && h("p", {class: "small lead"},
+    `戦略ごとの成績と進み具合は、朝の集計（${stamp(d.evaluated)}）です。`);
+  const groups = (wanted) => d.groups.filter((g) => (g.key === "candidate") === wanted)
+    .map((g) => list(`${g.title} ${g.items.length} 本`, g.items.map(onDemo)));
+  const asked = groups(true);
   return h("div", {},
     down,
     h("section", {class: "group top"}, h("p", {class: "label"}, "デモの損益（確認中の戦略の合計）"), heroPnl(d.r, "R"),
@@ -32,9 +37,9 @@ export async function forward() {
       h("div", {}, card(null, curve("forward", {title: "累計の損益（デモ、円）", points: d.curve})
           ?? empty("グラフは 2 日目から出ます"),
         small(`枠 ${d.slots[0]} / ${d.slots[1]} 本`),
-        fold("rules", "本番候補になる条件・デモから外れる条件", () => md(d.rules.join("\n"))))),
-      h("div", {}, d.evaluated && h("p", {class: "small lead"}, `戦略ごとの成績と進み具合は、朝の集計（${stamp(d.evaluated)}）です。`),
-        d.groups.map((g) => list(`${g.title} ${g.items.length} 本`, g.items.map(onDemo))),
+        fold("rules", "本番候補になる条件・デモから外れる条件", () => md(d.rules.join("\n")))),
+        asked.length > 0 && [lead, asked]),
+      h("div", {}, !asked.length && lead, groups(false),
         small("合格の強い順、同じ強さなら R の大きい順です。目標の日数と回数は、合格の強さで違います。"))));
 }
 
@@ -48,7 +53,7 @@ const goal = (name, have, need, digits) => {
 
 function onDemo(m) {
   const x = m.demo;
-  return item(`#/module/${m.name}@${m.version}`, line(h("b", {}, m.name), x ? pnl(x.r, "R", "b") : chip(m.status_ja)),
+  return item(`#/module/${m.name}@${m.version}`, line(h("b", {}, wrapped(m.name)), x ? pnl(x.r, "R", "b") : chip(m.status_ja)),
     m.summary && h("p", {class: "small clamp"}, m.summary),
     m.tier && line([PASSED[m.tier], m.slow && "・取引が少ない戦略"], x && m.status === "forward" && nextLook(x), "small"),
     x && m.status === "forward" && h("div", {class: "goals"}, goal("営業日", x.days, x.due_days, 0),
@@ -69,7 +74,7 @@ export async function backtests() {
 }
 
 const gated = (m) => item(`#/module/${m.name}@${m.version}`,
-  line(h("b", {}, m.name), m.gate ? verdict(m.gate.passed, m.tier) : chip(m.status_ja)),
+  line(h("b", {}, wrapped(m.name)), m.gate ? verdict(m.gate.passed, m.tier) : chip(m.status_ja)),
   m.summary && h("p", {class: "small clamp"}, m.summary),
   line([stamp(m.gate?.ts ?? m.ts).split(" ")[0], m.gate?.passed && `　${m.status_ja}`],
     typeof m.gate?.r === "number" && ["最終確認 ", pnl(m.gate.r, "R")], "small"));
@@ -81,7 +86,7 @@ function tests(d) {
     if (blocks.at(-1)?.[0].name === t.name) blocks.at(-1).push(t);
     else blocks.push([t]);
   }
-  const block = (ts) => h("div", {class: "card list"}, h("a", {class: "item head", href: `#/module/${ts[0].name}@${ts[0].version}`}, h("b", {}, ts[0].name),
+  const block = (ts) => h("div", {class: "card list"}, h("a", {class: "item head", href: `#/module/${ts[0].name}@${ts[0].version}`}, h("b", {}, wrapped(ts[0].name)),
       ts[0].summary && h("p", {class: "small clamp"}, ts[0].summary)),
     more(`block:${ts[0].id}`, ts, 4, (xs) => h("div", {}, xs.map((t) => testRow(t)))));
   const when = (ts) => ts[0].ts ? day(ts[0].ts) : "日時の記録なし";
@@ -108,7 +113,7 @@ export const testRow = (t, version) => item(`#/test/${t.id}`,
 export async function test({args: [id]}) {
   const d = await api(`test/${id}`);
   return h("div", {class: "read"},
-    h("section", {class: "group top"}, h("h2", {class: "title"}, d.name), d.summary && h("p", {}, d.summary),
+    h("section", {class: "group top"}, h("h2", {class: "title"}, wrapped(d.name)), d.summary && h("p", {}, d.summary),
       d.failed ? notice("fault", d.failed) : [heroPnl(d.net),
         h("p", {class: "small"}, pnl(d.r, "R"), `　${num(d.trades)} 回`)],
       d.mismatch && notice("fault", `取引記録とテスターの合計が違います: ${d.mismatch}`)),
