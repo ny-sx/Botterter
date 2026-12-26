@@ -47,16 +47,21 @@ class Shown(Views):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.over: dict = {}
+        self.laid: dict = {}                                            # the same over 成績
+        self.no_questions = False
         self.rehearsal, self.host, self.why = False, None, None         # why: a version has to leave the account
 
     def live(self) -> dict:
         return {**super().live(), **self.over}
 
+    def todo(self) -> list[dict]:
+        return [] if self.no_questions else super().todo()
+
     def strategies(self) -> dict:
         return {**super().strategies(), "rehearsal": self.rehearsal}
 
     def results(self) -> dict:
-        return {**super().results(), "rehearsal": self.rehearsal}
+        return {**super().results(), "rehearsal": self.rehearsal, **self.laid}
 
     def module(self, key: str) -> dict | None:
         d = super().module(key)
@@ -454,6 +459,8 @@ async def test_a_button_can_be_read_under_the_mouse(site, scheme):
     async with site.tab(device="pc") as t:
         await t.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
         await says(t, "稼働中", where=STATE)
+        def button(name: str) -> str:                                   # those of the box at the top
+            return f"[...document.querySelectorAll('.state button')].find((e) => e.textContent.trim() === {name!r})"
         for over, words, names in ((QUIET_EA, "EA の応答がありません", ("MT5 を再起動", "全停止")),
                                    (STOPPED, "全停止中", ("再開",))):
             await now(t, site, **over)
@@ -463,9 +470,45 @@ async def test_a_button_can_be_read_under_the_mouse(site, scheme):
                 await asyncio.sleep(0.3)
                 assert await t.js(f"({button(name)}).matches(':hover')")
                 assert await t.js(f"({CONTRAST})({button(name)})") > 4.5, name
+            if "全停止" in names:                                        # the red one of the operations: its symbol
+                await t.over(*await t.place("document.querySelector('.quick.all')"))
+                await asyncio.sleep(0.3)
+                assert await t.js(f"({CONTRAST})(document.querySelector('.quick.all:hover span'))") > 4.5
 
 
 # ---------------------------------------------------------------- 全停止
+@pytest.mark.parametrize("device", ["iphone", "small", "pc"])
+async def test_全停止_is_the_first_of_the_operations_and_there_without_scrolling(site, device):
+    """(human decision 2026-12-26) Left of 新規を止める; in the box at the top as well where the tabs would hide it, or
+    where something else pushes the operations down."""
+    s = site
+    s.views.no_questions = True
+    seen = ("[...document.querySelectorAll('#main .halt, #main .quick.all')].filter((e) => e.checkVisibility()).map((e) => {"
+            "const r = e.getBoundingClientRect(); return [e.className.trim(), r.top, r.bottom]; })")
+    info = [{"level": "info", "text": "指標カレンダーは、市場が開いたときに EA が読みます"}]
+    async with s.tab(device=device) as t:
+        await says(t, "稼働中")
+        for n, over in enumerate(({}, {"closed": True, "rehearsal": True, "states": info})):
+            await now(t, s, **over, position_count=n + 7)
+            await says(t, f"建玉 {n + 7} 件")
+            at = await t.js(seen)
+            low = 900 if device == "pc" else await t.js("document.querySelector('#tabs').getBoundingClientRect().top")
+            assert [x[0] for x in at] == (["halt spare", "quick all"] if device == "small" else ["quick all"]), at
+            assert 0 < at[0][1] and at[0][2] < low - 12, at
+        row = await t.js("[...document.querySelectorAll('.quick')].map((e) => e.innerText.trim())")
+        assert row == ["全停止", "新規を止める", "休む", "その他"]
+        await t.js("document.querySelector('.quick.all').scrollIntoView({block: 'center'})")
+        await t.tap(*await t.place("document.querySelector('.quick.all')"))
+        await says(t, "済みました", where=BARS)                            # one press, no question
+        await now(t, s, **STOPPED)
+        await says(t, "再開", where=STATE)
+        assert await t.js(seen) == []
+        await now(t, s, **QUIET_EA)
+        await says(t, "EA の応答がありません", where=STATE)
+        assert [x[0] for x in await t.js(seen)] == ["halt", "quick all"]
+    assert ops(s) == ["kill"]
+
+
 @pytest.mark.parametrize("device", ["iphone", "small", "pc"])
 async def test_全停止_is_on_the_first_screen_whatever_holds(site, device, monkeypatch):
     """It stood below the state, the notices and the questions, half under the tabs on the days it is needed. The words
@@ -1011,7 +1054,8 @@ async def test_the_trial_shows_the_fall_in_r_when_that_is_nearer(site):
     s = site
     one = Shown(**s.world.views).live()["modules"][0]
     trial = {**one, "trial": [7, 30], "trial_limit": 30000.0, "limit_r": 7.5, "why": None}
-    meters = "[...document.querySelectorAll('.meter')].map((e) => e.innerText).filter((x) => /試用の|外す/.test(x)).join()"
+    meters = "[...document.querySelectorAll('.item')].map((e) => e.innerText).filter((x) => /試用の損失/.test(x)).join()"
+    bars = "document.querySelectorAll('.item .meter').length"
     async with s.tab() as t:
         await says(t, "稼働中")
         for left_r, left, shown in ((0.5, 15300.0, True), (4.0, 15200.0, False), (4.0, 25000.0, False),
@@ -1019,6 +1063,8 @@ async def test_the_trial_shows_the_fall_in_r_when_that_is_nearer(site):
             await now(t, s, modules=[{**trial, "left_r": left_r, "trial_left": left}])
             said = await says(t, f"あと {left:,.0f} 円", where=meters)
             assert ("外す基準まで" in said, "あと 0.5 R" in said) == (shown, shown), said
+            # in the list a bar stands only where half or less is left (2026-12-26)
+            assert await t.js(bars) == (left <= 15000) + shown, left
 
 
 async def test_the_live_page_shows_what_the_pc_says_of_the_parts_and_of_the_removal(site):
@@ -1036,6 +1082,85 @@ async def test_the_live_page_shows_what_the_pc_says_of_the_parts_and_of_the_remo
         dots = await t.js("[...document.querySelectorAll('.lights span')].slice(-2).map((e) => "
                           "e.querySelector('.dot').className)")
         assert dots == ["dot fault", "dot rest"]                        # not known is neither good nor a fault
+
+
+async def test_the_first_lines_say_when_trading_stops_next(site):
+    s, h = site, 3600
+    base = NOW - NOW % 60
+    def stop(a, b, name, **kw):
+        return {"kind": "release", "ts": base + a * h, "from": base + a * h, "to": base + b * h, "name": name, **kw}
+    async with s.tab() as t:
+        await says(t, "次の停止", where=STATE)
+        for over, words in (
+                ({"agenda": [stop(1, 2, "小売売上高")], "rests": []}, "次の停止 23:50〜12/17（木）00:50（小売売上高）"),
+                ({"agenda": [stop(12, 13, "PCE"), stop(12.5, 14, "FOMC")], "rests": []},
+                 "次の停止 12/17（木）10:50〜12:50（PCE ほか）"),
+                # what goes on from the one that is on now is not the next one
+                ({"agenda": [stop(-.5, .5, "A"), stop(.4, 1, "B"), stop(20, 21, "C")], "rests": []},
+                 "次の停止 12/17（木）18:50〜19:50（C）"),
+                # a rest is on, a release goes on from it: the box says the end of the rest only, so the release is next
+                ({"agenda": [stop(1, 2, "C")], "rests": [stop(-1, 1, "", on=True, planned=False)]},
+                 "次の停止 23:50〜12/17（木）00:50（C）")):
+            await now(t, s, **over)
+            await says(t, words, where=STATE)
+        for over in ({"calendar": False}, {"agenda": [], "rests": []}, STOPPED):
+            await now(t, s, **over)
+            await t.until(f"!{STATE}.includes('次の停止')")
+
+
+async def test_the_live_page_has_what_is_nearest_to_its_end_first(site):
+    """Fourteen strategies had the same weight, and the one that was about to go had to be looked for."""
+    s = site
+    d = Shown(**s.world.views).live()
+    one = {**d["modules"][0], "trial": None, "trial_limit": None, "trial_left": None, "why": None, "limit_r": 10.0}
+    many = [{**one, "name": f"gold_m{i}", "version": f"{i}" * 12, "left_r": float(i + 1)} for i in range(9)][::-1]
+    many.append({**one, "name": "gold_goes", "left_r": 10.0, "why": "見本の理由", "day_full": True})
+    heads = "[...document.querySelectorAll('h2')].map((e) => e.innerText)"
+    async with s.tab() as t:
+        await says(t, "稼働中")
+        await now(t, s, modules=many)
+        said = await says(t, "ほか 5 本を表示", "今日は新規なし")
+        assert [x for x in said.splitlines() if re.fullmatch(r"gold_(m\d|goes)", x)] == [
+            "gold_goes", "gold_m0", "gold_m1", "gold_m2", "gold_m3"]
+        order = [next(i for i, x in enumerate(await t.js(heads)) if x.startswith(w)) for w in (
+            "建玉", "損失の上限", "予定", "本番の戦略", "PC と MT5")]
+        assert order == sorted(order)
+        await tap(t, "ほか 5 本を表示")
+        await says(t, "gold_m8")
+        await t.js("[...document.querySelectorAll('a.item')].find((e) => e.innerText.includes('gold_m0')).click()")
+        await t.until("location.hash === '#/module/gold_m0@000000000000'")       # the version that runs, anywhere on the row
+
+
+async def test_a_trade_over_midnight_has_both_days_and_no_made_up_r(site):
+    s = site
+    real = s.views.results()
+    t0 = {**real["trades"][0], "opened": NOW, "closed": NOW + 4 * 3600, "r": None}
+    gone = {**real["modules"][0], "name": "gold_gone", "ended": NOW - 86400, "why": "見本の理由"}
+    s.views.laid = {"trades": [t0], "gone": [gone]}
+    async with s.tab("#/results", "small") as t:
+        said = await says(t, "12/16 22:50→12/17 02:50", "新しいほうから 1 件です", "外した戦略", "12/15 に外した", "今週")
+        row = said[said.index("12/16 22:50→"):].split("新しい")[0]
+        assert " R" not in row and "—" not in row
+
+
+async def test_a_page_that_was_read_stays_when_it_cannot_be_asked_for_again(site):
+    """The tab was pressed once more without a line, and what could be read was gone."""
+    s = site
+    async with s.tab("#/results") as t:
+        await says(t, "通算の損益")
+        s.broken = {"/api/results"}
+        for _ in range(2):
+            await t.js("document.querySelector('#tabs a[aria-current]').click()")
+            await says(t, "これは", "の内容です", where=BARS)
+            assert "通算の損益" in await t.js(TEXT)
+            await t.js("document.querySelector('.bar .off').click()")
+        await t.js("location.hash = '#/forward'")
+        await says(t, "デモの損益")
+        await t.js("location.hash = '#/results'")
+        await says(t, "表示できません")                                     # nothing to keep here
+        await t.js("document.querySelector('#tabs a[aria-current]').click()")
+        await asyncio.sleep(0.5)
+        assert "これは" not in await t.js(BARS) and "表示できません" in await t.js(TEXT)
 
 
 async def test_two_versions_of_a_name_can_be_told_apart(site):

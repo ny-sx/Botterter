@@ -5,17 +5,21 @@ from __future__ import annotations
 import inspect
 import json
 import re
-from datetime import datetime, timezone
+import time
+from datetime import date, datetime, timezone
 
+import pandas as pd
 import pytest
-from gold_app_sample import IDEA, MODULES, NOW, build, write_status
+from gold_app_sample import IDEA, MODULES, NOW, build, fills, write_status
 from gold_helpers import gold_cfg, make_root
 
 from botterter.agent.report import daily_report_path
 from botterter.fx.gold import control as C
+from botterter.fx.gold import forward as F
 from botterter.fx.gold import live as L
 from botterter.fx.gold import rehearse as RH
 from botterter.fx.gold.registry import GoldRegistry
+from botterter.fx.gold.tester import TRADE_COLS
 from botterter.ops import gold_live_report as LR
 from botterter.ops import gold_panel as P
 from botterter.ops.gold_app.server import clean
@@ -187,6 +191,145 @@ def test_a_question_can_be_found_by_its_post_also_after_its_answer(world, v, mon
     assert d["answer"] == "2 時まで" and len(d["options"]) == 3 and all(t["kind"] != "decision" for t in v.todo())
     assert v.question("decision/hl") is None and v.question("decision/nope") is None
     assert v.question("module/gold_x@v1") is None and v.question(None) is None
+
+
+# ---------------------------------------------------------------- the figures (2026-12-26)
+def _log(w, login: str, change) -> None:
+    """Rewrites a host's trade log: change(frame) -> frame."""
+    p = L.host_dir(w.g) / f"host_{login}.csv"
+    change(pd.read_csv(p)).to_csv(p, index=False)
+
+
+def test_a_strategy_at_its_own_limit_of_the_day_is_named(tmp_path):
+    """The EA lets it open nothing more until tomorrow, and the page said 新規エントリーあり."""
+    w = build(tmp_path)
+    name, magic = "gold_sample_trend", w.magic["gold_sample_trend"]
+
+    def full(**status) -> set[str]:
+        write_status(w.g, NOW, 250000.0, 0.0, 0.0, **status)
+        v = Views(**w.views)
+        out = {m["name"] for m in _json(v.live())["modules"] if m["day_full"]}
+        assert out == {i["name"] for i in _json(v.strategies())["groups"][0]["items"] if i["live"]["day_full"]}
+        return out
+    won = next(m for m in Views(**w.views).results()["modules"] if m["name"] == name)["spans"]["今日"]["net"]
+
+    def open_one(day: float) -> list[tuple]:
+        """A position with which the day stands there: what was closed today counts, too."""
+        return [(magic, "buy", 0.01, 4200.0, 4190.0, 4220.0, day - won)]
+    assert full() == set() == full(positions=open_one(-4900.0))
+    assert full(positions=open_one(-5000.0)) == {name}                                  # 2 % of the 249,100 of midnight
+    skips = L.host_dir(w.g) / "skips_222.csv"
+    for day, reason, build_id, named in (("2026.12.16", "module_loss", "live-sample", True),
+                                         ("2026.12.15", "module_loss", "live-sample", False),
+                                         ("2026.12.16", "spread", "live-sample", False),
+                                         ("2026.12.16", "module_loss", "fwd-sample", False)):
+        skips.write_text(f"run_id,module,version,magic,time,reason\n{build_id},{name},v,{magic},{day} 10:00:00,{reason}\n",
+                         encoding="utf-8")
+        assert full() == ({name} if named else set()), (day, reason, build_id)
+    skips.write_text(f"run_id,module,version,magic,time,reason\nlive-sample,{name},v,{magic},2026.12.16 10:00:00,module_loss\n",
+                     encoding="utf-8")
+    assert full(day_start_balance=0) == set() == full(ts_utc=int(NOW - 1800))     # not known; of half an hour ago
+    assert full(server_time=C.server_now(w.g, NOW) - 50000) == set()              # closed: the EA's next day begins anew
+
+
+def test_a_trade_that_was_left_out_of_the_record_is_in_no_figure_of_the_demo(tmp_path):
+    w = build(tmp_path)
+    name = "gold_sample_pool"
+    before, page = _json(Views(**w.views).forward()), _json(Views(**w.views).module(name))
+    assert page["left_out"] == {"trades": 0, "net": 0}
+    row = fills(name, w.versions[name], w.magic[name], "fwd-sample", [datetime(2026, 12, 16).date()] * 9, 1.0, 0.2, 9000.0,
+                0.06, 77)[0]
+    row = {**row, "close_reason": "kill", "net": -7000.0, "r": -0.8}
+    _log(w, "111", lambda t: pd.concat([t, pd.DataFrame([row], columns=TRADE_COLS)]))
+    assert _json(Views(**w.views).forward())["trades"] == before["trades"] + 1
+    with GoldRegistry(root=w.root) as reg:
+        reg.forward_event(name, w.versions[name], "excluded", {"position": row["position_id"], "net": -7000.0, "r": -0.8,
+                                                               "why": "人間の判断で強制決済したため"})
+    d, now = _json(Views(**w.views).forward()), _json(Views(**w.views).module(name))
+    assert {k: d[k] for k in ("net", "r", "trades", "curve", "today", "groups")} == {
+        k: before[k] for k in ("net", "r", "trades", "curve", "today", "groups")}
+    assert now["demo_trades"] == page["demo_trades"] and now["left_out"] == {"trades": 1, "net": -7000.0}
+    assert now["steps"][-1]["text"] == "強制決済した取引を、フォワードの集計から外した"
+
+
+def test_the_figures_of_the_demo_say_when_and_on_what_account(world, v):
+    account = {"balance": 3000000.0, "risk_pct": 0.3}
+    for d in (_json(v.forward()), _json(v.module("gold_sample_pool"))):
+        assert (d["evaluated"], d["demo_account"]) == (NOW - 9 * 3600, account)
+    r = _json(v.module("gold_sample_pool"))["result"]
+    assert isinstance(r["walk"], float) and r["walk"] != r["stats"]["net"]
+
+
+def test_a_risk_that_is_not_known_gives_no_r_and_a_cut_list_its_count(tmp_path, monkeypatch):
+    w = build(tmp_path)
+    _log(w, "222", lambda t: t.assign(risk_money=[0.0, *t["risk_money"][1:]], r=[0.0, *t["r"][1:]]))
+    trades = _json(Views(**w.views).results())["trades"]
+    assert [t["r"] for t in trades].count(None) == 1 and {t["version"] for t in trades} <= set(w.versions.values())
+    monkeypatch.setattr("botterter.ops.gold_app.views.MAX_TRADES", 3)
+    t = _json(Views(**w.views).module("gold_sample_pool"))["demo_trades"]
+    assert len(t["trades"]) == 3 < t["count"]
+
+
+def test_a_strategy_that_left_the_account_stays_in_the_results(tmp_path):
+    w = build(tmp_path)
+    name, version = "gold_sample_level", w.versions["gold_sample_level"]
+    before = _json(Views(**w.views).results())
+    assert before["gone"] == [] and before["modules"] == sorted(before["modules"], key=lambda m: -m["net"])
+    for m in before["modules"]:
+        mine = [t for t in before["trades"] if t["name"] == m["name"]]
+        assert m["net"] == pytest.approx(sum(t["net"] for t in mine)) and m["spans"]["今日"]["trades"] >= 1
+        assert m["spans"]["今日"]["trades"] <= m["spans"]["今週"]["trades"] <= m["trades"]
+    assert sum(m["spans"]["今日"]["net"] for m in before["modules"]) == pytest.approx(before["days"][-1]["net"])
+    with GoldRegistry(root=w.root) as reg:
+        reg.retire(name, version, 42, "人間が外しました")
+    d = _json(Views(**w.views).results())
+    was, (gone,) = next(m for m in before["modules"] if m["name"] == name), d["gone"]
+    assert [m["name"] for m in d["modules"]] == ["gold_sample_trend"] and gone["why"] == "人間が外しました" and gone["ended"]
+    assert {k: gone[k] for k in ("name", "version", "net", "trades", "wins", "spans", "tag")} == {
+        k: was[k] for k in ("name", "version", "net", "trades", "wins", "spans", "tag")}
+    assert sum(m["net"] for m in (*d["modules"], gone)) == pytest.approx(sum(x["net"] for x in d["days"]))
+    item = next(i for g in _json(Views(**w.views).strategies())["groups"] if g["key"] == "out" for i in g["items"]
+                if i["name"] == name)
+    assert item["end"]["of"] == "本番の結果" and item["end"]["net"] == pytest.approx(gone["net"])
+
+
+def test_trades_from_before_a_version_ran_here_are_not_its_own(tmp_path, monkeypatch):
+    """A second rehearsal on the same account: the trades of the first have the same magic, and no event of an end."""
+    w = build(tmp_path)
+    judged = L.judge_live
+    first = _json(Views(**w.views).results())
+    since = str(max(date.fromisoformat(x["day"]) for x in first["days"]))
+    monkeypatch.setattr("botterter.ops.gold_app.views.L.judge_live",
+                        lambda *a, **k: [{**r, "since": since} for r in judged(*a, **k)])
+    d = _json(Views(**w.views).results())
+    assert d["gone"] and all(m["ended"] is None and m["why"] is None for m in d["gone"])
+    assert all(m["spans"]["今日"]["trades"] == 0 for m in d["gone"])
+    assert sum(m["net"] for m in d["gone"]) == pytest.approx(sum(x["net"] for x in d["days"] if x["day"] < since))
+    assert sum(m["spans"]["今日"]["net"] for m in d["modules"]) == pytest.approx(d["days"][-1]["net"])
+
+
+def test_what_is_over_says_when_and_how_it_ended(tmp_path):
+    """It stood with the day and the plus of its gate, or as a mere test when an older version was never sent."""
+    w = build(tmp_path)
+    old = "gold_sample_old"
+    with GoldRegistry(root=w.root) as reg:
+        reg.record_run({"run_id": "older", "kind": "test", "name": old, "version": "a" * 12, "params_json": {},
+                        "from_date": "2026-03-01", "to_date": "2026-09-01", "started": NOW - 90 * 86400,
+                        "finished": NOW - 90 * 86400, "status": "done", "net": 1.0, "net_r": 1.0, "result_json": {}})
+        removed = next(e["ts"] for e in reg.forward_events(old, w.versions[old]) if e["event"] == "removed")
+        gate = reg.gate_result("gold_sample_orb", w.versions["gold_sample_orb"])
+    out = {i["name"]: i for g in _json(Views(**w.views).strategies())["groups"] if g["key"] == "out" for i in g["items"]}
+    demo = F.last_rows(w.root)[old, w.versions[old]]
+    assert out[old]["version"] == w.versions[old]
+    assert out[old]["end"] == {"ts": removed, "of": "デモの結果", "r": demo["r"], "net": demo["net"]}
+    failed = out["gold_sample_orb"]["end"]
+    assert (failed["ts"], failed["of"]) == (gate["ts"], "ゲートの最終確認")
+    with GoldRegistry(root=w.root) as reg:                     # a new version in its tests is not hidden by the old end
+        reg.record_run({"run_id": "newer", "kind": "test", "name": old, "version": "b" * 12, "params_json": {},
+                        "from_date": "2026-03-01", "to_date": "2026-09-01", "started": time.time() + 9e9,
+                        "finished": time.time() + 9e9, "status": "done", "net": 1.0, "net_r": 1.0, "result_json": {}})
+    where = {i["name"]: (g["key"], i["version"]) for g in _json(Views(**w.views).strategies())["groups"] for i in g["items"]}
+    assert where[old] == ("test", "b" * 12)
 
 
 # ---------------------------------------------------------------- 戦略, フォワード, バックテスト

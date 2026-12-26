@@ -192,7 +192,7 @@ def write_status(g: dict, now_s: float, balance: float, week: float, month: floa
          "terminal_trade_allowed": "1", "ea_trade_allowed": "1",
          "modules": "2", "positions": len(positions), "pos": pos, "other_positions": "0", "balance": balance,
          "equity": balance + floating, "start_balance": START, "peak": max(START, balance + 2100),
-         "day_start_equity": balance - 900, "week_net": week, "month_net": month, "killed": "0", "halt": "",
+         "day_start_equity": balance - 900, "day_start_balance": balance - 900, "week_net": week, "month_net": month, "killed": "0", "halt": "",
          "news_ok": "1", "price_ok": "1", "control": C.read_control(g)["id"],
          "trial": "78002:12:2310.00:30000.00:trial", **over, "end": "1"}
     p = L.host_dir(g) / "status_123456.txt"

@@ -24,9 +24,11 @@ from ...fx.gold import control as C
 from ...fx.gold import forward as F
 from ...fx.gold import live as L
 from ...fx.gold import rehearse as RH
+from ...fx.gold.excluded import EVENT as EXCLUDED
+from ...fx.gold.excluded import excluded_positions, without
 from ...fx.gold.mql import LintError, parse_header
 from ...fx.gold.registry import GoldRegistry
-from ...fx.gold.settings import paths
+from ...fx.gold.settings import load_gold_limits, paths
 from ...fx.gold.summaries import FAMILY_JA, summary_line, written_details
 from ...fx.gold.tester import trade_stats, weekdays
 from .. import gold_faults as GF
@@ -46,13 +48,15 @@ STAGES = (("live", "本番", "本番で稼働中", ("live", "approved")),
           ("next", "待ち", "ゲート・デモの空き待ち", ("waiting", "gate queued", "gate running", "gate manual")),
           ("test", "テスト", "探索テストだけ", ("not gated",)),
           ("out", "終了", "不合格・終了", ("gate failed", "removed", "retired", "declined", "tainted")))
+TEST = [key for key, *_ in STAGES].index("test")
 # what P.states says, by its icon: how serious it is
 LEVEL = {"🛑": "stop", "⛔": "stop", "⚠": "fault", "⏸": "hold", "⏳": "hold", "💤": "rest", "ℹ": "info"}
 MAX_TRADES = 300                # in one list
 MAX_TESTS = 300
 AGENDA_H = 7 * 24
 EVENT_JA = {"entered": "デモに組み込み", "alarm": "本番候補の条件を満たした", "removed": "デモから外した",
-            "live_entered": "本番に組み込み", "live_trial_passed": "本番の試用期間を終えた", "live_retired": "本番から外した"}
+            "live_entered": "本番に組み込み", "live_trial_passed": "本番の試用期間を終えた", "live_retired": "本番から外した",
+            EXCLUDED: "強制決済した取引を、フォワードの集計から外した"}
 
 
 def _load(text: str | None) -> dict:
@@ -115,7 +119,7 @@ class Views:
                 "account": self._account(snap) if s is not None and P.num(s, "balance") > 0 else None,
                 "positions": [self._position(p, snap) for p in C.open_positions(s)],
                 "position_count": C.position_count(s), "other_positions": int(P.num(s, "other_positions")),
-                "modules": [self._live_module(r, snap["limits"]) for r in P.live_rows(snap)],
+                "modules": self._live_modules(g, P.live_rows(snap), snap["limits"], s, snap["trades"]),
                 "waiting": [{"name": n, "version": v, "tag": snap["tags"][n, v]} for n, v in snap["waiting"]],
                 "agenda": [{"kind": "release", "ts": w["ts"], "from": w["from"], "to": w["to"], "name": w["name"]}
                            for w in snap["releases"]],
@@ -142,6 +146,30 @@ class Views:
         return {**p, "name": name, "version": version, "tag": snap["tags"].get((name, version), ""),
                 "time": C.utc_of(snap["g"], p["time"])}
 
+    def _live_modules(self, g: dict, rows: list[dict], limits: dict, s: dict | None, trades: pd.DataFrame) -> list[dict]:
+        full = self._full_today(g, limits, s, trades)
+        return [{**self._live_module(r, limits), "day_full": r["magic"] in full} for r in rows]
+
+    def _full_today(self, g: dict, limits: dict, s: dict | None, trades: pd.DataFrame) -> set[int]:
+        """The magics that the EA lets open nothing more today, each for its own loss (Framework.mqh Work): what they
+        lost since the server's midnight is over the limit, or an entry was refused for it. The EA keeps to it when the
+        price comes back, and says so only once a signal came: a missing word does not mean that new trades are open.
+        Not in judge_live: that takes modules off the account, and must not fail over a word on a page."""
+        now, age = self.clock(), L.status_age_min(s, self.clock())
+        base = P.num(s, "day_start_balance") if s else 0.0
+        if age is None or age > float(g["live"]["stale_min"]) or base <= 0 or C.closed(g, s, limits, now):
+            return set()
+        day, lost = pd.Timestamp(F.server_date(now, g["server_time"])), {}
+        if len(trades):
+            t = trades[trades["close_time"] >= day]
+            lost = {int(m): float(x) for m, x in t.groupby("magic")["net"].sum().items()}
+        for p in C.open_positions(s):
+            lost[p["magic"]] = lost.get(p["magic"], 0.0) + p["profit"]
+        skips = F.host_skips(g, RH.prefix(self.root))
+        refused = skips[(skips["reason"] == "module_loss") & (skips["time"] >= day)] if len(skips) else skips
+        return {m for m, x in lost.items() if x < -base * limits["module_daily_loss_pct"] / 100} | {
+            int(m) for m in refused["magic"]}
+
     @staticmethod
     def _live_module(r: dict, limits: dict) -> dict:
         trial = r["trial"] or {}
@@ -154,9 +182,10 @@ class Views:
 
     def _on_live(self, g: dict) -> dict[tuple[str, str], dict]:
         """The versions on the real account, in a rehearsal those on its demo account."""
-        limits, rows = RH.limits(self.root)[0], P.tagged(L.judge_live(g, self.root, self.clock()))
-        return {(r["name"], r["version"]): self._live_module(r, limits)
-                for r in P.live_rows({"rows": rows, "control": C.read_control(g)})}
+        limits, s, t = RH.limits(self.root)[0], L.live_status(g), F.host_trades(g, RH.prefix(self.root))
+        rows = P.tagged(L.judge_live(g, self.root, self.clock(), t, status=s))
+        rows = P.live_rows({"rows": rows, "control": C.read_control(g)})
+        return {(m["name"], m["version"]): m for m in self._live_modules(g, rows, limits, s, t)}
 
     def todo(self) -> list[dict]:
         """What waits for the human's answer: {kind, key, title, text, options, ref}."""
@@ -194,9 +223,20 @@ class Views:
         return {**self._decision(key, item), "answer": fixer.decided_text(item)}
 
     # ---- 戦略, フォワード, バックテスト
+    def _demo_log(self, g: dict) -> pd.DataFrame:
+        """The closed trades of the forward demo that count: those that a human closed by force and left out of the
+        record are in no figure here, as on Discord (forward.evaluate_versions)."""
+        with GoldRegistry(root=self.root) as reg:
+            return without(F.host_trades(g), excluded_positions(reg))
+
+    def _demo_account(self, g: dict) -> dict:
+        """What the demo's yen are measured by: the real account is another size."""
+        return {"balance": float(g["forward"]["start_balance"]),
+                "risk_pct": float(load_gold_limits(self.root)["forward_risk_per_trade_pct"])}
+
     def _demo_today(self, g: dict) -> dict[int, tuple[int, float]]:
         """magic -> (closes, JPY) on the forward demo since the server's midnight, from the host's own log."""
-        t = F.host_trades(g)
+        t = self._demo_log(g)
         if not len(t):
             return {}
         t = t[t["close_time"] >= pd.Timestamp(F.server_date(self.clock(), g["server_time"]))]
@@ -238,7 +278,9 @@ class Views:
                     for c in reg.gate_calls_since(0)]
 
     def strategies(self) -> dict:
-        """戦略: every strategy once, with its version that has come furthest (its page names the others)."""
+        """戦略: every strategy once, with its version that has come furthest (its page names the others). Of versions
+        that are only tested and those that are over, the last one that was sent or tested: a new version in its tests
+        must not hide behind the failed gate of an old one, nor an end behind an older test."""
         _, g = self.settings()
         fw, rows, today, live = g["forward"], F.last_rows(self.root), self._demo_today(g), self._on_live(g)
         stage = {s: k for k, (_, _, _, of) in enumerate(STAGES) for s in of}
@@ -253,18 +295,42 @@ class Views:
                 at = seen.setdefault(r["name"], {})
                 at[r["version"]] = max(at.get(r["version"], 0.0), _when(r) or 0.0)
             for name, at in seen.items():
-                k, _, version = min((stage.get(reg.status(name, v), len(STAGES) - 1), -ts, v) for v, ts in at.items())
-                runs = tests.get(name, [])
-                found[k].append({**self._item(reg, name, version, fw, rows, today), "ts": at[version],
-                                 "live": live.get((name, version)), "tests": len(runs),
-                                 "last": {"net": runs[-1]["net"], "r": runs[-1]["net_r"]} if runs else None})
+                of = {v: stage.get(reg.status(name, v), len(STAGES) - 1) for v in at}
+                version = min(at, key=lambda v: (min(of[v], TEST), -at[v], v))
+                runs, item = tests.get(name, []), self._item(reg, name, version, fw, rows, today)
+                found[of[version]].append({
+                    **item, "ts": at[version], "live": live.get((name, version)), "tests": len(runs),
+                    "last": {"net": runs[-1]["net"], "r": runs[-1]["net_r"]} if runs else None,
+                    "end": self._end(reg, g, item) if STAGES[of[version]][0] == "out" else None})
 
         order = {"live": lambda i: -(i["live"] or {}).get("r", 0.0), "candidate": self._best_first,
-                 "forward": self._best_first}
+                 "forward": self._best_first, "out": lambda i: -((i["end"] or {}).get("ts") or i["ts"])}
         return {"count": len(seen), "rehearsal": bool(RH.running(self.root)),
                 "groups": [{"key": key, "name": name, "title": title,
                             "items": sorted(items, key=order.get(key, lambda i: -i["ts"]))}
                            for (key, name, title, _), items in zip(STAGES, found) if items]}
+
+    @staticmethod
+    def _end(reg: GoldRegistry, g: dict, i: dict) -> dict | None:
+        """When a version was over, and its result where it ended: {ts, of, r, net}. None: tainted, no figure counts."""
+        name, version = i["name"], i["version"]
+        when = {e["event"]: e["ts"] for e in reg.forward_events(name, version)}
+        demo = {"of": "デモの結果", "r": i["demo"]["r"], "net": i["demo"]["net"]} if i["demo"] else {}
+        if i["status"] == "tainted":
+            return None
+        if "live_retired" in when:
+            magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
+            t = F.host_trades(g, "live-")                   # the real account's own, also during a rehearsal
+            t = t[t["magic"].astype("int64") == magic] if len(t) and magic is not None else t[:0]
+            return {"ts": when.get("live_retired"), "of": "本番の結果", "r": LR.r_sum(t), "net": LR.money(t)}
+        if i["status"] == "removed":
+            return {"ts": when.get("removed"), **demo}
+        if i["status"] == "declined":
+            a = reg.approval(name, version)
+            return {"ts": a["ts"] if a else when.get("removed"), **demo}
+        if i["status"] == "gate failed" and i["gate"]:
+            return {"ts": i["gate"]["ts"], "of": "ゲートの最終確認", "r": i["gate"]["r"], "net": i["gate"]["net"]}
+        return None
 
     @staticmethod
     def _best_first(i: dict) -> tuple:
@@ -279,10 +345,11 @@ class Views:
                    "items": sorted((i for i in items if i["status"] in of), key=self._best_first)}
                   for k, title, of in ON_DEMO]
         on = {int(rows[i["name"], i["version"]]["magic"]) for x in groups for i in x["items"] if i["demo"]}
-        t = F.host_trades(g)
+        t = self._demo_log(g)
         t = t[t["magic"].astype("int64").isin(on)] if len(t) else t
         late = t[t["close_time"] >= pd.Timestamp(F.server_date(self.clock(), g["server_time"]))] if len(t) else t
         return {"groups": [x for x in groups if x["items"]], "evaluated": self._evaluated(),
+                "demo_account": self._demo_account(g),
                 "host": next((x for x in GF.lanes(self.root) if x["name"] == GF.DEMO), None),
                 "slots": [sum(i["status"] in F.IN_A_SLOT for i in items), int(g["forward"]["max_modules"])],
                 "rules": F.rules_ja(g), "curve": _by_day(t) if len(t) else [], "modules": len(on),
@@ -337,6 +404,7 @@ class Views:
             magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
             asked = next((c["ts"] for c in calls if c["version"] == version), None)
             approval = reg.approval(name, version)
+            left_out = [x for x in excluded_positions(reg).values() if (x["name"], x["version"]) == (name, version)]
         details = written_details(name, self.root)
         head = self._header(name, version)
         steps = [{"ts": asked, "text": "ゲートに送った"}] if asked else []
@@ -351,21 +419,24 @@ class Views:
                 steps.append({"ts": e["ts"], "text": EVENT_JA[e["event"]], "why": why and F.reason_ja(why)})
         return {**item, **head, "details": details, "rationale": None if details else head.get("rationale"),
                 "live": self._on_live(g).get((name, version)), "rehearsal": bool(RH.running(self.root)),
+                "evaluated": self._evaluated(), "demo_account": self._demo_account(g),
+                "left_out": {"trades": len(left_out), "net": sum(float(x["net"]) for x in left_out)},
                 "steps": sorted(steps, key=lambda x: x["ts"]),
                 "result": self._gate(res) if res else None, "demo_trades": self._demo_trades(g, magic),
                 "tests": [self._test_row(r) for r in sorted(tests, key=lambda r: -r["id"])],
                 "versions": [v for v in dict.fromkeys(reversed(known)) if v != version]}
 
     def _demo_trades(self, g: dict, magic: int | None) -> dict | None:
-        t = F.host_trades(g)
+        t = self._demo_log(g)
         t = t[t["magic"].astype("int64") == magic] if len(t) and magic is not None else t[:0]
-        return {"curve": _by_day(t), "trades": self._trades(g, t)} if len(t) else None
+        return {"curve": _by_day(t), "trades": self._trades(g, t), "count": len(t)} if len(t) else None
 
     @staticmethod
     def _trades(g: dict, t: pd.DataFrame) -> list[dict]:
-        """The newest first."""
+        """The newest first. r None: a position that the EA took over with an unknown risk has no R (live.known_risk)."""
         t = t.sort_values("close_time", ascending=False, kind="stable").head(MAX_TRADES)
-        return [{"name": x.module, "side": GR.SIDE_JA.get(x.side, x.side), "lots": x.lots, "net": x.net, "r": x.r,
+        return [{"name": x.module, "version": x.version, "side": GR.SIDE_JA.get(x.side, x.side), "lots": x.lots,
+                 "net": x.net, "r": x.r if x.risk_money > 0 else None,
                  "open": x.open_price, "close": x.close_price, "opened": C.utc_of(g, _seconds(x.open_time)),
                  "closed": C.utc_of(g, _seconds(x.close_time)), "why": GR.REASON_JA.get(x.close_reason, x.close_reason)}
                 for x in t.itertuples()]
@@ -387,7 +458,8 @@ class Views:
                "params": GR.params_text(s["params"]) if s.get("params") else "",
                "checks": [{"text": GR.check_text(k, m, s), "ok": ok, "used": used}
                           for used, rows in ((True, need), (False, shown)) for k, ok, m in rows],
-               "window": s.get("window"), "holdout_start": s.get("holdout_start"), "folds": [], "curve": [], "grid": []}
+               "window": s.get("window"), "holdout_start": s.get("holdout_start"), "folds": [], "curve": [], "grid": [],
+               "walk": s.get("oos_net")}
         if not s.get("folds"):
             return out
         db = GR._connect(self.base)
@@ -499,9 +571,33 @@ class Views:
                          "gain": float(x.loc[x["net"] > 0, "net"].sum()) if len(x) else 0.0,
                          "loss": float(x.loc[x["net"] < 0, "net"].sum()) if len(x) else 0.0,
                          "balance": b.get("balance"), "other": b.get("other", 0.0)})
-        modules = [{**{k: r[k] for k in ("name", "version", "tag", "r", "net", "trades", "wins", "why")},
-                    "expected": LR.expected_text(r) if r["trades"] else None, "cost": r["cost_ratio"],
-                    "demo_gap": r["demo_gap_r"]}
-                   for r in P.tagged(L.judge_live(g, self.root, now, t))]
-        return {"rehearsal": bool(RH.running(self.root)), "today": str(today), "days": days, "modules": modules,
+        rows = L.judge_live(g, self.root, now, t)
+        own = {r["magic"]: L._own(t, r["magic"], date.fromisoformat(r["since"])) for r in rows}
+        gone = self._gone(t.drop(index=[k for x in own.values() for k in x.index]))
+        tag = P.tags((r["name"], r["version"]) for r in (*rows, *gone))
+        spans = {"今日": today, "今週": today - timedelta(days=today.weekday())}
+
+        def row(r: dict, mine: pd.DataFrame) -> dict:
+            late = {k: LR.between(mine, a, today) for k, a in spans.items()}
+            return {**{k: r[k] for k in ("name", "version", "r", "net", "trades", "wins", "why")},
+                    "tag": tag[r["name"], r["version"]],
+                    "spans": {k: {"net": LR.money(x), "trades": len(x)} for k, x in late.items()}}
+        modules = [{**row(r, own[r["magic"]]), "expected": LR.expected_text(r) if r["trades"] else None, "cost": r["cost_ratio"],
+                    "demo_gap": r["demo_gap_r"]} for r in rows]
+        return {"rehearsal": bool(RH.running(self.root)), "today": str(today), "days": days,
+                "modules": sorted(modules, key=lambda m: -m["net"]),
+                "gone": sorted(({**row(r, r["own"]), "ended": r["ended"]} for r in gone), key=lambda m: -m["net"]),
                 "trades": self._trades(g, t) if len(t) else []}
+
+    def _gone(self, t: pd.DataFrame) -> list[dict]:
+        """t: the trades that no version on the account counts, by version: of those that were taken off it (`ended`) and,
+        in a rehearsal, of an earlier one. Without them the list of the strategies does not add up to the total."""
+        out = []
+        with L.registry(self.root) as reg:
+            for (_, name, version), x in t.groupby(["magic", "module", "version"]) if len(t) else ():
+                end = next((e for e in reversed(reg.forward_events(name, version)) if e["event"] == "live_retired"), None)
+                why = _load(end["detail_json"]).get("why") if end else None
+                out.append({"own": x, "name": name, "version": version, "net": LR.money(x), "r": LR.r_sum(x),
+                            "trades": len(x), "wins": int((x["net"] > 0).sum()), "why": why and F.reason_ja(why),
+                            "ended": end["ts"] if end else None})
+        return out

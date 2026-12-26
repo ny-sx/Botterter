@@ -180,8 +180,8 @@ export function table(head, rows, numeric = []) {
       h("tbody", {}, rows.map((r) => h("tr", {}, r.map(cell("td")))))));
 }
 
-/** The first n of many, with a button for the rest; all of them once it was pressed. */
-export function more(id, items, n, draw) {
+/** The first n of many, with a button for the rest; all of them once it was pressed. unit: what they are counted in. */
+export function more(id, items, n, draw, unit = "件") {
   const key = `more:${id}`;
   const box = h("div", {}, draw(opened.get(key) ? items : items.slice(0, n)));
   if (items.length > n && !opened.get(key)) {
@@ -189,7 +189,7 @@ export function more(id, items, n, draw) {
       opened.set(key, true);
       box.replaceChildren(draw(items));
     };
-    box.append(h("button", {class: "text", type: "button", onclick: all}, `ほか ${items.length - n} 件を表示`));
+    box.append(h("button", {class: "text", type: "button", onclick: all}, `ほか ${items.length - n} ${unit}を表示`));
   }
   return box;
 }

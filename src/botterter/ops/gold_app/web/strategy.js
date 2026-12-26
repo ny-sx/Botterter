@@ -1,12 +1,12 @@
 // 戦略: every strategy by how far it has come, and the page of one: what it is about, and all of its results.
 import {columns, curve} from "./charts.js";
-import {PASSED, stats, testRow, verdict} from "./lane.js";
+import {demoAccount, PASSED, stats, testRow, verdict} from "./lane.js";
 import {toGo} from "./live.js";
 import {inline, md} from "./md.js";
 import {api} from "./net.js";
 import {trade} from "./results.js";
-import {card, chip, empty, fold, h, heroPnl, icon, isoDay, item, line, list, more, notice, num, pnl, progress, small,
-  stamp, table} from "./ui.js";
+import {card, chip, empty, fold, h, heroPnl, icon, isoDay, item, line, list, more, notice, num, pnl, progress, short,
+  small, stamp, table} from "./ui.js";
 
 const TIER = {strong: "good", standard: "", weak: "low"};
 const LONG = {test: 4, out: 4};                       // how many of the many that need no look any more
@@ -54,8 +54,8 @@ const FIGURES = {
   next: (m) => [chip(m.status_ja), [`${date(m.ts)} にゲートへ`]],
   test: (m) => [h("small", {}, `テスト ${m.tests} 回`),
     [`最後は ${date(m.ts)}`, m.last?.net === null ? "結果なし" : pnl(m.last?.net)]],
-  out: (m) => [h("small", {}, m.status_ja), [date(m.gate?.ts ?? m.ts),
-    typeof m.gate?.r === "number" && ["ゲートの最終確認 ", pnl(m.gate.r, "R")]]],
+  out: (m) => [h("small", {}, m.status_ja), [date(m.end?.ts ?? m.ts),
+    typeof m.end?.r === "number" && [`${m.end.of} `, pnl(m.end.r, "R")]]],
 };
 FIGURES.candidate = FIGURES.forward;
 
@@ -116,9 +116,11 @@ function demoCard(id, d) {
     heroPnl(x.r, "R"),
     h("p", {class: "small"}, pnl(x.net), `　${x.trades} 回　${isoDay(x.since)} から`,
       x.today.trades > 0 && ["　今日 ", pnl(x.today.net)]),
+    small(d.evaluated && `朝の集計（${stamp(d.evaluated)}）　`, demoAccount(d.demo_account)),
+    d.left_out.trades > 0 && small(`ほかに強制決済 ${d.left_out.trades} 回（集計外、`, pnl(d.left_out.net), "）"),
     d.status === "candidate" && small("本番候補の条件を満たして、昇格するかどうかの答えを待っています。"),
     d.status === "live" && small("本番に上げたあとも、約定の差を見るために動かし続けています。"),
-    t && curve(`demo:${id}`, {title: "累計の損益（デモ）", points: t.curve}),
+    t && curve(`demo:${id}`, {title: "累計の損益（デモ、円）", points: t.curve}),
     d.status === "forward" && [h("h3", {}, "本番候補まで"),
       progress("営業日", x.days, x.due_days, `${x.days} / ${x.due_days} 日`),
       progress("決済", x.closes, x.need_closes, `${x.closes} / ${x.need_closes} 回`),
@@ -126,8 +128,9 @@ function demoCard(id, d) {
       small(`${x.first ? "最初" : "次"}の判定は、${x.due_days} 営業日目の朝です。`)],
     small(`いちばん大きい下落 ${num(x.dd_r, 1)} R（ゲートでは ${num(x.gate_dd_r, 1)} R）`),
     x.warnings.map((w) => notice("fault", w)),
-    t && fold(`fills:${id}`, `取引 ${t.trades.length} 件`, () => more(`fills:${id}`, t.trades, 20,
-      (xs) => h("div", {}, xs.map((x) => trade(x, false))))));
+    t && fold(`fills:${id}`, `取引 ${t.count} 件`, () => [more(`fills:${id}`, t.trades, 20,
+      (xs) => h("div", {}, xs.map((x) => trade(x, false)))),
+    t.trades.length < t.count && small(`新しいほうから ${t.trades.length} 件です。`)].filter(Boolean)));
 }
 
 const check = (c) => h("li", {class: c.ok ? "yes" : "no"}, icon(c.ok ? "check" : "cross"),
@@ -145,10 +148,14 @@ function gate(id, r) {
       () => h("ul", {class: "checks"}, shown.map(check))),
     r.folds.length > 0 && columns(`folds:${id}`, {title: "区間ごとの損益", head: "区間", items: r.folds.map(part),
       note: "濃い棒 = 合否を決める区間。右端は最終確認期間"}),
-    r.curve.length > 1 && curve(`gate:${id}`, {title: "累計の損益（ゲート）", points: r.curve,
-      note: r.params && `選んだ設定: ${r.params}`,
+    r.curve.length > 1 && curve(`gate:${id}`, {title: "累計の損益（選んだ設定・全期間、円）", points: r.curve,
+      note: [r.params && `選んだ設定: ${r.params}`, typeof r.walk === "number"
+        && `区間ごとに、直前までのデータで設定を選び直した合計は ${num(r.walk, 0, true)} 円（最終確認期間は含みません）`]
+        .filter(Boolean).join("。"),
       band: r.holdout_start && {from: r.holdout_start, text: "最終確認期間"}}),
-    r.stats && stats(`gate:${id}`, r.stats),
+    r.stats && [h("h3", {}, "選んだ設定・全期間の成績"),
+      small("合否は、上の項目で決まります。設定は、最終確認期間より前のデータで選びました。",
+        "円は、いつも 0.01 ロットで取引したときの額です。"), stats(`gate:${id}`, r.stats)],
     r.grid.length > 0 && fold(`grid:${id}`, `試した設定 ${r.grid.length} 通り`,
       () => table(["設定", "損益", "取引"], r.grid.map(tried), [1, 2])));
 }

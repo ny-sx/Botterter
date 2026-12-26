@@ -4,27 +4,31 @@ import {columns, curve} from "./charts.js";
 import {md} from "./md.js";
 import {api} from "./net.js";
 import {card, chip, day, empty, fold, h, heroPnl, icon, isoDay, item, line, list, more, notice, num, percent, pnl,
-  small, stamp, table, tabs, tiles} from "./ui.js";
+  short, small, stamp, table, tabs, tiles} from "./ui.js";
 
 export const PASSED = {strong: "強い合格", standard: "標準合格", weak: "弱い合格"};
 export const verdict = (passed, tier) => h("span", {class: `verdict ${passed ? "yes" : "no"}`},
   icon(passed ? "check" : "cross"), passed ? PASSED[tier] ?? "合格" : "不合格");
 
 // ---------------------------------------------------------------- フォワード
+/** The yen of the demo are those of its account, not of the real one: R can be compared. */
+export const demoAccount = (a) => a && `デモ口座 ${short(a.balance)}円、1 回のリスク ${a.risk_pct} %`;
+
 export async function forward() {
   const d = await api("forward");
   if (!d.groups.length) return card(null, empty("デモで確認中の戦略は、まだありません"));
   return h("div", {},
     d.host?.word === "NG" && notice("fault", h("b", {}, `${d.host.name}: `), d.host.text),
-    h("section", {class: "group top"}, h("p", {class: "label"}, "デモの損益（確認中の戦略の合計）"), heroPnl(d.net),
-      h("p", {class: "small"}, pnl(d.r, "R"), `　決済 ${num(d.trades)} 回`,
-        d.today.trades > 0 && ["　今日 ", pnl(d.today.net)])),
+    h("section", {class: "group top"}, h("p", {class: "label"}, "デモの損益（確認中の戦略の合計）"), heroPnl(d.r, "R"),
+      h("p", {class: "small"}, pnl(d.net), `　決済 ${num(d.trades)} 回`,
+        d.today.trades > 0 && ["　今日 ", pnl(d.today.net)]), small(demoAccount(d.demo_account))),
     h("div", {class: "cols"},
-      h("div", {}, card(null, curve("forward", {title: "累計の損益（デモ）", points: d.curve})
+      h("div", {}, card(null, curve("forward", {title: "累計の損益（デモ、円）", points: d.curve})
           ?? empty("グラフは 2 日目から出ます"),
-        small(`枠 ${d.slots[0]} / ${d.slots[1]} 本`, d.evaluated && `　進み具合は ${stamp(d.evaluated)} の集計`),
+        small(`枠 ${d.slots[0]} / ${d.slots[1]} 本`),
         fold("rules", "本番候補になる条件・デモから外れる条件", () => md(d.rules.join("\n"))))),
-      h("div", {}, d.groups.map((g) => list(`${g.title} ${g.items.length} 本`, g.items.map(onDemo))))));
+      h("div", {}, d.evaluated && h("p", {class: "small lead"}, `戦略ごとの成績と進み具合は、朝の集計（${stamp(d.evaluated)}）です。`),
+        d.groups.map((g) => list(`${g.title} ${g.items.length} 本`, g.items.map(onDemo))))));
 }
 
 const goal = (name, have, need, digits) => {
@@ -71,7 +75,7 @@ function tests(d) {
   }
   const block = (ts) => h("section", {class: "group"},
     h("h2", {}, ts[0].ts ? day(ts[0].ts) : "日時の記録なし"),
-    h("div", {class: "card list"}, h("a", {class: "item head", href: `#/module/${ts[0].name}`}, h("b", {}, ts[0].name),
+    h("div", {class: "card list"}, h("a", {class: "item head", href: `#/module/${ts[0].name}@${ts[0].version}`}, h("b", {}, ts[0].name),
       ts[0].summary && h("p", {class: "small clamp"}, ts[0].summary)),
     more(`block:${ts[0].id}`, ts, 4, (xs) => h("div", {}, xs.map((t) => testRow(t))))));
   return h("div", {}, more("blocks", blocks, 12, (xs) => h("div", {}, xs.map(block))),

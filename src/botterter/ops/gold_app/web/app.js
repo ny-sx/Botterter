@@ -158,14 +158,16 @@ async function show({quiet = false, asked = false} = {}) {
     } else {
       page = screen === live ? lastLive(e, quiet, () => show({quiet: true, asked: true})) : undefined;
       if (page === undefined) {
-        if (quiet && !asked) {                        // the next refresh tries again
-          if (old && mine === turn) {
+        if (quiet && !(asked && main.firstElementChild?.failed)) {         // the next refresh tries again
+          if ((old || asked) && mine === turn) {
+            if (asked) aged = aged?.();               // it may have been closed: each press gets its answer
             aged ??= say("fault", `${e instanceof Unreachable ? "PC につながりません" : "PC の中でエラーが起きています"}。これは ${
               stamp(shownAt / 1000)} の内容です。`);
           }
           return;
         }
         page = problem(e);
+        page.failed = true;
       }
     }
   }
