@@ -49,6 +49,7 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [prereg_20261225](fx_gold/prereg_20261225.md) — 2026-12-25, GOLD: the rules and pass lines of those ideas, committed before any was measured; a form to reuse
 - [other_markets_20261225](fx_gold/other_markets_20261225.md) — 2026-12-25 (interactive), GOLD: the rules of gold_slow_pool and gold_week_stretch on 49 other markets: no better than random timing, so their profit is gold's own or luck; "moves last for days" is not a general mechanism and no reason for a new idea
 - [xm_symbols_20261226](fx_gold/xm_symbols_20261226.md) — 2026-12-26 (interactive): which XM markets fit daily AI research: crude oil first, major FX second (public dated material, low cost); US stocks fit best but cost half a day's range on XM; the research runs get prices and a calendar only, no text; the fast GOLD rules earn nothing on 5 other markets
+- [oil_prereg_20261226](fx_gold/oil_prereg_20261226.md) — 2026-12-26 (interactive): crude oil, ten rules on stocks, rigs and speculators' positions, fixed beforehand and measured once: 0 of 10 passed, oil dropped; text and surprises against the market forecast were not tested
 - [gold_level_break_vol_x](fx_gold/gold_level_break_vol_x.md) — 2026-12-23 (interactive), exits of gold_level_break_vol (stop 1.0 / target 3, stop 1.5 / target 6); Python M1 looked +30-45 % better, tester 2026-03-24..09-23 worse (+7.0 R / +8.8 R vs +14.8 R): not gated
 
 ## Methods
