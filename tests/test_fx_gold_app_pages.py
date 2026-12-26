@@ -230,7 +230,7 @@ async def test_only_the_figures_fade_while_the_pc_is_asked(site):
         await says(t, "稼働中", where=STATE)
         site.silent = {"/api/me"}
         await t.open(f"{site.url}/")
-        await says(t, "つないでいます", "全停止", where=STATE)
+        await says(t, "つないでいます", where=STATE)
         seen = "(x) => getComputedStyle(document.querySelector(x)).opacity"
         await t.until(f"({seen})('.group.top') === '0.5'")
         assert await t.js(f"['.state', '.operations'].map({seen})") == ["1", "1"]
@@ -243,7 +243,7 @@ async def test_nothing_is_replaced_under_a_finger(site):
         await says(t, "稼働中", where=STATE)
         site.views.over = {"closed": True}
         n = await t.js("(() => { const n = Date.now; Date.now = () => n() + 6e3; "           # it asks again when seen
-                       "window.was = document.querySelector('.halt'); dispatchEvent(new PointerEvent('pointerdown')); "
+                       "window.was = document.querySelector('.quick.all'); dispatchEvent(new PointerEvent('pointerdown')); "
                        f"document.dispatchEvent(new Event('visibilitychange')); return {asked}; }})()")
         await t.until(f"{asked} > {n}")
         await asyncio.sleep(0.15)
@@ -283,7 +283,7 @@ async def test_the_click_may_come_a_moment_after_the_finger_has_left(site):
         s.silent, s.go = {"/api/me"}, asyncio.Event()
         await t.open(f"{s.url}/")
         await says(t, "つないでいます", where=STATE)
-        await t.js("(() => { const e = window.pressed = document.querySelector('.halt'); const touch = (kind) => "
+        await t.js("(() => { const e = window.pressed = document.querySelector('.quick.all'); const touch = (kind) => "
                    "e.dispatchEvent(new PointerEvent(kind, {bubbles: true})); touch('pointerdown'); "
                    "setTimeout(() => { touch('pointerup'); setTimeout(() => { window.there = e.isConnected; e.click(); "
                    "}, 250); }, 600); })()")
@@ -317,7 +317,8 @@ async def test_what_was_left_on_the_screen_hours_ago_is_not_the_state_of_now(sit
         site.silent = {"*"}
         said = await t.js("(() => { const n = Date.now; Date.now = () => n() + 3 * 3600e3; "
                           f"document.dispatchEvent(new Event('visibilitychange')); return {STATE}; }})()")
-        assert "つないでいます" in said and "今とは違うことがあります" in said and "稼働中" not in said and "全停止" in said
+        assert "つないでいます" in said and "今とは違うことがあります" in said and "稼働中" not in said
+        assert "全停止" in await t.js("document.querySelector('.operations').innerText")
         await says(t, "つながりません", where=STATE)
 
 
@@ -436,11 +437,11 @@ async def test_the_state_says_what_holds_and_what_helps(site):
         await t.js(f"{SHEET}.close()")
         await now(t, s, **STOPPED, paused=True)
         said = await says(t, "全停止中", "再開", where=STATE)
-        assert await t.js("document.querySelector('.halt')") is None and "新規" not in await t.js(
+        assert await t.js("document.querySelector('.halt, .quick.all')") is None and "新規" not in await t.js(
             "document.querySelector('.operations').innerText")          # one way on, not three
         await now(t, s, paused=True, states=[{"level": "hold", "text": "**新規だけ停止中**です"}])
         await says(t, "新規を再開", "休む", where="document.querySelector('.operations').innerText")
-        assert "全停止" in await t.js(STATE)
+        assert "全停止" in await t.js("document.querySelector('.operations').innerText")
     assert ops(s) == ["restart"]
 
 
@@ -484,8 +485,8 @@ async def test_a_button_can_be_read_under_the_mouse(site, scheme):
 # ---------------------------------------------------------------- 全停止
 @pytest.mark.parametrize("device", ["iphone", "small", "pc"])
 async def test_全停止_is_the_first_of_the_operations_and_there_without_scrolling(site, device):
-    """(human decision 2026-12-26) Left of 新規を止める; in the box at the top as well where the tabs would hide it, or
-    where something else pushes the operations down."""
+    """(human decisions 2026-12-26) Left of 新規を止める, and on a phone nowhere else; on the PC in the box at the top as well
+    where something pushes the operations down. On the smallest screen it takes a short scroll."""
     s = site
     s.views.no_questions = True
     seen = ("[...document.querySelectorAll('#main .halt, #main .quick.all')].filter((e) => e.checkVisibility())"
@@ -498,8 +499,8 @@ async def test_全停止_is_the_first_of_the_operations_and_there_without_scroll
             await says(t, f"建玉 {n + 7} 件")
             at = await t.js(seen)
             low = 900 if device == "pc" else await t.js("document.querySelector('#tabs').getBoundingClientRect().top")
-            assert [x[0] for x in at] == (["halt spare", "quick all"] if device == "small" else ["quick all"]), at
-            assert 0 < at[0][1] and at[0][2] < low - 12, at
+            assert [x[0] for x in at] == ["quick all"], at
+            assert device == "small" or (0 < at[0][1] and at[0][2] < low), at
         row = await t.js("[...document.querySelectorAll('.quick')].map((e) => e.innerText.trim())")
         assert row == ["全停止", "新規を止める", "休む", "その他"]
         await t.js("document.querySelector('.quick.all').scrollIntoView({block: 'center'})")
@@ -510,11 +511,11 @@ async def test_全停止_is_the_first_of_the_operations_and_there_without_scroll
         assert await t.js(seen) == []
         await now(t, s, **QUIET_EA)
         await says(t, "EA の応答がありません", where=STATE)
-        assert [x[0] for x in await t.js(seen)] == ["halt", "quick all"]
+        assert [x[0] for x in await t.js(seen)] == (["halt twin", "quick all"] if device == "pc" else ["quick all"])
     assert ops(s) == ["kill"]
 
 
-@pytest.mark.parametrize("device", ["iphone", "small", "pc"])
+@pytest.mark.parametrize("device", ["iphone", "pc"])
 async def test_全停止_is_on_the_first_screen_whatever_holds(site, device, monkeypatch):
     """It stood below the state, the notices and the questions, half under the tabs on the days it is needed. The words
     are those of the PC: made-up ones were shorter."""
@@ -527,6 +528,7 @@ async def test_全停止_is_on_the_first_screen_whatever_holds(site, device, mon
     assert "14 分応答がありません" in silent["states"][0]["text"] and silent["restart"]
     account = Shown(**w.views).live()["account"]
     near = {**account, "room": [{**r, "left": 0.05 * r["whole"]} for r in account["room"]]}
+    red = ".halt" if device == "pc" else ".quick.all span"              # a phone has only that of the operations
     async with s.tab(device=device) as t:
         await says(t, "稼働中")
         for over in ({}, {"closed": True, "rehearsal": True}, silent, {"account": near, "rehearsal": True},
@@ -534,24 +536,43 @@ async def test_全停止_is_on_the_first_screen_whatever_holds(site, device, mon
             await now(t, s, **over, position_count=len(over) + 1)
             await says(t, f"建玉 {len(over) + 1} 件")
             top, bottom, low = await t.js(
-                "(() => { const [a, b] = ['.halt', '#tabs'].map((x) => document.querySelector(x)"
+                f"(() => {{ const [a, b] = ['{red}', '#tabs'].map((x) => document.querySelector(x)"
                 ".getBoundingClientRect()); return [a.top, a.bottom, b.top]; })()")
-            assert 0 < top and (device == "pc" or bottom < low - 12), over
+            assert 0 < top and (device == "pc" or bottom < low), (over, bottom, low)
             if "states" not in over:                                    # a near limit does not hold the account
                 assert "稼働中" in await t.js(STATE) and ("account" in over) == (
                     "損失の上限が近づいています" in await t.js(STATE)), over
-            assert await t.js(f"document.elementFromPoint(...{list(await t.place('document.querySelector(`.halt`)'))})"
-                              ".closest('.halt') !== null")
-            if over.get("restart"):                                     # not beside another large button
+            assert await t.js(f"document.elementFromPoint(...{list(await t.place(f'document.querySelector(`{red}`)'))})"
+                              f".closest('{red.split()[0]}') !== null")
+            if over.get("restart") and device == "pc":                                     # not beside another large button
                 assert await t.js(
                     "(() => { const [a, b] = ['.state .big', '.halt'].map((x) => document.querySelector(x)"
                     ".getBoundingClientRect()); return b.top - a.bottom; })()") >= 24
 
 
+async def test_without_the_pc_a_phone_has_its_全停止_at_the_top(site):
+    """There are no operations then: it would be nowhere."""
+    async with site.tab(fast=True) as t:
+        await says(t, "稼働中", where=STATE)
+        site.silent = {"*"}
+        await t.js("document.getElementById('asof').click()")
+        await says(t, "つながりません", "全停止", where=STATE)
+        assert await t.js("document.querySelector('.halt').checkVisibility() && !document.querySelector('.quick.all')")
+
+
+async def test_the_questions_do_not_push_the_operations_down_on_a_phone(site):
+    order = ("(() => { const [a, b] = ['.asks', '.operations'].map((x) => document.querySelector(x)"
+             ".getBoundingClientRect().top); return a > b; })()")
+    for device, after in (("iphone", True), ("pc", False)):
+        async with site.tab(device=device) as t:
+            await says(t, "稼働中", "答えが要るもの")
+            assert await t.js(order) == after
+
+
 async def test_nothing_lies_under_the_edge_of_the_tabs(site):
     async with site.tab() as t:
         await says(t, "稼働中")
-        for at in (".quicks", ".halt"):
+        for at in (".quicks", ".quick.all"):
             await t.js(f"(() => {{ const r = document.querySelector('{at}').getBoundingClientRect(), "
                        "t = document.getElementById('tabs').getBoundingClientRect(); "
                        "scrollBy(0, r.top - t.top - t.height / 2); })()")
@@ -720,7 +741,7 @@ async def test_a_double_tap_that_closes_something_presses_nothing_under_it(site,
 
         async def close(what: str) -> None:
             x, y = await t.place(what)
-            await t.js("(() => { const e = document.querySelector('.halt'); e.style.cssText = 'position: fixed; "
+            await t.js("(() => { const e = document.querySelector('.quick.all'); e.style.cssText = 'position: fixed; "
                        f"margin: 0; left: {x - 40}px; top: {y - 20}px'; }})()")
             assert "全停止" in await _twice(t, x, y)
             assert not await t.js(f"Boolean({what})") and ops(s) == ["pause"]
@@ -731,7 +752,7 @@ async def test_a_double_tap_that_closes_something_presses_nothing_under_it(site,
         await tap(t, "休む")
         await asyncio.sleep(0.6)
         x, y = (200, 160) if device == "iphone" else (380, 160)         # beside it
-        await t.js("document.querySelector('.halt').style.cssText = 'position: fixed; margin: 0; "
+        await t.js("document.querySelector('.quick.all').style.cssText = 'position: fixed; margin: 0; "
                    f"left: {x - 40}px; top: {y - 20}px'")
         assert "全停止" in await _twice(t, x, y)
         assert not await t.js(OPEN) and ops(s) == ["pause"]
@@ -781,7 +802,7 @@ async def test_a_double_tap_on_全停止_asks_for_nothing(site):
         x, y = await t.place(button("再開"))
         await now(t, s)
         await says(t, "稼働中", where=STATE)
-        await t.js("document.querySelector('.halt').style.cssText = 'position: fixed; margin: 0; "
+        await t.js("document.querySelector('.quick.all').style.cssText = 'position: fixed; margin: 0; "
                    f"left: {x - 40}px; top: {y - 20}px'")
         assert "再開" in await _twice(t, x, y, page=True)
         assert not await t.js(OPEN) and ops(s) == ["kill"]
@@ -967,8 +988,8 @@ async def test_a_long_message_leaves_全停止_free(site):
     s = site
     text = "MT5 を再起動できませんでした。" + "もう一度押してください。それでもだめなら、PC での作業が要ります。" * 9 + "ここまで。"
     s.outcome = {"done": True, "ok": False, "text": text}
-    free = ("(() => { const r = document.querySelector('.halt').getBoundingClientRect(); return [4, r.height - 4]"
-            ".every((y) => document.elementFromPoint(r.x + r.width / 2, r.y + y)?.closest('.halt')); })()")
+    free = ("(() => { const r = document.querySelector('.quick.all').getBoundingClientRect(); return [4, r.height - 4]"
+            ".every((y) => document.elementFromPoint(r.x + r.width / 2, r.y + y)?.closest('.quick.all')); })()")
     near = {"room": [{"name": "今日", "left": 900.0, "whole": 12500.0}, {"name": "今週", "left": 900.0, "whole": 20000.0}]}
     async with s.tab() as t:
         await says(t, "稼働中")

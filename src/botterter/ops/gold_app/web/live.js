@@ -60,12 +60,18 @@ function page(d, todo, {quiet, again, setup: lacks = null, old = null}) {
   const lost = why instanceof Unreachable;            // the PC does not even answer: nothing can be sent
   const at = old ? `（${stamp(d.now)}）` : "";         // beside the figures that somebody may act on
   const asked = !lost && (todo === null || todo.length > 0);
+  const questions = !lost && (todo === null ? notice("fault", "答えが要るものを、いま読めません。") : todo.length > 0 && asks(todo));
+  const phone = matchMedia("(max-width: 899px)").matches;
+  const top = old ? stale(why, d, again, asked) : state(d, again, asked);
+  const buttons = !lost && operations(d, old !== null);
+  const urgent = phone && !top.classList.contains("calm");      // under a large box and the balance the tabs hid them
   const all = h("div", {},
-    old ? stale(why, d, again, asked) : state(d, again, asked),
+    top, urgent && buttons,
     lacks && notice("info", lacks),
-    !lost && (todo === null ? notice("fault", "答えが要るものを、いま読めません。") : todo.length > 0 && asks(todo)),
+    !phone && questions,
     d.account && balance(d.account, at),
-    !lost && operations(d, old !== null),
+    !urgent && buttons,
+    phone && questions,
     h("div", {class: "cols"},
       h("div", {}, d.account && positions(d, at), d.account && room(d.account, at), agenda(d)),
       h("div", {}, modules(d), health(d))));
@@ -80,10 +86,12 @@ const asks = (todo) => h("section", {class: "group asks"}, h("h2", {}, `答え�
 
 // ---------------------------------------------------------------- the state, with 全停止 beside it
 const lit = (level, ...text) => h("p", {class: "light"}, dot(level), h("span", {}, text));
-/** 全停止 is the first of the operations, left of 新規を止める (human decision 2026-12-26). It stands in the box at the top as
- *  well whenever something else pushes the operations down or takes them away: a fault, a hold, a question, a low screen
- *  (human decision 2026-12-25: in reach at once whatever the page has to say). spare: only the low screen needs it. */
-const halt = (spare = false) => h("button", {class: `halt ${spare ? "spare" : ""}`, type: "button", onclick: press(stopAll)},
+/** 全停止 is the first of the operations, left of 新規を止める; on a phone it is the only one (human decisions 2026-12-26), so
+ *  the questions come after the operations there, and on a fault or a hold the balance, too. On the PC it stands in the box at the top as well when something pushes
+ *  the operations down: a fault, a hold, a question, a low screen (spare: only that one needs it). twin false: the page
+ *  has no operations, as without the PC, and this is the only 全停止 on a phone, too. */
+const halt = (spare = false, twin = true) => h("button", {class: ["halt", spare && "spare", twin && "twin"].filter(Boolean)
+  .join(" "), type: "button", onclick: press(stopAll)},
   icon("stop"), "全停止");
 const where = (d) => d?.rehearsal && small(["リハーサル中（2 つ目のデモ口座）", "本物のお金は動いていません"].map((x) =>
   h("span", {class: "whole"}, x)));
@@ -106,7 +114,7 @@ function stale(error, d, again, asked) {
     fold("stop-ways", lost ? "全停止も届かないとき" : "全停止が効かないとき", () => h("div", {}, howToStop(error),
       !lost && small(ours(error) ? `PC からの答え: ${error.message}` : `不具合の内容: ${error.message}`))),
     h("div", {class: "state-foot"}, h("button", {class: "text", type: "button", onclick: again && press(again)},
-      "もう一度つなぐ"), halt()));
+      "もう一度つなぐ"), halt(false, Boolean(d) && !lost)));
 }
 
 const asOf = (d) => [clock(d.now), d.why ? " に確認" : " 現在",            // why: the first line says how old it is

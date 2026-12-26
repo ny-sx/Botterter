@@ -203,6 +203,7 @@ a.mod { color: inherit; font-weight: 600; text-decoration: underline; text-under
   transition: transform .12s; }
 .halt .icon { width: 18px; height: 18px; }
 @media (min-height: 701px) { .halt.spare { display: none; } }
+@media (max-width: 899px) { .halt.twin { display: none; } }    /* a phone has one 全停止: that of the operations */
 .asof { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; color: var(--ink2); font-size: 13px;
   font-variant-numeric: tabular-nums; text-align: left; }
 .asof .icon { width: 15px; height: 15px; }
@@ -524,7 +525,6 @@ legend + .switch { border-top: 0; }
   .cols.trio > :nth-child(2) { grid-area: 1 / 2 / span 2; }
   .cols.wide-left { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
   .quicks { grid-template-columns: repeat(4, 96px); }
-  .state, .asks, main > div > .notice { max-width: 720px; }
   main > div > .group:has(.weigh) { max-width: 720px; }
   .money > .card { max-width: 640px; }
   .read > a.big, .read .card > .big { max-width: 360px; }
