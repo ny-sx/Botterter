@@ -245,7 +245,7 @@ class Actions:
             self.notifier.store.answered(plan.ref)
         with suppress(TimeoutError):
             await asyncio.wait_for(job["shown"].wait(), SHOWN_S)
-        await self.notifier.done(text, device, plan.account, job["shown"].is_set())
+        await self.notifier.done(text, device, plan.account, job["shown"].is_set(), ok, plan.ref)
 
     def outcome(self, job_id: str) -> dict:
         job = self.jobs.get(job_id)

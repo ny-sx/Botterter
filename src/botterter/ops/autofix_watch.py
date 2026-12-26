@@ -248,10 +248,11 @@ class AutofixWatch:
         await self.events.put(ev)
 
     async def _emit_post(self, domain: str, text: str) -> None:
-        """No key: no buttons, the channel the Merge click was in. In the GOLD app what failed is a fault."""
+        """No key: no buttons, the channel the Merge click was in. In the GOLD app what failed is a fault, and what
+        worked stands in the inbox without a notification (`category`, `quiet`: read by the app only)."""
         if domain == "gold" and text.startswith("⚠"):
             return await self._emit(domain, "alert", text, once=True)
-        await self._emit(domain, "autofix", text)
+        await self._emit(domain, "autofix", text, **({"category": "fault", "quiet": True} if domain == "gold" else {}))
 
     async def _emit_each(self, domains: tuple[str, ...], kind: str, text: str, **extra) -> None:
         for domain in domains:

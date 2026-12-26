@@ -23,6 +23,8 @@ export let newer = null;
 
 const QUICK = ["me", "live", "todo"];                 // these answer at once: silence means that the PC is not there
 const listeners = [];
+/** How many posts are unread, of the kinds that count on this device. */
+export let unread = 0;
 export const onUnread = (f) => listeners.push(f);
 
 async function ask(path, options) {
@@ -43,7 +45,10 @@ async function ask(path, options) {
   if (version && version !== LOADED) newer = version;
   if (!r.ok) throw new Refused(r.status, d.error ?? `HTTP ${r.status}`);
   const n = r.headers.get("X-Unread");
-  if (n !== null) for (const f of listeners) f(Number(n));
+  if (n !== null) {
+    unread = Number(n);
+    for (const f of listeners) f(unread);
+  }
   return d;
 }
 

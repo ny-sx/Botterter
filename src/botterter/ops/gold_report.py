@@ -3,7 +3,8 @@
 - `test_text` / `gate_text`: the message, from the registry row alone (used in the ops process: no pandas, no plots).
 - `render`: the chart (PNG) and the details (Markdown, Japanese), from the trade lists in state/fx/gold/runs/. It runs in
   a child process (`python -m botterter.ops.gold_report test|gate <row id> --root <root>`): matplotlib and the trade
-  lists stay out of the ops service's memory. Output: state/fx/gold/charts/, removed after KEEP_DAYS.
+  lists stay out of the ops service's memory. Output: state/fx/gold/charts/, the pictures are
+  removed after KEEP_DAYS, the texts, which the GOLD app shows, after KEEP_TEXT_DAYS.
 
 A gate chart shows the holdout, so everything here stays under state/ (hidden from research runs) and `main` refuses to
 run in a research session. The research runs' own reports (reports/fx_gold/tests/, gate/) are not touched.
@@ -26,6 +27,7 @@ from ..fx.gold.summaries import summary_line
 
 log = logging.getLogger(__name__)
 KEEP_DAYS = 14
+KEEP_TEXT_DAYS = 365             # as long as the GOLD app keeps the post (gold_app/store.py)
 RENDER_TIMEOUT_S = 120
 
 STATUS_JA = {"failed": "実行失敗", "error": "エラー", "timeout": "時間切れ", "compile_error": "コンパイルエラー",
@@ -185,9 +187,11 @@ def _tier(s: dict, root: Path | None) -> tuple[str, str]:
 def gate_text(r, root: Path | None = None) -> str:
     need, shown, s = split_checks(r)
     tier, needs = _tier(s, root) if r["passed"] else ("", "")
-    passed = "✅ **合格" + (f"（{tier}）" if tier else "") + "** → フォワード用ホスト EA（KIWAMI デモ）に組み込みます"
-    lines = [f"🚦 **GOLD ゲート** `{r['name']}`", summary_line(r["name"], root),
-             passed if r["passed"] else "❌ **不合格**"]
+    # the verdict first: a notification shows two or three lines (2026-12-26)
+    verdict = "✅ **GOLD ゲート 合格" + (f"（{tier}）" if tier else "") if r["passed"] else "❌ **GOLD ゲート 不合格"
+    lines = [f"{verdict}** `{r['name']}`", summary_line(r["name"], root)]
+    if r["passed"]:
+        lines.append("フォワード用ホスト EA（KIWAMI デモ）に組み込みます")
     if needs:
         lines.append(needs)
     if need:
@@ -485,9 +489,10 @@ def _trades(root: Path, run_ids: list[str]):
     return pd.concat(parts, ignore_index=True).sort_values("close_time", kind="stable").reset_index(drop=True)
 
 
-def prune(folder: Path, days: float = KEEP_DAYS) -> None:
+def prune(folder: Path) -> None:
     for f in folder.glob("*.*"):
         try:
+            days = KEEP_TEXT_DAYS if f.suffix == ".md" else KEEP_DAYS
             if f.is_file() and time.time() - f.stat().st_mtime > days * 86400:
                 f.unlink()
         except OSError:

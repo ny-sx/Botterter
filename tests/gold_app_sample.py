@@ -473,7 +473,7 @@ def posts(w: SimpleNamespace) -> list[tuple[float, dict]]:
     def ev(hours_ago: float, kind: str, text: str, **kw) -> tuple[float, dict]:
         return w.now - hours_ago * 3600, {"kind": kind, "domain": "gold", "text": text, **kw}
     return [
-        ev(60, "gate", "🚦 **GOLD ゲート** `gold_sample_orb`\n📝 M5：米国の取引開始から 30 分の値幅を抜けた方向へ入る\n❌ **不合格**\n\n**合否を決める項目**\n"
+        ev(60, "gate", "❌ **GOLD ゲート 不合格** `gold_sample_orb`\n📝 M5：米国の取引開始から 30 分の値幅を抜けた方向へ入る\n\n**合否を決める項目**\n"
            "✅ 実ティックの割合: 98%（基準 95% 以上）\n❌ 直近 2 区間: -21,300 円・-8.5 R・84 回", ref=m["gold_sample_orb"]),
         ev(31, "alert", "⚠ GOLD ワーカーのフォワードの評価が失敗しました: デモ口座に接続できません。15 分ごとに自動で再試行します。"),
         ev(30.6, "alert", "✅ GOLD ワーカーのフォワードの評価が復旧しました"),

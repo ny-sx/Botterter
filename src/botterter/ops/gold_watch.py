@@ -136,15 +136,21 @@ class GoldWatch:
             ev["file"] = file
         await self.events.put(ev)
 
+    @staticmethod
+    def _page(key: str) -> dict:
+        """The page of the GOLD app that shows whether this fault still lasts."""
+        page = "live" if key == "worker" else "forward" if key.startswith("fwd_") else None
+        return {"ref": f"page/{page}"} if page else {}
+
     async def _once(self, key: str, text: str, kind: str = "alert") -> None:
         if time.time() - float(self.state["alerted"].get(key, 0)) > REALERT_S:
             self.state["alerted"][key] = time.time()
-            await self.emit(text, kind=kind, once=True)
+            await self.emit(text, kind=kind, once=True, **self._page(key))
 
     async def _over(self, key: str, text: str, kind: str = "alert") -> None:
         """What was told under this key is over: told once, too."""
         if self.state["alerted"].pop(key, None) is not None:
-            await self.emit(text, kind=kind, once=True)
+            await self.emit(text, kind=kind, once=True, **self._page(key))
 
     async def _tell(self, key: str, bad: bool, kind: str = "alert", **words) -> None:
         """A fault and its end in the words of TOLD, once each."""
@@ -299,12 +305,12 @@ class GoldWatch:
         elif r["event"] == "live_trial_passed":
             await self.emit(f"✅ GOLD `{r['name']}` v{r['version']} が本番の試用期間を終えました（決済 "
                             f"{d.get('closes')} 回、{float(d.get('net') or 0):+,.0f} 円）。これからは通常のルールで動きます",
-                            kind="gold_live")
+                            kind="gold_live", ref=f"module/{key}")
         elif r["event"] == "live_retired":
             # told already: by the answer of the button, or by the removal rule below
             if not d.get("user_id") and key not in self.state["live_stopped"]:
                 await self.emit(f"⏹ GOLD `{r['name']}` を{from_where(self.root)[0]}から外します: {why}"
-                                "（本番ホストを作り直し、建玉が残っていれば閉じます）", kind="gold_live")
+                                "（本番ホストを作り直し、建玉が残っていれば閉じます）", kind="gold_live", ref=f"module/{key}")
             if key in self.state["live_stopped"]:
                 self.state["live_stopped"].remove(key)
         elif r["event"] == "removed":
@@ -398,7 +404,8 @@ class GoldWatch:
         if new:
             told.update(dict.fromkeys(now_failed, time.time()))
             said = listed([worker_ja(x) for x in sorted(lines, key=lambda x: key(x) not in new)])
-            await self.emit("\n".join(["⚠ GOLD の自動処理（ワーカー）で、うまくいかなかったことがあります", *said]), kind="alert", once=True)
+            await self.emit("\n".join(["⚠ GOLD の自動処理（ワーカー）で、うまくいかなかったことがあります", *said]), kind="alert", once=True,
+                            ref="page/live")
 
     def _tester_busy(self) -> bool:
         g = self._gold_settings()

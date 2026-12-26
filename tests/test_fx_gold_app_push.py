@@ -19,7 +19,7 @@ from botterter.ops.gold_app import fan as FAN
 from botterter.ops.gold_app import notify as N
 from botterter.ops.gold_app import push as PU
 from botterter.ops.gold_app.store import CATEGORIES, Store
-from botterter.ops.gold_app.text import plain, words
+from botterter.ops.gold_app.text import IN_APP, plain, words
 
 NOW = 1_800_000_000.0
 KEYS = {"p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
@@ -171,7 +171,7 @@ def test_every_kind_of_gold_event_has_its_place():
         kinds |= set(re.findall(r'kind(?:"\s*:|=)\s*"(\w+)"', (src / f).read_text(encoding="utf-8")))
     kinds |= {"daily"}                                                   # the default of GoldWatch.emit
     assert {"gold_live", "gold_candidate", "gold_result", "gate", "backtest", "strategy", "forward", "alert"} <= kinds
-    assert kinds - set(FAN.CATEGORY) <= {"gold"}, "an event of a new kind would be filed as 故障・警告"
+    assert kinds - set(FAN.CATEGORY) <= {"gold"}, "an event of a new kind would be filed as アプリ・故障"
     assert set(FAN.CATEGORY.values()) == {k for k, _, _ in CATEGORIES}
 
 
@@ -186,10 +186,23 @@ def test_every_kind_of_gold_event_has_its_place():
     ({"kind": "decision", "strategy": "gold-q"}, "todo", "decision/gold-q"),
     ({"kind": "autofix", "strategy": "gold-1"}, "todo", "fix/gold-1"),
     ({"kind": "autofix"}, "research", None),                             # "pushed": nothing to answer
+    ({"kind": "autofix", "category": "fault", "quiet": True}, "fault", None),
+    ({"kind": "alert", "ref": "page/forward"}, "fault", "page/forward"),
     ({"kind": "something new"}, "fault", None)])
 def test_what_an_event_is_about(ev, category, ref):
     d = FAN.describe({**ev, "domain": "gold", "text": " x \n"})
     assert (d["category"], d["ref"], d["text"]) == (category, ref, "x")
+
+
+def test_a_post_names_what_is_there_in_the_app():
+    """The buttons and the reply that a text names are those of Discord. The phrases are taken from the sources: when
+    one is worded anew there, this says so."""
+    ops = Path(FAN.__file__).parents[1]
+    src = "".join((ops / f).read_text(encoding="utf-8") for f in ("autofix_watch.py", "gold_watch.py", "gold_panel.py"))
+    for there, here in IN_APP:
+        assert there in src, there
+        text = FAN.describe({"kind": "daily", "domain": "gold", "text": f"⚠ x\n{there}。"})["text"]
+        assert text == f"⚠ x\n{here}。"
 
 
 # ---------------------------------------------------------------- notifications
@@ -263,10 +276,11 @@ async def test_good_news_does_not_ring_as_an_alarm(world, text, title):
 
 
 @pytest.mark.parametrize("text, category, title", [
-    ("⚠ GOLD の自動処理（ワーカー）が 75 分動いていません", "fault", "故障・警告"),
-    ("🚫 GOLD `gold_a` は無効になりました", "fault", "故障・警告"),
+    ("⚠ GOLD の自動処理（ワーカー）が 75 分動いていません", "fault", "アプリ・故障"),
+    ("🚫 GOLD `gold_a` は無効になりました", "fault", "アプリ・故障"),
     ("✅ GOLD の自動処理（ワーカー）が、また動いています", "fault", "お知らせ"),
     ("ℹ GOLD のデモ用の MT5 が動いていなかったので、ワーカーが起動しました", "fault", "お知らせ"),
+    ("🔄 ops の再起動を受け付けました", "fault", "お知らせ"),
     ("✅ 合格", "gate", "ゲートの結果")])
 async def test_the_end_of_a_fault_is_not_titled_as_one(world, text, category, title):
     await _deliver(world, text, category)
@@ -275,6 +289,30 @@ async def test_the_end_of_a_fault_is_not_titled_as_one(world, text, category, ti
 
 def test_the_live_account_has_one_switch_for_both_titles():
     assert next(n for k, n, _ in CATEGORIES if k == "live") == "本番の警報・動き"       # one switch in the settings for both
+
+
+async def test_what_worked_after_a_merge_is_kept_but_does_not_ring(world):
+    w = world
+    await w.n.take({"kind": "autofix", "domain": "gold", "text": "⬆ push しました", "category": "fault", "quiet": True})
+    assert w.n.store.inbox()[0]["category"] == "fault" and w.n.outbox.empty()
+
+
+@pytest.mark.parametrize("account,ok,ref,category,rings", [
+    (True, True, None, "live", True), (True, False, None, "live", True),
+    (False, True, "decision/gold-q", "research", False), (False, False, "decision/gold-q", "fault", True),
+    (False, True, "fix/gold-1", "fault", False), (False, False, "fix/gold-1", "fault", True),
+    (False, True, None, "fault", False)])
+async def test_a_press_that_did_not_work_rings_elsewhere(world, account, ok, ref, category, rings):
+    """A merge that failed was silent when the page was closed by then (until 2026-12-26)."""
+    w = world
+    await w.n.done("x", w.n.store.devices()[0], account, True, ok, ref)
+    assert w.n.store.inbox()[0]["category"] == category
+    assert (None if w.n.outbox.empty() else w.n.outbox.get_nowait()["but"]) == (w.phone if rings else None)
+
+
+async def test_a_post_about_the_app_leads_to_its_settings(world):
+    await world.n.tell("📱 登録しました")
+    assert world.n.store.inbox()[0]["ref"] == "page/settings"
 
 
 async def test_the_same_alert_again_and_again_is_one_entry(world):
@@ -330,7 +368,7 @@ async def test_a_test_notification_leaves_time_to_lock_the_phone(world):
     (to, note, urgent), = w.sent
     assert w.waits == [N.TEST_S] and urgent                                                # sent once, 10 s later
     assert "テスト通知" in note["body"] and note["navigate"].endswith("/#/settings")
-    assert w.n.store.devices()[0]["push_error"].startswith("HTTP 503") and not w.n.store.inbox(category="live")
+    assert w.n.store.devices()[0]["push_error"].startswith("HTTP 503") and not w.n.store.inbox(categories=["live"])
 
 
 async def test_the_outcome_of_an_address_given_up_meanwhile_says_nothing(world):
@@ -355,7 +393,8 @@ def test_what_is_kept_of_a_device_and_how_long_the_inbox_lives(tmp_path):
     s.add("live", "old", now_s=NOW - 400 * 86400)
     a, b, c = (s.add(k, k, now_s=NOW) for k in ("gate", "test", "live"))
     assert [x["text"] for x in s.inbox()] == ["live", "test", "gate"]      # a year
-    assert [x["id"] for x in s.inbox(before=c)] == [b, a] and [x["id"] for x in s.inbox(category="gate")] == [a]
+    assert [x["id"] for x in s.inbox(before=c)] == [b, a] and [x["id"] for x in s.inbox(categories=["gate"])] == [a]
+    assert [x["id"] for x in s.inbox(categories=["gate", "live"])] == [c, a]
     pc = s.devices()[1]
     assert s.unread(d) == 2 == s.unread(pc)                              # a test counts only where it is notified of
     s.set_prefs(d["id"], dict.fromkeys(d["prefs"], False))

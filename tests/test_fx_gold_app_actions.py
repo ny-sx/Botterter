@@ -56,7 +56,7 @@ async def site(tmp_path, monkeypatch):
 
             async def call(method, path, **kw):
                 async with client.request(method, path, headers=head, **kw) as r:
-                    return SimpleNamespace(status=r.status, json=await r.json())
+                    return SimpleNamespace(status=r.status, headers=r.headers, json=await r.json())
 
             async def act(op, **d):
                 return await call("POST", "/api/act", json={"op": op, **d})
@@ -264,7 +264,7 @@ async def test_a_candidate_is_promoted_with_the_pin_and_skipped_without(site):
     assert r["ok"] and "本番に昇格しました" in r["text"] and "リハーサル" not in r["text"]
     with GoldRegistry(root=s.root) as reg:
         assert reg.status(*key.split("@")) == "approved" and str(reg.approval(*key.split("@"))["user_id"]) == "app:1"
-    assert s.store.inbox(category="todo")[0]["read"]                                # its post waits for nothing now
+    assert s.store.inbox(categories=["todo"])[0]["read"]                                # its post waits for nothing now
     for op in ("promote", "skip"):
         assert (await s.act(op, key=key)).status == 409
     assert (await s.act("promote", key="gold_sample_trend@x")).status == 409
@@ -362,6 +362,23 @@ async def test_a_decision_is_answered_and_can_be_changed(site):
     for bad in ({"option": 3}, {"option": True}, {"option": "x"}, {}, {"text": "  "}):
         assert (await s.act("answer", key=QUESTION, **bad)).status == 400, bad
     assert (await s.act("answer", key="hl-other", option=0)).status == 404                  # another domain's question
+
+
+async def test_a_question_answered_on_discord_does_not_wait_in_the_app(site, monkeypatch):
+    """Its post stayed unread, and the number on the bell with it (until 2026-12-26)."""
+    s = site
+    refs = {t["kind"]: t["ref"] for t in s.app.views.todo()}
+    for ref in (*refs.values(), "decision/unknown", "broken"):
+        s.store.add("todo", "?", ref)
+    first = (await s.call("GET", "/api/todo")).headers["X-Unread"]
+    assert int(first) == len(refs) + 2                                                      # nothing without proof
+    rows = {x["ref"]: x for x in (await s.call("GET", "/api/inbox?category=main")).json}
+    assert {r for r, x in rows.items() if x["open"]} == set(refs.values())
+    af.close_decision(QUESTION, "resolved", 42, answer="22 時まで")
+    with monkeypatch.context() as m:
+        m.setattr(fixer, "load_decisions", lambda *a: {"items": {}})                        # just being written
+        assert (await s.call("GET", "/api/todo")).headers["X-Unread"] == first
+    assert int((await s.call("GET", "/api/todo")).headers["X-Unread"]) == int(first) - 1
 
 
 async def test_a_fix_is_merged_with_the_pin_and_discarded_after_a_question(site):

@@ -137,7 +137,7 @@ async function show({quiet = false, asked = false} = {}) {
   const old = quiet && !asked && since - shownAt > FRESH_MS;            // 今日 of yesterday must not be left standing
   const load = async () => {
     me ??= await api("me");
-    return screen({args: match.slice(1), me, quiet, again: async () => { me = null; await show({quiet: true,
+    return screen({args: match.slice(1), me, quiet, opened: ahead, again: async () => { me = null; await show({quiet: true,
       asked: true}); }});
   };
   try {                                               // once more before it says that something is wrong: a phone that
@@ -177,10 +177,17 @@ async function show({quiet = false, asked = false} = {}) {
   shownAt = Date.now();
   aged?.();
   aged = null;
-  if (page === null || (quiet && main.querySelector("[data-busy]"))) return;
+  if (page === null || (quiet && main.querySelector("[data-busy]"))) {
+    ahead = false;
+    return;
+  }
   document.body.classList.toggle("out", out);
   if (!quiet) page.classList.add("enter");
   main.replaceChildren(page);
+  for (const row of main.querySelectorAll(".filters")) {                // the chosen one may stand outside a phone's
+    const chosen = row.querySelector('[aria-pressed="true"]');          // window (scrollIntoView moves the page, too)
+    if (chosen) row.scrollLeft = chosen.offsetLeft - (row.clientWidth - chosen.offsetWidth) / 2;
+  }
   // 再開 stands where 全停止 was as soon as that was pressed. 戻る and the tabs may be pressed quickly.
   if (shown || begun) uncover("#main *", quiet || begun ? 500 : undefined);
   if (!begun && (!quiet || shown !== hash)) scrollTo(0, ahead && shown !== hash ? 0 : places.get(hash) ?? 0);

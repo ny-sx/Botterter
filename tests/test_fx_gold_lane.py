@@ -431,7 +431,7 @@ def test_the_watch_posts_gate_results_manual_requests_alarms_and_taints(tmp_path
     cand = next(e for e in evs if e["kind"] == "gold_candidate")
     assert cand["strategy"] == f"{m.name}@{m.version}"
     texts = "\n".join(e["text"] for e in evs)
-    assert "✅ **合格**" in texts and "手動" in texts and "無効" in texts
+    assert "✅ **GOLD ゲート 合格" in texts and "手動" in texts and "無効" in texts
     asyncio.run(w.tick())
     assert events.empty()                                   # nothing twice
 
@@ -451,10 +451,11 @@ def test_the_gate_post_separates_required_checks_from_the_shown_ones(tmp_path, m
     w = gold_watch.GoldWatch(SimpleNamespace(), events, root=tmp_path)
     asyncio.run(w.check_gate())
     ok, bad = events.get_nowait()["text"], events.get_nowait()["text"]
-    assert "✅ **合格**" in ok and "不合格" not in ok and "→ フォワード用" in ok
+    assert ok.startswith("✅ **GOLD ゲート 合格") and "不合格" not in ok and "フォワード用ホスト" in ok
     need, shown = ok.split("**参考")
     assert "✅ 最終確認期間" in need and "DSR" not in need and "△ 偶然でない確からしさ（DSR）" in shown
-    assert "❌ **不合格**" in bad and "❌ 最終確認期間" in bad and "→ フォワード用" not in bad
+    assert bad.startswith("❌ **GOLD ゲート 不合格** `gold_a`\n") and "❌ 最終確認期間" in bad
+    assert "フォワード用" not in bad
 
 
 def test_the_watch_posts_each_research_test_to_the_backtest_channel(tmp_path, root):

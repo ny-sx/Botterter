@@ -9,7 +9,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 |---|---|---|---|
 | 1 | 色: planned stops blue-grey, ochre only for faults | open | small |
 | 2 | 色: progress bars grey, green when reached | open | small |
-| 3 | 色: お知らせ, a mark only for alarms and stops | open | small |
+| 3 | 色: お知らせ, a mark only for alarms and stops | done | small |
 | 4 | 色: state chip of a strategy, demo results in one unit | open | small |
 | 5 | PC: left edges of title and content | open | small |
 | 6 | PC: column lengths | open | small |

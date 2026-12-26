@@ -12,6 +12,13 @@ _FIRST = re.compile(rf"^([ \t>#*・-]*){_PICTURE}[ \t　]*")
 _CELL = {"✅": "✓", "☑": "✓", "✔": "✓", "❌": "✗", "✖": "✗", "⭕": "○"}      # what is said by the sign alone
 _MARK = re.compile("([✅☑✔❌✖⭕])\uFE0F?")
 _REST = re.compile(rf"{_PICTURE}[ \t　]*|[\uFE0E\uFE0F\u20E3]")
+# What a post says to a reader on Discord -> what is there in the app (2026-12-26). Only the app's copy is changed.
+IN_APP = (
+    ("下のボタンで選んでください（どれでもなければ「その他」で答えを書けます）", "下のボタンで選んでください（どれでもなければ「ほかの答えを書く」）"),
+    ("下のボタンで閉じてください（答えを残すときは「その他」）", "「解決済みにする」で閉じてください（答えを残すときは「ほかの答えを書く」）"),
+    ("この投稿に返信すると、", "日報の画面でコメントを書くと、"),
+    ("GOLD 本番の操作パネルを更新できていません", "Discord の操作パネルを更新できていません"),
+)
 REHEARSAL = "🧪 リハーサル: "        # in front of what is told about the live account while a rehearsal runs
 
 
@@ -23,6 +30,18 @@ def sign(text: str) -> str:
     """The picture a post begins with, which says how serious it is ("": none), also behind 「リハーサル: 」."""
     m = re.match(_PICTURE, text.removeprefix(REHEARSAL))
     return m[0].rstrip("\uFE0E\uFE0F\u200D\u20E3") if m else ""
+
+
+def in_app(text: str) -> str:
+    """A post in the app's own words, before it is kept."""
+    for there, here in IN_APP:
+        text = text.replace(there, here)
+    return text
+
+
+def level(text: str) -> str | None:
+    """How serious a post is, for the colour of its mark: stop, fault or nothing."""
+    return "stop" if sign(text) in ("🛑", "⛔") else "fault" if sign(text) in ("⚠", "🚫", "📵") else None
 
 
 def words(text: str) -> str:

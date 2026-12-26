@@ -1206,6 +1206,34 @@ async def test_a_promotion_is_weighed_by_a_table_before_its_buttons(site):
     assert ops(s) == ["skip"]
 
 
+@pytest.mark.parametrize("device", ["iphone", "small"])
+async def test_the_inbox_opens_with_what_matters_and_keeps_a_choice_on_the_way_back(site, device):
+    s = site
+    store = s.app.notifier.store
+    chosen = "document.querySelector('.filters [aria-pressed=true]').innerText"
+    store.add("live", "⛔ 止まりました")
+    store.add("modules", "一覧です")
+    store.add("todo", "昇格しますか？", s.views.todo()[0]["ref"])
+    async with s.tab("#/inbox", device=device) as t:
+        said = await says(t, "止まりました", "未回答", "すべて既読にする")
+        assert "一覧です" not in said and await t.js(chosen) == "大事なもの"
+        assert await t.js("document.querySelectorAll('#main .dot.stop').length") == 1
+        await tap(t, "戦略の一覧")
+        await says(t, "一覧です")
+        inside = ("(() => { const r = document.querySelector('.filters [aria-pressed=true]').getBoundingClientRect();"
+                  " return r.left >= 0 && r.right <= innerWidth; })()")
+        await t.until(inside)                                                    # the last one of a long row
+        await tap(t, "一覧です")
+        await t.until("/inbox\\/\\d/.test(location.hash)")
+        assert "戦略を開く" in await says(t, "戦略を開く")
+        await t.js("document.getElementById('back').click()")
+        await t.until(chosen + " === '戦略の一覧'")
+        await t.js("document.getElementById('bell').click()")
+        await t.until(chosen + " === '大事なもの'")
+        await tap(t, "すべて既読にする")
+        await t.until("document.querySelector('.badge').hidden")
+
+
 async def test_the_tests_of_one_day_have_one_heading(site):
     real = site.views.backtests()
     day = {t["name"]: NOW - (i // 2) * 86400 for i, t in enumerate(real["tests"])}           # two strategies on one day

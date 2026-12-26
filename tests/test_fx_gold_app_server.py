@@ -28,6 +28,9 @@ class FakeViews:
     def __getattr__(self, name):
         return lambda *a: {"view": name, "args": list(a), "nan": float("nan")}
 
+    def closed(self, ref):
+        return False
+
     def report(self, run_id):
         return None
 
@@ -189,14 +192,29 @@ async def test_the_inbox_and_what_was_read(site, tmp_path):
     site.store.add("test", "t", file=str(tmp_path / "app.sqlite"), now_s=NOW)
     r = await site.call("GET", "/api/inbox", token=site.token)
     assert [(x["id"], len(x["text"]), x["file"]) for x in r.json] == [(3, 1, True), (b, 3, True), (a, 400, False)]
+    assert [(x["open"], x["level"]) for x in r.json] == [(False, None)] * 3
     assert r.headers["X-Unread"] == "2"                                                # a test is not notified at first
     assert [x["id"] for x in (await site.call("GET", "/api/inbox?category=live", token=site.token)).json] == [a]
+    main = (await site.call("GET", "/api/inbox?category=main", token=site.token)).json
+    assert [x["id"] for x in main] == [b, a]                                           # what the bell counts
     assert [x["id"] for x in (await site.call("GET", f"/api/inbox?before={b}", token=site.token)).json] == [a]
     r = await site.call("GET", f"/api/inbox/{b}", token=site.token)
     assert r.json["file"] == "+ x = 1\n" and r.headers["X-Unread"] == "1"
     assert (await site.call("GET", "/api/inbox/3", token=site.token)).json["file"] is None          # texts only
     assert (await site.call("POST", "/api/read", {"up_to": 3}, site.token)).headers["X-Unread"] == "0"
     assert (await site.call("GET", "/api/inbox/99", token=site.token)).status == 404
+
+
+async def test_the_main_posts_of_a_device_without_notifications_and_a_file_that_is_gone(site, tmp_path):
+    gone = site.store.add("gate", "✅ 合格", file=str(tmp_path / "gone.md"), now_s=NOW)
+    site.store.add("test", "t", now_s=NOW)
+    bad = site.store.add("fault", "⚠ x", now_s=NOW)
+    stop = site.store.add("live", "🧪 リハーサル: ⛔ x", now_s=NOW)
+    site.store.set_prefs(site.store.devices()[0]["id"], dict.fromkeys(site.store.devices()[0]["prefs"], False))
+    r = await site.call("GET", "/api/inbox?category=main", token=site.token)
+    assert [(x["id"], x["level"], x["file"]) for x in r.json] == [
+        (stop, "stop", False), (bad, "fault", False), (gone, None, False)]
+    assert r.headers["X-Unread"] == "0"                                                # it is told of nothing
 
 
 async def test_a_device_chooses_its_notifications_and_can_be_removed(site):

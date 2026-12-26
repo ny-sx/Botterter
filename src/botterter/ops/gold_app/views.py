@@ -54,6 +54,7 @@ TEST = [key for key, *_ in STAGES].index("test")
 LEVEL = {"🛑": "stop", "⛔": "stop", "⚠": "fault", "⏸": "hold", "⏳": "hold", "💤": "rest", "ℹ": "info"}
 MAX_TRADES = 300                # in one list
 MAX_TESTS = 300
+ANSWERED = ("approved", "live", "retired", "declined", "removed", "tainted")      # the question about a version is over
 AGENDA_H = 7 * 24
 EVENT_JA = {"entered": "デモに組み込み", "alarm": "本番候補の条件を満たした", "removed": "デモから外した",
             "live_entered": "本番に組み込み", "live_trial_passed": "本番の試用期間を終えた", "live_retired": "本番から外した",
@@ -227,6 +228,17 @@ class Views:
         if item is None or "gold" not in (item.get("domains") or []):
             return found
         return {**self._decision(key, item), "answer": fixer.decided_text(item)}
+
+    def closed(self, ref: str) -> bool:
+        """The records say that this question has its answer, wherever it was given. Only on proof: a file that is just
+        being written reads as an empty queue, in which no question is open."""
+        kind, _, key = ref.partition("/")
+        if kind == "decision":
+            return self.decisions()["items"].get(key, {}).get("status") in ("resolved", "dismissed")
+        if kind == "fix":
+            return AutofixStore(self.autofix).load()["pins"].get(key, {}).get("status") in ("merged", "discarded")
+        with GoldRegistry(root=self.root) as reg:
+            return kind == "module" and reg.status(*key.split("@", 1)) in ANSWERED
 
     # ---- 戦略, フォワード, バックテスト
     def _demo_log(self, g: dict) -> pd.DataFrame:

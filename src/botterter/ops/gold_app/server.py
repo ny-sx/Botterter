@@ -30,8 +30,8 @@ from ..alerts import clean_text, explain
 from .actions import MAX_IMAGES, Actions, Refused, checked_pin, digits
 from .notify import Notifier
 from .push import valid_subscription
-from .store import CATEGORIES
-from .text import Exact, words
+from .store import CATEGORIES, FIRST
+from .text import Exact, level, words
 from .views import Views
 
 log = logging.getLogger(__name__)
@@ -299,7 +299,27 @@ class GoldApp:
         return reply({"ok": True})
 
     async def _todo(self, request: web.Request) -> web.Response:
+        await asyncio.to_thread(self._read_what_is_closed)
         return reply([self._posted(i) for i in await asyncio.to_thread(self.views.todo)])
+
+    def _read_what_is_closed(self) -> None:
+        """A question that was answered on Discord or at the PC does not count as unread here either."""
+        store = self.notifier.store
+        try:
+            for ref in store.unread_questions():
+                if self.views.closed(ref):
+                    store.answered(ref)
+        except Exception:                       # noqa: BLE001 - the questions themselves must still come
+            log.exception("gold app: which questions are closed")
+
+    def _open_posts(self) -> set[int]:
+        """The newest post of each question that waits for its answer."""
+        try:
+            posts = [self.notifier.store.last_post(t["ref"]) for t in self.views.todo()]
+        except Exception:                       # noqa: BLE001 - the list comes without the mark
+            log.exception("gold app: which questions are open")
+            return set()
+        return {p["id"] for p in posts if p}
 
     def _posted(self, question: dict) -> dict:
         """The question with its evidence: that of the post which asked it, but a decision brings its own (its post
@@ -320,9 +340,19 @@ class GoldApp:
                       "categories": [{"key": k, "name": n} for k, n, _ in CATEGORIES]})
 
     async def _inbox(self, request: web.Request) -> web.Response:
+        """category: one kind, or "main": what this device is notified of (with everything off: a phone's first
+        choices). Without one: everything."""
         before, category = request.query.get("before", ""), request.query.get("category")
-        return reply([{**x, "text": x["text"][:LIST_TEXT], "file": bool(x["file"])} for x in
-                      self.notifier.store.inbox(int(before) if before.isdecimal() else None, category)])
+        store = self.notifier.store
+        kinds = store.counted(request[DEVICE]) or FIRST if category == "main" else [category] if category else ()
+
+        def rows() -> list[dict]:
+            self._read_what_is_closed()
+            asked = self._open_posts()
+            return [{**x, "text": x["text"][:LIST_TEXT], "file": bool(x["file"]) and Path(x["file"]).exists(),
+                     "open": x["id"] in asked, "level": level(x["text"])}
+                    for x in store.inbox(int(before) if before.isdecimal() else None, kinds)]
+        return reply(await asyncio.to_thread(rows))
 
     async def _item(self, request: web.Request) -> web.Response:
         item = self.notifier.store.item(int(request.match_info["id"]))
