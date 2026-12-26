@@ -18,15 +18,18 @@ fc-list :lang=ja | grep -q . || (apt-get update && apt-get install -y --no-insta
 .venv/bin/python -c "import lightgbm" || apt-get install -y libgomp1
 ```
 
+- If uv cannot fetch Python 3.13, leave out `--python 3.13`: Ubuntu 24.04 has 3.12, which `pyproject.toml` and all pinned versions allow.
 - Leave out the extras `mt5` (Windows only) and `moomoo` (no test imports it). Nothing new goes into `pyproject.toml`.
 - Without a Japanese font the pages show boxes and pictures are useless.
-- The clone has empty `secrets/` and `data/`, and of `state/` only two record files: the suite needs none of it.
+- The clone has no `secrets/` and no `data/`, and of `state/` only two record files: the suite needs none of it.
 
 ## 2. The browser of the page tests
 
-`tests/chrome.py` looks for `google-chrome`, then `chromium`, in `PATH`. A cloud machine may have one already
-(`command -v google-chrome chromium; echo "$CHROME_PATH"`); if not, Google's .deb or `playwright install --with-deps --no-shell
-chromium` brings one.
+`tests/chrome.py` looks for `google-chrome`, then `chromium`, in `PATH`. Anthropic's cloud machines have one
+(Chrome for Testing at `/usr/bin/google-chrome`; check with `command -v google-chrome`). Where there is none, an installed one must
+also be reachable under one of these two names: Playwright puts its browser under `~/.cache/ms-playwright/`, which is not in `PATH`
+(`ln -s <its chrome> /usr/local/bin/chromium`). The hosts of Google's .deb and of Playwright's download are not on the cloud's
+default list of allowed hosts.
 
 As root Chrome ends at once without `--no-sandbox`, and `start()` does not pass it: every page test then ends with
 `the browser did not start`. Make this the first commit of the branch (it changes nothing on Windows, where `os.geteuid` does
@@ -39,7 +42,7 @@ not exist):
 
 and `*root,` among the arguments of `Popen`. To see why a start fails: `google-chrome --headless=new --no-sandbox --dump-dom about:blank`.
 
-## 3. The base line, before any change
+## 3. The base line: `main` plus the commit of section 2, nothing else
 
 ```bash
 export TZ=Asia/Tokyo PYTHONPATH="$PWD/src" PYTHONDONTWRITEBYTECODE=1
@@ -53,7 +56,9 @@ done; wait; tail -n 12 tmp/test?.log
 
 - On the PC: 1,693 passed. Expected here: the same number of tests, 6 of them skipped (2 in `test_secret_access.py`, 3 in
   `test_memory_light.py`, 1 in `test_fsutil.py`: Windows only). **More skipped = something is missing**; "61 skipped" = no browser.
-- Keep the list of what fails on the unchanged `main`: that is the container's, not yours. Do not change limits in tests for the
+- Variables do not last from one Bash call to the next: begin every call with the `export` line. A call is cut off after 2 minutes unless
+  you ask for more (10 at most): ask for 10, or run the full suite in the background.
+- Write what fails here (on `main` plus that commit) into this section, on the branch: that is the container's, not yours. Do not change limits in tests for the
   container's fonts or speed.
 - A page test that fails beside the full suite: run that one alone before looking for a bug (many wait fixed times, `fast=True` runs
   the page's clocks ten times faster). The `LiveEa` tests (`test_fx_gold_panel.py`) fail rarely under load on the PC too.
@@ -70,7 +75,7 @@ device registers with the code `1234 5678` and sets its own PIN. Without `now` i
 
 Pictures: `Tab` in `tests/chrome.py` with the devices `iphone`, `small`, `pc`; register it as the fixture `site` in
 `tests/test_fx_gold_app_pages.py` does (a device in the store, its token as the cookie), `Emulation.setEmulatedMedia` for the dark
-look, `Page.captureScreenshot` for the picture. For "before" use a second worktree of `main`.
+look, `Page.captureScreenshot` for the picture. For "before" use a second worktree at the first commit of the branch (section 2): on `main` itself the browser does not start as root. Take the pictures without `now`: its day is fixed and the market is open, while `now` shows a closed market at the weekend. `Tab` draws at `deviceScaleFactor` 1, so a phone picture is only 393 px wide: set 3 with `Emulation.setDeviceMetricsOverride` once the tab is open.
 
 ## 5. Not the same on Linux
 

@@ -35,8 +35,8 @@ Only outside the app: ops/gold_manual.py:57, 71 (Discord manual); agent/fixer.py
 Not this thing, leave: 「本番候補（答えを待っています）」 views.py:40, 44 and strategy.js:119 (the state of a strategy).
 
 **To do.** App only: live.js:74 -> `答えが要るもの ${todo.length} 件`; settings.js:171 -> 「答えが要るもの」; settings.js:179 -> 「質問への回答」 or keep 判断待ち as the name of the third kind.
-Decided: leave autofix_watch.py:277 alone and show the question itself in the app. Possible place: server._inbox (server.py:320 ff.), or web/inbox.js entry() line 16-20 for category "todo": subject = the title of the question, not the first line of the post. `Views.question(ref)` (views.py:187) gives the title, but it reads all questions each time: build one map from `Views.todo()` per request.
-If autofix_watch.py:200 changes, the text must keep its first sign ☑.
+Decided: leave autofix_watch.py:277 alone and show the question itself in the app. Possible place: server._inbox (server.py:320 ff.), or web/inbox.js entry() line 16-20 for category "todo": subject = the title of the question, not the first line of the post. `Views.question(ref)` (views.py:187) gives the title, but it reads all questions each time: build one map per request, but not from `Views.todo()` alone: it has only the open questions, so an answered one would go back to 「人間の判断待ち `key` [GOLD]」. Add the answered decisions from `Views.decisions()["items"]` (title = `fixer.decision_stem`). Simpler, and it covers the post's own page and the notification too: in `fan.describe`, for kind `decision`, drop the first line 「❓ 人間の判断待ち `key` [GOLD]」, so that the app's copy begins with the question (posts stored before keep it).
+Leave autofix_watch.py:189, 200, 216 and 337 as they are, too: every domain gets them. In the app the name table of item 2 can turn 「判断項目」 into 「質問」.
 Runbook 211 and 223 follow.
 
 **Tests.** tests/test_fx_gold_app_pages.py:389 asserts 「答えが要るものを、いま読めません」 (stays true). No test asserts 要対応, 判断項目 or 人間の判断待ち; tests/gold_app_sample.py:465 holds a copy of the post's text.
@@ -53,13 +53,13 @@ Runbook 211 and 223 follow.
 Not shown in the app: ops/gold_panel.py:335, 634 (Discord panel and its select), ops/discord_bot.py:257 (button このモジュールを外す), ops/gold_manual.py (about 20 places), agent/report.py:197 (facts for the 日報), fx/gold/forward.py:996-997, 1002 (reports/fx_gold/forward.md, read by research runs).
 
 **To do.** Two ways.
-(1) Small, app only: replace the name when the app takes the event, in `fan.describe` (fan.py:20-31), on `text` only, never on `file` or `ref`. Section F asks for a name table at the same place (Discord button names -> app button names): make ONE table in gold_app/text.py and use it for both. Then drop the last sentence of settings.js:173 and the runbook sentence at line 230 「Discord とお知らせで「モジュール」と呼ぶものを…」.
+(1) Small, app only: replace the name when the app takes the event, in `fan.describe` (fan.py:20-31), on `text` only, never on `file` or `ref`. Section F asks for a name table at the same place (Discord button names -> app button names): make ONE table in gold_app/text.py and use it for both. Use it for the answers of an operation as well: in Actions._work (actions.py:239) for the text that the page shows, and in Notifier.done (notify.py:101, 105) for what is stored and sent to the devices. What goes to Discord (self.say.put, notify.py:98) keeps the original text, and `ok` is worked out from the original (actions.py:236). Then drop the last sentence of settings.js:173 and the runbook sentence at line 230 「Discord とお知らせで「モジュール」と呼ぶものを…」.
 (2) Rename at the source: many Discord texts, the manual and tests.
-Decided: (1). It gives the plan's result without touching Discord.
+Decided: (1). It gives the plan's result without touching Discord, but for one place: the .md under the weekly and monthly report still says モジュール (gold_live_report.py:213, 362-363, 375, 378), and the app shows it as 添付. Run the same table over it in server._item when the post's category is `result`; never over a .diff or a 日報.
 
 **Tests.** For (2): tests/test_fx_gold_live_report.py:145, 248; test_fx_gold_panel.py:485, 549; test_fx_gold_rehearse.py:93, 116, 210, 259; test_fx_gold_manual.py:45-58 (every label of a Discord button must stand in the manual). For (1): none, a new test in test_fx_gold_app_push.py.
 
-**Traps.** Posts that are stored already keep the old word (KEEP_DAYS 365) unless the replacement is done when they are read. The 日報 pages (views.report) do not pass fan.describe: text of an AI, leave it. The answer of an operation goes through notify.done, not describe.
+**Traps.** Posts that are stored already keep the old word (KEEP_DAYS 365) unless the replacement is done when they are read. The 日報 pages (views.report) do not pass fan.describe: text of an AI, leave it. The answer of an operation goes through notify.done, not describe. Replace モジュール only in the kinds `strategy` and `gold_result`: these are the only posts of our own that have the word. Posts of the kinds `autofix`, `decision` and `daily` carry text of an AI, and the options and the title of a question come from decisions.json, not from the post.
 
 ## 3. 名前: 設定（パラメータ）
 
@@ -67,15 +67,15 @@ Decided: (1). It gives the plan's result without touching Discord.
 - ops/gold_report.py:83 (test post), 203 (gate post), 401, 402, 407, 414 (chart images), 446, 457, 461, 466, 467 (attached tables): Discord channels バックテスト and ゲート AND お知らせ of the app (categories test, gate; the .md file is the 添付).
 - ops/gold_watch.py:297 (post 「本番ホスト EA に組み込みました … パラメータ {json}」): Discord and app.
 The 日報, HL and equity are not touched.
-Wrong in the code today: lane.js:85 and 99 have `t.params || "既定の設定"`, but `GR.params_text` (gold_report.py:57-59) returns 「なし」 for empty parameters, so 「既定の設定」 never appears; the app shows 「なし」.
+A leftover, not a wrong figure: lane.js:85 and 99 have `t.params || "既定の設定"`, which never appears. A run always stores all its settings, the defaults too (mql.parse_params begins with m.defaults()); only a strategy without any setting stores "{}", and for that one `GR.params_text` (gold_report.py:57-59) rightly says 「なし」.
 
 **To do.** Decided: replace パラメータ by 設定 and 採用パラメータ by 選んだ設定 at the source (gold_report.py, gold_watch.py:297). This also changes the Discord posts of the GOLD lane: name it in the report.
-For 「なし」: in views._test_row (views.py:378) give "" when params_json is empty, so that 既定の設定 appears; leave params_text for Discord.
+For 「なし」: take the dead words 「既定の設定」 out, do not bring them to life. In views._test_row (views.py:378) give "" when `_load(r["params_json"])` is empty (the stored text is "{}", which is not an empty string), and write lane.js:85 `t.params || "設定なし"` and lane.js:99 `d.params || "なし"`. Leave params_text for Discord.
 The same word 設定 also names the page behind the gear: write 「戦略の設定」 where both could be meant.
 
 **Tests.** None assert パラメータ or 既定の設定.
 
-**Traps.** gold_report.py draws the charts in a child process (render_child): old images stay as they are. params_text is also used in views._gate, where an empty dict already gives "".
+**Traps.** gold_report.py draws the charts in a child process (render_child): old images stay as they are. params_text is also used in views._gate: there `params` (387) is "" when empty, but the folds (400) and the grid (404) say 「なし」, which strategy.js:139 shows as 「（なし）」.
 
 ## 4. 名前: 最終確認期間（ホールドアウト）
 
@@ -90,7 +90,7 @@ Same kind of fault: 「コストがテスターの {x} 倍」 forward.py:977, 10
 
 **Tests.** None assert these words; tests/gold_app_sample.py:455 holds a copy.
 
-**Traps.** Do not change the regular expressions in forward._WHY (forward.py:815-836): the first element of each pair matches recorded English texts. Never add a figure of the period; only the name changes. The promotion question is also reworked in section D: do it together.
+**Traps.** Do not change the regular expressions in forward._WHY (forward.py:815-836): the first element of each pair matches recorded English texts. Never add a figure of the period; only the name changes. Section D leaves the Discord post of the promotion question as it is; this one word (gold_watch.py:83) is the only change of that post. Name it in the report.
 
 ## 5. 名前: アプリの本体（ops）
 
@@ -104,12 +104,12 @@ Runbook section 10: lines 224, 257 ff., 265.
 net.js:6 already says 「アプリが動いていません」 without ops.
 
 **To do.** App texts: settings.js:166 「アプリの本体（PC の ops）を再起動」; settings.js:180 「アプリの本体の再起動」; settings.js:185 「PC で動くアプリの本体が止まっているか、再起動中です」; actions.py:183 「アプリの本体（PC の ops）を再起動して、新しい版に切り替えます。…」 (keep the last sentences).
-post_merge.py: keep 「ops」 for the other domains. Where the text answers the app (ask_ops_restart line 207, and _ops_back / _restart_ops when `r.get("asked")`), write 「アプリの本体（ops）」. OPS_AGAIN names the button in 設定: adapt it to the new label.
+post_merge.py: keep 「ops」 for the other domains. Where the text answers the app (ask_ops_restart line 207, and _ops_back / _restart_ops when `r.get("asked")` and its domain is gold: a later merge of another domain puts its own domain there, post_merge.py:344), write 「アプリの本体（ops）」. OPS_AGAIN names the button in 設定; it stands in the ⚠ texts of every domain and stays true (the new label keeps the word ops, the button stays 「再起動」): leave it.
 Runbook 224 and 265 follow.
 
 **Tests.** tests/test_fx_gold_app_actions.py:398 (「EA と建玉には影響しません」), 404 (「アプリ（iPhone）から: 🔄 ops の再起動」); tests/test_post_merge.py:187, 197, 204, 215-216, 379, 466, 470.
 
-**Traps.** The answer must keep its first sign (🔄, ✅): actions.WORKED decides by it. `nssm restart botterter-ops` is a real command: never translate it. LABEL is also used in lists with collector / signals.
+**Traps.** The answer must keep its first sign (🔄, ✅): actions.WORKED decides by it. `nssm restart botterter-ops` is a real command: never translate it. LABEL is also used in lists with collector / signals. The posts of post_merge.py:400 and 522 must keep ⚠ as their first sign: only then autofix_watch._emit_post files them as a fault in the app. LABEL['ops'] stays as it is: tests/test_post_merge.py:109 and tests/test_autofix.py:217 assert it.
 
 ## 6. 名前: アドレス（住所）
 
@@ -139,13 +139,13 @@ App only: web/act.js:184 buttons 「Discard」 「Merge」; act.js:14 WAITING.me
 App AND Discord (all domains): autofix_watch.py:127-128, 147, 150, 156, 168, 180 (answers of a press), 304, 315, 327, 329 (post 「内容を確認して Merge / Discard を押してください」), 337; post_merge.py:76 (NOT_PUSHED); app.py:629.
 Discord buttons: discord_bot.py:221 (AutofixView, all domains). Runbook 174, 223-225, 265; gold_manual.py:77-78.
 
-**To do.** Change the app only: act.js:14 「取り込んでいます」; act.js:184 「取り込まない」 / 「取り込む」; actions.py:196-199: 「この自動修正を取り込みます。PC で動くプログラムが変わります。」 with button 「取り込む」, 「この自動修正を取り込みません。同じ修正は、もう作られません。」 with button 「取り込まない」; settings.js:133, 180, 181, and there once 「取り込む（Discord では Merge）・取り込まない（Discard）」; views.py:172 with a new title.
+**To do.** Change the app only: act.js:14 「取り込んでいます」; act.js:184 「取り込まない」 / 「取り込む」; actions.py:196-199: 「〈title〉を取り込みます。PC で動くプログラムが変わります。」 with button 「取り込む」, 「〈title〉を取り込みません。同じ修正は、もう作られません。」 with button 「取り込まない」 (〈title〉 = the title of 2_questions.md item 3, 「12/16 の自動修正: 〈直した点〉」); settings.js:133, 180, 181 (the words of Discord stand once, in the card of item 9); views.py:172 with a new title.
 Title: section D wants 「12/16 の自動修正: 〈直した点〉」. Settle the title once, there (look the fix up by its id); keep something that tells two fixes apart.
-Answers of af.merge / af.discard: either leave them (shared with Discord) or word them so that both fit: 「自動修正 `id` を取り込みました（main にマージ、`head`）」. That changes HL / equity / FX posts too.
+Answers of af.merge / af.discard: leave them, they are one text for Discord and the app in all domains. Only the app's copy gets the app's words, by the name table of item 2: 「を main にマージしました」 -> 「を取り込みました」, 「マージできませんでした」 -> 「取り込めませんでした」, 「を破棄しました」 -> 「は取り込みません」. The post of a fix ends with 「内容を確認して Merge / Discard を押してください。」 (autofix_watch.py:329), and the app shows that text right above the two buttons: replace 「Merge / Discard を押してください」 by 「取り込むかどうかを選んでください」 in the same table, and put the text through it in server._posted for kind `fix` too (a fix posted before the update keeps the old sentence).
 
 **Tests.** tests/test_fx_gold_app_actions.py:366 asserts 「本番のコードが変わります」. If the shared answers change: tests/test_autofix.py:196 (「既にマージ済みです」), 217 (「マージ後に再起動: ops（自動）」), 236 (「マージできませんでした」); tests/test_ops.py:88 (app.py:629); tests/gold_app_sample.py:490-491 (copies). If the Discord buttons change: test_fx_gold_manual.py:45-58.
 
-**Traps.** The op names "merge" / "discard" stay: only the words change. The id of a fix (gold-20261216-040012) is a UTC time: take the day from pin["posted_at"] in Japan time, not from the id. The question text is sent back by the page as `read` and compared exactly (actions.press:129): build it from the same data in both calls. 取り込む is also used for 手動テスト (strategy_status.py:336).
+**Traps.** The op names "merge" / "discard" stay: only the words change. The id of a fix (gold-20261216-040012) is a UTC time: take the day from pin["posted_at"] in Japan time, not from the id. The question text is sent back by the page as `read` and compared exactly (actions.press:129): build it from the same data in both calls. 取り込む is also used for 手動テスト (strategy_status.py:336). The pin of the sample has no posted_at (tests/gold_app_sample.py:431-434): add it there, and read it with .get, so that a pin without it gives a title without a day.
 
 ## 9. ことばの意味 in 使い方
 
@@ -161,7 +161,7 @@ Where the numbers are: `Views.settings()[1]` -> g["forward"]["min_unseen_t"]; `F
 「**試用**: 本番に入って最初の {n} 回です。損失が残高の {p}% に達したら、自動で外れます。」
 「**PF**: 利益の合計 ÷ 損失の合計です。1 を超えるとプラスです。」
 and the text of 「R とは」.
-The same card can say once: Discord では「モジュール」「Merge / Discard」.
+The same card says once, for the words on Discord: 「Discord では、「取り込む」は Merge、「取り込まない」は Discard、「戦略」はモジュールと書いてあります。」 This is the only such sentence: item 2 drops the one of settings.js:173, and settings.js:180, 181 (item 8) need none of their own.
 
 **Tests.** None assert HELP. tests/test_fx_gold_app_server.py:67-78 (all /api routes need a device) covers the new route by itself; its FakeViews answers any name. The page test at test_fx_gold_app_pages.py:182-192 opens 設定.
 
@@ -187,13 +187,13 @@ The boundary: `server_date(now, "eet")` (config/fx.yaml:251), midnight of the se
 - a row of 戦略を外す -> 外す (174)
 - MT5 を再起動 -> 再起動する (179); ops 再起動 (settings.js:167) -> 再起動する (185)
 - 本番に昇格, 見送る, Merge, Discard: equal already (191, 197, 199).
-Sheets outside act.ask: 設定 「登録を解除」 with button 「解除する」 (settings.js:137, 147); 「休む」 (live.js:149) opens 「決済して休む」 (175); 「変える」/「決める」 opens 「暗証番号を変える / 決める」 (settings.js:103).
+Sheets outside act.ask: 設定 「登録を解除」 with button 「解除する」 (settings.js:137, 147); 「休む」 (live.js:149) opens 「決済して休む」 (175); 「変える」/「決める」 opens 「暗証番号を変える / 決める」 (settings.js:99; the buttons are at 131-132).
 
 **To do.** Change the button strings in actions.plan; the title follows. Words that name the thing: 151 「取引を再開する」; 158 「新規を再開する」 / 「新規の停止を解除する」; 172 「休みを終える」 when `on`, else 「予定を取り消す」; 174 `f"{P.from_where(root)[0]}から外す"`; 179 「MT5 を再起動する」; 185 「アプリの本体を再起動する」. settings.js: see the item この端末を解除. live.js:149: 「休む」 -> 「決済して休む」 would be right too (long under a round button at 320 px).
 
 **Tests.** tests/test_fx_gold_app_actions.py:113 (「再開する」), 223 (「解除する」). tests/test_fx_gold_app_pages.py:422, 728, 942, 955 use made-up questions with 「再起動する」 / 「再開する」: they do not break.
 
-**Traps.** The Discord texts are separate and stay: gold_panel.py:699 「再開する」, named in gold_manual.py and in test_fx_gold_manual.py:47. In a rehearsal 「本番から外す」 is untrue: use from_where. The button is not part of the `read` comparison, only the question text is.
+**Traps.** The Discord texts are separate and stay: gold_panel.py:699 「再開する」, named in gold_manual.py and in test_fx_gold_manual.py:51. In a rehearsal 「本番から外す」 is untrue: use from_where. The button is not part of the `read` comparison, only the question text is.
 
 ## 12. あとで、お知らせから変えられます
 
@@ -228,21 +228,21 @@ Sheets outside act.ask: 設定 「登録を解除」 with button 「解除する
 ## 15. 日付・時刻・空白の書き方
 
 **Now.** Forms in the app today:
-- ui.js: `day` 「12/25（金）」, `stamp` 「12/25 18:01」, `serverDay`, `isoDay` 「2026/12/5」. `when` (live.js:162) 「12/25（金） 18:01」 with a space; Python `C.jst_day_text` (control.py:140-143) 「12/28（月）08:05」 without one: both stand in the same box of 本番. `C.jst_text` 「12/28 08:05」.
+- ui.js: `day` 「12/25（金）」, `stamp` 「12/25 18:01」, `serverDay`, `isoDay` 「2026/12/5」. `when` (live.js:162) 「12/25（金） 18:01」 with a space; Python `C.jst_day_text` (control.py:140-143) 「12/28（月）08:05」 without one. The first stands in the sheets 決済して休む and イベントを登録 (live.js:170-237), the second in the state box of 本番 (gold_holds.py:157, 208, 251) and in the answers (gold_panel.py:419, control.py:385-397). `C.jst_text` 「12/28 08:05」.
 - charts.js:169 tooltip `replaceAll("-","/")` -> 「2026/12/05」, everywhere else isoDay.
 - results.js:12 `→${clock(t.closed)}` without the day when a trade closed on another day (also in section E).
 - ui.js:102 `ago`: hours up to 48 (「33 時間前」).
 - lane.js:115-116: the table 時刻 is in the server's clock and does not say that it is the entry.
 - research.js:109 「実行 ID …」, a UTC time.
-- 「%m/%d」 with leading zeros: forward.py:1074, strategy_status.py:356 (heads of posts); ISO days 「2024-01-15 〜 …」: gold_report.py:82, 199.
+- 「%m/%d」 with leading zeros: forward.py:1074, strategy_status.py:356 (heads of posts; the second one is `build()`, which makes the 戦略の現状 post of every domain: leave it); ISO days 「2024-01-15 〜 …」: gold_report.py:82, 199.
 R without a space: gold_panel.py:254, 257, 347; gold_watch.py:85, 512, 678; forward.py:453, 1042, 1125, 1137; live.py:635, 639; gold_live_report.py:201; old_years.py:207. With a space: ui.js pnl, expected_text, module_text, forward.py:821. 「46.0分」: gold_watch.py:216. いま / 今: mixed (「今の状態を読めません」 live.js:95 against 「いまは建玉がありません」 267). Links 「この戦略を見る」 (act.js:202, lane.js:102) against 「この戦略を開く」 (inbox.js:82). 「取引 13 件」 (strategy.js:129) against 「13 回」.
 
-**To do.** In the app: charts.js:169 -> isoDay; ui.js:102 -> hours only below 24; results.js:12 -> `stamp(t.closed)` when day(opened) !== day(closed); lane.js:116 -> split(…, "入った時刻") and keep the note; research.js:109 -> drop the ID; strategy.js:129 -> 回; one of 見る / 開く; one form for `when` and jst_day_text: drop the space in live.js:162.
-Python: one way 「{x:+.1f} R」 and 「46 分」 in the list above. All these go to Discord (GOLD only: panel, posts, forward status); gold_live_report.py is the daily report. The reasons in live.py:635, 639 and forward.py:453 are also written into the records: old ones keep the old form.
+**To do.** In the app: charts.js:169 (tooltip) and 179 (the table under the chart) -> isoDay, which charts.js:4 has to import from ui.js; ui.js:102 -> hours only below 24; results.js:12 -> `stamp(t.closed)` when day(opened) !== day(closed); lane.js:116 -> split(…, "入った時刻") and keep the note; research.js:109 -> drop the ID; strategy.js:129 -> 回; one of 見る / 開く; one form for `when` and jst_day_text, 「12/28（月）08:05」: move `when` to ui.js without the space and use it in live.js, inbox.js:78 and research.js:82, 108, which write `${day(..)} ${clock(..)}` themselves; drop the space in live.js:294 too. Leave `stamp` as it is: lane.js:62 and live.js:295 cut it at its space.
+Python: leave these texts as they are. They are Discord's, the reasons in live.py:635, 639 and forward.py:453 are also written into the records, and live.py:635 stands in the rule that takes a strategy off the real account. The app puts the space in itself, in words() of gold_app/text.py: `(?<=\d)R(?![A-Za-z0-9])` -> ` R` and `(\d+)\.\d分` -> `\1 分`. That covers posts, answers, questions and old records at once. `read` still matches, because press() compares after words() (actions.py:128), and keys, names and versions are lower case.
 
-**Tests.** R without a space: test_fx_gold_app_views.py:59-60; test_fx_gold_by_side.py:106, 114; test_fx_gold_live.py:215; test_fx_gold_live_control.py:427, 443, 534; test_fx_gold_panel.py:520, 1106; test_fx_gold_rehearse.py:128; test_fx_gold_watch_words.py:268 (input text). Dates: test_fx_gold_app_pages.py:210, 360 (「12/16 22:50」), 329, 647 (regular expression `\d+/\d+（.） \d\d:\d\d まで`: needs the space). Link: test_fx_gold_app_pages.py:885 taps 「この戦略を開く」.
+**Tests.** R without a space is asserted for the Python texts in about ten test files; they stay as they are. New: words() with `+0.4R`, `46.0分`, `R10` and a file of web/ (test_the_pages_have_no_emoji asserts words(text) == text for all of them; none has such a figure today). Dates: test_fx_gold_app_pages.py:210, 360 (「12/16 22:50」), 329, 647 (regular expression `\d+/\d+（.） \d\d:\d\d まで`: needs the space). Link: test_fx_gold_app_pages.py:885 taps 「この戦略を開く」.
 
-**Traps.** Minus sign: change it in one place for all texts of the app (num() and text.words together) or not at all. The table by hour: keep the server's clock, +7 is wrong for summer trades in a table that mixes both seasons. resume() and the panel cut texts with `[-5:]` on jst_text: do not change its form. window_text (gold_holds.py:178-180) stands in confirmation questions and in `held` / `still_held`, which compare by that text.
+**Traps.** Minus sign: leave it, the plan does not ask for it. text.words is no place for it: it goes over every string of every answer (ids, refs, ISO days, Markdown) and must leave the files of web/ unchanged (test_the_pages_have_no_emoji). The table by hour: keep the server's clock, +7 is wrong for summer trades in a table that mixes both seasons. The panel, the daily report and window_text cut jst_text with `[-5:]` (gold_panel.py:281, 285; gold_live_report.py:241, 257, 308; gold_holds.py:180): do not change its form. resume() (gold_panel.py:390) cuts the texts of `held` at the first 「:」 or 「（」, and gold_holds.py:240, 249, 252 compare them with STOPPED_ALL, RESTING and PAUSED: keep those words and signs. window_text (gold_holds.py:178-180) stands in confirmation questions and in `held` / `still_held`, which compare by that text. App + Discord, GOLD only, are also fx/gold/control.py (the answers to a rest, 385-397), fx/gold/live.py (635, 639), fx/gold/old_years.py:207, gold_watch_ja.py, gold_faults.py, and what gold_app/server.py and actions.py send with notifier.tell (devices, PIN).
 
 ## For all of them
 
