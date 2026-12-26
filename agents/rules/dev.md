@@ -44,6 +44,7 @@ It always stays on `main`. Other sessions' uncommitted files may be lying there.
 - Commit records right after writing them, only your own paths: `git add -- <paths>` then `git commit --only -m "<message>" -- <paths>`.
 - Do not write there while a research run is going on: `state/agent.lock` or `state/fx/gold/research.lock` exists (the lock covers the fixer too). Wait; never delete a lock.
 - A file you did not change shows as modified: leave it and tell the human.
+- GOLD の答えや提案の作業を終えたら、`botterter fx gold done <キー>` でアプリの一覧から消す。
 
 ## 4. Merging to main
 Only after the human said OK to **this** branch. Report first: what changes, test result, which processes need a restart. The OK covers the merge, the push and removing the worktree and branch; restarts of services are done by the human (elevated PowerShell).
