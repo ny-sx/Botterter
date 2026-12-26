@@ -23,16 +23,16 @@
 | gold_level_break_vol | e4e0663e629b | 78001 | removed | 強い合格 | 2026-12-21 | 3 | 4 | 4/4 | 2（0） |
 | gold_level_break_hv | 0ae80523f831 | 78002 | forward | 弱い合格 | 2026-12-22 | 3 | 5 | 4/4 | 2（0） |
 | gold_lowvol_fade | 19b9f95222bf | 78003 | forward | 弱い合格 | 2026-12-22 | 3 | 3 | 3/3 | 0（0） |
-| gold_psar_vol | 43be4c596297 | 78004 | forward | 標準 | 2026-12-22 | 3 | 3 | 3/3 | 1（0） |
+| gold_psar_vol | 43be4c596297 | 78004 | forward | 弱い合格 | 2026-12-22 | 3 | 3 | 3/3 | 1（0） |
 | gold_h1_bb_follow | 6be2d6c36227 | 78005 | removed | 弱い合格 | 2026-12-23 | 1 | 1 | 1/1 | 0（0） |
 | gold_bb_reentry | 2669d1826da1 | 78006 | forward | 弱い合格 | 2026-12-23 | 2 | 4 | 4/4 | 0（0） |
 | gold_asia_impulse | b667e36d4998 | 78007 | forward | 弱い合格 | 2026-12-23 | 2 | 3 | 3/3 | 0（0） |
 | gold_kama_vol | dd747e4f005e | 78008 | forward | 弱い合格 | 2026-12-23 | 2 | 2 | 2/2 | 3（0） |
-| gold_round_asia | 6ba7ea6bc9e6 | 78009 | forward | 標準 | 2026-12-23 | 2 | 1 | 1/1 | 0（0） |
+| gold_round_asia | 6ba7ea6bc9e6 | 78009 | forward | 弱い合格 | 2026-12-23 | 2 | 1 | 1/1 | 0（0） |
 | gold_asia_follow | 925b676e105a | 78010 | forward | 弱い合格 | 2026-12-23 | 2 | 0 | 0/0 | 0（0） |
-| gold_level_break_vol_be75 | 173bfe86f3af | 78011 | forward | 強い合格 | 2026-12-24 | 1 | 0 | 0/0 | 0（0） |
+| gold_level_break_vol_be75 | 173bfe86f3af | 78011 | forward | 標準 | 2026-12-24 | 1 | 0 | 0/0 | 0（0） |
 | gold_h1_bb_follow_h | 8d6a5a35fd89 | 78012 | forward | 弱い合格 | 2026-12-24 | 1 | 0 | 0/0 | 0（0） |
 | gold_week_stretch | 72dbded6764f | 78013 | forward | 弱い合格 | 2026-12-24 | 1 | 0 | 0/0 | 0（0） |
-| gold_slow_pool | 215e9a1e4698 | 78014 | forward | 強い合格 | 2026-12-24 | 1 | 0 | 0/0 | 0（0） |
+| gold_slow_pool | 215e9a1e4698 | 78014 | forward | 標準 | 2026-12-24 | 1 | 0 | 0/0 | 0（0） |
 
 人が強制決済した取引は決済の数に入れません（`fx gold exclude`）: gold_bb_reentry 1 回、gold_asia_follow 1 回
