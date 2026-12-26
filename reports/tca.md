@@ -1,6 +1,6 @@
 # Transaction-cost analysis (measured fills vs the cost model)
 
-- updated 2026-12-25 20:38; one-way cost = slippage vs mid + fee, notional-weighted; model = half the gate's round-trip cost for the coin's current volume tier
+- updated 2026-12-26 20:38; one-way cost = slippage vs mid + fee, notional-weighted; model = half the gate's round-trip cost for the coin's current volume tier
 
 ## paper
 
