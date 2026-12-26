@@ -193,6 +193,13 @@ class Views:
         rows = P.live_rows({"rows": rows, "control": C.read_control(g)})
         return {(m["name"], m["version"]): m for m in self._live_modules(g, rows, limits, s, t)}
 
+    def terms(self) -> dict:
+        """The figures in 「ことばの意味」, from the settings that the rules themselves read."""
+        g = self.settings()[1]
+        fw, lim = F.rules_for(False, g["forward"]), RH.limits(self.root)[0]
+        return {"min_unseen_t": fw["min_unseen_t"], "trial_trades": lim["live_trial_trades"],
+                "trial_loss_pct": lim["live_trial_loss_pct"], "tiers": {t: F.tier_needs(t, fw) for t in F.TIERS}}
+
     def todo(self) -> list[dict]:
         """What waits for the human's answer: {kind, key, title, text, options, ref}."""
         out = []
@@ -204,7 +211,7 @@ class Views:
                                 "ref": f"module/{name}@{version}"})
         for fid, pin in AutofixStore(self.autofix).load()["pins"].items():
             if pin.get("status") == "pending" and pin.get("domain") == "gold":
-                out.append({"kind": "fix", "key": fid, "title": f"{asks.fix_title(self.base, fid, pin)}をマージしますか？",
+                out.append({"kind": "fix", "key": fid, "title": f"{asks.fix_title(self.base, fid, pin)}を取り込みますか？",
                             "note": f"番号 {fid}", "options": [],
                             "text": "変えるファイル:\n" + "\n".join(f"- `{f}`" for f in pin["files"]), "ref": f"fix/{fid}"})
         return out + [self._decision(key, item) for key, item in self.decisions()["items"].items()
@@ -469,7 +476,8 @@ class Views:
         res = _load(r["result_json"])
         st = res.get("stats") or {}
         return {"id": r["id"], "version": r["version"], "ts": _when(r), "from": r["from_date"], "to": r["to_date"],
-                "params": GR.params_text(r["params_json"]), "status": r["status"], "trades": r["trades"],
+                "params": GR.params_text(r["params_json"]) if _load(r["params_json"]) else "",
+                "status": r["status"], "trades": r["trades"],
                 "why": None if r["status"] == "done" else GR.STATUS_JA.get(r["status"], r["status"]),
                 "net": r["net"], "r": r["net_r"], "pf": st.get("pf"), "win_rate": st.get("win_rate"),
                 "run": r["research_run"]}

@@ -82,7 +82,7 @@ def browser(tmp_path_factory):
     proc, address = chrome.start(tmp_path_factory.mktemp("chrome"))
     yield address
     proc.kill()
-    proc.wait(10)
+    proc.wait(60)                                           # a busy PC: Chrome took more than 10 s to go
 
 
 @pytest.fixture(scope="module")
@@ -692,7 +692,7 @@ async def test_a_double_tap_on_休む_chooses_nothing(site):
         await says(t, "稼働中")
         await tap(t, "休む")
         said = await says(t, "すぐに建玉を全部閉じます", "4 時間", where=f"{SHEET}.innerText")
-        assert re.search(r"4 時間\s+\d+/\d+（.） \d\d:\d\d まで", said)
+        assert re.search(r"4 時間\s+\d+/\d+（.）\d\d:\d\d まで", said)
         await asyncio.sleep(0.4)                                        # it has come up
         _, under = await t.place(button("4 時間"))
         await shut(t)
@@ -1308,7 +1308,7 @@ async def test_the_tests_of_one_day_have_one_heading(site):
 async def test_the_research_page_says_when_the_next_run_is_and_what_waits_at_the_pc(site, monkeypatch):
     monkeypatch.setattr("botterter.ops.gold_app.asks.WORK_FROM", 0.0)
     async with site.tab("#/reports") as t:
-        said = await says(t, "次の研究は 12/17（木） 01:00 から", "PC での作業待ち 2 件", "gold_sample_level に入れ替える")
+        said = await says(t, "次の研究は 12/17（木）01:00 から", "PC での作業待ち 2 件", "gold_sample_level に入れ替える")
         assert said.index("次の研究は") < said.index("日報", said.index("次の研究は"))
 
 

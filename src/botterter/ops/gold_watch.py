@@ -300,7 +300,7 @@ class GoldWatch:
                             kind="gold_candidate", strategy=key)
         elif r["event"] == "live_entered":
             await self.emit(f"🟢 GOLD `{r['name']}` v{r['version']} を本番ホスト EA に組み込みました（magic "
-                            f"{d.get('magic')}、ビルド {d.get('build')}、パラメータ {json.dumps(d.get('params') or {})}）",
+                            f"{d.get('magic')}、ビルド {d.get('build')}、設定 {json.dumps(d.get('params') or {})}）",
                             kind="gold_live", view="module", strategy=key)
         elif r["event"] == "live_trial_passed":
             await self.emit(f"✅ GOLD `{r['name']}` v{r['version']} が本番の試用期間を終えました（決済 "

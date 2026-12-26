@@ -110,7 +110,7 @@ async def test_stopping_needs_one_press_and_starting_again_the_question_and_the_
     (kind, text), = _said(s)
     assert kind == "gold_live" and text.startswith("アプリ（iPhone）から: 🛑 GOLD 本番を全停止しました")
     q = await s.act("resume")
-    assert "・全停止" in q.json["question"] and q.json["button"] == "再開する"
+    assert "・全停止" in q.json["question"] and q.json["button"] == "取引を再開する"
     assert (q.json["pin"], q.json["has_pin"]) == (True, False) and L.live_kill_path(s.g).exists()
     r = await s.act("resume", read=q.json["question"], pin=PIN)
     assert r.status == 403 and "設定の画面で決めて" in r.json["error"]                                # there is none yet
@@ -220,7 +220,7 @@ async def test_a_question_says_what_still_holds_the_account(site, monkeypatch):
                             if w["name"] == name)
     q = (await s.act("unpause")).json
     assert q["question"].startswith("新規の停止を解除します。ただし、まだ取引しません。残っている停止: 全停止、休み: ")
-    assert q["button"] == "解除する"
+    assert q["button"] == "新規の停止を解除する"
     q = (await s.act("cancel", key=key("決済して休む"))).json["question"]
     assert "いまの休みが終わります。ただし、まだ取引しません。残っている停止: 全停止、新規だけの停止。" in q
     q = (await s.act("cancel", key=key("FRB 議長"))).json["question"]
@@ -387,7 +387,7 @@ async def test_a_fix_is_merged_with_the_pin_and_discarded_after_a_question(site)
     q = (await s.act("discard", key=FIX)).json
     assert q["ends"] and not q["pin"]
     q, r = await _confirmed(s, "merge", PIN, key=FIX)
-    assert q["pin"] and "本番のコードが変わります" in q["question"]
+    assert q["pin"] and "PC で動くプログラムが変わります" in q["question"]
     r = await s.end(r)
     pins = af.AutofixStore(s.app.views.autofix).load()["pins"]
     assert r["ok"] and (pins[FIX]["status"], pins[FIX]["by"]) == ("merged", "app:1")
@@ -425,7 +425,7 @@ async def test_ops_is_restarted_after_one_question(site):
     asked = af.AutofixStore(s.app.views.autofix).load()["post_merge"]["restart"]["ops"]
     assert asked["asked"] and asked["domain"] == "gold"
     (kind, text), = _said(s)
-    assert kind == "autofix" and "アプリ（iPhone）から: 🔄 ops の再起動" in text
+    assert kind == "autofix" and "アプリ（iPhone）から: 🔄 アプリの本体（ops）の再起動" in text
 
 
 # ---------------------------------------------------------------- the receipt and where the outcome is told

@@ -133,7 +133,7 @@ function demoCard(id, d) {
       small(nextLook(x))],
     small(`いちばん大きい下落 ${num(x.dd_r, 1)} R（ゲートでは ${num(x.gate_dd_r, 1)} R）`),
     x.warnings.map((w) => notice("fault", w)),
-    t && fold(`fills:${id}`, `取引 ${t.count} 件`, () => [more(`fills:${id}`, t.trades, 20,
+    t && fold(`fills:${id}`, `取引 ${t.count} 回`, () => [more(`fills:${id}`, t.trades, 20,
       (xs) => h("div", {}, xs.map((x) => trade(x, false)))),
     t.trades.length < t.count && small(`新しいほうから ${t.trades.length} 件です。`)].filter(Boolean)));
 }

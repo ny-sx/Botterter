@@ -1,7 +1,7 @@
 // The charts, drawn as SVG at the width they have on the screen. Each shows one series, so none needs a legend; a
 // finger, the mouse or the arrow keys read single values, and the same figures are in the table below each chart. Blue
 // is a profit and red a loss, as everywhere; a running total has the colour of where it stands now.
-import {fold, h, num, pnl, s, short, table} from "./ui.js";
+import {fold, h, isoDay, num, pnl, s, short, table} from "./ui.js";
 
 const AXIS = 22;                                      // the band of the labels below a plot
 const TOP = 26;                                       // room for the figure at the end of a line
@@ -184,7 +184,7 @@ export function curve(id, {title, note, points, band}) {
       dot.setAttribute("cx", x(at[i]));
       dot.setAttribute("cy", y(values[i]));
       const p = points[i];
-      place(tip, x(at[i]), width, [`${num(p[1], 0, true)} 円`, `${num(p[2], 1, true)} R`, p[0].replaceAll("-", "/")]);
+      place(tip, x(at[i]), width, [`${num(p[1], 0, true)} 円`, `${num(p[2], 1, true)} R`, isoDay(p[0])]);
     };
     const nearest = (px) => at.reduce((best, t, i) => Math.abs(x(t) - px) < Math.abs(x(at[best]) - px) ? i : best, 0);
     reader(svg, points.length, nearest, show, () => {
@@ -194,7 +194,7 @@ export function curve(id, {title, note, points, band}) {
     return svg;
   };
   return figure(id, {title, note, draw, head: ["日", "累計", "R"], numeric: [1, 2],
-    rows: () => points.toReversed().map((p) => [p[0].replaceAll("-", "/"), pnl(p[1]), pnl(p[2], "R")])});
+    rows: () => points.toReversed().map((p) => [isoDay(p[0]), pnl(p[1]), pnl(p[2], "R")])});
 }
 
 /** A column with a round end at the value and a square foot on the zero line. */

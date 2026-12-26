@@ -106,7 +106,7 @@ const month = (iso) => iso ? isoDay(iso.slice(0, 7)) : "—";
 /** The months of a test, or its days when it lies within one month. */
 const span = (t) => [t.from, t.to].map(month(t.from) === month(t.to) ? isoDay : month).join("〜");
 export const testRow = (t, version) => item(`#/test/${t.id}`,
-  line(t.params || "既定の設定", t.why ? h("small", {}, t.why) : pnl(t.net, "円", "b")),
+  line(t.params || "設定なし", t.why ? h("small", {}, t.why) : pnl(t.net, "円", "b")),
   line([span(t), !t.why && `　${num(t.trades)} 回`, !t.why && t.pf ? `　PF ${num(t.pf, 2)}` : "",
     version && t.version !== version && "　別の版"], !t.why && pnl(t.r, "R"), "small"));
 
@@ -120,10 +120,10 @@ export async function test({args: [id]}) {
     (d.curve.length > 1 || d.stats) && card(null, curve(`test:${id}`, {title: "累計の損益", points: d.curve}),
       d.stats && stats(`test:${id}`, d.stats)),
     !d.failed && !d.stats && card(null, empty("取引の記録が残っていません")),
-    card("条件", h("dl", {class: "facts"}, [["設定", d.params || "既定の設定"], ["期間", `${isoDay(d.from)}〜${isoDay(d.to)}`],
+    card("条件", h("dl", {class: "facts"}, [["設定", d.params || "なし"], ["期間", `${isoDay(d.from)}〜${isoDay(d.to)}`],
       ["実行", stamp(d.ts)], d.quality !== null && ["実ティック", percent(d.quality)], d.symbol && ["銘柄", d.symbol]]
       .filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
-    h("a", {class: "big", href: `#/module/${d.name}@${d.version}`}, "この戦略を見る")),
+    h("a", {class: "big", href: `#/module/${d.name}@${d.version}`}, "この戦略を開く")),
     small("研究 AI の探索テストです。いちばん新しい期間は、ゲートの最終確認に取っておくので含みません。"));
 }
 

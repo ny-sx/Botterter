@@ -77,7 +77,7 @@ GOLD アプリは、本人が iPhone と PC で使う自分専用のアプリで
 | 2 | 質問、独立レビュー、研究の画面（D） | [2_questions.md](handoff_gold_app/2_questions.md) | 済（2026-12-26） |
 | 3 | お知らせ（F） | [3_inbox.md](handoff_gold_app/3_inbox.md) | 済（2026-12-26） |
 | 4 | 見た目（H） | [4_looks.md](handoff_gold_app/4_looks.md) | 済（2026-12-26）。PC の状態の箱の幅は、本人の答え待ち（いまは 720 px） |
-| 5 | 言葉（G） | [5_words.md](handoff_gold_app/5_words.md) | まだ |
+| 5 | 言葉（G） | [5_words.md](handoff_gold_app/5_words.md) | 済（2026-12-26） |
 
 - 項目のページ（英語）には、1 項目ごとに「今のコード・直すこと・関係するテスト・落とし穴」があります。コードを読んで書き、別の 7 人がコードと照らして直しました。
   動かして確かめてはいません。

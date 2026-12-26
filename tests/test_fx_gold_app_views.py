@@ -480,15 +480,15 @@ def test_a_fix_has_the_name_of_what_it_repairs_and_its_day_in_japan(tmp_path):
     w = build(tmp_path)
     title = lambda: next(t for t in Views(**w.views).todo() if t["kind"] == "fix")                 # noqa: E731
     t = title()
-    assert t["title"] == "12/16 の自動修正「期間の終わりの日が 1 日ずれていた」ほか 1 件をマージしますか？"
+    assert t["title"] == "12/16 の自動修正「期間の終わりの日が 1 日ずれていた」ほか 1 件を取り込みますか？"
     assert t["note"] == "番号 gold-20261216-040012"
     (w.root / "state" / "autofix" / "proposals.jsonl").unlink()
-    assert title()["title"] == "12/16 の自動修正をマージしますか？"
+    assert title()["title"] == "12/16 の自動修正を取り込みますか？"
     pins = w.root / "autofix" / "autofix_pins.json"
     x = json.loads(pins.read_text("utf-8"))
     x["pins"]["gold-20261216-040012"].pop("posted_at")
     pins.write_text(json.dumps(x), encoding="utf-8")
-    assert title()["title"] == "自動修正をマージしますか？"
+    assert title()["title"] == "自動修正を取り込みますか？"
 
 
 def test_work_at_the_pc_waits_until_it_is_noted_as_done(tmp_path, monkeypatch):
@@ -709,3 +709,10 @@ def test_an_empty_lane_gives_empty_screens(tmp_path):
     assert _json(v.strategies()) == {"count": 0, "rehearsal": False, "groups": []}
     assert v.module("gold_x") is None and v.test(1) is None and v.report("x") is None
     assert C.read_control(g)["windows"] == []                            # nothing was written by looking
+
+
+def test_the_words_are_explained_with_the_figures_of_the_rules(tmp_path):
+    w = build(tmp_path)
+    d = _json(Views(**w.views).terms())
+    assert d["min_unseen_t"] == w.g["forward"]["min_unseen_t"] and set(d["tiers"]) == {"strong", "standard", "weak"}
+    assert d["trial_trades"] > 0 and d["trial_loss_pct"] > 0 and all(len(x) == 2 for x in d["tiers"].values())

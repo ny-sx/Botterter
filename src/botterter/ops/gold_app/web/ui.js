@@ -94,13 +94,15 @@ export const day = (ts) => `${DAY.format(ts * 1000)}（${WEEKDAY.format(ts * 100
 export const stamp = (ts) => none(ts) ? "—" : `${DAY.format(ts * 1000)} ${clock(ts)}`;
 /** A day of the trade server ("2026-12-16"): 12/16（水）. */
 export const serverDay = (iso) => `${SERVER_DAY.format(Date.parse(iso))}（${SERVER_WEEKDAY.format(Date.parse(iso))}）`;
+/** A day with its time: 12/28（月）08:05, as the posts write it. */
+export const when = (ts) => `${day(ts)}${clock(ts)}`;
 export const isoDay = (iso) => iso ? iso.replaceAll("-", "/").replace(/\/0/g, "/") : "—";
 
 export function ago(ts, now = Date.now() / 1000) {
   if (none(ts)) return "—";
   const m = Math.max(0, Math.round((now - ts) / 60));
   if (now - ts < -90) return `${stamp(ts)}`;
-  return m < 1 ? "たった今" : m < 60 ? `${m} 分前` : m < 48 * 60 ? `${Math.floor(m / 60)} 時間前` : `${Math.floor(m / 1440)} 日前`;
+  return m < 1 ? "たった今" : m < 60 ? `${m} 分前` : m < 24 * 60 ? `${Math.floor(m / 60)} 時間前` : `${Math.floor(m / 1440)} 日前`;
 }
 
 // ---------------------------------------------------------------- pieces of a page

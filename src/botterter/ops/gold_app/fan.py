@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 CATEGORY = {"gold_live": "live", "gold_candidate": "todo", "decision": "todo", "autofix": "todo",
             "gold_result": "result", "daily": "research", "gate": "gate", "alert": "fault", "backtest": "test",
             "forward": "forward", "strategy": "modules"}
+OURS = ("strategy", "gold_result")               # posts without a word of an AI
 PLACE = {"gold_candidate": "module", "gold_live": "module", "decision": "decision", "autofix": "fix"}
 
 
@@ -31,7 +32,8 @@ def describe(ev: dict) -> dict:
         ref = f"{PLACE[kind]}/{about}"
     if ref is None and ev.get("run_id"):
         ref = f"report/{ev['run_id']}"
-    return {"category": category, "text": in_app(str(ev["text"]).strip()), "ref": ref, "file": ev.get("file")}
+    text = in_app(str(ev["text"]).strip(), ours=kind in OURS)
+    return {"category": category, "text": text, "ref": ref, "file": ev.get("file")}
 
 
 async def fan(events: asyncio.Queue, bot_events: asyncio.Queue, take: Callable[[dict], Awaitable[None]]) -> None:

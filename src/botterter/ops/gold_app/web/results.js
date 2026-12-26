@@ -5,7 +5,7 @@ import {api} from "./net.js";
 import {card, clock, day, empty, h, heroPnl, isoDay, item, line, list, more, notice, num, percent, pnl, serverDay, small,
   stamp, tabs, tiles, yen} from "./ui.js";
 
-const SHORT = {"保有時間の上限": "時間切れ"};         // it must fit beside the times on a phone
+const SHORT = {"保有時間の上限": "時間で決済"};         // it must fit beside the times on a phone
 
 /** A closed trade; several: in a list of several modules. */
 export function trade(t, several = true) {

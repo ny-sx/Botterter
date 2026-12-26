@@ -3,7 +3,7 @@ import {reply} from "./act.js";
 import {md} from "./md.js";
 import {api, post, unread} from "./net.js";
 import {behind, promotion} from "./weigh.js";
-import {ago, card, chip, clock, day, dot, empty, h, icon, item, line, list, press, small} from "./ui.js";
+import {ago, card, chip, clock, day, dot, empty, h, icon, item, line, list, press, small, when} from "./ui.js";
 
 const MAIN = "main";                                  // the server knows which kinds these are
 let category = MAIN;
@@ -92,7 +92,7 @@ export async function post1({args: [id], me}) {
   const kind = (l) => /^\+(?!\+\+)/.test(l) ? "added" : /^-(?!--)/.test(l) ? "gone" : null;
   const kinds = me.categories.find((c) => c.key === x.category);
   return h("div", {class: "read"},
-    small(kinds?.name ?? "お知らせ", `　${day(x.ts)} ${clock(x.ts)}（${ago(x.ts)}）`),
+    small(kinds?.name ?? "お知らせ", `　${when(x.ts)}（${ago(x.ts)}）`),
     h("article", {class: "card"}, md(x.text)),
     x.question && h("div", {class: "card"}, x.question.note && small(x.question.note), d && promotion(d), reply(x.question)),
     x.category === "todo" && !x.question && small("この質問には、もう答えが出ています。"),

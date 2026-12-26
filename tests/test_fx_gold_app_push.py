@@ -19,7 +19,7 @@ from botterter.ops.gold_app import fan as FAN
 from botterter.ops.gold_app import notify as N
 from botterter.ops.gold_app import push as PU
 from botterter.ops.gold_app.store import CATEGORIES, Store
-from botterter.ops.gold_app.text import IN_APP, plain, words
+from botterter.ops.gold_app.text import IN_APP, in_app, plain, words
 
 NOW = 1_800_000_000.0
 KEYS = {"p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
@@ -402,3 +402,20 @@ def test_what_is_kept_of_a_device_and_how_long_the_inbox_lives(tmp_path):
     assert [s.unread(x) for x in s.devices()] == [0, 1]
     s.mark_read(b, all_before=True)
     assert s.unread(d) == 1 and s.remove_all() == 2 and s.device(token) is None
+
+
+def test_a_figure_stands_apart_from_its_unit():
+    """The posts and the records write 「+0.4R」 and 「46.0分」."""
+    assert words("+0.4R、46.0分、R10、3RD") == "+0.4 R、46 分、R10、3RD"
+
+
+def test_the_app_has_its_own_words_where_discord_names_its_buttons():
+    assert in_app("✅ 自動修正 `gold-1` を main にマージしました（`abc`）。") == "✅ 自動修正 `gold-1` を取り込みました（`abc`）。"
+    assert in_app("❓ 人間の判断待ち `gold-q` [GOLD]\n何時まで許しますか？") == "❓ 何時まで許しますか？"
+    assert in_app("モジュールの一覧", ours=True) == "戦略の一覧" and in_app("モジュールの一覧") == "モジュールの一覧"
+
+
+async def test_an_answer_keeps_discords_words_on_discord(world):
+    w = world
+    await w.n.done("✅ モジュールを外しました", w.n.store.devices()[0], True, True)
+    assert "モジュール" in _said(w)[-1] and w.n.store.inbox()[0]["text"] == "✅ 戦略を外しました"

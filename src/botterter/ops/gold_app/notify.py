@@ -18,7 +18,7 @@ from ..protected import RUNTIME_DIR
 from .fan import describe
 from .push import GONE, Vapid, payload, send
 from .store import CATEGORIES, Store
-from .text import sign
+from .text import in_app, sign
 
 log = logging.getLogger(__name__)
 RETRY_S = (5, 30, 120)                      # waits after a failed attempt
@@ -103,6 +103,7 @@ class Notifier:
                             "text": f"アプリ（{device['name']}）から: {text}"})
         answer = ok and (ref or "").startswith("decision/")
         category = "live" if account else "research" if answer else "fault"
+        text = in_app(text, ours=True)
         item = self.store.add(category, text, now_s=self.clock())
         if shown:
             self.store.mark_read(item)

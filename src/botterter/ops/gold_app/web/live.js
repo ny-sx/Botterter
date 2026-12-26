@@ -4,7 +4,7 @@ import {inline, named, page as pageOf, plain, wrapped} from "./md.js";
 import {api, ours, Unreachable} from "./net.js";
 import {silent} from "./settings.js";
 import {card, clock, day, dot, empty, fold, h, hero, icon, item, line, list, meter, more, notice, num, pnl, press,
-  scarce, sheet, small, stamp, tiles, yen} from "./ui.js";
+  scarce, sheet, small, stamp, tiles, yen, when} from "./ui.js";
 
 const KEPT = "gold.live.3";                           // the last live screen, for when the PC cannot be reached
 for (const old of ["gold.live", "gold.live.2"]) localStorage.removeItem(old);      // as earlier versions kept it
@@ -74,7 +74,7 @@ function page(d, todo, {quiet, again, setup: lacks = null, old = null}) {
 }
 
 /** What waits for an answer; each opens with its evidence and its buttons. */
-const asks = (todo) => h("section", {class: "group asks"}, h("h2", {}, `要対応 ${todo.length} 件`),
+const asks = (todo) => h("section", {class: "group asks"}, h("h2", {}, `答えが要るもの ${todo.length} 件`),
   h("div", {class: "card list"}, todo.map((t) => h("button", {class: "item", type: "button",
     onclick: press(() => question(t))}, dot("new"), h("span", {}, t.title.replaceAll("`", "")), icon("next")))));
 
@@ -198,7 +198,6 @@ const pick = (title, intro, rows) => sheet(title, (close) => h("div", {class: "c
     disabled: how === "off", onclick: press(async () => { await f(); close(); })}, icon(name),
   h("span", {}, h("b", {}, label), text && h("small", {}, text)), how ? null : icon("next")))));
 
-const when = (ts) => `${day(ts)} ${clock(ts)}`;
 /** When the closed market opens, as far as that is known; 0: it is open. */
 const opens = (d, now) => !d.closed ? 0 : d.opens && d.opens > now ? d.opens : Infinity;
 
@@ -292,6 +291,8 @@ function event(d) {
 function room(a, at) {
   return card(`損失の上限まで${at}`, a.room.map((r) =>
     meter(r.name, r.left, r.whole, `あと ${yen(Math.max(0, r.left))}`)),
+  // here and not under the balance: there it would push 全停止 down, under the tabs
+  small("残高の下の「今日」は、朝 7 時（夏は 6 時）からの損益です。"),
   small("上限に達すると、EA が全部決済します。「今日」は翌営業日に自動で再開し、ほかは「再開」を押すまで止まります。",
     a.counted && ` ${a.counted}。`));
 }

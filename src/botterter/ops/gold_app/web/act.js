@@ -12,7 +12,7 @@ const LATE_MS = 5000;                                 // 全停止 without an an
 const PATIENCE_MS = 6 * 60e3;                         // of silence; MT5 needs 2 to 4 minutes to start again
 const STOP_PATIENCE_MS = 90e3;                        // the EA has closed everything within a minute
 const WAITING = {kill: "停止の指示を出しました。全部決済されるのを待っています", restart: "MT5 を再起動しています（2〜4 分）",
-  restart_ops: "新しいコードを確かめています", merge: "マージしています", discard: "記録しています", answer: "記録しています",
+  restart_ops: "新しい版を確かめています", merge: "取り込んでいます", discard: "記録しています", answer: "記録しています",
   promote: "記録しています", skip: "記録しています"};
 const sleep = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
@@ -182,7 +182,7 @@ function answers(t, begun) {
     return h("div", {class: "pair"}, button("見送る", "", {op: "skip"}), button("本番に昇格", "strong", {op: "promote"}));
   }
   if (t.kind === "fix") {
-    return h("div", {class: "pair"}, button("Discard", "", {op: "discard"}), button("Merge", "strong", {op: "merge"}));
+    return h("div", {class: "pair"}, button("取り込まない", "", {op: "discard"}), button("取り込む", "strong", {op: "merge"}));
   }
   return h("div", {class: "options"},
     t.options.map((o, i) => button(o, "option", {op: "answer", option: i})),
@@ -191,7 +191,7 @@ function answers(t, begun) {
       h("button", {class: "text", type: "button", onclick: to({op: "answer", option: "drop"})}, "対応しない")));
 }
 
-const KIND = {candidate: "本番への昇格", fix: "自動修正", decision: "判断待ち"};
+const KIND = {candidate: "本番への昇格", fix: "自動修正", decision: "質問"};
 /** The buttons of a question, under the post that asked it. */
 export const reply = (t, begun) => h("div", {class: "ask"},
   t.answer && h("p", {class: "answer"}, icon("check"), h("span", {}, "いまの答え: ", inline(t.answer))),
@@ -202,6 +202,7 @@ export async function question(t) {
   const d = await behind(t);
   sheet(KIND[t.kind], (close) => h("div", {}, h("h3", {}, inline(t.title)), t.note && small(t.note),
     d && promotion(d), t.text && (d ? fold(`why:${t.key}`, "くわしい根拠", () => md(t.text)) : md(t.text)), reply(t, close),
-    t.ref.startsWith("module/") && h("a", {class: "big", href: `#/${t.ref}`}, "この戦略を見る"),
+    t.kind === "decision" && t.post && small("押すと、すぐに決まります。あとで、お知らせから変えられます。"),
+    t.ref.startsWith("module/") && h("a", {class: "big", href: `#/${t.ref}`}, "この戦略を開く"),
     t.kind === "fix" && t.post && h("a", {class: "big", href: `#/inbox/${t.post}`}, "変更の中身を見る")));
 }
