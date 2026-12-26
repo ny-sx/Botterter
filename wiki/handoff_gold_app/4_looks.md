@@ -32,17 +32,19 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 | 23 | Leftover: a lone 「す。」 at a line end | open | small |
 | 24 | Leftover: English error text under 「表示できません」 | open | small |
 
+Not in the approved text of H (appendix of the main page): the dots of これまで in item 2, and items 4, 20, 22, 23 and 24. They come from the review. Build them last, name each one in the report, and drop what the human does not want.
+
 ## 1. 色: planned stops blue-grey, ochre only for faults
 
 **Now.** app.css:170 `.dot.fault, .dot.hold { background: var(--fault) }`, :180 `.state.fault, .state.hold` (17 % --fault in --page), :202 `.notice.fault, .notice.hold` (15 % --fault in --card). --rest exists already: :171 `.dot.rest`, :181 `.state.rest` (17 %). There is NO `.notice.rest` rule, so notice("rest", ...) in live.js:234,237 has the plain --fill. Colours: light :12 --fault #c98a1b, --rest #7487a0, --stop #c43c3c; dark :22 #e0ad4f, #93a5bd, #ec6d6d. Which state is what: views.py:50 LEVEL maps the sign of gold_holds.states(): ⏸ and ⏳ = hold, 💤 = rest, ⚠ = fault, 🛑 ⛔ = stop. Signs: gold_holds.py:156 the day's loss limit ⏸, :166 「新規だけ停止中」 ⏸, :169 release window ⏳, :163 rest 💤. Batch 1 did not touch the colours of hold.
 
 **To do.** 1) app.css: take .hold out of lines 170, 180, 202 and put it with .rest at 171 and 181; add `.notice.rest, .notice.hold { background: color-mix(in srgb, var(--rest) 15%, var(--card)); }`.
 2) gold_holds.py:156: sign ⏸ -> ⚠, so that the day's loss limit stays ochre (decided).
-3) live.js state(): the box takes only holds[0].level (line 121). With a pause and a near limit it becomes a blue-grey box with an ochre line inside: use "fault" when near.length > 0 and the first level is hold or rest.
+3) live.js state(): the box takes only holds[0].level (line 121). With a pause and a near limit it becomes a blue-grey box with an ochre line inside: use "fault" when near.length > 0 and the first level is hold or rest. Say in the report: the day's loss limit and a near loss limit stay ochre although the plan says 「黄土色は故障だけ」, and the sign of the day's loss limit becomes ⚠ on the Discord panel and in the daily report.
 
 **Tests.** None asserts these colours or the sign of the day's loss line. tests/test_fx_gold_app_views.py:152 levels [stop, fault, fault, hold] (the hold is the pause: stays); :156 every sign used in states() must be in LEVEL. tests/test_fx_gold_panel.py:489 and :846 ⏸ is the pause: stays. Add one test: day_halted=1 gives level fault.
 
-**Traps.** The sign is also the first character of the Discord panel (gold_panel.py panel_text, st[0][0]): it becomes ⚠ on such a day, which is wanted. gold_live_report.py:314 copies lines with 🛑⛔⚠💤⏸ into the daily report: both signs are in it, nothing changes. Do not change LEVEL (⏸ -> rest) instead: the level name hold is asserted. Contrast after the change: on .state.rest ink 14.7 / 10.6 (light / dark), ink2 5.2 / 6.1: fine.
+**Traps.** The sign is also the first character of the Discord panel (gold_panel.py panel_text, st[0][0]): it becomes ⚠ on such a day, which is wanted. gold_live_report.py:314 copies lines with 🛑⛔⚠💤⏸ into the daily report: both signs are in it, so the line stays in; it begins with ⚠ then, also in the daily report on Discord. Do not change LEVEL (⏸ -> rest) instead: the level name hold is asserted. Contrast after the change: on .state.rest ink 14.7 / 10.6 (light / dark), ink2 5.2 / 6.1: fine.
 
 ## 2. 色: progress bars grey, green when reached
 
@@ -58,7 +60,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** inbox.js:14-22 entry(): only the clay dot("new") for unread, the kind's name and a file icon. server.py:322 _inbox returns the stored row with `text` cut to LIST_TEXT and no level. The stored text still has its emoji; reply() takes them out, so the page cannot know the sign.
 
-**To do.** server._inbox: add `level` from text.sign(x["text"]) (gold_app/text.py:22, knows the prefix 「🧪 リハーサル: 」): 🛑 ⛔ -> "stop", ⚠ -> "fault", else None; take it before reply(). inbox.js entry(): dot(x.level) beside the kind, plus a hidden word (class sr) such as 「警報 」. The clay dot stays for unread. Same work as section F: do it once there.
+**To do.** server._inbox: add `level` from text.sign(x["text"]) (gold_app/text.py:22, knows the prefix 「🧪 リハーサル: 」): 🛑 ⛔ -> "stop", ⚠ 🚫 📵 -> "fault" (the same list as in 3_inbox.md, item 1), else None; take it before reply(). inbox.js entry(): x.level && dot(x.level) beside the kind (dot(null) would draw a grey dot on every post), plus a hidden word (class sr) such as 「警報 」. The clay dot stays for unread. Same work as section F: do it once there.
 
 **Tests.** tests/test_fx_gold_app_server.py:191-194 read single keys of the list: an extra key breaks nothing. Add a test for the level with and without the rehearsal prefix.
 
@@ -68,7 +70,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** strategy.js:78 chip(d.status_ja) without a kind, so 「ゲート不合格」 and 「本番稼働中」 are grey (app.css:157); only the tier has a colour (TIER, strategy.js:11; .chip.good :159, .chip.low :160). List: strategy.js:47-61 FIGURES, stage live writes the demo in R (:50), stage forward in yen under a bold R (:51-52).
 
-**To do.** app.css: `.chip.bad { background: color-mix(in srgb, var(--minus) 17%, transparent); color: var(--ink); }`. strategy.js:78: kind by d.status: "live" -> good, "gate failed" -> bad (keys: agent/report.py:167 GOLD_STATUS_JA). FIGURES: the demo line in the same unit in both stages. The chip d.timeframe (:79) can go: every summary begins with 「M15：」 (confirmed by the reviewer, not in the plan's text).
+**To do.** app.css: `.chip.bad { background: color-mix(in srgb, var(--minus) 17%, transparent); color: var(--ink); }`. strategy.js:78: kind by d.status: "live" -> good, "gate failed" -> bad (keys: agent/report.py:167 GOLD_STATUS_JA). FIGURES: the demo in R in both stages (its yen are those of the 3,000,000 JPY demo account, section E): stage forward has the R in bold already, so its second line goes without the yen. The chip d.timeframe (:79) can go: every summary begins with 「M15：」 (confirmed by the reviewer, not in the plan's text).
 
 **Tests.** none
 
@@ -82,13 +84,13 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Tests.** test_every_page_opens (tests/test_fx_gold_app_pages.py:176) on pc: no sideways scrolling. Nothing asserts x positions: add one check that #title and the first card have the same left (within a few px) on live and backtests.
 
-**Traps.** The registration page (body.out, :473, side bar 0) uses .read, too: with margin 0 it stands at the far left at 36 px, under its title. If that looks odd, keep `.out .read { margin: 0 auto }`. The two round buttons stay at the far right of the window on a wide screen: accepted.
+**Traps.** The registration page (body.out, :473, side bar 0) uses .read, too: with margin 0 it stands at the far left at 36 px, under its title. If that looks odd, keep today's place with both `.out main { margin: 0 auto; }` and `.out .read { margin: 0 auto; }` (with the second one alone the box stands 160 px left of the middle at 1440 px). The two round buttons stay at the far right of the window on a wide screen: accepted.
 
 ## 6. PC: column lengths
 
 **Now.** Columns by app.css:486-487. live.js:66-68 left room, positions; right modules, agenda, health. results.js:66-72 left two charts, right 戦略ごと + 取引 + note. lane.js:22-27 left chart card, right all groups. strategy.js:81-86 left live, demo, gate; right これまで, 探索テスト. On a phone the columns stand one below the other in DOM order.
 
-**To do.** live: left positions, room, agenda; right modules, health. This gives exactly the decided phone order 建玉 -> 損失の上限 -> 予定 -> 戦略 -> MT5 (section D). results: 戦略ごと under the charts on the left, 取引 and its note on the right. lane forward(): group `candidate` under the chart on the left, the others right. strategy: live, demo, これまで, 探索テスト left; gate right.
+**To do.** live: left positions, room, agenda; right modules, health. This gives exactly the decided phone order 建玉 -> 損失の上限 -> 予定 -> 戦略 -> MT5 (section D). results: 戦略ごと under the charts on the left, 取引 and its note on the right. lane forward(): group `candidate` under the chart on the left, the others right. strategy: on the PC live, demo, これまで, 探索テスト left and gate right, but a phone must keep today's order live, demo, gate, これまで, 探索テスト. So three divs in .cols: [live, demo], [gate, and the review card of 2_questions.md item 2], [これまで, 探索テスト]; in the 900 px block the second one gets `grid-column: 2; grid-row: 1 / span 2;` and this .cols (own class) `grid-template-rows: auto 1fr;`.
 
 **Tests.** No test asserts the columns. test_the_first_answer_does_not_move_what_is_being_read (:288) needs the live page to be more than 600 px longer than the screen on iphone: scrollTo 700, scrollY > 600.
 
@@ -98,7 +100,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** Done by batch 1: app.css:489 `.state { max-width: 720px; }`, :490 `.state .big { width: auto; padding-inline: 28px; }`, :488 three round buttons of 96 px. Open: the card of 今日 / 今週 / 今月 is as wide as the content (live.js:135, `.group.top > .card` app.css:131), about 1048 px at 1440. Top-level .notice and .asks have no limit either. `a.big` in inbox.js:82 is as wide as .read (720).
 
-**To do.** Give the balance section its own class, e.g. live.js:133 `group top money`, and in the 900 px block `.money > .card { max-width: 640px; }` (decided value).
+**To do.** Give the balance section its own class, e.g. live.js:133 `group top money`, and in the 900 px block `.money > .card { max-width: 640px; }` (decided value). Stretched buttons: in the 900 px block `.read > a.big, .read .card > .big { max-width: 360px; }` (inbox.js:82, lane.js:102 and the two buttons of the error page, app.js:65-67). Not the answers (.big.option): they hold long texts.
 
 **Tests.** none
 
@@ -108,11 +110,11 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** app.css:489 `.state { max-width: 720px; }`, added by batch 1. The content is about 1048 px at 1440 px, .notice, .asks and the columns under it use all of it. In the calm state the red 全停止 stands at the right end of the 720 px.
 
-**To do.** Try it without line 489 (keep 490) and let the human choose between the two by a picture (section 5 of the main page).
+**To do.** Try it without line 489 (keep 490) and let the human choose between the two by a picture (section 5 of the main page). Then bring the rest in line: with 720 px .notice and .asks get 720 px, too; with the full width they stay as wide as the content. The balance card gets its 640 px (item 7) either way.
 
 **Tests.** pc cases of test_全停止_is_on_the_first_screen (:470) and test_a_button_can_be_read_under_the_mouse (:452) go through this box; both hold with any width. test_a_double_tap_that_closes_something (:662) moves .halt itself.
 
-**Traps.** With full width 全停止 goes to the far right of the window's content, far from the words 「稼働中」. If that looks bad, the other consistent way is 720 px for .state, .notice, .asks and the balance card together.
+**Traps.** With full width 全停止 goes to the far right of the window's content, far from the words 「稼働中」. If that looks bad, the other consistent way is to keep 720 px for .state and give .notice and .asks the same (the balance card keeps its 640 px, item 7).
 
 ## 9. グラフ: titles clear
 
@@ -128,7 +130,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** charts.js:145-158 in curve(): `falls` looks only at data points within 90 px of the right edge that are more than 14 px above the end; else the figure stands at end - 10. A lower peak, or a line between two far points, is covered (stroke of card colour, app.css:337-338). TOP = 26 (:7), the figure is anchored at `right`.
 
-**To do.** Compute near = smallest y of the line for x >= right - 90, including the interpolated point at right - 90. If near < end - 40 and end + 22 < height - AXIS: put it below (end + 20). Else y = near - 10. The line never goes above TOP, so y >= 16 stays inside the picture.
+**To do.** Compute near = smallest y of the line for x >= right - 90, including the interpolated point at right - 90. Compute deep = the largest y there, too. If near < end - 40, deep <= end + 6 and end + 22 < height - AXIS: put it below (end + 20). Else y = near - 10. The line never goes above TOP, so y >= 16 stays inside the picture.
 
 **Tests.** None on charts. Add a page test on the sample: the box of `.end` holds no point of path.line (getPointAtLength).
 
@@ -176,11 +178,11 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** body has `overflow-wrap: anywhere` (app.css:30); no word-break, text-wrap or <wbr> anywhere in web/. `.line` :147. `.tiles` :254-259: dd 17 px, padding `0 6px 0 14px`. `.goals` :279-282 three columns: 「2.9 / 1.5」 breaks after the slash at 320 px. Only the label 「新規を止める」 is solved, by the three columns of batch 1 (:226).
 
-**To do.** `.line { word-break: keep-all; }`. `.tiles > div { padding: 0 4px 0 clamp(9px, 3.4vw, 14px); }` (keep :256 for the first column) and `.tiles dd { font-size: clamp(14px, 4.3vw, 17px); white-space: nowrap; }`. `.goals span + span { white-space: nowrap; }`, and below 360 px `.goals > div { grid-template-columns: 1fr; }` with the value left. A <wbr> after each `_` of a strategy's name: one helper in md.js for code() (:7) and named() (:10), also for the plain names h("b", {}, m.name) in strategy.js:64, lane.js:40,60,74.
+**To do.** `.line { word-break: keep-all; }`. `.tiles > div { padding: 0 4px 0 clamp(9px, 3.4vw, 14px); }` (keep :256 for the first column) and `.tiles dd { font-size: clamp(14px, 4.3vw, 17px); white-space: nowrap; }`. `.goals span + span { white-space: nowrap; }`, and below 360 px `.goals > div { grid-template-columns: 1fr; }` with the value left. A <wbr> after each `_` of a strategy's name: one helper in md.js for code() (:7) and named() (:10), also for the plain names h("b", {}, m.name) in strategy.js:64, lane.js:40,60,74. The <wbr> also for the titles h("h2", {class: "title"}, d.name) in strategy.js:77 and lane.js:92 and the rows of 戦略を外す (live.js:196).
 
 **Tests.** The device "small" (320 x 568) in test_every_page_opens (no sideways scrolling, no 「undefined」). test_two_versions_of_a_name (:1041) reads 「版 0441」 from the innerText.
 
-**Traps.** `.tiles .sub` (:259, 12.5 px) is a dd, too, but has the same specificity and stands later: keep it behind the new rule. keep-all is safe only because overflow-wrap: anywhere stays. The <wbr> must be an element from h(), never a string.
+**Traps.** `.tiles .sub` (:259, 12.5 px) is a dd, too, but has the higher specificity (two classes against class + element), so it keeps its 12.5 px wherever the new rule stands; only the nowrap reaches it. keep-all is safe only because overflow-wrap: anywhere stays. The <wbr> must be an element from h(), never a string.
 
 ## 16. 読みやすさ: dark, the chosen segment
 
@@ -196,7 +198,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** Computed from app.css: × of a message `.bar .off` :438-439 = 17 + 2*3 = 23 px. 前の日報 / 次の日報 `.turn a` :387 one line of text, about 22 px. 更新 `.asof` :196 min-height 32. Also under 44: 「続きを読む」 `.bar .whole` :440 about 30, .pill 36 (:222), .seg 36 (:233), .filters 36 (:237), .text 40 (:225), .round 40 (:55), chart summary 36 (:324). At 44 or more: .halt (:192), .fold (:298), .big 50.
 
-**To do.** `.bar .off { padding: 14px; margin: -11px; }` (45 px; icon and text stay where they are). `.turn a { min-height: 44px; }` and take the padding of .turn (:386) down. `.asof { min-height: 44px; }`, in `.state.calm` with a negative margin-bottom so that the box does not grow.
+**To do.** `.bar .off { padding: 14px; margin: -11px; }` (45 px; icon and text stay where they are). `.turn a { min-height: 44px; }` and take the padding of .turn (:386) down. `.asof { min-height: 44px; }`, and behind :185 `.state.calm .asof { margin-block: -6px; }` (:185 sets margin: 0 with the same selector, so a weaker rule or an earlier place loses), so that the box does not grow and the words stay where they are.
 
 **Tests.** No test asks for 44 px: add one that measures these three on iphone. test_the_answer_to_an_operation (:894): the waiting .bar must be < 70 px high and .spin 14 to 26 px. test_a_long_message_leaves_全停止_free (:917): .halt free at 4 px from its top and bottom. test_a_double_tap_that_closes (:662) taps the middle of `.bar .off`.
 
@@ -206,7 +208,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** No touch-callout and no user-select in app.css. The tabs are links (app.js:46), so iOS can open its link menu. The charts have only `touch-action: pan-y` (app.css:327).
 
-**To do.** `#tabs a, .plot { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }`. These two are enough (decided by the reviewer).
+**To do.** `#tabs a, .plot { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }`. The approved text has no such limit, and every link opens the same menu (bell and gear, index.html:24-25; the rows a.item; the names a.mod): add `a { -webkit-touch-callout: none; }`. No link leads out of the app, and other text can still be selected.
 
 **Tests.** none; Chrome does not know -webkit-touch-callout, only an iPhone can show it
 
@@ -216,7 +218,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** live.js:110: button #asof, `onclick: again`, with no sign that it works. page() :54-57: when nothing changed, only the children of #asof are replaced. `again` is app.js:140, a promise that ends after the refresh. 「もう一度つなぐ」 (live.js:100) uses press() and becomes pale only.
 
-**To do.** onclick: set a mark on the button (class `asking`), await again(), take it away in finally; CSS `.asof.asking .icon { animation: spin .8s linear infinite; }` (@keyframes spin exists, :449). The replaced children bring a new icon; the mark sits on the button, so it goes on turning.
+**To do.** onclick: set a mark on the button (class `asking`), await again(), take it away in finally; CSS `.asof.asking .icon { animation: spin .8s linear infinite; }` (@keyframes spin exists, :449). The replaced children bring a new icon; the mark sits on the button, so it goes on turning. Keep the mark for at least about 0.4 s: a quick answer would take it away before anybody sees the icon turn.
 
 **Tests.** The helper now() in tests/test_fx_gold_app_pages.py:164 and test_two_refreshes_that_overtake (:196-201: two clicks in one go) click #asof. Add a test with site.silent = {"/api/live"}: the mark is there, and gone after the answer.
 
@@ -226,7 +228,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** app.css:497 `* { animation-duration: .01ms !important; transition: none !important; }`. Endless animations (.spin :447, .dot.wait :173, .blank i :79) then flicker, because the count stays infinite; ::before, ::after and ::backdrop are not covered. app.js:209 scrolls smoothly whatever is set.
 
-**To do.** `*, ::before, ::after, ::backdrop { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }`. app.js:209: behavior "auto" when matchMedia("(prefers-reduced-motion: reduce)").matches.
+**To do.** `*, ::before, ::after, ::backdrop { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }`. app.js:209: behavior "auto" when matchMedia("(prefers-reduced-motion: reduce)").matches. In the same block `.asof.asking .icon { opacity: .4; }`, so that the refresh button of item 19 shows without turning that it asks.
 
 **Tests.** none; can be tested with Emulation.setEmulatedMedia as in :455
 
@@ -256,7 +258,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** No text-wrap in app.css. Seen in the notes under the lists (strategy.js:41-42), in messages (.bar .words :434) and on error pages.
 
-**To do.** `p, li, .notice, .bar .words { text-wrap: pretty; }`. If it does not help Japanese text on the iPhone, try `text-wrap: balance` for short notes only (.small under a list, .state .small).
+**To do.** `p:not(.clamp, .subject), li, .notice, .bar .words { text-wrap: pretty; }`. If it does not help Japanese text on the iPhone, try `text-wrap: balance` for short notes only (.small under a list, .state .small).
 
 **Tests.** none; test_a_long_message (:917) measures .bar .words, run it again
 
@@ -266,7 +268,7 @@ on it. `web/` = `src/botterter/ops/gold_app/web/`; other names without a folder 
 
 **Now.** app.js:62-68 problem(e): heading 「つながりません」 or 「表示できません」, text h("p", {}, e.message). For an error of the page's own code (a TypeError, no Unreachable, no Refused) that is English. Same cause elsewhere: live.js:99 「PC からの答え: …」 and :96 「PC の中でエラーが起きています」 are untrue for such an error; app.js:163 likewise; press() in ui.js:126-139 shows err.message. A 500 comes as Refused with a Japanese sentence and 「詳細: 」 + the raw error behind it (server.py:92-96).
 
-**To do.** One helper, e.g. in net.js: for Unreachable, Refused and plain Error the message, for others a sentence such as 「この画面を作れませんでした。アプリの不具合です。「もう一度」で直らなければ、PC での作業が要ります。」. problem(): this sentence, the raw text below in small(); for a 500 split at 「詳細: 」 the same way. stale(): own words for such an error, not 「PC からの答え」. press(): use the helper.
+**To do.** One helper, e.g. in net.js: for Unreachable, Refused and plain Error the message, for others a sentence such as 「この画面を作れませんでした。アプリの不具合です。「もう一度」で直らなければ、PC での作業が要ります。」. problem(): this sentence, the raw text below in small(); for a 500 split at 「詳細: 」 the same way. stale(): own words for such an error, not 「PC からの答え」, but still with 「「全停止」は使えます。」. press() and act.js:87, 115, 152-153: the helper with a second sentence, made for a press: 「アプリの不具合で、最後までできませんでした。操作が効いたかどうかは、「本番」のいちばん上の状態と「お知らせ」で確かめてください。」. settings.js:55, 89, 122, 218 and research.js:73: only its first half. The sentence with 「この画面」 and 「もう一度」 is for pages only.
 
 **Tests.** test_every_page_opens (:190) forbids 「表示できません」. test_an_answer_that_cannot_be_shown (:353) makes a TypeError on 本番 (rests=None) and wants 「今の状態を読めません」 and 「下は 12/16 22:50 の状態です」: keep both. test_an_error_in_the_pc (:204) wants 「「全停止」は使えます。ほかの操作は、効かないことがあります」. New test: an answer of /api/results that lacks `days`.
 
