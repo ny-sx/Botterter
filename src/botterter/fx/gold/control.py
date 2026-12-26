@@ -42,6 +42,10 @@ QUIET_S = 120                   # the server's clock stands still for this long:
 # New York + 7 h: the exchange's hours stand still on this clock all year. The server's shows them an hour earlier in
 # the weeks when US and EU summer time differ (Risk.mqh Clock)
 MARKET_CLOCK = "ny_close"
+# (2026-12-26, human decision) XM takes its MT5 servers down every Saturday: the terminals here lost them at 17:20 JST
+# on 12-19 and 12-26 and were back by 17:35. Its hours, 10:05-10:35 on the server's clock (17:05 JST in winter, 16:05
+# in summer), and 5 minutes to connect again
+MAINTENANCE_S = (10 * 3600 + 5 * 60, 10 * 3600 + 40 * 60)
 JST = timezone(timedelta(hours=9))
 WEEKDAY_JA = "月火水木金土日"
 # operations: what the status file must show (_done)
@@ -87,6 +91,12 @@ def in_hours(limits: dict, now_s: float) -> bool:
     t = utc_to_server_s(int(now_s * 1000), MARKET_CLOCK)
     h = _hours(limits, t // 86400)
     return h is not None and h[0] <= t < h[1]
+
+
+def maintenance(g: dict, now_s: float) -> bool:
+    """XM's weekly maintenance: a terminal that is not connected is no fault then."""
+    day, second = divmod(server_now(g, now_s), 86400)
+    return (day + 3) % 7 == 5 and MAINTENANCE_S[0] <= second < MAINTENANCE_S[1]
 
 
 def closed(g: dict, s: dict, limits: dict | None, now_s: float) -> bool:
