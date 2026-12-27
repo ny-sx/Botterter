@@ -49,6 +49,7 @@ _DEFAULTS: dict[str, Any] = {
     "forward": {"start_balance": 3000000, "max_modules": 30, "min_days": 20, "min_trades": 30, "fdr_alpha": 0.10,
                 "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20, "confirm_e_short_max": 5,
                 "max_days": 120, "early_remove_days": 20, "restart": True, "min_unseen_t": 1.5, "look_every_days": 10,
+                "old_years_min_t": 1.0, "min_unseen_t_recent": 2.0,
                 "strong_min_dsr": 0.5, "strong_min_folds": 4, "strong_min_days": 10, "strong_min_trades": 20,
                 "weak_max_dsr": 0.2, "weak_min_days": 40, "weak_min_trades": 60,
                 "slow": {"min_days": 40, "min_trades": 12, "strong_min_days": 20, "strong_min_trades": 8,
@@ -200,6 +201,10 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
     if not 0 <= float(g["forward"]["min_unseen_t"]) <= 5:
         raise ValueError("gold.forward.min_unseen_t must be 0 .. 5")
+    if not float(g["forward"]["min_unseen_t"]) <= float(g["forward"]["min_unseen_t_recent"]) <= 5:
+        raise ValueError("gold.forward.min_unseen_t_recent must be min_unseen_t .. 5")
+    if not 0 <= float(g["forward"]["old_years_min_t"]) <= 5:
+        raise ValueError("gold.forward.old_years_min_t must be 0 .. 5")
     if int(g["forward"]["look_every_days"]) < 1:
         raise ValueError("gold.forward.look_every_days must be >= 1")
     if min(int(g["forward"]["early_remove_days"]), int(g["forward"]["slow"]["early_remove_days"])) < 0:

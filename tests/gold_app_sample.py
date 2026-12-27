@@ -323,7 +323,7 @@ def _lane(w: SimpleNamespace, clock: list[float]) -> None:
                    "days": business, "closes": len(mine), "net": float(sum(x["net"] for x in mine)),
                    "r": float(r.sum()), "r_trades": len(mine), "live_closes": max(0, len(mine) - i % 4),
                    "live_r": float(r.sum()),
-                   "unseen_t": round(0.4 + 2.2 * edge / 0.3, 2), "cost_ratio": 1.7 if name.endswith("sar") else 1.05,
+                   "unseen_t": round(0.4 + 2.2 * edge / 0.3, 2), "need_t": 1.5, "cost_ratio": 1.7 if name.endswith("sar") else 1.05,
                    "dd_r": float(np.min(np.append(np.cumsum(r) - np.maximum.accumulate(np.cumsum(r)), 0.0))),
                    "gate_dd_r": s["oos_max_dd_r"], "tier": tier, "slow": False, "removed": False, "skips_shared": 0,
                    "look_day": need + (business - need) // 10 * 10 if business >= need else None}

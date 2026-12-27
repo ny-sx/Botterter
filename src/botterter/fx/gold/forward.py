@@ -29,7 +29,8 @@ Live candidate (pre-registered, gold.forward; human decision 2026-12-22: the for
 proving the edge again): the business days and closes of its evidence tier (tier_needs), cost <= max_cost_ratio x the
 tester's, drawdown in R within the gate's out-of-sample maximum, e(far below the backtest) < confirm_e_short_max, its
 own net in R > 0, and (since 2026-12-24, human decision) the closes and the R also on the trades a live trial on the
-planned capital would take, with unseen_t >= min_unseen_t (the holdout's and the forward's trades together). Judged
+planned capital would take, with unseen_t (the holdout's and the forward's trades together) >= min_unseen_t, or >=
+min_unseen_t_recent for a version without a clear edge in 2021-2023 (needed_t, 2026-12-27). Judged
 when the days are there and then every look_every_days business days (look_due; human decision 2026-12-25, was every
 morning) -> one `alarm` record (e(edge) and e-BH are still computed and stored, no longer part of the rule; the live
 trial guards the rest: the first live_trial_trades live closes under a loss budget, config/fx_gold_risk_limits.yaml);
@@ -60,6 +61,7 @@ import pandas as pd
 
 from ...discovery.estats import batch_evidence, e_bh, self_scaled_e
 from ..servertime import utc_to_server_ms
+from . import old_years
 from .excluded import excluded_positions, without
 from .gate import GoldRefused, evaluate, job_results, research_ideas, research_lock_held, research_session
 from .mql import FRAMEWORK_FILES, Module, framework_hash, load_pinned
@@ -203,6 +205,14 @@ def unseen_t(unseen: dict | None, n: int, r: float, sd_r: float | None) -> float
     if not unseen or not sd_r or sd_r <= 0 or int(unseen["n"]) + n <= 0:
         return None
     return (float(unseen["r"]) + r) / (float(sd_r) * (int(unseen["n"]) + n) ** 0.5)
+
+
+def needed_t(old: dict | None, fw: dict) -> float:
+    """The unseen_t a version needs for a candidacy. (2026-12-27) One look at 2021-2023, which no research run sees
+    (old_years.py): with t >= old_years_min_t there its edge is older than the market it was chosen on and min_unseen_t
+    is enough; else, and while those years are not measured, it is min_unseen_t_recent."""
+    proven = bool(old) and "hidden" in old and float(old["hidden"]["t"]) >= float(fw["old_years_min_t"])
+    return float(fw["min_unseen_t" if proven else "min_unseen_t_recent"])
 
 
 def grade_passes(g: dict, root: Path | None = None) -> list[str]:
@@ -799,6 +809,7 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
             "r": float(rt["r"].sum()) if len(rt) else 0.0, "r_trades": int(len(rt)),
             "live_closes": live_n, "live_r": live_r,
             "unseen_t": unseen_t(summ.get("unseen"), live_n, live_r, summ.get("sd_r_per_trade")),
+            "need_t": needed_t(old_years.of(reg, name, version), fw),
             "gate_dd_r": summ.get("oos_max_dd_r"), "calendar_days": (d1 - d0).days,
             "tier": evidence_tier(summ, fw), "slow": bool(summ.get("slow")),
             "removed": bool(removed), "log_trades": int(len(tt)), "skips": skip_counts,
@@ -849,6 +860,11 @@ def reason_ja(why: str | None) -> str | None:
     return why
 
 
+def need_t(row: dict, fw: dict) -> float:
+    """needed_t of an evaluated version; a row written before 2026-12-27 has none: the stricter one."""
+    return float(row.get("need_t") or fw["min_unseen_t_recent"])
+
+
 def decide(row: dict, g: dict, full: bool = False) -> tuple[str | None, str]:
     """('alarm' | 'removed' | None, why) for an active version. full: every slot of the host is taken."""
     fw = rules_for(row.get("slow", False), g["forward"])
@@ -879,7 +895,7 @@ def decide(row: dict, g: dict, full: bool = False) -> tuple[str | None, str]:
         # (the holdout and the forward) together strong enough: "R > 0" alone let 22 % of the modules without an edge
         # through, from the holdout on. Not graded yet (grade_passes) = not a candidate
         ok_live = row.get("live_closes", 0) >= need_closes and row.get("live_r", 0.0) > 0
-        if (look_due(row, fw) is not None and row["unseen_t"] >= float(fw["min_unseen_t"])
+        if (look_due(row, fw) is not None and row["unseen_t"] >= need_t(row, fw)
                 and row["closes"] >= need_closes and ok_cost and ok_dd and ok_short and ok_net and ok_live):
             return "alarm", _why(
                 "candidate", tier=f"{tier_text(row.get('tier'), row.get('slow', False))}: ", days=str(row["days"]),
@@ -948,7 +964,7 @@ def evaluate_forward(cfg: dict, g: dict, root: Path | None = None, bridge=None, 
             if ev:
                 reg.forward_event(r["name"], r["version"], ev, {"why": why, **{k: r[k] for k in (
                     "days", "closes", "net", "ret", "e_edge", "e_short", "cost_ratio", "dd_r", "r_trades",
-                    "live_closes", "live_r", "unseen_t")}})
+                    "live_closes", "live_r", "unseen_t", "need_t")}})
                 r["status"] = reg.status(r["name"], r["version"])
                 out.append(f"{r['name']} v{r['version']}: {ev} ({why})")
         _save_state(sp, today_srv, rows)
@@ -973,7 +989,9 @@ def rules_ja(g: dict) -> list[str]:
             f"- 営業日と決済の回数: {needs(fw)}",
             f"- 取引が少ない戦略（ゲートの最終確認期間で {gt['slow_holdout_min_trades']}〜"
             f"{int(gt['holdout_min_trades']) - 1} 回）: {needs(slow)}",
-            f"- 強さ t が {fw['min_unseen_t']:g} 以上（研究が見ていない取引、つまりゲートの最終確認期間とフォワードの合計で計算）",
+            f"- 強さ t が {fw['min_unseen_t']:g} 以上（研究が見ていない取引、つまりゲートの最終確認期間とフォワードの合計で計算）。"
+            f"2021〜2023 年の強さ t が {fw['old_years_min_t']:g} に届かない戦略と、まだ測っていない戦略は "
+            f"{fw['min_unseen_t_recent']:g} 以上",
             f"- R がプラス、下落がゲートの想定内、コストがバックテストの {fw['max_cost_ratio']:g} 倍以内、バックテストを大きく"
             "下回っていない",
             f"- 調べるのは、必要な営業日に達した日と、その後 {fw['look_every_days']} 営業日ごと。回数・R・t は、残高 "
@@ -1148,7 +1166,7 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
             line += (f"。次の判定は{f' {left} 営業日後' if left > 0 else '明朝'}・決済 {r['live_closes']}/{need_closes} 回")
         if r["status"] == "forward":
             ut = r["unseen_t"]
-            line += "・強さ t " + ("未計算" if ut is None else f"{ut:.1f}") + f"/{float(fw['min_unseen_t']):.1f}"
+            line += "・強さ t " + ("未計算" if ut is None else f"{ut:.1f}") + f"/{need_t(r, fw):.1f}"
         line += "".join(f" ⚠ {w}" for w in warnings_ja(r, fw))
         groups["live" if r["status"] != "forward" else r.get("tier") or "standard"].append(
             (r["r"], f"{line}\n  {summary_line(r['name'], root)}"))
