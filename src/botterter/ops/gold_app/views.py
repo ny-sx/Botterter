@@ -197,7 +197,8 @@ class Views:
         """The figures in 「ことばの意味」, from the settings that the rules themselves read."""
         g = self.settings()[1]
         fw, lim = F.rules_for(False, g["forward"]), RH.limits(self.root)[0]
-        return {"min_unseen_t": fw["min_unseen_t"], "trial_trades": lim["live_trial_trades"],
+        return {"min_unseen_t": fw["min_unseen_t"], "min_unseen_t_recent": fw["min_unseen_t_recent"],
+                "trial_trades": lim["live_trial_trades"],
                 "trial_loss_pct": lim["live_trial_loss_pct"], "tiers": {t: F.tier_needs(t, fw) for t in F.TIERS}}
 
     def todo(self) -> list[dict]:
@@ -276,7 +277,7 @@ class Views:
         return {"r": r["r"], "net": r["net"], "trades": r["closes"], "since": r["entered"], "days": r["days"],
                 "due_days": F.next_look(last, r.get("tier"), rules), "first": last is None,
                 "closes": r["live_closes"], "need_closes": need_closes,
-                "t": r["unseen_t"], "need_t": float(rules["min_unseen_t"]), "dd_r": r["dd_r"],
+                "t": r["unseen_t"], "need_t": F.need_t(r, rules), "dd_r": r["dd_r"],
                 "gate_dd_r": r["gate_dd_r"], "warnings": F.warnings_ja(r, fw), "today": {"trades": n, "net": net}}
 
     def _what(self, name: str) -> str:

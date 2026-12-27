@@ -313,7 +313,10 @@ the 日報 and the reviews (commit 817bc14).
   random, so a guide only), a module without an edge passed "holdout > 0", then "forward R > 0", in 22 % of the paths, one
   as good as its backtest in 46 %.
 - **unseen t** = (net R of the holdout + of the forward) / (the gate's SD of R x sqrt(trades)); a candidacy needs
-  ≥ `min_unseen_t` (1.5 since 2026-12-25, 1.0 before), on top of every other condition.
+  ≥ `min_unseen_t` (1.5 since 2026-12-25, 1.0 before), on top of every other condition. Since 2026-12-27 a version whose
+  own t over 2021-2023 (`old_years.py`) is below `old_years_min_t` (1.0), or not measured yet, needs
+  `min_unseen_t_recent` (2.0): simulated, that asks about 6 instead of 17 % of the weak passes without an edge and 18
+  instead of 34 % of those with an annual Sharpe of 1 (`wiki/fx_gold/prereg_20261227_funnel.md`).
 - **Only trades the live account can take** (`live_risk`, at `gold.tester.deposit`) count for the closes, the R and
   unseen t of a candidacy. Since the lot rule of the same day (**Lots** under "Live" below) those are all trades of
   today's modules; before it, a trade whose minimum lot risked more than 1 % of 300,000 JPY did not count. Removal from

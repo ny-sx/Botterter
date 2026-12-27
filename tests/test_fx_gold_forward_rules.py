@@ -23,7 +23,8 @@ from test_fx_gold_lane import FakeBridge, _AcctBridge, _enter, _forward_data, _f
 START = date(2026, 9, 1)                 # a Tuesday; _forward_data trades from the day after
 G = {"forward": _DEFAULTS["forward"]}
 OK = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 20, "closes": 90,
-      "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28, "live_closes": 90, "live_r": 4.0, "unseen_t": 1.6}
+      "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28, "live_closes": 90, "live_r": 4.0, "unseen_t": 1.6,
+      "need_t": 1.5}
 
 
 @pytest.fixture
