@@ -39,6 +39,7 @@
       "Edit(**/fx/gold/gate.py)", "Write(**/fx/gold/gate.py)",
       "Edit(**/fx/gold/tester.py)", "Write(**/fx/gold/tester.py)",
       "Edit(**/fx/gold/forward.py)", "Write(**/fx/gold/forward.py)",
+      "Edit(**/fx/jp225/**)", "Write(**/fx/jp225/**)", "Edit(**/agent/jp225_run.py)", "Write(**/agent/jp225_run.py)",
       "Edit(**/fx/gold/registry.py)", "Write(**/fx/gold/registry.py)",
       "Edit(**/fx/gold/settings.py)", "Write(**/fx/gold/settings.py)",
       "Edit(**/fx/gold/mql.py)", "Write(**/fx/gold/mql.py)",

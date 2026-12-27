@@ -74,6 +74,8 @@ FIX_DENY = [
     # fault is told: nobody can mend a mistake there from the phone
     "src/botterter/ops/secret_access.py", "src/botterter/ops/app.py", "src/botterter/ops/post_merge.py",
     "src/botterter/ops/alerts.py", "src/botterter/cli.py",
+    # (2026-12-27) the Nikkei lane: its judge, its records and what it hides
+    "src/botterter/fx/jp225/*", "src/botterter/agent/jp225_run.py",
     # configuration, prompts, scripts, project files, secrets, state
     "config/*", "agents/*", "scripts/*", "mql5/*", "CLAUDE.md", "pyproject.toml", ".gitignore", ".claude/*",
     "secrets/*", "state/*", "data/*",

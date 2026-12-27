@@ -667,8 +667,8 @@ def test_cli_parses_gold_actions_and_refuses_operating_commands_in_research(root
     from botterter.fx.gold import cli as gcli
 
     src = (ROOT / "src" / "botterter" / "cli.py").read_text(encoding="utf-8")
-    assert '"sweep", "lab",\n                                       "gold"]' in src
-    assert '"--domain", choices=["hl", "eq", "fx", "gold"]' in src
+    assert '"sweep", "lab",\n                                       "gold", "jp225"]' in src
+    assert '"--domain", choices=["hl", "eq", "fx", "gold", "jp225"]' in src
     monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
     args = SimpleNamespace(arg="worker", arg2=None)
     with pytest.raises(SystemExit, match="operating PC"):

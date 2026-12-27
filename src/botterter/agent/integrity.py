@@ -137,6 +137,8 @@ APPEND_ONLY = {
                                       "forward_events": "id", "forward_slots": "id", "taints": "id",
                                       "approvals": "id"},
     "state/fx/gold/comments.sqlite": {"comments": "id", "answers": "id"},
+    # Nikkei 225 lane (2026-12-27): every measured idea and every look at the sealed years
+    "state/jp225/registry.sqlite": {"trials": "id", "seals": "id"},
 }
 
 
