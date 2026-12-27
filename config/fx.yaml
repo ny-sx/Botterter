@@ -378,8 +378,9 @@ gold:
     min_unseen_t: 1.5           # (human decision 2026-12-24: 1.0; 2026-12-25: 1.5) the trades no research run saw, the
                                 # gate's holdout and the forward's together: net R / (SD of R x sqrt(trades))
     # (2026-12-27, wiki/fx_gold/prereg_20261227_funnel.md) 2021-2023, hidden from research, count once per version: with a
-    # t there below old_years_min_t, or not measured yet, the unseen t must reach min_unseen_t_recent instead: 1.0 and 2.0, the
-    # defaults in fx/gold/settings.py. Not written here: ops refuses a key it does not know until it is restarted
+    # t there below old_years_min_t, or not measured yet, the unseen t must reach min_unseen_t_recent instead
+    old_years_min_t: 1.0
+    min_unseen_t_recent: 2.0
     # (human decision 2026-12-23) evidence tiers: how strong the gate's own evidence is sets how long the forward runs.
     # strong = walk-forward out of sample > 0 in JPY and R, DSR >= strong_min_dsr and >= strong_min_folds windows positive;
     # weak = out of sample <= 0 in JPY or R, or DSR < weak_max_dsr; the rest: min_days / min_trades above. Waiting versions
