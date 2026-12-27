@@ -142,7 +142,9 @@ def test_the_defaults_are_the_values_of_the_config():
            ("live", "terminal"), ("live", "metaeditor")}                                     # this PC's: no default
     raw = flat(yaml.safe_load((ROOT / "config" / "fx.yaml").read_text(encoding="utf-8"))["gold"])
     ours = {k: v for k, v in flat(_DEFAULTS).items() if k not in own}
-    assert {k: v for k, v in raw.items() if k not in own} == ours
+    # 2026-12-27: until ops is restarted its old code refuses the whole file for these two; the next commit puts them back
+    waiting = {("forward", "old_years_min_t"): 1.0, ("forward", "min_unseen_t_recent"): 2.0}
+    assert {k: v for k, v in raw.items() if k not in own} | waiting == ours
 
 
 def test_gold_settings_are_checked(tmp_path, root):
