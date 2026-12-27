@@ -406,3 +406,29 @@ gold:
                                 # worker closes the forward demo terminal gracefully and starts it again, once per build
                                 # (a running terminal does not reload a recompiled EA; its charts come back with the new
                                 # build, and the host adopts open positions after the reload)
+
+# Nikkei 225 research lane (2026-12-27, agents/rules/jp225.md): one research run a day in Python, no tester, demo or live
+# part. Its M1 bars come from the GOLD lane's tester terminal. The years 2021-2023 are sealed and the newest 90 days hidden
+# (data/query.py JP225_SEALED, JP225_HOLDOUT_DAYS).
+jp225:
+  symbol: "JP225Cash#"
+  context: ["US500Cash#", "US100Cash#", "USDJPY#"]
+  server_time: eet              # as GOLD#: checked at Tokyo's opening in the weeks when only the US is on summer time
+  history_from: "2018-01-01"    # 2017 misses a fifth of the minutes of Tokyo's morning
+  limits:                       # whichever comes first ends the research until the human decides
+    tests_per_run: 3
+    tests: 60                   # versions of ideas measured, passed or not
+    weeks: 8                    # since the first one
+    seals: 5                    # looks at the sealed years
+  costs:                        # shares of the median M15 range of the last five days
+    range_share: 0.083          # today's mean spread of 6.5 points / the median M15 range since 2025, 78 points
+    slippage_share: 0.013       # 1 point per fill, the same way
+    # real spread / its usual size by Tokyo half hour, where it is wider (ticks of 14 days, 2025-08 .. 2026-09)
+    morning_excess: {530: 1.12, 600: 1.26, 630: 1.17, 700: 1.53, 730: 1.6, 800: 1.6, 830: 1.22, 900: 1.15, 930: 1.08}
+  bars:                         # what an idea must reach (fx/jp225/lab.py)
+    min_trades_per_era: 100
+    min_t: 2.5
+    cost_stress: 1.5
+    min_placebo: 0.9
+    seal_min_trades: 100
+    seal_min_t: 2.33            # one-sided 5 % shared by five looks

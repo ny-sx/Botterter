@@ -53,12 +53,18 @@ DOMAINS = {
              "report_file": PROJECT_ROOT / "research" / "gold_daily_report.md",
              "report_dir": PROJECT_ROOT / "reports" / "fx_gold" / "daily",
              "skips_log": PROJECT_ROOT / "state" / "gold_agent_skips.jsonl"},
+    # Nikkei 225 lane (2026-12-27): Python research only, judged by fx/jp225/lab.py; agent/jp225_run.py
+    "jp225": {"prompt": PROJECT_ROOT / "agents" / "prompts" / "research_jp225.md",
+              "runs_log": PROJECT_ROOT / "state" / "jp225_agent_runs.jsonl",
+              "report_file": PROJECT_ROOT / "research" / "jp225_daily_report.md",
+              "report_dir": PROJECT_ROOT / "reports" / "jp225" / "daily",
+              "skips_log": PROJECT_ROOT / "state" / "jp225_agent_skips.jsonl"},
 }
 
 
 def domain_cfg(domain: str) -> dict:
     if domain not in DOMAINS:
-        raise ValueError(f"unknown research domain {domain!r} (hl | eq | fx | gold)")
+        raise ValueError(f"unknown research domain {domain!r} (hl | eq | fx | gold | jp225)")
     return DOMAINS[domain]
 
 
@@ -506,15 +512,17 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
     cycle (research_fx.md), the same shape with strategies/fx/, the FX gate (state/fx_registry.sqlite), reports/fx_daily/
     and the FX Discord channel. domain 'gold' (2026-12-20): the GOLD EA lane (research_gold.md), strategies/gold/,
     records of its own (fx/gold/registry.py; the worker runs its gate later), reports/fx_gold/daily/ and the GOLD
-    channels."""
+    channels. domain 'jp225' (2026-12-27): the Nikkei lane (research_jp225.md), strategies/jp225/, its own trials
+    (fx/jp225/registry.py), reports/jp225/daily/; no gate, reviewer or trading."""
     from ..scanners.runner import scan_and_store
     from ..scanners.store import CandidateStore
 
     dc = domain_cfg(domain)
     hl = domain == "hl"
     gold = domain == "gold"
-    make_reg = {"hl": Registry, "eq": _eq_registry, "fx": _fx_registry, "gold": None}[domain]
-    revalidate = {"hl": _revalidate, "eq": _eq_revalidate, "fx": _fx_revalidate, "gold": None}[domain]
+    jp225 = domain == "jp225"
+    make_reg = {"hl": Registry, "eq": _eq_registry, "fx": _fx_registry, "gold": None, "jp225": None}[domain]
+    revalidate = {"hl": _revalidate, "eq": _eq_revalidate, "fx": _fx_revalidate, "gold": None, "jp225": None}[domain]
     sub_dir = "" if hl else domain
     strat_dir = PROJECT_ROOT / "strategies" / sub_dir
     strat_glob = "gold_*.mqh" if gold else "*.py"
@@ -526,6 +534,11 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
     if dry_run:
         print(prompt)
         return None
+    if jp225:
+        from . import jp225_run
+
+        if jp225_run.stopped(dc["skips_log"]):
+            return None
     if not _acquire_lock():
         log.warning("another agent run holds %s; skipping", LOCK)
         return None
@@ -563,6 +576,9 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         env = research_env()
         if gold:
             env = _gold_env(run_id, env)
+        if jp225:
+            env, said = jp225_run.before(run_id, env)
+            rec.warnings += said
         code, timed_out, data = _run_claude(cmd, prompt, float(a.get("timeout_minutes", 90)) * 60, run_dir,
                                             env=env)
         rec.exit_code, rec.timed_out = code, timed_out
@@ -610,6 +626,8 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
 
         if gold:
             _gold_after(settings, a, rec, gold_ctx, strategies_before)
+        elif jp225:
+            jp225_run.after(rec)
         else:
             # 5. what happened in the registry; re-validate promotions (equity too since 2026-12-17; forward-watch leads
             #    enter paper without the gate by design and are left out)
@@ -661,7 +679,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         for r in rows:
             if r["status"] != "new":
                 touched[r["status"]] = touched.get(r["status"], 0) + 1
-        if not gold:
+        if not (gold or jp225):
             rec.candidates_touched = touched
     finally:
         if gold:

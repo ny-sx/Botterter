@@ -13,6 +13,7 @@ The XM datasets fx_bars / fx_quotes are cut like the bulk data (2026-12-20): the
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import duckdb
@@ -45,6 +46,12 @@ EQ_DATASETS = {
     # the same bars before the tester's real ticks, 2015-08 .. 2023-12 (fx/gold/old_years.py, 2026-12-24): see below
     "fx_gold_m1_old": ("fx_gold_m1_old/*.parquet", False),
 }
+# Nikkei 225 lane (fx/jp225, 2026-12-27): XM's M1 bars of JP225 and of its context markets. Two stretches are hidden from
+# everyone who does not ask for them (respect_cutoff=False), interactive sessions too: the sealed years, on which an idea
+# is judged once, and the newest days (rolling)
+JP225_DATASETS = {"fx_jp225_m1": "fx_jp225_m1/*.parquet", "fx_jp225_ctx": "fx_jp225_ctx/*/*.parquet"}
+JP225_SEALED = ("2021-01-01", "2024-01-01")        # [from, to)
+JP225_HOLDOUT_DAYS = 90
 # (human decision 2026-12-24) research sessions see the old GOLD# bars up to here: 2021-2023 are kept unseen, the gate
 # checks the modules with few trades on them (fx/gold/old_years.py)
 GOLD_OLD_VIEW = "fx_gold_m1_old"
@@ -187,6 +194,12 @@ def _gold_where(ds: str, gcut: int, bcut: int | None) -> str:
     return f" where {other}" if bcut is not None else ""
 
 
+def jp225_visible_end_ms(now_ms: int | None = None) -> int:
+    """The UTC midnight JP225_HOLDOUT_DAYS ago: nothing of the Nikkei lane is shown from there on."""
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    return (now // 86_400_000 - JP225_HOLDOUT_DAYS) * 86_400_000
+
+
 def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bool = True) -> duckdb.DuckDBPyConnection:
     """In-memory DuckDB with one view per dataset that has data.
 
@@ -244,6 +257,12 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
                     w += f" and ts < {_day_ms(GOLD_OLD_HIDDEN_FROM)}"
             con.execute(f"create view {ds} as select * from read_parquet('{src}', hive_partitioning={str(hive).lower()}, "
                         f"union_by_name=true){w}")
+    for ds, pattern in JP225_DATASETS.items():
+        if any(data_dir.glob(pattern)):
+            a, b = (_day_ms(d) for d in JP225_SEALED)
+            w = f" where ts < {jp225_visible_end_ms()} and (ts < {a} or ts >= {b})" if respect_cutoff else ""
+            con.execute(f"create view {ds} as select * from read_parquet('{(data_dir / pattern).as_posix()}', "
+                        f"hive_partitioning=false, union_by_name=true){w}")
     # HL builder-code fills (data/builder_fills.py): cut like the HL-collected data (the research holdout), not like
     # the bulk data: the files start ~2025-12, so a reserved newest year would leave research nothing (human
     # decision 2026-12-16). Hypotheses on them are judged by the gate holdout, the forward ledger and paper.

@@ -5,7 +5,8 @@ from pathlib import Path
 from botterter.agent import research as R
 
 ROOT = Path(__file__).resolve().parents[1]
-MARKERS = {"hl": "## Writing a strategy", "eq": "moomoo stage 2", "fx": "Third domain: MT5", "gold": "GOLD EA lane"}
+MARKERS = {"hl": "## Writing a strategy", "eq": "moomoo stage 2", "fx": "Third domain: MT5", "gold": "GOLD EA lane",
+           "jp225": "# Nikkei 225 research lane (rules)"}
 
 
 def test_each_domain_prompt_carries_only_its_own_rules():

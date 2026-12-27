@@ -407,6 +407,9 @@ def run(args) -> None:
         if args.arg == "worker":
             setup_logging(s.log_dir, "fx_gold_worker")
         gold_run(args, cfg)
+    elif a == "jp225":
+        from .jp225.cli import run as jp225_run
+        jp225_run(args, cfg)
     elif a == "sweep":
         setup_logging(s.log_dir, "fx_sweep")
         from .lab import sync_sweep

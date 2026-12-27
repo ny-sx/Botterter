@@ -708,6 +708,9 @@ async def run_ops(settings: Settings) -> None:
     from .gold_watch import GoldWatch
 
     gold_watch = GoldWatch(settings, events)              # GOLD EA lane (2026-12-20): the GOLD channels only
+    from .jp225_watch import Jp225Watch
+
+    jp225_watch = Jp225Watch(events)                      # Nikkei 225 research (2026-12-27): posts with GOLD's
     from . import gold_panel
     from .autofix_watch import AutofixWatch
 
@@ -720,7 +723,7 @@ async def run_ops(settings: Settings) -> None:
     tasks = {"paper": paper.run, "monitor": monitor.run, "live": live.run, "live_guard": live.guard,
              "live_monitor": live_monitor.run, "venue_watch": venue_watch.run, "event_paper": event_paper.run, "fast_lane": fast.run,
              "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run, "fx_watch": fx_watch.run,
-             "gold_watch": gold_watch.run, "autofix_watch": autofix_watch.run}
+             "gold_watch": gold_watch.run, "jp225_watch": jp225_watch.run, "autofix_watch": autofix_watch.run}
     if gold_app is not None:
         from .gold_app.fan import fan
 
