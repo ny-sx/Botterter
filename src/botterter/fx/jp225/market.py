@@ -87,11 +87,11 @@ def _load(era: str, data_dir: Path | None = None) -> Market:
         jp = con.execute(f"select {cols}, spread from fx_jp225_m1 where ts >= ? and ts < ? order by ts", [a, b]).df()
         ctx = {v: con.execute(f"select {cols} from fx_jp225_ctx where symbol like ? and ts >= ? and ts < ? order by ts",
                               [f"{k}%", a, b]).df() for k, v in CONTEXT.items()}
-        events, schedule = _events(con, a, b)
+        if jp.empty or any(f.empty for f in ctx.values()):
+            raise ValueError("no bars: `botterter fx jp225 bars` reads them")
+        events, schedule = _events(con, int(jp["ts"].iloc[0]), b)     # the calendar begins years before the bars
     finally:
         con.close()
-    if jp.empty or any(f.empty for f in ctx.values()):
-        raise ValueError("no bars: `botterter fx jp225 bars` reads them")
     return Market(jp=pd.concat([jp, tokyo(jp["ts"].to_numpy())], axis=1), events=events, schedule=schedule, **ctx)
 
 
