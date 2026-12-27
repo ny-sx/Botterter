@@ -1,0 +1,40 @@
+# The frozen GOLD bundle, version 1 (human decision 2026-12-27; wiki/fx_gold/bundle_v1.md, the discussion in
+# wiki/fx_gold/prereg_20261227_design.md). Record only: no order, no lot and no promotion depends on it.
+# NEVER change a value before the last look: another bundle is another version with its own start.
+version: 1
+start: "2026-12-28"          # server day (a Monday): only positions opened from here on count
+look_every_weeks: 13
+max_weeks: 104               # no pass by then: the bundle ends
+pass_t: 2.3                  # false passes over all 8 looks 4.9 % (20,000 resamples of the weeks since 2024)
+stop_t: -1.5
+# The usual weekly swing (standard deviation, R; 2024-01 .. 2026-09-24, 143 weeks) that puts everything on one scale:
+# a module's R / sd, the mean of its kind / sd, the mean of the five kinds / bundle_sd
+bundle_sd: 0.563
+kinds:
+  levels:
+    sd: 0.745
+    modules:
+      gold_level_break_vol_be75: {version: 173bfe86f3af, sd: 2.437}
+      gold_level_break_hv: {version: 0ae80523f831, sd: 3.136}
+      gold_round_asia: {version: 6ba7ea6bc9e6, sd: 2.838}
+  days:
+    sd: 0.898
+    modules:
+      gold_slow_pool: {version: 215e9a1e4698, sd: 6.004}
+      gold_week_stretch: {version: 72dbded6764f, sd: 2.664}
+  asia:
+    sd: 0.701
+    modules:
+      gold_asia_follow: {version: 925b676e105a, sd: 1.863}
+      gold_asia_impulse: {version: b667e36d4998, sd: 2.664}
+  intraday:
+    sd: 0.635
+    modules:
+      gold_psar_vol: {version: 43be4c596297, sd: 2.773}
+      gold_kama_vol: {version: dd747e4f005e, sd: 2.999}
+      gold_h1_bb_follow_h: {version: 8d6a5a35fd89, sd: 2.001}
+  back:
+    sd: 0.734
+    modules:
+      gold_bb_reentry: {version: 2669d1826da1, sd: 3.137}
+      gold_lowvol_fade: {version: 19b9f95222bf, sd: 2.036}

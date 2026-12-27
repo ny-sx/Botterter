@@ -34,6 +34,7 @@ botterter fx gold gate            the one gate run of a file version -> queued -
 botterter fx gold worker          (operating PC, every 15 min) journal scan -> taints, gate jobs, forward host, evaluation
 botterter fx gold replace a:b     (operating PC, a human's decision) the waiting module b runs in the forward host instead of a
 botterter fx gold exclude <pos>   (operating PC, a human's decision) a forward trade that the kill switch closed does not count
+botterter fx gold bundle          (operating PC, read-only) the frozen bundle's score, a result only from its look dates on (`bundle_v1.md`)
 botterter fx gold live --rehearse (operating PC, a human) the live lane on a demo account (`gold_live_runbook.md`); --off ends it
 state/fx/gold/                    registry.sqlite (records), runs/ (raw tester logs, holdout included: hidden from agents),
                                   modules/ (pinned gated files), manual/ (manual test packages), live/ (live builds)
