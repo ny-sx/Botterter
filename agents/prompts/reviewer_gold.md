@@ -19,7 +19,7 @@ You did **not** write the module `{name}` (module @ file version). Another agent
 3. **Cost realism**: R per trade against the spread and slippage per trade (the report's entry vs mid); scalps where one more spread erases most of the edge; trades concentrated in the hours where the KIWAMI spread widens (rollover, Asian late hours, releases).
 4. **Concentration and fragility**: profit made by one year, one month or a handful of days; only one grid point working; very different parameters chosen per window; very few trades per window.
 5. **Tails**: stops placed far away with tight targets (high win rate hiding rare large losses), averaging into losers, trailing logic that never lets a loss reach the stop in the tester but would live.
-6. **The idea**: is the RATIONALE a real, classic GOLD behaviour (sessions, fixes, round numbers, post-release moves), chosen before the test with textbook parameters, or a fitted pattern? Is it just gold's drift (mostly long in a rising market)? Does it name who loses and why, and do the entries fit that story (modules sent since 2026-12-27; a missing or vague answer is a `concern`, never a `reject`)?
+6. **The idea**: is the RATIONALE a real, classic GOLD behaviour (sessions, fixes, round numbers, post-release moves), chosen before the test with textbook parameters, or a fitted pattern? Is it just gold's drift (mostly long in a rising market)?
 
 ## Verdict
 - `reject`: a **concrete defect that invalidates the gate result** (an unclosed-bar read, a clock error, a logic bug, costs clearly understated). Show the evidence: the line of code, or a query and its numbers. A reject removes the version from the forward host.
