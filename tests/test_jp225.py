@@ -65,7 +65,7 @@ def lake(root, lift: float = 0.0, days: int = 260):
             p.mkdir(parents=True, exist_ok=True)
             d.to_parquet(p / f"{start[:7]}.parquet", index=False)
     (root / "fx_calendar").mkdir()
-    pd.DataFrame({"ts": [ms("2019-03-15 03:00"), ms("2022-03-18 03:00"), ms("2024-03-19 03:30")], "currency": "JPY",
+    pd.DataFrame({"ts": [ms("2015-01-21 03:00"), ms("2019-03-15 03:00"), ms("2022-03-18 03:00"), ms("2024-03-19 03:30")], "currency": "JPY",
                   "event_code": "boj-interest-rate-decision", "importance": 3, "actual": 0.1, "forecast": 0.1,
                   "prev": 0.0}).to_parquet(root / "fx_calendar" / "calendar.parquet", index=False)
     return root
@@ -178,6 +178,11 @@ def test_looking_ahead_is_found_and_not_counted(tmp_path):
         with pytest.raises(lab.IdeaError, match="future"):
             reg.test(idea, "", J, lake(tmp_path / "data"))
         assert reg.trials() == []
+
+
+def test_releases_before_the_first_bar_are_left_out(tmp_path):
+    """Found 2026-12-27 on the real calendar, which begins in 2015: the holiday table does not."""
+    assert mk.load("old", lake(tmp_path)).events.ts.tolist() == [ms("2019-03-15 03:00")]
 
 
 def test_a_release_is_unknown_before_its_time_but_its_day_is_known(tmp_path):
