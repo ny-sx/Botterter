@@ -48,9 +48,10 @@ from .tester import Launcher
 
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
-           "exclude", "live", "resume", "restart-live", "comments", "kill", "history", "screen", "done")
+           "exclude", "live", "resume", "restart-live", "comments", "kill", "history", "screen", "done",
+           "bundle")
 OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "exclude", "live", "resume", "restart-live",
-                  "kill", "done")
+                  "kill", "done", "bundle")
 
 
 def _need(arg: str | None, usage: str) -> str:
@@ -324,6 +325,9 @@ def run(args, cfg: dict) -> None:
         elif action == "exclude":
             from .excluded import exclude
             print(exclude(_need(arg2, "exclude <position id>[,<position id>...]"), g, root))
+        elif action == "bundle":
+            from .bundle import status_text as bundle_text
+            print(bundle_text(g, root), end="")
         elif action == "done":
             from ...ops.gold_app.asks import close_work, waiting_work
             waiting = [] if arg2 else [f"{w['key']}: {w['title']} | {w['text']}" for w in waiting_work(root)]
