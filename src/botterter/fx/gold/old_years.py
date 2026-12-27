@@ -15,6 +15,8 @@ refused those for too few trades in its 90 holdout days. Since then:
   charges the share of the stop distance that a round trip costs in the module's own gate log (figures);
 - the gate asks for 2021-2023 when a module has too few holdout trades for its usual rule (gate.finish_job); every other
   pass is run afterwards by the worker (check_passes), for the question whether it goes live;
+- since 2026-12-27 a version whose t of 2021-2023 is below gold.forward.old_years_min_t, or not measured, needs a
+  higher unseen t before a human is asked about it (forward.needed_t); reports/ do not say which ones;
 - the figures of 2021-2023 stay in state/ and Discord: reports/ and the wiki only say whether they are above 0.
 """
 from __future__ import annotations
@@ -197,7 +199,8 @@ def line(fig: dict, research: bool) -> str:
 
 
 def text_ja(fig: dict | None) -> str:
-    """For the question whether a module goes live (human decision 2026-12-24: to weigh, not a condition)."""
+    """For the question whether a module goes live, to weigh (human decision 2026-12-24); 2021-2023 also sets the unseen t
+    that the question needs (forward.needed_t, 2026-12-27)."""
     if fig is None:
         return "\n古い年（2018 年 7 月〜2023 年）の検査は、まだ終わっていません。"
     s, h = fig["seen"], fig["hidden"]
@@ -215,7 +218,7 @@ def write_report(reg: GoldRegistry, root: Path | None = None) -> Path:
 
     lines = ["# GOLD EA: 古い年（2018 年 7 月〜2023 年）での成績", "",
              "ゲートが選んだ設定のまま、XM の 1 分足をテスターで動かした結果です（コストは今と同じ割合）。"
-             "2021〜2023 年は研究に見せない期間なので、プラスかどうかだけを書きます。合否には使いません"
+             "2021〜2023 年は研究に見せない期間なので、プラスかどうかだけを書きます。ゲートの合否には使いません"
              "（最終確認期間の取引が少ない戦略だけは、ゲートで 2021〜2023 年がプラスであることが条件です）。", "",
              "| 戦略 | 版 | 状態 | 2018 年 7 月〜2020 年の 1 回平均 | 回数 | プラスの年 | 2021〜2023 年 |",
              "|---|---|---|---:|---:|---|---|"]

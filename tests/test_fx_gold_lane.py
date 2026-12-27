@@ -210,7 +210,8 @@ def test_the_forward_confirms_the_gate_in_weeks_without_an_e_value_proof(tmp_pat
     although its e-value is far from 20."""
     cfg, g = _fwd_cfg(tmp_path, root)
     assert (g["forward"]["min_days"], g["forward"]["min_trades"], g["forward"]["confirm_e_short_max"]) == (20, 30, 5)
-    m = _passed(root, summary={"avg_r_per_trade": 0.1, "oos_max_dd_r": -15.0, "unseen": {"n": 60, "r": 20.0}})
+    m = _passed(root, summary={"avg_r_per_trade": 0.1, "oos_max_dd_r": -15.0, "unseen": {"n": 60, "r": 20.0},
+                               "old_years": {"hidden": {"t": 1.2}}})
     start = date(2026, 9, 1)
     magic = _enter(root, m, _srv_s(start, 6) - 3 * 3600)
     deals, trades = _forward_data(start, 15, magic, 0.1, seed=1)
@@ -234,7 +235,7 @@ def test_the_confirmation_needs_cost_drawdown_and_no_shortfall():
     g = {"forward": dict(_DEFAULTS["forward"])}
     ok = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 20,
           "closes": 30, "cost_ratio": 1.0, "r": 4.0, "calendar_days": 28, "live_closes": 30, "live_r": 4.0,
-          "unseen_t": 1.5}
+          "unseen_t": 1.5, "need_t": 1.5}
     assert FW.decide(ok, g)[0] == "alarm"
     for change in ({"days": 19}, {"closes": 29}, {"cost_ratio": 1.6}, {"cost_ratio": None}, {"dd_r": -11.0},
                    {"e_short": 5.0}, {"live_closes": 29}, {"live_r": 0.0}, {"unseen_t": 1.49}, {"unseen_t": None},
@@ -280,7 +281,7 @@ def test_the_reasons_of_the_forward_lane_are_those_of_the_old_records():
     g = {"forward": dict(_DEFAULTS["forward"])}
     row = {"removed": False, "status": "forward", "gate_dd_r": -9.2, "dd_r": -3.1, "e_short": 0.4, "days": 21,
            "closes": 33, "cost_ratio": 1.05, "r": 2.0, "calendar_days": 29, "live_closes": 33, "live_r": 2.0,
-           "r_trades": 33, "unseen_t": 1.6}
+           "r_trades": 33, "unseen_t": 1.6, "need_t": 1.5}
     met = "標準: 21 営業日・決済 33 回・+2.0 R。取引コストはバックテストの 1.05 倍、下落 -3.1 R"
     late = {**row, "unseen_t": 0.8, "calendar_days": 120, "live_closes": 12}
     for change, want in (({}, ("alarm", met + "（ゲートでは -9.2 R）")), ({"gate_dd_r": None}, ("alarm", met)),
@@ -984,7 +985,7 @@ def test_the_forward_status_lists_each_version_with_trades_and_pnl(tmp_path, roo
     wins = sum(x["profit"] > 0 for x in pos)
     assert f"- `{m.name}`：" in text and f"決済 {len(pos)} 回（勝ち {wins}）" in text
     assert f"{net:+,.0f} 円" in text and "口座残高 3,001,234 円" in text and "動いている戦略 1 本（枠 1/30）" in text
-    assert re.search(r" 回・強さ t [-\d.]+/1\.5\n  📝 M5：順張り", text)                       # what it does, under its figures (here from the header)
+    assert re.search(r" 回・強さ t [-\d.]+/2\.0\n  📝 M5：順張り", text)                       # what it does, under its figures (here from the header)
     today = [x for x in pos if FW.server_date(x["time"], g.get("server_time", "ny_close"))
              == FW.server_date(now, g.get("server_time", "ny_close"))]
     assert today and f"、今日 {sum(x['profit'] for x in today):+,.0f} 円" in text   # today's closes count here
@@ -1062,7 +1063,8 @@ def test_the_gate_evidence_sets_the_forward_length():
 
     g = {"forward": fw}
     row = {"removed": False, "status": "forward", "gate_dd_r": -10.0, "dd_r": -3.0, "e_short": 1.0, "days": 10,
-           "closes": 20, "cost_ratio": 1.0, "r": 2.0, "calendar_days": 14, "live_closes": 80, "live_r": 2.0, "unseen_t": 1.6}
+           "closes": 20, "cost_ratio": 1.0, "r": 2.0, "calendar_days": 14, "live_closes": 80, "live_r": 2.0, "unseen_t": 1.6,
+           "need_t": 1.5}
     ev, why = FW.decide({**row, "tier": "strong"}, g)
     assert ev == "alarm" and why.startswith("強い合格")
     assert FW.decide({**row, "tier": "strong", "closes": 19}, g) == (None, "")
