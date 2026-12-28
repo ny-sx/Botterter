@@ -52,6 +52,17 @@ EQ_DATASETS = {
 JP225_DATASETS = {"fx_jp225_m1": "fx_jp225_m1/*.parquet", "fx_jp225_ctx": "fx_jp225_ctx/*/*.parquet"}
 JP225_SEALED = ("2021-01-01", "2024-01-01")        # [from, to)
 JP225_HOLDOUT_DAYS = 90
+# Major currencies lane (fx/majors, 2026-12-28): XM's M1 bars of the traded and the observed pairs. The sealed years lie
+# in a dataset of their own, whose view exists only for who asks for it (respect_cutoff=False: lab.seal_idea);
+# the newest days and the years with daily bars among the minutes (2017 to 2018-09) are not even read from the terminal
+MAJORS_VIEW, MAJORS_SEALED_VIEW = "fx_majors_m1", "fx_majors_sealed"
+MAJORS_FROM = "2018-10-01"
+MAJORS_SEALED = (("2015-01-01", "2017-01-01"), ("2021-01-01", "2024-01-01"))        # [from, to)
+MAJORS_HOLDOUT_DAYS = 90
+# set by agent/majors_run.py for its research runs: the other datasets with currency prices, which show the sealed years
+# and the newest days, have no view there
+MAJORS_RUN_ENV = "BOTTERTER_MAJORS_RUN"
+MAJORS_HIDDEN_VIEWS = ("fx_bars", "fx_quotes", "fx_duka", "usdjpy", *JP225_DATASETS)
 # (human decision 2026-12-24) research sessions see the old GOLD# bars up to here: 2021-2023 are kept unseen, the gate
 # checks the modules with few trades on them (fx/gold/old_years.py)
 GOLD_OLD_VIEW = "fx_gold_m1_old"
@@ -200,6 +211,27 @@ def jp225_visible_end_ms(now_ms: int | None = None) -> int:
     return (now // 86_400_000 - JP225_HOLDOUT_DAYS) * 86_400_000
 
 
+def majors_visible_end_ms(now_ms: int | None = None) -> int:
+    """The UTC midnight MAJORS_HOLDOUT_DAYS ago: nothing of the major currencies lane is read or shown from there on."""
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    return (now // 86_400_000 - MAJORS_HOLDOUT_DAYS) * 86_400_000
+
+
+def _majors_views(con: duckdb.DuckDBPyConnection, data_dir: Path, respect_cutoff: bool) -> None:
+    for ds in (MAJORS_VIEW, MAJORS_SEALED_VIEW):
+        if not any(data_dir.glob(f"{ds}/*/*.parquet")) or (respect_cutoff and ds == MAJORS_SEALED_VIEW):
+            continue
+        w = ""
+        if respect_cutoff:         # also a file in the wrong folder shows nothing
+            w = f" where ts >= {_day_ms(MAJORS_FROM)} and ts < {majors_visible_end_ms()}" + "".join(
+                f" and (ts < {_day_ms(a)} or ts >= {_day_ms(b)})" for a, b in MAJORS_SEALED)
+        con.execute(f"create view {ds} as select * from read_parquet('{(data_dir / ds).as_posix()}/*/*.parquet', "
+                    f"hive_partitioning=false, union_by_name=true){w}")
+    if respect_cutoff and os.environ.get(MAJORS_RUN_ENV):
+        for ds in MAJORS_HIDDEN_VIEWS:
+            con.execute(f"drop view if exists {ds}")
+
+
 def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bool = True) -> duckdb.DuckDBPyConnection:
     """In-memory DuckDB with one view per dataset that has data.
 
@@ -263,6 +295,7 @@ def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bo
             w = f" where ts < {jp225_visible_end_ms()} and (ts < {a} or ts >= {b})" if respect_cutoff else ""
             con.execute(f"create view {ds} as select * from read_parquet('{(data_dir / pattern).as_posix()}', "
                         f"hive_partitioning=false, union_by_name=true){w}")
+    _majors_views(con, data_dir, respect_cutoff)
     # HL builder-code fills (data/builder_fills.py): cut like the HL-collected data (the research holdout), not like
     # the bulk data: the files start ~2025-12, so a reserved newest year would leave research nothing (human
     # decision 2026-12-16). Hypotheses on them are judged by the gate holdout, the forward ledger and paper.

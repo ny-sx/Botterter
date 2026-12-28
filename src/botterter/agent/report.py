@@ -249,7 +249,7 @@ def _fx_pipeline_lines() -> list[str]:
     return out
 
 
-JP225_STATUS_JA = {"test failed": "不合格", "test passed": "研究期間に合格", "seal passed": "封印期間にも合格",
+LANE_STATUS_JA = {"test failed": "不合格", "test passed": "研究期間に合格", "seal passed": "封印期間にも合格",
                    "seal failed": "封印期間で不合格"}
 
 
@@ -258,8 +258,19 @@ def _jp225_pipeline_lines() -> list[str]:
     from ..fx.jp225.settings import load_jp225_settings
     from ..fx.settings import load_fx_settings
 
-    lim = load_jp225_settings(load_fx_settings())["limits"]
-    with Jp225Registry() as reg:
+    return _lane_lines(Jp225Registry, load_jp225_settings(load_fx_settings())["limits"])
+
+
+def _majors_pipeline_lines() -> list[str]:
+    from ..fx.majors.registry import MajorsRegistry
+    from ..fx.majors.settings import load_majors_settings
+
+    return _lane_lines(MajorsRegistry, load_majors_settings()["limits"])
+
+
+def _lane_lines(registry, lim: dict) -> list[str]:
+    """A research-only lane: what was tried and looked at, against its limits."""
+    with registry() as reg:
         t, s, why = reg.trials(), reg.seals(), reg.stop_reason(lim)
     out = [f"- 試した案: {len(t)} 件（上限 {lim['tests']} 件）、研究期間に合格 {sum(r['passed'] for r in t)} 件",
            f"- 封印期間での確認: {len(s)} 回（上限 {lim['seals']} 回）、合格 {sum(r['passed'] for r in s)} 件"]
@@ -271,10 +282,12 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
     path.parent.mkdir(parents=True, exist_ok=True)
     day = datetime.fromtimestamp(rec.started, tz=JST).strftime("%Y-%m-%d %H:%M")
     eq = domain == "eq"
-    ja = domain in ("eq", "fx", "gold", "jp225")         # the equity, FX, GOLD and Nikkei 日報 are written in plain Japanese
-    status_ja = {"fx": FX_STATUS_JA, "gold": GOLD_STATUS_JA, "jp225": JP225_STATUS_JA}.get(domain, EQ_STATUS_JA)
+    ja = domain != "hl"         # the equity, FX, GOLD, Nikkei and currencies 日報 are written in plain Japanese
+    status_ja = {"fx": FX_STATUS_JA, "gold": GOLD_STATUS_JA, "jp225": LANE_STATUS_JA,
+                 "majors": LANE_STATUS_JA}.get(domain, EQ_STATUS_JA)
     title = {"eq": "株（moomoo / 米国株）日報", "fx": "FX（MT5 / XM）日報",
-             "gold": "GOLD EA（MT5 / XM KIWAMI極）日報", "jp225": "日経225 研究日報"}.get(domain, "日報")
+             "gold": "GOLD EA（MT5 / XM KIWAMI極）日報", "jp225": "日経225 研究日報",
+             "majors": "主要通貨 研究日報"}.get(domain, "日報")
     lines = [f"# {title} {day}（{'実行ID' if ja else 'agent run'} `{rec.run_id}`）", ""]
     if rec.warnings:
         lines += ["## ⚠ 要確認", *(warnings_ja(rec.warnings) if ja else [f"- {w}" for w in rec.warnings]), ""]
@@ -305,8 +318,10 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
     lines.append("")
 
     if ja:
-        head = {"eq": "## 全体の状況（株）", "gold": "## 全体の状況（GOLD EA）", "jp225": "## 全体の状況（日経225）"}.get(domain, "## 全体の状況（FX）")
-        fn = {"eq": _eq_pipeline_lines, "gold": _gold_pipeline_lines, "jp225": _jp225_pipeline_lines}.get(domain, _fx_pipeline_lines)
+        head = {"eq": "## 全体の状況（株）", "gold": "## 全体の状況（GOLD EA）", "jp225": "## 全体の状況（日経225）",
+                "majors": "## 全体の状況（主要通貨）"}.get(domain, "## 全体の状況（FX）")
+        fn = {"eq": _eq_pipeline_lines, "gold": _gold_pipeline_lines, "jp225": _jp225_pipeline_lines,
+              "majors": _majors_pipeline_lines}.get(domain, _fx_pipeline_lines)
         try:
             lines += [head, "", *fn(), ""]
         except Exception as e:  # noqa: BLE001 - the report must still be written
@@ -325,7 +340,8 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
         lines.append("")
 
     runs = _runs(30, {"eq": "eq_agent_runs.jsonl", "fx": "fx_agent_runs.jsonl",
-                      "gold": "gold_agent_runs.jsonl", "jp225": "jp225_agent_runs.jsonl"}.get(domain, "agent_runs.jsonl"))
+                      "gold": "gold_agent_runs.jsonl", "jp225": "jp225_agent_runs.jsonl",
+                      "majors": "majors_agent_runs.jsonl"}.get(domain, "agent_runs.jsonl"))
     cost = sum(r.get("cost_usd_equiv") or 0 for r in runs)
     tested = sum(len(r.get("strategies", [])) for r in runs)
     passed = sum(1 for r in runs for s in r.get("strategies", []) if s.get("to") == "paper")
@@ -334,7 +350,7 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
             tested, passed = _gold_gate_counts(30)
         except Exception:  # noqa: BLE001 - the report must still be written
             tested = passed = "?"
-    if domain == "jp225":      # no gate: what counts is the research bars
+    if domain in ("jp225", "majors"):  # no gate: what counts is the research bars
         passed = sum(1 for r in runs for s in r.get("strategies", []) if s.get("to") != "test failed")
     if ja:
         lines += ["## コスト（過去30日）", "",

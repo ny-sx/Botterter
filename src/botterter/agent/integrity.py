@@ -29,6 +29,7 @@ PROTECTED_GLOBS = [
     "config/moomoo.yaml",              # moomoo equity domain settings (2026-12-15)
     "config/moomoo_risk_limits.yaml",  # moomoo allotment: the human's money shares that account
     "config/fx.yaml",                  # MT5 / XM domain settings: terminals, bridges, server clock (2026-12-18)
+    "config/fx_majors.yaml",           # the major currencies lane: its limits, costs and pass lines (2026-12-28)
     "config/fx_risk_limits.yaml",      # MT5 money limits (stage 3/4; protected before it exists)
     "config/fx_gold_risk_limits.yaml",  # the GOLD EA lane's money rules, compiled into every EA (2026-12-20)
     "mql5/**/*",                       # MQL5 code that runs inside the MT5 terminals (calendar export, GOLD EA
@@ -139,6 +140,8 @@ APPEND_ONLY = {
     "state/fx/gold/comments.sqlite": {"comments": "id", "answers": "id"},
     # Nikkei 225 lane (2026-12-27): every measured idea and every look at the sealed years
     "state/jp225/registry.sqlite": {"trials": "id", "seals": "id"},
+    # major currencies lane (2026-12-28): the same
+    "state/majors/registry.sqlite": {"trials": "id", "seals": "id"},
 }
 
 

@@ -346,10 +346,20 @@ def gold_lines(root: Path = PROJECT_ROOT) -> list[str]:
 
 
 def jp225_lines(root: Path = PROJECT_ROOT) -> list[str]:
-    """The ideas that passed the research bars; the lane has nothing that trades."""
     from ..fx.jp225.registry import Jp225Registry
 
-    with Jp225Registry(root) as reg:
+    return _lane_lines(Jp225Registry, root)
+
+
+def majors_lines(root: Path = PROJECT_ROOT) -> list[str]:
+    from ..fx.majors.registry import MajorsRegistry
+
+    return _lane_lines(MajorsRegistry, root)
+
+
+def _lane_lines(registry, root: Path) -> list[str]:
+    """The ideas that passed the research bars; a research-only lane has nothing that trades."""
+    with registry(root) as reg:
         good, sealed = [r for r in reg.trials() if r["passed"]], {r["version"]: r["passed"] for r in reg.seals()}
     words = {None: "封印期間での確認はまだ", 1: "封印期間にも合格", 0: "封印期間で不合格"}
     return ["**■ 研究期間に合格した案**"] + ([f"- `{r['name']}`：{words[sealed.get(r['version'])]}" for r in good] or ["- なし"])
@@ -357,13 +367,14 @@ def jp225_lines(root: Path = PROJECT_ROOT) -> list[str]:
 
 # ---- entry point --------------------------------------------------------------------------------------------------
 TITLES = {"hl": "HL（暗号資産）", "eq": "株（moomoo・米国株）", "fx": "FX（MT5・XM）", "gold": "GOLD EA（MT5・XM KIWAMI極）",
-          "jp225": "日経225（研究だけ）"}
+          "jp225": "日経225（研究だけ）", "majors": "主要通貨（研究だけ）"}
 
 
 def build(domain: str, root: Path = PROJECT_ROOT, now: float | None = None) -> str:
     when = datetime.fromtimestamp(now, tz=JST) if now else datetime.now(JST)
     title = TITLES[domain]
-    body = {"hl": hl_lines, "eq": eq_lines, "fx": fx_lines, "gold": gold_lines, "jp225": jp225_lines}[domain](root)
+    body = {"hl": hl_lines, "eq": eq_lines, "fx": fx_lines, "gold": gold_lines, "jp225": jp225_lines,
+            "majors": majors_lines}[domain](root)
     return "\n".join([f"📋 **戦略の現状：{title}**（{when:%m/%d %H:%M}）", "", *body]) + "\n"
 
 

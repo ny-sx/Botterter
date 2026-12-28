@@ -155,7 +155,7 @@ STARTS = ("import botterter.cli, botterter.ops.app, botterter.ops.discord_bot, b
           "import botterter.ops.live, botterter.ops.live_monitor, botterter.ops.venue_watch, botterter.ops.events\n"
           "import botterter.ops.fastlane, botterter.ops.eq_runtime, botterter.ops.equity_watch, botterter.equity.gate\n"
           "import botterter.ops.eq_discord, botterter.ops.fx_watch, botterter.ops.gold_watch\n"
-          "import botterter.ops.jp225_watch\n"
+          "import botterter.ops.jp225_watch, botterter.ops.majors_watch\n"
           "import botterter.ops.gold_panel, botterter.ops.gold_manual, botterter.ops.gold_app.fan\n"
           "from botterter.config import PROJECT_ROOT, load_settings\nload_settings()\n"
           "from botterter.fx.gold.settings import load_gold_limits, load_gold_settings\n"
