@@ -210,7 +210,7 @@ the backtest) < 5, the forward's own net in R > 0 (added the same day: e(far bel
 trade, which the recent-weighted gate lets be ≤ 0, e.g. gold_lowvol_fade −0.02 R), unseen t ≥ 1.5 ("The evidence behind a
 live candidate" below) → one question on the GOLD approvals channel (本番に昇格 / 見送り, admins; the GOLD channel when it is
 not set). **Removed**: drawdown in R beyond 2 × the gate's, e(far below) ≥ 20, while every slot is taken its own net in
-R ≤ 0 after 20 business days (`early_remove_days`), no candidacy after 120 days (a slow pass: 180), a 見送り, an independent
+R ≤ 0 after 20 business days (`early_remove_days`), no candidacy after 364 days (since 2026-12-28; 120, a slow pass 180, before), a 見送り, an independent
 reviewer's reject, a strong pass that takes its slot, or a human's replacement by a waiting version
 (`fx gold replace <old>:<new>`, since 2026-12-24: the new one gets the free slot first and starts its own forward record;
 answering the question on Discord does not run it, a human runs the command).
@@ -227,12 +227,21 @@ answering the question on Discord does not run it, a human runs the command).
   become a candidate (before: 56 %), of those with half of it 41 % (44 %), of those without an edge 21 % (31 %).
 - **Slow passes** (the gate's `slow`: 15 .. 49 holdout trades; `gold.forward.slow`, `rules_for`): at about 0.3 trades a day a
   weak one could never reach 60 closes in 120 days, a standard one 30 in about one case of ten. Theirs: 20 / 40 / 60 business
-  days and 8 / 12 / 18 closes (strong / standard / weak), 180 days, no early removal. Of the standard ones 45 % as good as
+  days and 8 / 12 / 18 closes (strong / standard / weak), 180 days (364 since 2026-12-28), no early removal. Of the standard ones 45 % as good as
   their backtest become a candidate, 22 % without an edge.
 - **At most 3 modules on the real account** (`gold.live.max_modules`; approved ones count): 本番に昇格 is refused for a
   fourth until a human takes one out. The cap on the open risk (3 %) counts a trade of 0.01 lot that risks more than 1 % as
   1 %, so the real open risk goes above it: at 300,000 JPY up to 10 % with 3 modules, 14 % with 5, 21 % with 11 in a year of
   the forward modules. Raise it when the balance has grown.
+
+### Up to 52 weeks on the demo (human decision 2026-12-28)
+- **Why**: a module with a real but ordinary edge (annual Sharpe 1) was mostly removed at day 120 before it could show it. Simulated
+  per 1,000 ideas: candidates with an edge 95 → 156, without one 2.5 → 4.2, so the share of the good ones stays the same
+  (`wiki/fx_gold/prereg_20261228_robust_gate.md`). Slots become free more slowly.
+- **Rule**: `max_days` 364 calendar days for every version, also those on the demo that day. Looks (`look_days`): as before up to
+  business day `late_from_days` (85, slow passes 130: about where the old limits were), then every `late_look_every_days` (20)
+  from the last of those. Weak: 40, 50, 60, 70, 80, 100, 120 ... 240 (52 weeks are at most 260 business days). Nothing about the looks before the old limits changed.
+- Every other candidate and removal rule is the same: unseen t, closes, cost, drawdown, removal at 2 × the drawdown.
 
 **Left out of the record** (human request 2026-12-24, `fx/gold/excluded.py`): a forward trade that a human closed with the
 kill switch, after `fx gold exclude <position id>`. Only the close reason `kill` is accepted: what the module, its stop or
@@ -305,7 +314,25 @@ the other ten on the forward weak.
 Same day: research runs must show that an idea beats the random H4-direction busy-bar baseline (+0.03 R a trade) and
 overlaps the forward modules little before it gets a module (`research/gold_lib.py` `vs_placebo`, `overlap`), and the
 holdout figures that research runs had copied from the old gate reports were removed from the wiki, the research log,
-the 日報 and the reviews (commit 817bc14).
+the 日報 and the reviews (commit 817bc14). How the baseline is judged changed on 2026-12-28:
+
+### The research bar: stable instead of high (human decision 2026-12-28)
+Until then an idea had to beat 90 % of the random draws over the whole data since 2024. A high result chosen among hundreds of
+ideas is mostly luck: of 34,776 library rules the high but unstable ones made +0.001 R a trade in the next period, the stable
+ones with a middling result +0.040 R (`wiki/fx_gold/prereg_20261228_robust_gate.md`, with its weak points). Now all of:
+- at least 70 % of the draws over the whole data since 2024 (`vs_placebo`), and R above 0 in the newest 180 days (as before);
+- at least two thirds of the half years since 2024 above 0 (5 trades or more to count, at least 4 half years);
+- 4 to 6 neighbouring settings, named before looking, each with one change: mean t since 2024 above 0.5. They are never
+  chosen, so they are no ideas of their own and the DSR does not count them.
+
+The last two are `robust` in `src/botterter/fx/gold/robust.py` (not in `research/`: a run cannot move its own bar). The machine
+screen still lists its leads by 90 % of the draws, which only keeps the list of 5,184 combinations short: a lead meets the bar
+above like any idea.
+
+### How often the hidden days were used (human decision 2026-12-28)
+With every version judged on the same hidden days a pass is a little more likely to be luck. The gate report therefore counts the
+versions judged so far on a holdout that overlaps its own by at least half (`holdout_uses` in `fx/gold/registry.py`; a count, no
+figures, no part of the pass rule). Looks outside the gate stand in `wiki/fx_gold/hidden_use.md`, one line each.
 
 ### The evidence behind a live candidate (human decision 2026-12-24, after a review of the way to live)
 - **Why**: research chooses its ideas on all the days before the holdout, so a positive walk-forward says little about a
