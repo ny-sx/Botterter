@@ -22,6 +22,8 @@ JST_MS = 9 * 3_600_000
 MIN_MS = 60_000
 CASH_CLOSE_LATER_FROM = date(2024, 11, 5)          # Tokyo closes at 15:30 instead of 15:00 since that day
 CONTEXT = {"US500Cash": "us500", "US100Cash": "us100", "USDJPY": "usdjpy"}
+HOUR_MS = 3_600_000
+HOURLY_RUN = 6                                     # so many bars in a row an hour apart are no M1 bars
 RANGE_BARS = 480                                   # M15 bars, about five trading days (GOLD's old_years.py does the same)
 
 
@@ -65,6 +67,20 @@ def era_range(era: str) -> tuple[int, int]:
     return {"old": (0, a), SEALED: (a, b), "new": (b, jp225_visible_end_ms())}[era]
 
 
+def without_hourly(bars: pd.DataFrame) -> pd.DataFrame:
+    """The bars without stretches of hourly ones. The terminal gives USDJPY from 2018-05-02 to 2018-09-27 as one bar an
+    hour among its M1 bars; taken for a minute, such a bar would tell its close up to 59 minutes early (found 2026-12-28).
+    """
+    ts = bars["ts"].to_numpy()
+    if len(ts) < HOURLY_RUN:
+        return bars
+    apart = np.diff(ts) >= HOUR_MS
+    alone = (ts % HOUR_MS == 0) & (np.append(apart, False) | np.append(False, apart))
+    run = np.cumsum(np.append(True, alone[1:] != alone[:-1]))
+    hourly = alone & (np.bincount(run)[run] >= HOURLY_RUN)
+    return bars[~hourly].reset_index(drop=True)
+
+
 def _events(con, a: int, b: int) -> tuple[pd.DataFrame, pd.DataFrame]:
     e = con.execute("select ts, currency, event_code as code, actual, forecast, prev from fx_calendar where ts >= ? and "
                     "ts < ? and currency in ('JPY', 'USD') and importance >= 2 order by ts, code", [a, b]).df()
@@ -92,6 +108,7 @@ def _load(era: str, data_dir: Path | None = None) -> Market:
         events, schedule = _events(con, int(jp["ts"].iloc[0]), b)     # the calendar begins years before the bars
     finally:
         con.close()
+    jp, ctx = without_hourly(jp), {k: without_hourly(f) for k, f in ctx.items()}
     return Market(jp=pd.concat([jp, tokyo(jp["ts"].to_numpy())], axis=1), events=events, schedule=schedule, **ctx)
 
 
