@@ -24,7 +24,7 @@ export async function forward() {
   const host = d.host && !down && small(`${d.host.name}: ${d.host.word}`);
   if (!d.groups.length) return h("div", {}, down || host, card(null, empty("デモで確認中の戦略は、まだありません")));
   const lead = d.evaluated && h("p", {class: "small lead"},
-    `戦略ごとの成績と進み具合は、朝の集計（${stamp(d.evaluated)}）です。`);
+    `戦略ごとの R と決済は今の値、営業日と強さ t は朝の集計（${stamp(d.evaluated)}）です。判定も朝の集計で行います。`);
   const groups = (wanted) => d.groups.filter((g) => (g.key === "candidate") === wanted)
     .map((g) => list(`${g.title} ${g.items.length} 本`, g.items.map(onDemo)));
   const asked = groups(true);

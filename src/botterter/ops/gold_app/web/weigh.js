@@ -29,7 +29,7 @@ export function promotion(d) {
         under(`${whose} ${yen(a.balance)}のとき。最大 ${num(a.fit.largest_pct, 1)} %`)],
       a && ["本番の枠", `いま ${a.live} 本`, under(`上限 ${a.max} 本`)],
       ["独立レビュー", d.review?.verdict_ja ?? "まだありません", bad > 0 && under(`重い指摘 ${bad} 件`)]]),
-    x && d.evaluated && small(`デモの数字は、朝の集計（${stamp(d.evaluated)}）です。`),
+    x && d.evaluated && small(`デモの成績は今の値、強さ t は朝の集計（${stamp(d.evaluated)}）です。`),
     d.old_years && small(d.old_years),
     a && blocks(a),
     small("昇格すると、本番の EA に自動で入ります（リハーサル中は、リハーサルが終わったあと）。"));
