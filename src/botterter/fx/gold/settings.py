@@ -48,12 +48,14 @@ _DEFAULTS: dict[str, Any] = {
     "budget": {"tests_per_run": 10, "tests_per_version": 6, "gates_per_run": 3},
     "forward": {"start_balance": 3000000, "max_modules": 30, "min_days": 20, "min_trades": 30, "fdr_alpha": 0.10,
                 "max_cost_ratio": 1.5, "remove_dd_mult": 2.0, "remove_e_short": 20, "confirm_e_short_max": 5,
-                "max_days": 120, "early_remove_days": 20, "restart": True, "min_unseen_t": 1.5, "look_every_days": 10,
+                "max_days": 364, "early_remove_days": 20, "restart": True, "min_unseen_t": 1.5, "look_every_days": 10,
+                "late_from_days": 85, "late_look_every_days": 20,
                 "old_years_min_t": 1.0, "min_unseen_t_recent": 2.0,
                 "strong_min_dsr": 0.5, "strong_min_folds": 4, "strong_min_days": 10, "strong_min_trades": 20,
                 "weak_max_dsr": 0.2, "weak_min_days": 40, "weak_min_trades": 60,
                 "slow": {"min_days": 40, "min_trades": 12, "strong_min_days": 20, "strong_min_trades": 8,
-                         "weak_min_days": 60, "weak_min_trades": 18, "max_days": 180, "early_remove_days": 0}},
+                         "weak_min_days": 60, "weak_min_trades": 18, "max_days": 364, "early_remove_days": 0,
+                         "late_from_days": 130}},
     "live": {"terminal": None, "metaeditor": None, "stale_min": 5, "restart": True, "autostart": True,
              "max_modules": 3, "same_trades_max": 0.5, "remove_dd_mult": 1.5, "remove_dd_max_r": 15.0,
              "remove_wide_sd_r": 1.5, "remove_wide_max_r": 25.0, "remove_check_from": 60, "remove_check_every": 20},
@@ -211,6 +213,13 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
         raise ValueError("gold.forward.early_remove_days must be >= 0 (0 = off)")
     if min(int(v) for k, v in g["forward"]["slow"].items() if k != "early_remove_days") < 1:
         raise ValueError("gold.forward.slow: the days and the closes must be >= 1")
+    if int(g["forward"]["max_days"]) < 1:
+        raise ValueError("gold.forward.max_days must be >= 1")
+    if int(g["forward"]["late_look_every_days"]) < int(g["forward"]["look_every_days"]):
+        raise ValueError("gold.forward.late_look_every_days must be >= look_every_days (later looks are the rarer ones)")
+    for where, f in (("gold.forward", g["forward"]), ("gold.forward.slow", g["forward"]["slow"])):
+        if int(f["late_from_days"]) < max(int(f[k]) for k in ("strong_min_days", "min_days", "weak_min_days")):
+            raise ValueError(f"{where}.late_from_days must not be before the first look of a tier (its min_days)")
     g["server_time"] = check_rule(g["server_time"] or cfg.get("server_time", "ny_close"))
     return g
 

@@ -1,6 +1,7 @@
 """The forward demo's rules of 2026-12-25 (human decisions after the overall review of the lane): no early removal
 while slots are free, t >= 1.5 for the trades no research run saw, a look every 10 business days instead of every
-morning, days and closes of their own for slow passes, and at most 3 modules on the real account."""
+morning, days and closes of their own for slow passes, and at most 3 modules on the real account. Since 2026-12-28 (human
+decision) a version may stay 364 days, with rarer looks after the days that were the limit before."""
 from __future__ import annotations
 
 import json
@@ -47,6 +48,76 @@ def test_a_version_is_judged_when_its_days_are_there_and_then_every_ten():
     assert FW.decide({**OK, "days": 25, "look_day": 20}, G) == (None, "")        # good, but between two looks
     assert FW.decide({**OK, "days": 33, "look_day": 20}, G)[0] == "alarm"        # the PC was off on day 30: made up for
     assert FW.decide({**OK, "tier": "strong", "days": 20, "look_day": 10}, G)[0] == "alarm"     # strong: from day 10
+
+
+OLD_MAX_DAYS = {False: 120, True: 180}                        # calendar days, until 2026-12-28
+
+
+def _old_look_due(row: dict, fw: dict) -> int | None:
+    """look_due as it was until 2026-12-28."""
+    need, every, last, days = FW.tier_needs(row["tier"], fw)[0], fw["look_every_days"], row.get("look_day"), row["days"]
+    due_from = need if last is None or last < need else last + every - (last - need) % every
+    return None if days < due_from or row["unseen_t"] is None else days - (days - need) % every
+
+
+@pytest.mark.parametrize("slow, end", [(False, 86), (True, 130)])
+def test_the_looks_before_the_old_limits_are_the_old_ones(slow, end):
+    """The 12 versions on the demo on 2026-12-28: nothing changes for them before the day the old rule removed them. For
+    every tier and every last look, also missed ones."""
+    fw, n = FW.rules_for(slow, G["forward"]), 0
+    for first in (date(2026, 12, 21) + timedelta(days=k) for k in range(365)):     # `end` covers every day of entry
+        assert len(FW.weekdays(first, first + timedelta(days=OLD_MAX_DAYS[slow]))) <= end
+    for tier in (*FW.TIERS, None):
+        for days in range(end + 1):
+            for last in (None, *range(1, days + 1)):
+                row = {"tier": tier, "days": days, "look_day": last, "unseen_t": 1.0}
+                assert FW.look_due(row, fw) == _old_look_due(row, fw), row
+                n += FW.look_due(row, fw) is not None
+    assert n > 1000
+
+
+def _looks(tier: str | None, slow: bool, until: int = 260, off: range = range(0)) -> list[int]:
+    """The days on which a version is judged when it is evaluated every business day, but not on those of `off`."""
+    fw, row, seen = FW.rules_for(slow, G["forward"]), {"tier": tier, "unseen_t": 0.0}, []
+    for day in (d for d in range(1, until + 1) if d not in off):
+        due = FW.look_due({**row, "days": day}, fw)
+        if due is not None:
+            row["look_day"] = due
+            seen.append(day)
+    return seen
+
+
+@pytest.mark.parametrize("tier, slow, first", [
+    ("strong", False, 10), ("standard", False, 20), (None, False, 20), ("weak", False, 40),
+    ("strong", True, 20), ("standard", True, 40), ("weak", True, 60)])
+def test_after_the_old_limit_a_look_comes_every_20_days(tier, slow, first):
+    turn = 130 if slow else 80
+    want = [*range(first, turn + 1, 10), *range(turn + 20, 261, 20)]
+    assert _looks(tier, slow) == want
+    fw = FW.rules_for(slow, G["forward"])
+    assert [FW.next_look(d, tier, fw) for d in [None, *want[:-1]]] == want       # what the app and the post say
+
+
+def test_a_missed_late_look_is_made_up_for_and_moves_no_other():
+    assert _looks("weak", False, 145, off=range(98, 104)) == [40, 50, 60, 70, 80, 104, 120, 140]
+    assert _looks("weak", False, 145, off=range(75, 91)) == [40, 50, 60, 70, 91, 100, 120, 140]     # over the turn
+    fw = G["forward"]
+    assert FW.look_due({**OK, "days": 100, "look_day": 80, "unseen_t": None}, fw) is None
+    for tier in FW.TIERS:                                    # a change of the tier: neither an extra look nor a longer wait
+        assert FW.look_due({**OK, "tier": tier, "days": 119, "look_day": 100}, fw) is None
+        assert FW.look_due({**OK, "tier": tier, "days": 120, "look_day": 100}, fw) == 120
+    late = {**OK, "days": 100, "calendar_days": 140, "look_day": 80}
+    assert FW.decide(late, G)[0] == "alarm" and FW.decide({**late, "days": 90}, G) == (None, "")
+
+
+def test_a_version_leaves_after_364_days_and_is_judged_on_the_last_one():
+    late = {**OK, "days": 260, "look_day": 240, "calendar_days": 364}
+    assert FW.decide(late, G)[0] == "alarm"                                         # the look comes before the removal
+    for slow in (False, True):
+        row = {**late, "slow": slow, "look_day": 250 if slow else 240, "unseen_t": 0.4}
+        assert FW.decide({**row, "calendar_days": 363}, G) == (None, "")
+        ev, why = FW.decide(row, G)
+        assert ev == "removed" and why.startswith("364 日たっても本番候補になりませんでした")
 
 
 def test_the_daily_evaluation_keeps_the_looks(tmp_path, root, monkeypatch):
@@ -113,12 +184,13 @@ def test_a_slow_pass_has_days_and_closes_of_its_own():
     assert FW.decide(weak, G)[0] == "alarm" and FW.decide({**weak, "days": 59}, G) == (None, "")
 
 
-def test_a_slow_pass_gets_more_time_and_is_never_removed_early():
+def test_a_slow_pass_is_never_removed_early():
     row = {**OK, "slow": True, "days": 85, "closes": 5, "live_closes": 5, "r": -2.0, "live_r": -2.0, "unseen_t": 0.4}
-    assert FW.decide({**row, "calendar_days": 179}, G, full=True) == (None, "")
-    ev, why = FW.decide({**row, "calendar_days": 180}, G)
-    assert ev == "removed" and why.startswith("180 日たっても本番候補になりませんでした")
-    assert FW.decide({**row, "slow": False, "calendar_days": 120}, G)[0] == "removed"
+    for days in (120, 180, 363):                                                    # 120 and 180: the limits until 2026-12-28
+        assert FW.decide({**row, "calendar_days": days}, G, full=True) == (None, "")
+        assert FW.decide({**row, "slow": False, "calendar_days": days}, G) == (None, "")
+        assert FW.decide({**row, "slow": False, "calendar_days": days}, G, full=True)[0] == "removed"
+    assert FW.decide({**row, "calendar_days": 364}, G)[0] == "removed"
     assert FW.decide({**row, "dd_r": -21.0}, G)[0] == "removed"                    # a large drawdown counts for all
 
 
@@ -142,7 +214,8 @@ def test_the_gate_says_which_pass_is_slow(tmp_path, root, monkeypatch):
         assert "- 営業日と決済の回数: 強い合格 10 日・20 回、標準 20 日・30 回、弱い合格 40 日・60 回\n" in x
         assert "15〜49 回）: 強い合格 20 日・8 回、標準 40 日・12 回、弱い合格 60 日・18 回\n" in x
         assert "強さ t が 1.5 以上" in x and "その後 10 営業日ごと" in x
-        assert "120 日（取引が少ない戦略は 180 日）" in x and "枠が満員の間だけ: 20 営業日" in x
+        assert "85 営業日（取引が少ない戦略は 130 営業日）を過ぎたら 20 営業日ごと\n" in x
+        assert "- 364 日たっても候補にならない\n" in x and "枠が満員の間だけ: 20 営業日" in x
 
 
 # ---------------------------------------------------------------- at most 3 modules on the real account
@@ -204,6 +277,22 @@ def test_the_slow_block_keeps_what_the_config_does_not_say(tmp_path, root):
         cfg["gold"]["forward"]["slow"] = bad
         with pytest.raises(ValueError, match=match):
             load_gold_settings(cfg, root)
+
+
+@pytest.mark.parametrize("bad, match", [
+    ({"late_look_every_days": 5}, "late_look_every_days"), ({"late_look_every_days": 0}, "late_look_every_days"),
+    ({"late_from_days": 8}, "gold.forward.late_from_days"), ({"weak_min_days": 90}, "gold.forward.late_from_days"),
+    ({"slow": {"late_from_days": 59}}, "gold.forward.slow.late_from_days"), ({"max_days": 0}, "gold.forward.max_days"),
+    ({"slow": {"max_days": 0}}, "gold.forward.slow"), ({"late_looks": 20}, "unknown keys")])
+def test_the_late_looks_are_checked(tmp_path, root, bad, match):
+    with pytest.raises(ValueError, match=match):
+        gold_cfg(tmp_path, root, gold={"forward": bad})
+
+
+def test_the_limits_of_the_forward_are_those_the_human_chose():
+    fw = load_gold_settings()["forward"]
+    assert [(f["max_days"], f["late_from_days"], f["late_look_every_days"]) for f in (fw, FW.rules_for(True, fw))] == \
+        [(364, 85, 20), (364, 130, 20)]
 
 
 @pytest.mark.parametrize("section, key", [("forward", "look_every_days"), ("live", "max_modules")])

@@ -32,14 +32,16 @@ own net in R > 0, and (since 2026-12-24, human decision) the closes and the R al
 planned capital would take, with unseen_t (the holdout's and the forward's trades together) >= min_unseen_t, or >=
 min_unseen_t_recent for a version without a clear edge in 2021-2023 (needed_t, 2026-12-27). Judged
 when the days are there and then every look_every_days business days (look_due; human decision 2026-12-25, was every
-morning) -> one `alarm` record (e(edge) and e-BH are still computed and stored, no longer part of the rule; the live
-trial guards the rest: the first live_trial_trades live closes under a loss budget, config/fx_gold_risk_limits.yaml);
+morning), from late_from_days on every late_look_every_days (human decision 2026-12-28, with the longer max_days) -> one
+`alarm` record (e(edge) and e-BH are still computed and stored, no longer part of the rule; the live trial
+guards the rest: the first live_trial_trades live closes under a loss budget, config/fx_gold_risk_limits.yaml);
 the ops service asks once on the GOLD approvals channel (本番に昇格 / 見送り, admins only; since 2026-12-22 an approval
 goes live automatically: fx/gold/live.py; at most gold.live.max_modules at a time).
 Removal: drawdown in R beyond remove_dd_mult x the gate's, e(far below) >= remove_e_short, while every slot is taken
 its own net in R <= 0 after early_remove_days business days (human decision 2026-12-25; before, whether slots were
-free or not), no candidacy after max_days, a human's 見送り, a human's replacement by a waiting version
-(replace_version), or a strong pass that takes its slot (plan_host) -> `removed`; the next host build drops it.
+free or not), no candidacy after max_days (364 calendar days; 120, slow ones 180, before 2026-12-28), a human's
+見送り, a human's replacement by a waiting version (replace_version), or a strong pass that takes its slot (plan_host)
+-> `removed`; the next host build drops it.
 A slow pass (15 .. 49 holdout trades, old_years.py) has days, closes and limits of its own: gold.forward.slow.
 
 Live: since 2026-12-22 (human decision) the worker builds the approved versions into the live terminal itself
@@ -291,7 +293,7 @@ def evidence_tier(summ: dict, fw: dict) -> str:
 
 def rules_for(slow: bool, fw: dict) -> dict:
     """gold.forward as it holds for a version. (human decision 2026-12-25) A slow pass (the gate's `slow`: 15 .. 49
-    holdout trades) could not make the usual closes before max_days: what gold.forward.slow holds takes their place."""
+    holdout trades) makes the usual closes too slowly: what gold.forward.slow holds takes their place."""
     return {**fw, **fw["slow"]} if slow else fw
 
 
@@ -302,22 +304,34 @@ def tier_needs(tier: str | None, fw: dict) -> tuple[int, int]:
     return int(fw["min_days"]), int(fw["min_trades"])
 
 
+def look_days(tier: str | None, fw: dict, days: int) -> tuple[int | None, int]:
+    """(the newest look day of a tier up to business day `days`, None before the first; the one after it); fw: rules_for.
+    With the days of the tier, then every look_every_days up to late_from_days, from the last of those every
+    late_look_every_days: weak 40, 50, 60, 70, 80, 100, 120 ... (human decision 2026-12-28: up to 52 weeks on the demo;
+    rarer looks, because each one is another chance for a module without an edge)."""
+    need, every, late = tier_needs(tier, fw)[0], int(fw["look_every_days"]), int(fw["late_look_every_days"])
+    if days < need:
+        return None, need
+    turn = need + max(int(fw["late_from_days"]) - need, 0) // every * every      # the last look of the first series
+    start, step = (need, every) if days < turn else (turn, late)
+    look = start + (days - start) // step * step
+    return look, look + step
+
+
 def next_look(last: int | None, tier: str | None, fw: dict) -> int:
     """The business day of the next look of a forward version; last: the day of the last one judged; fw: rules_for."""
-    need, every = tier_needs(tier, fw)[0], int(fw["look_every_days"])
-    return need if last is None or last < need else last + every - (last - need) % every
+    return look_days(tier, fw, last or 0)[1]
 
 
 def look_due(row: dict, fw: dict) -> int | None:
     """The business day of the look at which a forward version is judged now, None between two looks; fw: rules_for.
-    (human decision 2026-12-25) The first look is due with the business days of its tier, then one every
-    look_every_days: judged every morning, a module without an edge got a new chance each day. row["look_day"] is the
-    last one judged, so a look that fell on a day without an evaluation is made up for, and a version whose tier changes
-    (grade_passes) neither waits longer nor gets an extra look. Not graded yet: the look waits."""
+    (human decision 2026-12-25) Only on the days of look_days: judged every morning, a module without an edge got a new
+    chance each day. row["look_day"] is the last one judged, so a look that fell on a day without an evaluation is made
+    up for, and a version whose tier changes (grade_passes) neither waits longer nor gets an extra look. Not graded yet: the look waits."""
     tier, days = row.get("tier"), row["days"]
     if days < next_look(row.get("look_day"), tier, fw) or row.get("unseen_t") is None:
         return None
-    return days - (days - tier_needs(tier, fw)[0]) % int(fw["look_every_days"])
+    return look_days(tier, fw, days)[0]
 
 
 TIERS = ("strong", "standard", "weak")          # the order in which waiting versions enter
@@ -878,7 +892,7 @@ def decide(row: dict, g: dict, full: bool = False) -> tuple[str | None, str]:
         return "removed", _why("below")
     if row["status"] == "forward":
         # (human decision 2026-12-22) the forward demo confirms the gate, it does not prove the edge again: an
-        # e-value on a few months of a ~0.1 R edge almost never reached 20 before max_days (simulated: 13 % for the
+        # e-value on a few months of a ~0.1 R edge almost never reached 20 within 120 days (simulated: 13 % for the
         # best module at its backtest's strength). The live trial (first live_trial_trades closes, loss budget,
         # fx_gold_risk_limits.yaml) guards what this lets through.
         ok_cost = row["cost_ratio"] is not None and row["cost_ratio"] <= float(fw["max_cost_ratio"])
@@ -960,7 +974,7 @@ def evaluate_forward(cfg: dict, g: dict, root: Path | None = None, bridge=None, 
             ev, why = decide(r, g, full)
             due = look_due(r, rules_for(r["slow"], g["forward"]))
             if due is not None:
-                r["look_day"] = due                 # judged: the next one in look_every_days business days
+                r["look_day"] = due                 # judged: the next one on the next of its look_days
             if ev:
                 reg.forward_event(r["name"], r["version"], ev, {"why": why, **{k: r[k] for k in (
                     "days", "closes", "net", "ret", "e_edge", "e_short", "cost_ratio", "dd_r", "r_trades",
@@ -994,11 +1008,14 @@ def rules_ja(g: dict) -> list[str]:
             f"{fw['min_unseen_t_recent']:g} 以上",
             f"- R がプラス、下落がゲートの想定内、コストがバックテストの {fw['max_cost_ratio']:g} 倍以内、バックテストを大きく"
             "下回っていない",
-            f"- 調べるのは、必要な営業日に達した日と、その後 {fw['look_every_days']} 営業日ごと。回数・R・t は、残高 "
+            f"- 調べるのは、必要な営業日に達した日と、その後 {fw['look_every_days']} 営業日ごと。{fw['late_from_days']} 営業日"
+            f"（取引が少ない戦略は {slow['late_from_days']} 営業日）を過ぎたら {fw['late_look_every_days']} 営業日ごと",
+            f"- 回数・R・t は、残高 "
             f"{float(g['tester']['deposit']):,.0f} 円の本番でも取れる取引で数えます",
             "", "**デモから外れる条件**",
             f"- 下落がゲートの想定の {fw['remove_dd_mult']:g} 倍を超えた、またはバックテストを大きく下回った",
-            f"- {fw['max_days']} 日（取引が少ない戦略は {slow['max_days']} 日）たっても候補にならない",
+            f"- {fw['max_days']} 日" + ("" if slow["max_days"] == fw["max_days"] else
+                                      f"（取引が少ない戦略は {slow['max_days']} 日）") + "たっても候補にならない",
             f"- 枠が満員の間だけ: {fw['early_remove_days']} 営業日たって R が 0 以下（取引が少ない戦略を除く）。強い合格が"
             "出ると、弱い合格・標準の順に、R の低いものと入れ替わります"]
 
