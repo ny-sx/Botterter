@@ -283,12 +283,12 @@ def test_the_reasons_of_the_forward_lane_are_those_of_the_old_records():
            "closes": 33, "cost_ratio": 1.05, "r": 2.0, "calendar_days": 29, "live_closes": 33, "live_r": 2.0,
            "r_trades": 33, "unseen_t": 1.6, "need_t": 1.5}
     met = "標準: 21 営業日・決済 33 回・+2.0 R。取引コストはバックテストの 1.05 倍、下落 -3.1 R"
-    late = {**row, "unseen_t": 0.8, "calendar_days": 120, "live_closes": 12}
+    late = {**row, "unseen_t": 0.8, "calendar_days": 364, "live_closes": 12}
     for change, want in (({}, ("alarm", met + "（ゲートでは -9.2 R）")), ({"gate_dd_r": None}, ("alarm", met)),
                          ({"dd_r": -30.0}, ("removed", "下落 -30.0 R が、ゲートの -9.2 R の 2 倍を超えました")),
                          ({"e_short": 21.3}, ("removed", "バックテストを大きく下回っています")),
-                         (late, ("removed", "120 日たっても本番候補になりませんでした（本番でも取れる取引 12/33 回、強さ t 0.80）")),
-                         ({**late, "unseen_t": None}, ("removed", "120 日たっても本番候補になりませんでした（本番でも取れる取引 "
+                         (late, ("removed", "364 日たっても本番候補になりませんでした（本番でも取れる取引 12/33 回、強さ t 0.80）")),
+                         ({**late, "unseen_t": None}, ("removed", "364 日たっても本番候補になりませんでした（本番でも取れる取引 "
                                                                   "12/33 回、強さ t は未計算）"))):
         assert FW.decide({**row, **change}, g) == want, change
 

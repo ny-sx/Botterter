@@ -318,7 +318,6 @@ def _lane(w: SimpleNamespace, clock: list[float]) -> None:
             log += mine
             r = np.array([x["r"] for x in mine])
             tier, business = F.evidence_tier(s, w.g["forward"]), len(weekdays(first, today))
-            need = F.tier_needs(tier, w.g["forward"])[0]
             row = {"name": name, "version": v, "magic": magic, "status": reg.status(name, v), "entered": str(first),
                    "days": business, "closes": len(mine), "net": float(sum(x["net"] for x in mine)),
                    "r": float(r.sum()), "r_trades": len(mine), "live_closes": max(0, len(mine) - i % 4),
@@ -326,7 +325,7 @@ def _lane(w: SimpleNamespace, clock: list[float]) -> None:
                    "unseen_t": round(0.4 + 2.2 * edge / 0.3, 2), "need_t": 1.5, "cost_ratio": 1.7 if name.endswith("sar") else 1.05,
                    "dd_r": float(np.min(np.append(np.cumsum(r) - np.maximum.accumulate(np.cumsum(r)), 0.0))),
                    "gate_dd_r": s["oos_max_dd_r"], "tier": tier, "slow": False, "removed": False, "skips_shared": 0,
-                   "look_day": need + (business - need) // 10 * 10 if business >= need else None}
+                   "look_day": F.look_days(tier, w.g["forward"], business)[0]}
             if stage in ("candidate", "live"):
                 clock[0] = w.now - (0.4 if stage == "candidate" else 24 - i) * DAY
                 reg.forward_event(name, v, "alarm", {"why": f"{row['days']} 営業日・決済 {len(mine)} 回"})

@@ -374,6 +374,11 @@ gold:
     min_days: 20                # business days (~4 weeks; was 5 with the e-value rule, 2026-12-20)
     min_trades: 30              # was 50
     look_every_days: 10         # business days between two looks
+    # (human decision 2026-12-28, wiki/fx_gold/prereg_20261228_robust_gate.md) a version may stay 52 weeks (max_days). Up to
+    # business day late_from_days (85, slow ones 130: about the 120 and 180 calendar days that were the limit before) the
+    # looks stay as they were, then one every late_look_every_days (20). These three keys have their values in _DEFAULTS of
+    # fx/gold/settings.py only: a running ops with older code refuses this file with a key it does not know. They come here
+    # after ops was restarted with that code.
     confirm_e_short_max: 5
     min_unseen_t: 1.5           # (human decision 2026-12-24: 1.0; 2026-12-25: 1.5) the trades no research run saw, the
                                 # gate's holdout and the forward's together: net R / (SD of R x sqrt(trades))
@@ -394,15 +399,17 @@ gold:
     weak_min_days: 40
     weak_min_trades: 60
     # (human decision 2026-12-25) a slow pass (gate.slow_*: 15 .. 49 holdout trades) makes about 0.3 trades a day and could
-    # not reach the closes above before max_days. These take the place of the keys of the same name for it. Simulated: 45 % of
+    # not reach the closes above within 120 days. These take the place of the keys of the same name for it. Simulated: 45 % of
     # the standard ones as good as their backtest become a candidate, 22 % of those without an edge
     slow: {min_days: 40, min_trades: 12, strong_min_days: 20, strong_min_trades: 8, weak_min_days: 60,
-           weak_min_trades: 18, max_days: 180, early_remove_days: 0}
+           weak_min_trades: 18, max_days: 364, early_remove_days: 0}
     fdr_alpha: 0.10             # shown only since 2026-12-22 (e-BH over all versions, no part of the rule)
     max_cost_ratio: 1.5         # measured cost vs the tester's (median slippage from the signal mid)
     remove_dd_mult: 2.0         # remove when the forward drawdown (in R) exceeds this x the gate's
     remove_e_short: 20          # remove when e(forward far below the backtest) reaches this
-    max_days: 120               # remove when not a candidate after this many days
+    max_days: 364               # remove when not a candidate after this many calendar days (human decision 2026-12-28, for
+                                # the versions on the demo too; was 120, slow ones 180). Simulated: 1.6 x as many modules
+                                # with an edge become a candidate, and 1.7 x as many without one
     early_remove_days: 20       # (human decision 2026-12-23) remove a forward version whose own net in R is <= 0 after
                                 # this many business days; since 2026-12-25 only while every slot (max_modules) is taken.
                                 # 0 = off

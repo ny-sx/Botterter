@@ -561,7 +561,8 @@ def render(info: dict, new: pd.DataFrame, near: pd.DataFrame, refs: dict) -> str
          f"- spec strategies/gold/screen_spec.yaml ({info['spec']}): {info['triggers']} triggers x "
          f"{info['filter_combos']} filter combinations x {info['exits']} exits = {info['combos']} combinations; "
          f"with enough fit trades: {info['evaluated']}; USD high-impact releases for the news exits: {info['news']}",
-         f"- over-selection guide: beat >= 90 % of the placebo draws in the fit part: {info['beat90']} of "
+         f"- over-selection guide (what luck alone gives, not the bar of a new idea: that is in agents/prompts/"
+         f"research_gold.md): beat >= 90 % of the placebo draws in the fit part: {info['beat90']} of "
          f"{info['evaluated']} (chance alone: about {info['chance90']}); candidates (also positive average and >= 60 % "
          f"positive half-years, best exit per trigger + filters): {info['candidates']}; new leads: {info['shortlist']}, "
          f"their check part positive: {info['check_pos']} of {info['check_n']} (all evaluated combinations: "
