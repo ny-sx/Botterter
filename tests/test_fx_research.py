@@ -176,7 +176,7 @@ def test_fx_status_lists_the_engine_books_and_gate_verdicts(tmp_path):
 
 def test_agent_cli_and_tasks_take_the_fx_domain():
     cli = (ROOT / "src" / "botterter" / "cli.py").read_text(encoding="utf-8")
-    assert '"--domain", choices=["hl", "eq", "fx", "gold", "jp225"], default="hl"' in cli
+    assert '"--domain", choices=["hl", "eq", "fx", "gold", "jp225", "majors"], default="hl"' in cli
     ps = (ROOT / "scripts" / "install_agent_task.ps1").read_text(encoding="utf-8")
     assert '"hl", "eq", "fx", "gold"' in ps and '"fx" = @("07:00")' in ps
     fx = (ROOT / "scripts" / "install_fx_tasks.ps1").read_text(encoding="utf-8")

@@ -59,12 +59,18 @@ DOMAINS = {
               "report_file": PROJECT_ROOT / "research" / "jp225_daily_report.md",
               "report_dir": PROJECT_ROOT / "reports" / "jp225" / "daily",
               "skips_log": PROJECT_ROOT / "state" / "jp225_agent_skips.jsonl"},
+    # major currencies lane (2026-12-28): Python research only, judged by fx/majors/lab.py; agent/majors_run.py
+    "majors": {"prompt": PROJECT_ROOT / "agents" / "prompts" / "research_majors.md",
+               "runs_log": PROJECT_ROOT / "state" / "majors_agent_runs.jsonl",
+               "report_file": PROJECT_ROOT / "research" / "majors_daily_report.md",
+               "report_dir": PROJECT_ROOT / "reports" / "majors" / "daily",
+               "skips_log": PROJECT_ROOT / "state" / "majors_agent_skips.jsonl"},
 }
 
 
 def domain_cfg(domain: str) -> dict:
     if domain not in DOMAINS:
-        raise ValueError(f"unknown research domain {domain!r} (hl | eq | fx | gold | jp225)")
+        raise ValueError(f"unknown research domain {domain!r} (hl | eq | fx | gold | jp225 | majors)")
     return DOMAINS[domain]
 
 
@@ -504,6 +510,19 @@ def _gold_after(settings: Settings, a: dict, rec: "RunRecord", ctx: dict, files_
             rec.warnings.append(f"wiki page missing: wiki/fx_gold/{s['name']}.md")
 
 
+def _research_lane(domain: str):
+    """The module of a lane without gate and trading: stopped, before, after. None for the other domains."""
+    if domain == "jp225":
+        from . import jp225_run
+
+        return jp225_run
+    if domain == "majors":
+        from . import majors_run
+
+        return majors_run
+    return None
+
+
 def run_research(settings: Settings, max_strategies: int | None = None, dry_run: bool = False,
                  claude_cmd: list[str] | None = None, domain: str = "hl") -> RunRecord | None:
     """domain 'hl': the HL / crypto research cycle. domain 'eq': the moomoo US-equity cycle (agents/prompts/
@@ -513,16 +532,17 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
     and the FX Discord channel. domain 'gold' (2026-12-20): the GOLD EA lane (research_gold.md), strategies/gold/,
     records of its own (fx/gold/registry.py; the worker runs its gate later), reports/fx_gold/daily/ and the GOLD
     channels. domain 'jp225' (2026-12-27): the Nikkei lane (research_jp225.md), strategies/jp225/, its own trials
-    (fx/jp225/registry.py), reports/jp225/daily/; no gate, reviewer or trading."""
+    (fx/jp225/registry.py), reports/jp225/daily/; no gate, reviewer or trading. domain 'majors' (2026-12-28): the
+    major currencies lane, the same shape (research_majors.md, strategies/majors/, fx/majors/)."""
     from ..scanners.runner import scan_and_store
     from ..scanners.store import CandidateStore
 
     dc = domain_cfg(domain)
     hl = domain == "hl"
     gold = domain == "gold"
-    jp225 = domain == "jp225"
-    make_reg = {"hl": Registry, "eq": _eq_registry, "fx": _fx_registry, "gold": None, "jp225": None}[domain]
-    revalidate = {"hl": _revalidate, "eq": _eq_revalidate, "fx": _fx_revalidate, "gold": None, "jp225": None}[domain]
+    lane = _research_lane(domain)
+    make_reg = {"hl": Registry, "eq": _eq_registry, "fx": _fx_registry}.get(domain)
+    revalidate = {"hl": _revalidate, "eq": _eq_revalidate, "fx": _fx_revalidate}.get(domain)
     sub_dir = "" if hl else domain
     strat_dir = PROJECT_ROOT / "strategies" / sub_dir
     strat_glob = "gold_*.mqh" if gold else "*.py"
@@ -534,11 +554,8 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
     if dry_run:
         print(prompt)
         return None
-    if jp225:
-        from . import jp225_run
-
-        if jp225_run.stopped(dc["skips_log"]):
-            return None
+    if lane and lane.stopped(dc["skips_log"]):
+        return None
     if not _acquire_lock():
         log.warning("another agent run holds %s; skipping", LOCK)
         return None
@@ -576,8 +593,8 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         env = research_env()
         if gold:
             env = _gold_env(run_id, env)
-        if jp225:
-            env, said = jp225_run.before(run_id, env)
+        if lane:
+            env, said = lane.before(run_id, env)
             rec.warnings += said
         code, timed_out, data = _run_claude(cmd, prompt, float(a.get("timeout_minutes", 90)) * 60, run_dir,
                                             env=env)
@@ -626,8 +643,8 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
 
         if gold:
             _gold_after(settings, a, rec, gold_ctx, strategies_before)
-        elif jp225:
-            jp225_run.after(rec)
+        elif lane:
+            lane.after(rec)
         else:
             # 5. what happened in the registry; re-validate promotions (equity too since 2026-12-17; forward-watch leads
             #    enter paper without the gate by design and are left out)
@@ -679,7 +696,7 @@ def run_research(settings: Settings, max_strategies: int | None = None, dry_run:
         for r in rows:
             if r["status"] != "new":
                 touched[r["status"]] = touched.get(r["status"], 0) + 1
-        if not (gold or jp225):
+        if not (gold or lane):
             rec.candidates_touched = touched
     finally:
         if gold:

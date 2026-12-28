@@ -11,6 +11,7 @@
       "Edit(**/config/moomoo.yaml)", "Write(**/config/moomoo.yaml)",
       "Edit(**/config/moomoo_risk_limits.yaml)", "Write(**/config/moomoo_risk_limits.yaml)",
       "Edit(**/config/fx.yaml)", "Write(**/config/fx.yaml)",
+      "Edit(**/config/fx_majors.yaml)", "Write(**/config/fx_majors.yaml)",
       "Edit(**/config/fx_risk_limits.yaml)", "Write(**/config/fx_risk_limits.yaml)",
       "Edit(**/config/fx_gold_risk_limits.yaml)", "Write(**/config/fx_gold_risk_limits.yaml)",
       "Read(**/state/fx/gold/**)", "Read(**/MT5/**)", "Read(**/MetaQuotes/Terminal/Common/Files/botterter_gold/**)",
@@ -20,6 +21,8 @@
       "Edit(**/state/*.sqlite)", "Write(**/state/*.sqlite)",
       "Edit(**/state/fx/**)", "Write(**/state/fx/**)",
       "Read(**/state/jp225/**)", "Edit(**/state/jp225/**)", "Write(**/state/jp225/**)",
+      "Read(**/state/majors/**)", "Edit(**/state/majors/**)", "Write(**/state/majors/**)",
+      "Read(**/data/fx_majors_sealed/**)",
       "Edit(**/.claude/**)", "Write(**/.claude/**)",
       "Edit(**/.gitignore)", "Write(**/.gitignore)", "Edit(**/.git/**)", "Write(**/.git/**)",
       "Read(**/secrets/**)", "Edit(**/secrets/**)", "Write(**/secrets/**)"
