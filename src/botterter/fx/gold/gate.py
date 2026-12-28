@@ -526,6 +526,9 @@ def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dic
                 + (" (walk-forward on the Dukascopy custom symbol, holdout on XM's real ticks)"
                    if len(summary["segments"]) > 1 else " (XM's real ticks)")]
                if summary.get("segments") else []),
+             *([f"- use of the hidden days: {summary['holdout_uses']} versions, this one included, have been judged so far "
+                "on a holdout that overlaps this one by at least half (looks outside the gate: "
+                "wiki/fx_gold/hidden_use.md)"] if summary.get("holdout_uses") else []),
              "", "| check | needed for a pass | ok | detail |", "|---|---|---|---|"]
     req = required_checks(g)
     lines += [f"| {k} | {'yes' if req is None or k in req else 'shown only'} | {'yes' if ok else 'NO'} | {msg} |"
@@ -816,6 +819,8 @@ def finish_job(reg: GoldRegistry, job, m: Module, g: dict, root: Path | None, te
             return "running"
         passed, checks, summary = judge(old)
     summary["segments"] = [list(s) for s in state.get("segments", [])]
+    if "holdout_net" in summary:
+        summary["holdout_uses"] = reg.holdout_uses(m.name, m.version, date.fromisoformat(summary["holdout_start"]), to_d)
     _finish(reg, job, m, passed, checks, summary, results, g, root)
     return "done"
 

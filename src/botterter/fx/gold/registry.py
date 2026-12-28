@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from datetime import date
 from pathlib import Path
 
 from ...config import PROJECT_ROOT
@@ -197,6 +198,20 @@ class GoldRegistry:
         if passed is None:
             return self._all("select * from gate_results order by id")
         return self._all("select * from gate_results where passed = ? order by id", (int(passed),))
+
+    def holdout_uses(self, name: str, version: str, start: date, end: date) -> int:
+        """How many versions, this one included, were judged on a holdout that covers at least half of the days [start,
+        end) (human decision 2026-12-28): the same hidden days are used again and again, and with every use a pass is a
+        little more likely to be luck. A gate that failed before its holdout was looked at does not count."""
+        seen = {(name, version)}
+        for r in self.gate_results():
+            s = json.loads(r["summary_json"] or "{}")
+            if "holdout_net" not in s:
+                continue
+            a, b = date.fromisoformat(s["holdout_start"]), date.fromisoformat(s["window"][1])
+            if 2 * (min(b, end) - max(a, start)).days >= (end - start).days:
+                seen.add((r["name"], r["version"]))
+        return len(seen)
 
     def max_id(self, table: str) -> int:
         if table not in RECORD_TABLES + ("gate_jobs",):
