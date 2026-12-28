@@ -29,6 +29,7 @@ gold_level_break_vol_run: "M5：出来高を伴う節目抜けに乗る。目標
 gold_level_break_vol_x: "M5：出来高を伴う節目抜けに乗る。gold_level_break_vol と同じ入り方で、決済の仕方を比べる版"
 gold_lowvol_fade: "M5：値動きが小さいときだけ、ボリンジャーバンドの外への行き過ぎに逆張りする"
 gold_macd_vol: "M15：出来高を伴って MACD が反転したら、H4 の流れの方向に入る"
+gold_night_long: "M15：その日の始値より上がっている日の夜に買い、翌朝まで持つ（買いだけ、夜またぎあり）"
 gold_psar_vol: "M15：出来高を伴ってパラボリック SAR が反転したら、H4 の流れの方向に入る"
 gold_round_asia: "M5：アジア時間に 50 ドル刻みの価格を抜けたら、抜けた方向へ入る"
 gold_round_asia_be: "M5：アジア時間の 50 ドル刻み抜けに乗る。gold_round_asia に建値付近での決済を加えた版"
