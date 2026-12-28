@@ -30,8 +30,15 @@ class Refused(RuntimeError):
 
 
 class Jp225Registry:
+    judge = lab                 # the major currencies lane keeps its records the same way (fx/majors/registry.py)
+    run_env = RUN_ENV
+
+    @staticmethod
+    def file(root: Path | None) -> Path:
+        return paths(root).registry
+
     def __init__(self, root: Path | None = None):
-        p = paths(root).registry
+        p = self.file(root)
         p.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(p, timeout=60)
         self.db.row_factory = sqlite3.Row
@@ -72,12 +79,12 @@ class Jp225Registry:
         why = self.stop_reason(j["limits"])
         if why:
             raise Refused(why)
-        run = os.environ.get(RUN_ENV)
+        run = os.environ.get(self.run_env)
         if run:
             n = self.db.execute("select count(*) from trials where run_id = ?", (run,)).fetchone()[0]
             if n >= j["limits"]["tests_per_run"]:
                 raise Refused(f"この回はもう {n} 件試しました（1 回の上限）")
-        res = lab.test_idea(idea, j, data_dir)
+        res = self.judge.test_idea(idea, j, data_dir)
         with self.db:
             self.db.execute("insert into trials (ts, run_id, name, version, kind, passed, result_json, source) "
                             "values (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -99,10 +106,10 @@ class Jp225Registry:
         if why:
             raise Refused(why)
         try:
-            ok = lab.seal_idea(idea, j, data_dir)
+            ok = self.judge.seal_idea(idea, j, data_dir)
         except Exception as e:  # noqa: BLE001 - its text could tell about the sealed years
             raise Refused(f"封印期間の計算が途中で止まりました（{type(e).__name__}）。回数には数えていません") from None
         with self.db:
             self.db.execute("insert into seals (ts, run_id, name, version, passed) values (?, ?, ?, ?, ?)",
-                            (time.time(), os.environ.get(RUN_ENV), idea.name, idea.version, int(ok)))
+                            (time.time(), os.environ.get(self.run_env), idea.name, idea.version, int(ok)))
         return ok

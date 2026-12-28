@@ -24,6 +24,7 @@ Execution venue: Hyperliquid perps. Reference data: Binance USD-M, Bybit linear 
 - **MT5 / XM Trading** (FX, metals, energy, index / stock / crypto CFDs; demo lab, FX gate): `agents/rules/fx.md`.
 - **GOLD EA lane** of the MT5 domain (MQL5 modules, MT5 tester gate): `agents/rules/gold.md`.
 - **Nikkei 225 lane** of the MT5 domain (Python research only): `agents/rules/jp225.md`.
+- **Major currencies lane** of the MT5 domain (Python research only): `agents/rules/majors.md`.
 - The research, reviewer and fixer runs of a domain receive its rules file with their prompt. The domains are completely separate (human decision 2026-12-15): a run of one domain never reads, writes or runs another domain's hypotheses, strategies, data views, commands or reports, and posts only to its own Discord channels.
 - `agents/rules/` is human-owned like `agents/`. Superseded rules and dated rule history: `agents/rules/changelog.md` (only needed to read old records).
 

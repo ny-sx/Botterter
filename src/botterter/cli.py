@@ -973,9 +973,10 @@ def main(argv: list[str] | None = None) -> None:
     ag.add_argument("--skip-if-busy", action="store_true",
                     help="scheduled runs: wait (up to agent.busy_wait_minutes) while you use Claude Code, else skip")
     ag.add_argument("--limit", type=int, default=20)
-    ag.add_argument("--domain", choices=["hl", "eq", "fx", "gold", "jp225"], default="hl",
+    ag.add_argument("--domain", choices=["hl", "eq", "fx", "gold", "jp225", "majors"], default="hl",
                     help="hl = crypto / Hyperliquid research; eq = moomoo US equities; fx = MT5 / XM; gold = the "
-                         "GOLD EA lane of MT5 / XM; jp225 = Nikkei 225, research only (each its own prompt, 日報, Discord channel)")
+                         "GOLD EA lane of MT5 / XM; jp225 = Nikkei 225, majors = major currencies, both "
+                         "research only (each its own prompt, 日報, Discord channel)")
     ag.set_defaults(fn=cmd_agent)
     le = sub.add_parser("ledger", help="forward signal ledger: e-values of every scanner hypothesis")
     le.add_argument("--update", action="store_true", help="compute due markouts, re-evaluate, rewrite leads")
@@ -1071,16 +1072,16 @@ def main(argv: list[str] | None = None) -> None:
                                    "the multi-strategy engine (demo)")
     fx.add_argument("action", choices=["bridge", "collect", "backfill", "status", "check", "symbols", "demo-test",
                                        "duka", "xm-history", "engine", "engine-status", "backtest", "sweep", "lab",
-                                       "gold", "jp225"])
+                                       "gold", "jp225", "majors"])
     fx.add_argument("arg", nargs="?", help="bridge: the bridge name; demo-test: the symbol (default EURUSD); "
                                            "backtest: strategies/fx/<name>.py; gold: the GOLD EA lane's action "
                                            "(lint | compile | test | gate | status | worker | import | probe | profile "
                                            "| forward | replace | exclude | live | resume | comments "
-                                           "| kill | history | screen); jp225: status | bars | test | seal")
+                                           "| kill | history | screen); jp225, majors: status | bars | test | seal")
     fx.add_argument("arg2", nargs="?", help="gold: strategies/gold/<name>.mqh, the job id for import, "
                                             "<old module>:<new module> for replace, or a "
                                             "spec for screen (default strategies/gold/screen_spec.yaml); jp225: "
-                                            "strategies/jp225/jp_<idea>.py")
+                                            "strategies/jp225/jp_<idea>.py; majors: strategies/majors/mj_<idea>.py")
     fx.add_argument("--params", help="gold test: k=v,k=v (default: the module's defaults); gold live --rehearse: "
                                      "live_* limits to try out")
     fx.add_argument("--from", dest="from_date", help="gold test: first day YYYY-MM-DD (default: 180 days before the end)")

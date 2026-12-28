@@ -410,6 +410,9 @@ def run(args) -> None:
     elif a == "jp225":
         from .jp225.cli import run as jp225_run
         jp225_run(args, cfg)
+    elif a == "majors":
+        from .majors.cli import run as majors_run
+        majors_run(args, cfg)
     elif a == "sweep":
         setup_logging(s.log_dir, "fx_sweep")
         from .lab import sync_sweep

@@ -38,8 +38,8 @@ from . import post_merge
 
 log = logging.getLogger(__name__)
 
-DOMAIN_TAG = {"hl": None, "eq": "moomoo", "fx": "mt5", "gold": "gold", "jp225": "gold"}
-DOMAIN_JA = {"hl": "HL", "eq": "株", "fx": "FX", "gold": "GOLD", "jp225": "日経225"}
+DOMAIN_TAG = {"hl": None, "eq": "moomoo", "fx": "mt5", "gold": "gold", "jp225": "gold", "majors": "gold"}
+DOMAIN_JA = {"hl": "HL", "eq": "株", "fx": "FX", "gold": "GOLD", "jp225": "日経225", "majors": "主要通貨"}
 RESULT_JA = {"tests_failed": "テストに通りませんでした", "rejected_policy": "触れてはいけないファイルを変えていました",
              "error": "途中でエラーになりました"}
 LOCK = PROJECT_ROOT / "state" / "agent.lock"

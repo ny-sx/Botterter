@@ -21,10 +21,13 @@ TO_JA = {"test failed": "不合格", "test passed": "研究期間に合格", "se
 
 
 class Jp225Watch:
+    lane = "jp225"              # the major currencies lane posts the same way (majors_watch.py)
+    title = "日経225の研究"
+
     def __init__(self, events: asyncio.Queue, root: Path = PROJECT_ROOT):
         self.events, self.root = events, root
-        self.runs, self.skips = root / "state" / "jp225_agent_runs.jsonl", root / "state" / "jp225_agent_skips.jsonl"
-        self.state_path = root / "state" / "jp225_watch.json"
+        self.runs, self.skips = (root / "state" / f"{self.lane}_agent_{k}.jsonl" for k in ("runs", "skips"))
+        self.state_path = root / "state" / f"{self.lane}_watch.json"
         try:
             self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
@@ -40,10 +43,10 @@ class Jp225Watch:
                 r = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            report = daily_report_path(r["started"], self.root / "reports" / "jp225" / "daily")
+            report = daily_report_path(r["started"], self.root / "reports" / self.lane / "daily")
             n = r.get("candidates_touched") or {}
-            out = [f"📓 日経225の研究 完了（{(r['finished'] - r['started']) / 60:.0f}分）",
-                   f"この回に試した案 {n.get('jp225_tests', 0)} 件、これまでの合計 {n.get('jp225_total', 0)} 件"]
+            out = [f"📓 {self.title} 完了（{(r['finished'] - r['started']) / 60:.0f}分）",
+                   f"この回に試した案 {n.get(self.lane + '_tests', 0)} 件、これまでの合計 {n.get(self.lane + '_total', 0)} 件"]
             out += [f"・{s['name']}: {TO_JA.get(s['to'], s['to'])}" for s in r.get("strategies") or []]
             if r.get("warnings"):
                 out += ["", f"⚠ 警告（{len(r['warnings'])} 件）", *warnings_ja(r["warnings"])]
@@ -51,11 +54,11 @@ class Jp225Watch:
         self.state["runs_seen"] = len(lines)
 
     async def tick(self) -> None:
-        for fn in (self.check_runs, lambda: post_agent_skips(self, self.skips, "日経225の研究", skipped_ja)):
+        for fn in (self.check_runs, lambda: post_agent_skips(self, self.skips, self.title, skipped_ja)):
             try:
                 await fn()
             except Exception:  # noqa: BLE001 - one unreadable line must not end the watch
-                log.exception("jp225 watch")
+                log.exception("%s watch", self.lane)
         write_json(self.state_path, self.state)
 
     async def run(self) -> None:
