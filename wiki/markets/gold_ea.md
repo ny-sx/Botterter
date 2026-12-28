@@ -320,7 +320,9 @@ the 日報 and the reviews (commit 817bc14). How the baseline is judged changed 
 Until then an idea had to beat 90 % of the random draws over the whole data since 2024. A high result chosen among hundreds of
 ideas is mostly luck: of 34,776 library rules the high but unstable ones made +0.001 R a trade in the next period, the stable
 ones with a middling result +0.040 R (`wiki/fx_gold/prereg_20261228_robust_gate.md`, with its weak points). Now all of:
-- at least 70 % of the draws over the whole data since 2024 (`vs_placebo`), and R above 0 in the newest 180 days (as before);
+- at least 70 % of the draws over the whole data since 2024 (`vs_placebo`), and R above 0 in the newest 180 days (as before).
+  200 draws with a fixed seed (`placebo(..., reps=200, seed=1)`), once per idea: with 20 the share moves by about 10 points by
+  luck, with 200 by about 3 (21 s for gold_psar_vol);
 - at least two thirds of the half years since 2024 above 0 (5 trades or more to count, at least 4 half years);
 - 4 to 6 neighbouring settings, named before looking, each with one change: mean t since 2024 above 0.5. They are never
   chosen, so they are no ideas of their own and the DSR does not count them.
