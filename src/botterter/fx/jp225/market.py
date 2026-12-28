@@ -23,6 +23,7 @@ MIN_MS = 60_000
 CASH_CLOSE_LATER_FROM = date(2024, 11, 5)          # Tokyo closes at 15:30 instead of 15:00 since that day
 CONTEXT = {"US500Cash": "us500", "US100Cash": "us100", "USDJPY": "usdjpy"}
 HOUR_MS = 3_600_000
+MINUTE_TICKS_MAX = 10_000                          # the busiest real minute has 711 ticks, the smallest daily bar 45,431
 HOURLY_RUN = 6                                     # so many bars in a row an hour apart are no M1 bars
 RANGE_BARS = 480                                   # M15 bars, about five trading days (GOLD's old_years.py does the same)
 
@@ -67,10 +68,12 @@ def era_range(era: str) -> tuple[int, int]:
     return {"old": (0, a), SEALED: (a, b), "new": (b, jp225_visible_end_ms())}[era]
 
 
-def without_hourly(bars: pd.DataFrame) -> pd.DataFrame:
-    """The bars without stretches of hourly ones. The terminal gives USDJPY from 2018-05-02 to 2018-09-27 as one bar an
-    hour among its M1 bars; taken for a minute, such a bar would tell its close up to 59 minutes early (found 2026-12-28).
+def minutes_only(bars: pd.DataFrame) -> pd.DataFrame:
+    """The bars without the daily and hourly ones the terminal mixes into its M1 history of USDJPY. Taken for a minute,
+    such a bar tells its close up to a day early, and the check against looking ahead does not see it (found 2026-12-28).
+    Daily: six in 2018-01 and 2018-02, known by their ticks. Hourly: from 2018-05-02 to 2018-09-27, known by their distance.
     """
+    bars = bars[bars["tick_volume"] <= MINUTE_TICKS_MAX].reset_index(drop=True)
     ts = bars["ts"].to_numpy()
     if len(ts) < HOURLY_RUN:
         return bars
@@ -108,7 +111,7 @@ def _load(era: str, data_dir: Path | None = None) -> Market:
         events, schedule = _events(con, int(jp["ts"].iloc[0]), b)     # the calendar begins years before the bars
     finally:
         con.close()
-    jp, ctx = without_hourly(jp), {k: without_hourly(f) for k, f in ctx.items()}
+    jp, ctx = minutes_only(jp), {k: minutes_only(f) for k, f in ctx.items()}
     return Market(jp=pd.concat([jp, tokyo(jp["ts"].to_numpy())], axis=1), events=events, schedule=schedule, **ctx)
 
 

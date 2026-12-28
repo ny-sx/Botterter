@@ -190,8 +190,8 @@ def test_hourly_bars_among_the_minutes_are_left_out(tmp_path):
     m1 = tape("2019-01-07", 10)
     a, b = ms("2019-01-09 10:00"), ms("2019-01-11 15:00")
     mixed = m1[(m1.ts < a) | (m1.ts >= b) | (m1.ts % 3_600_000 == 0)].reset_index(drop=True)
-    assert mk.without_hourly(mixed).ts.tolist() == m1[(m1.ts < a) | (m1.ts > b)].ts.tolist()       # b: an hour or a minute?
-    pd.testing.assert_frame_equal(mk.without_hourly(m1), m1)        # the daily break and the weekend are no such stretch
+    assert mk.minutes_only(mixed).ts.tolist() == m1[(m1.ts < a) | (m1.ts > b)].ts.tolist()       # b: an hour or a minute?
+    pd.testing.assert_frame_equal(mk.minutes_only(m1), m1)        # the daily break and the weekend are no such stretch
 
     lake(tmp_path)
     p = tmp_path / "fx_jp225_ctx" / "USDJPY" / "2019-01.parquet"
@@ -199,6 +199,17 @@ def test_hourly_bars_among_the_minutes_are_left_out(tmp_path):
     d[(d.ts < a) | (d.ts >= b) | (d.ts % 3_600_000 == 0)].to_parquet(p, index=False)
     seen = mk.load("old", tmp_path).usdjpy.ts
     assert not seen.between(a, b).any() and seen.max() == d.ts.max()
+
+
+def test_a_daily_bar_among_the_minutes_is_left_out(tmp_path):
+    """Found 2026-12-28: six days of USDJPY in 2018-01 and 2018-02 began with a bar of the whole day."""
+    lake(tmp_path)
+    p = tmp_path / "fx_jp225_ctx" / "USDJPY" / "2019-01.parquet"
+    d = pd.read_parquet(p)
+    at = ms("2019-01-09 00:00")
+    d.loc[d.ts == at, ["close", "tick_volume"]] = [d.close[d.ts == ms("2019-01-09 20:59")].item(), 45_431]
+    d.to_parquet(p, index=False)
+    assert mk.load("old", tmp_path).usdjpy.ts.tolist() == d.ts[d.ts != at].tolist()
 
 
 def test_a_release_is_unknown_before_its_time_but_its_day_is_known(tmp_path):
