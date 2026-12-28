@@ -13,6 +13,7 @@ gold_flow_imbalance: "M15：出来高の多い足で売り買いが片方に偏�
 gold_h1_bb_follow: "M15：H1 の終値がボリンジャーバンドを抜けたら、抜けた方向へ入る"
 gold_h1_bb_follow_be: "M15：H1 の終値がバンドを抜けた方向へ入る。gold_h1_bb_follow に建値付近での決済を加えた版"
 gold_h1_bb_follow_h: "M15：H1 の終値がバンドを抜けた方向へ入る。gold_h1_bb_follow の保有時間の延長と建値付近での決済を試す版"
+gold_h4_pause: "M15：H4 の足が前の足の中に収まる小休止のあと、日足の流れの側へ抜けたら乗る（夜またぎあり）"
 gold_handoff_check: "M5：動作確認用（移動平均の交差）。取引には使わない"
 gold_hour_orb: "M15：毎時最初の 15 分の値幅を出来高を伴って抜けたら、H4 の流れの方向に入る"
 gold_ichimoku_tk: "M15：雲の外で一目均衡表の転換線と基準線が交差したら、H4 の流れの方向に入る"
