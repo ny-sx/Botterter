@@ -35,7 +35,7 @@ REHEARSAL = "🧪 リハーサル: "        # in front of what is told about the
 
 
 class Exact(str):
-    """A text that is shown as it is: the diff that is about to be merged."""
+    """A text that goes out as it is: the diff that is about to be merged, the key of the notifications."""
 
 
 def sign(text: str) -> str:
