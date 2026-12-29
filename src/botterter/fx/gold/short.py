@@ -2,13 +2,13 @@
 the demo only, out again after 13 weeks at the latest.
 
 Tests on the past could not show that quick releases earn anything (wiki/fx_gold/prereg_20261229_quick_rotation.md), so
-this lane measures it with new trades and without money. A module (strategies/gold_short/, header SHORT: yes) may come from the newest market,
-which the daily research never sees; it says in advance why it works now (WHY_NOW) and what ends it (ENDS_WHEN, and
-ENDS_ON where that is a day). `add` runs it once in MT5's tester over the last `test_weeks` weeks at its defaults and
-lets it in when it is above 0 there, also with one more spread a trade, and makes trades of its own. The worker builds
-it into the forward host, looks at it every `look_every_days` business days and takes it out when its R since it entered
-is below 0, when its day has come or after `max_days`. Whether ENDS_WHEN has happened is for a human or an interactive
-session to say (`end`).
+this lane measures it with new trades and without money. A module (strategies/gold_short/, header SHORT: yes) may come
+from the newest market, which the daily research never sees; it says in advance why it works now (WHY_NOW) and what
+ends it (ENDS_WHEN, and ENDS_ON where that is a day). `add` runs it once in MT5's tester over the last `test_weeks`
+weeks at its defaults and lets it in when it is above 0 there, also with one more spread a trade, and makes trades of
+its own. The worker builds it into the forward host, looks at it every `look_every_days` business days and takes it out
+when its R since it entered is below 0, when its day has come or after `max_days`. Whether ENDS_WHEN has happened is
+for a human or an interactive session to say (`end`).
 
 `pool_weeks` weeks after the first module entered, the trades of all of them are judged once, as one: is the mean R
 above 0 with t >= `pool_min_t`? A single module has far too few trades to tell. Until then only their number is shown,
