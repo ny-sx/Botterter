@@ -125,6 +125,14 @@ async def test_a_device_is_registered_with_one_code_of_discord(site):
     assert (await site.call("POST", "/api/register", {**body, "code": wide})).status == 200
 
 
+async def test_the_key_of_the_notifications_is_no_text_and_stays_as_it_is(site, monkeypatch):
+    """2026-12-29: 「3R-」 inside the key became 「3 R-」, like a result in a post, and no phone could register with it."""
+    key = "BGozFjCjhdWt0R-Gqh-WOcCpvsQbTwinrMFCs3W0mEo2dcRW7QihXyMovv_BjNvO5bCQOolnCNbbOWrpwOEFGBc"
+    monkeypatch.setattr(site.app.notifier.vapid, "public", key)
+    r = await site.call("POST", "/api/register", {"code": site.app.new_code(), "name": "x", "phone": True})
+    assert (await site.call("GET", "/api/me", token=r.cookies["gold_app"].value)).json["key"] == key
+
+
 async def test_a_code_is_void_after_five_wrong_ones_and_discord_is_told(site):
     code = site.app.new_code()
     wrong = f"{(int(code) + 1) % 10 ** 8:08d}"
