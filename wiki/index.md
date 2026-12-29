@@ -105,6 +105,9 @@ Outside gold's own prices:
 - [prereg_20261229_weekend](fx_gold/prereg_20261229_weekend.md) — not adopted — PAXG over the weekend and XM's first Monday hour: small plus, not proven, only in the first minutes; one look at new weekends about 2027-12
 - [prereg_20261229_concave](fx_gold/prereg_20261229_concave.md) — failed — small-target fades only in flat markets, judged on the bundle's drawdown there: it gets deeper
 - [prereg_20261229_yen](fx_gold/prereg_20261229_yen.md) — failed — gold_slow_pool rebuilt on gold in yen (XAUJPY): worse than in dollars on both eras
+- [prereg_20261229_retail](fx_gold/prereg_20261229_retail.md) — not testable — CFD retail long share as a contrarian signal: no free history; where it was looked for
+- [prereg_20261229_opex](fx_gold/prereg_20261229_opex.md) — failed — pull to round strikes on the COMEX option expiry day; skew not testable without paid data
+- [prereg_20261229_straddle](fx_gold/prereg_20261229_straddle.md) — failed — stop orders on both sides before NFP / CPI / FOMC: fine on M1 bars, gone on real ticks (fills)
 - [cross_asset_20261224](fx_gold/cross_asset_20261224.md) — failed — dollar, stocks, silver as filters
 - [other_markets_20261225](fx_gold/other_markets_20261225.md) — slow_pool / week_stretch rules on 49 other markets: no better than random
 - [prereg_20261227_transfer](fx_gold/prereg_20261227_transfer.md) — failed — the 12 modules adjusted to 26 XM markets
