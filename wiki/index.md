@@ -37,6 +37,7 @@ One short line per page: `- [title](path) — status — one-line takeaway`. Num
 - [gold_level_break_vol](fx_gold/gold_level_break_vol.md) — passed, replaced on 2026-12-24 by its break-even version
 - [gold_h1_bb_follow](fx_gold/gold_h1_bb_follow.md) — passed, replaced on 2026-12-24 by gold_h1_bb_follow_h
 - [gold_h1_stair](fx_gold/gold_h1_stair.md) — gate failed 2026-12-29 — four H1 bars with higher highs and lows on the D1 side
+- [gold_clear_sky](fx_gold/gold_clear_sky.md) — not gated 2026-12-29 (newest 6 months flat in the tester) — less than 3 % of the 10-day volume traded beyond the close: follow, overnight
 - [gold_h4_pause](fx_gold/gold_h4_pause.md) — gate failed 2026-12-29 — break of an H4 inside bar on the D1 side
 - [gold_night_long](fx_gold/gold_night_long.md) — gate failed 2026-12-29 — long overnight after an up day
 - [gold_slow_break](fx_gold/gold_slow_break.md) — gate failed 2026-12-25 — 5 / 10-day channel breakout, up to 3 days
@@ -99,6 +100,11 @@ Entries, patterns, filters:
 
 Outside gold's own prices:
 - [world_survey_20261225](fx_gold/world_survey_20261225.md) — failed — eleven ideas from options, COT, rates, ETF flows, other markets; data warnings
+- [prereg_20261229_fix30](fx_gold/prereg_20261229_fix30.md) — failed — London fixes, 30 min before and after against other clock times: no reversal; the AM slip is as small as the cost
+- [prereg_20261229_hold](fx_gold/prereg_20261229_hold.md) — failed — always long on the swap-free account with a weekly filter and a crash exit: no better than random exits; XM's swap-free clause
+- [prereg_20261229_weekend](fx_gold/prereg_20261229_weekend.md) — not adopted — PAXG over the weekend and XM's first Monday hour: small plus, not proven, only in the first minutes; one look at new weekends about 2027-12
+- [prereg_20261229_concave](fx_gold/prereg_20261229_concave.md) — failed — small-target fades only in flat markets, judged on the bundle's drawdown there: it gets deeper
+- [prereg_20261229_yen](fx_gold/prereg_20261229_yen.md) — failed — gold_slow_pool rebuilt on gold in yen (XAUJPY): worse than in dollars on both eras
 - [cross_asset_20261224](fx_gold/cross_asset_20261224.md) — failed — dollar, stocks, silver as filters
 - [other_markets_20261225](fx_gold/other_markets_20261225.md) — slow_pool / week_stretch rules on 49 other markets: no better than random
 - [prereg_20261227_transfer](fx_gold/prereg_20261227_transfer.md) — failed — the 12 modules adjusted to 26 XM markets
