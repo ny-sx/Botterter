@@ -37,8 +37,8 @@ from .. import gold_faults as GF
 from .. import gold_live_report as LR
 from .. import gold_panel as P
 from .. import gold_report as GR
-from ..autofix_watch import AutofixStore
-from . import asks, schedule
+from ..autofix_watch import APP_DOMAINS, AutofixStore
+from . import asks, lanes, schedule
 
 # フォワード: what the demo has to show something about. Live versions run on there too, to compare the fills
 # (forward.ACTIVE), but the human looks for them in 戦略 (2026-12-25)
@@ -112,6 +112,8 @@ class Views:
         the scheduled research (schedule.Schedule)."""
         self.root, self.settings, self.autofix, self.clock = root, settings, autofix, clock
         self.task = task or (schedule.Schedule() if root is None else lambda: None)
+        self.lane_tasks = {x.key: schedule.Schedule(lane=x.key) if root is None else (lambda: None)
+                           for x in lanes.LANES}
         self.base = paths(root).root
 
     # ---- 本番
@@ -213,12 +215,12 @@ class Views:
                                 "title": f"{P.version_ja(name, version)}を本番に昇格しますか？",
                                 "ref": f"module/{name}@{version}"})
         for fid, pin in AutofixStore(self.autofix).load()["pins"].items():
-            if pin.get("status") == "pending" and pin.get("domain") == "gold":
+            if pin.get("status") == "pending" and pin.get("domain") in APP_DOMAINS:
                 out.append({"kind": "fix", "key": fid, "title": f"{asks.fix_title(self.base, fid, pin)}を取り込みますか？",
-                            "note": f"番号 {fid}", "options": [],
+                            "note": "　".join(filter(None, (asks.lane_ja([pin["domain"]]), f"番号 {fid}"))), "options": [],
                             "text": "変えるファイル:\n" + "\n".join(f"- `{f}`" for f in pin["files"]), "ref": f"fix/{fid}"})
         return out + [self._decision(key, item) for key, item in self.decisions()["items"].items()
-                      if "gold" in (item.get("domains") or []) and item.get("status", "open") == "open"]
+                      if not APP_DOMAINS.isdisjoint(item.get("domains") or []) and item.get("status", "open") == "open"]
 
     def decisions(self) -> dict:
         """The queue that an answer goes to as well (autofix_watch.close_decision)."""
@@ -227,7 +229,7 @@ class Views:
     @staticmethod
     def _decision(key: str, item: dict) -> dict:
         return {"kind": "decision", "key": key, "title": fixer.decision_stem(item), "ref": f"decision/{key}",
-                "text": item.get("detail") or "",
+                "text": item.get("detail") or "", "note": asks.lane_ja(item.get("domains")),
                 "options": [fixer.option_label(i, o) for i, o in enumerate(fixer.decision_options(item))]}
 
     def question(self, ref: str | None) -> dict | None:
@@ -235,7 +237,7 @@ class Views:
         found = next((t for t in self.todo() if t["ref"] == ref), None)
         key = (ref or "").removeprefix("decision/")
         item = self.decisions()["items"].get(key) if found is None and key != ref else None
-        if item is None or "gold" not in (item.get("domains") or []):
+        if item is None or APP_DOMAINS.isdisjoint(item.get("domains") or []):
             return found
         return {**self._decision(key, item), "answer": fixer.decided_text(item)}
 
@@ -556,8 +558,8 @@ class Views:
                 "stats": self._stats(t, float(self.settings()[1]["tester"]["deposit"])) if t is not None else None}
 
     # ---- 研究
-    def _runs(self) -> list[dict]:
-        return _lines(self.base / "state" / "gold_agent_runs.jsonl")
+    def _runs(self, lane: str = "gold") -> list[dict]:
+        return _lines(self.base / "state" / f"{lane}_agent_runs.jsonl")
 
     def _comments(self) -> list[dict]:
         """Every comment with its answers, the newest first."""
@@ -582,24 +584,42 @@ class Views:
                             for r in reversed(self._runs())],
                 "comments": said, "work": asks.waiting_work(self.base),
                 "next": schedule.research(self.root, self.task(), self._runs(),
-                                          _lines(self.base / "state" / "gold_agent_skips.jsonl"))}
+                                          _lines(self.base / "state" / "gold_agent_skips.jsonl")),
+                "lanes": [self._lane(x) for x in lanes.LANES]}
+
+    def _lane(self, lane: lanes.Lane) -> dict:
+        """The research of the Nikkei or of the currencies: no gate, no comments (2026-12-29)."""
+        runs, far = self._runs(lane.key), lanes.progress(lane, self.root)
+        skips = _lines(self.base / "state" / f"{lane.key}_agent_skips.jsonl")
+        over = far and far["stopped"]           # its task goes on starting, but no research does
+        return {"key": lane.key, "name": lane.name, "progress": far,
+                "next": None if over else schedule.research(self.root, self.lane_tasks[lane.key](), runs, skips, True),
+                "reports": [{"run_id": f"{lane.key}-{r['run_id']}", "ts": r["started"],
+                             "tests": (r.get("candidates_touched") or {}).get(f"{lane.key}_tests", 0),
+                             "passed": sum(s["to"] != "test failed" for s in r.get("strategies") or []),
+                             "lead": lead(r.get("summary") or ""), "warnings": len(r.get("warnings") or [])}
+                            for r in reversed(runs)]}
 
     def report(self, run_id: str) -> dict | None:
-        runs = self._runs()
+        """run_id: that of a GOLD run, or `<lane>-<run>`."""
+        lane, run_id = lanes.of(run_id) or (None, run_id)
+        runs, pre = self._runs(lane.key if lane else "gold"), f"{lane.key}-" if lane else ""
+        folder = self.base / "reports" / lane.key if lane else paths(self.root).reports
         i = next((i for i, r in enumerate(runs) if r["run_id"] == run_id), None)
         if i is None:
             return None
         r = runs[i]
         try:
-            text = daily_report_path(r["started"], paths(self.root).reports / "daily").read_text(encoding="utf-8")
+            text = daily_report_path(r["started"], folder / "daily").read_text(encoding="utf-8")
         except FileNotFoundError:                                # as the runner would have written it
             text = "\n".join([*(["## ⚠ 要確認", *warnings_ja(r["warnings"]), ""] if r.get("warnings") else []),
                               r.get("summary") or ""])
-        return {"run_id": run_id, "ts": r["started"], "minutes": (r["finished"] - r["started"]) / 60, "text": text,
-                "comments": [c for c in self._comments()
+        return {"run_id": pre + run_id, "lane": lane and {"key": lane.key, "name": lane.name}, "ts": r["started"],
+                "minutes": (r["finished"] - r["started"]) / 60, "text": text,
+                "comments": [] if lane else [c for c in self._comments()
                              if run_id in (c["run_id"], *(a["run_id"] for a in c["answers"]))],
-                "older": runs[i - 1]["run_id"] if i else None,
-                "newer": runs[i + 1]["run_id"] if i + 1 < len(runs) else None}
+                "older": pre + runs[i - 1]["run_id"] if i else None,
+                "newer": pre + runs[i + 1]["run_id"] if i + 1 < len(runs) else None}
 
     # ---- 成績
     def results(self) -> dict:

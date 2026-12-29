@@ -1,5 +1,5 @@
-"""When the next GOLD research run starts, and what it does now. Only Windows knows the times (the scheduled task
-botterter-agent-gold; how many starts a day it has changes), so it is asked from time to time, never while a page
+"""When the next research run of a lane starts, and what it does now. Only Windows knows the times (the scheduled task
+botterter-agent-<lane>; how many starts a day it has changes), so it is asked from time to time, never while a page
 waits."""
 from __future__ import annotations
 
@@ -16,9 +16,9 @@ from .. import post_merge
 from ..gold_watch_ja import skipped_ja
 
 log = logging.getLogger(__name__)
-TASK = "botterter-agent-gold"
+TASK = "botterter-agent-{}"
 SCRIPT = ("$ErrorActionPreference='Stop'; function At($d) { if ($d) { [DateTimeOffset]::new($d).ToUnixTimeSeconds() } "
-          f"else {{ 0 }} }}; $t = Get-ScheduledTask -TaskName '{TASK}'; $i = $t | Get-ScheduledTaskInfo; "
+          "else { 0 } }; $t = Get-ScheduledTask -TaskName 'TASK'; $i = $t | Get-ScheduledTaskInfo; "
           "\"$($t.State)|$(At $i.NextRunTime)|$(At $i.LastRunTime)\"")
 KEEP_S, SOON_S = 600.0, 60.0
 RUNS = 5                        # the last ones say how long a run takes
@@ -36,7 +36,8 @@ def read(text: str) -> dict | None:
 class Schedule:
     """The task as it was a moment ago; None until it was read once, and where there is none."""
 
-    def __init__(self, clock: Callable[[], float] = time.time):
+    def __init__(self, clock: Callable[[], float] = time.time, lane: str = "gold"):
+        self.task = TASK.format(lane)
         self.clock, self.known, self.at, self._asking = clock, None, 0.0, threading.Lock()
         self()
 
@@ -50,25 +51,29 @@ class Schedule:
 
     def _ask(self) -> None:
         try:
-            ok, text = post_merge._ps(SCRIPT, timeout=60)
+            ok, text = post_merge._ps(SCRIPT.replace("TASK", self.task), timeout=60)
             self.known, self.at = read(text) if ok else None, self.clock()
             if self.known is None:
-                log.warning("gold app: the research task was not read: %s", text[:300])
+                log.warning("gold app: the task %s was not read: %s", self.task, text[:300])
         finally:
             self._asking.release()
 
 
-def research(root: Path | None, task: dict | None, runs: list[dict], skips: list[dict]) -> dict | None:
+def research(root: Path | None, task: dict | None, runs: list[dict], skips: list[dict],
+             lane: bool = False) -> dict | None:
     """What the page 研究 says about the runs: {state: running | waiting | after | None, since, at, minutes, skipped}.
-    runs, skips: state/gold_agent_runs.jsonl and gold_agent_skips.jsonl. None: nothing is known."""
+    runs, skips: state/gold_agent_runs.jsonl and gold_agent_skips.jsonl. lane: one without
+    a lock of its own; while its task runs, the lock that all research shares is its. None: nothing is known."""
     last = runs[-1] if runs else None
     state = since = None
-    if research_lock_held(root):
+    if not lane and research_lock_held(root):
         state, since = "running", paths(root).research_lock.stat().st_mtime
     elif task and task["running"]:
+        shared = paths(root).root / "state" / "agent.lock"
         # its line is written before the fixer starts: with it the run is over, without it, it waits for a quiet PC
         over = last is not None and last["finished"] >= (task["last"] or 0)
-        state, since = ("after", None) if over else ("waiting", task["last"])
+        state, since = ("after", None) if over else (
+            "running" if lane and shared.exists() else "waiting", task["last"])
     took = sorted((r["finished"] - r["started"]) / 60 for r in runs[-RUNS:])
     skip = skips[-1] if skips and skips[-1]["skipped"] > (last["finished"] if last else 0) else None
     out = {"state": state, "since": since, "at": task["next"] if task else None,

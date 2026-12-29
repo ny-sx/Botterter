@@ -1333,6 +1333,21 @@ async def test_the_research_page_says_when_the_next_run_is_and_what_waits_at_the
         assert said.index("次の研究は") < said.index("日報", said.index("次の研究は"))
 
 
+async def test_the_research_page_has_the_nikkei_and_the_currencies(site):
+    async with site.tab("#/reports") as t:
+        await says(t, "日報", "研究へのコメント")
+        await tap(t, "日経225")
+        await says(t, "試した案 9 / 60 件", "最終確認 0 / 5 回", "合格はありません")
+        await tap(t, "主要通貨")
+        said = await says(t, "研究は止まっています", "最終確認 4 / 4 回")
+        assert "研究へのコメント" not in said
+        await t.js(f"location.hash = '#/report/{site.world.lane_runs['majors'][1]}'")
+        said = await says(t, "主要通貨の研究", "（2 回目）", "前の日報")
+        assert "コメント" not in said
+        await t.js("history.back()")
+        await says(t, "研究は止まっています")                              # the choice is kept on the way back
+
+
 async def test_the_forward_page_says_when_the_demo_does_not_trade(site):
     async with site.tab("#/forward") as t:
         said = await says(t, "デモの損益", "フォワードの EA: OK", "強い合格", "の判定まで あと 2 営業日", "合格の強い順")

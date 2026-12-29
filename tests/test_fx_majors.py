@@ -540,3 +540,4 @@ def test_posts_go_to_the_gold_channel_and_name_the_currencies(tmp_path):
     a, b = q.get_nowait(), q.get_nowait()
     assert q.empty() and a["domain"] == b["domain"] == "gold" and "主要通貨" in a["text"] and "主要通貨" in b["text"]
     assert "合計 7 件" in a["text"] and "mj_a: 不合格" in a["text"]
+    assert a["ref"] == "report/majors-r" and "run_id" not in a         # the app opens it; GOLD's comments do not get it

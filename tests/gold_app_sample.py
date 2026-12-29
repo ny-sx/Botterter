@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -25,7 +26,8 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
-from botterter.agent.report import warnings_ja
+from botterter.agent.report import daily_report_path, warnings_ja
+from botterter.config import PROJECT_ROOT
 from botterter.fsutil import replace_atomic
 from botterter.fx.gold import comments
 from botterter.fx.gold import control as C
@@ -37,6 +39,7 @@ from botterter.fx.gold.mql import load_module, pin_module
 from botterter.fx.gold.registry import GoldRegistry
 from botterter.fx.gold.tester import TRADE_COLS, RunResult, trade_stats, weekdays
 from botterter.ops import gold_live_report as LR
+from botterter.ops.gold_app import lanes
 from gold_helpers import gold_cfg, make_root, synthetic_trades, write_module
 
 NOW = datetime(2026, 12, 16, 13, 50, tzinfo=timezone.utc).timestamp()       # a Wednesday, 22:50 in Japan
@@ -271,6 +274,7 @@ def build(tmp: Path, now_s: float = NOW) -> SimpleNamespace:
         clock[0] = now_s
         _live(world)
         _papers(world, clock)
+        _research_lanes(world)
         _watched(world)
     world.views = {"root": root, "settings": lambda: (cfg, g), "autofix": root / "autofix", "clock": lambda: now_s,
                    "task": lambda: {"running": False, "next": now_s + 7800, "last": now_s - 9 * 3600 - 640}}
@@ -462,6 +466,41 @@ def _papers(w: SimpleNamespace, clock: list[float]) -> None:
         "gold-20261216-040012": {"status": "pending", "domain": "gold", "posted_at": w.now - 8.9 * 3600,
                                  "files": ["src/botterter/fx/gold/screen.py", "tests/test_fx_gold_screen.py"]},
         "eq-1": {"status": "pending", "domain": "eq", "files": ["x.py"]}}}), encoding="utf-8")
+
+
+def _research_lanes(w: SimpleNamespace) -> None:
+    """The lanes that only do research: the Nikkei goes on, the currencies used up their looks at the sealed years."""
+    for name in ("fx.yaml", "fx_majors.yaml"):
+        shutil.copy(PROJECT_ROOT / "config" / name, w.root / "config" / name)
+    w.lane_runs = {}
+    for lane, made, seals in ((lanes.LANES[0], 3, 0), (lanes.LANES[1], 2, 4)):
+        out = []
+        for k, h in enumerate((55, 31, 7)):
+            ts = w.now - h * 3600
+            run = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y%m%d-%H%M%S")
+            ideas = [{"name": f"{lane.key}_{k}_{i}", "version": f"{lane.key}{k}{i}", "to": "test failed"}
+                     for i in range(made)]
+            if lane.key == "majors" and k == 2:
+                ideas[0]["to"] = "seal failed"
+            out.append({"run_id": run, "started": ts, "finished": ts + 300, "strategies": ideas, "warnings": [],
+                        "candidates_touched": {f"{lane.key}_tests": made, f"{lane.key}_total": made * (k + 1)},
+                        "summary": f"# {lane.name} の研究日報\n\n## 結論\n{made}案を測り、**合格はありません**でした（{k + 1} 回目）。"
+                                   "\n\n## 懸念\nなし"})
+            f = daily_report_path(ts, w.root / "reports" / lane.key / "daily")
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(f"# {lane.name} 研究日報\n\n## エージェントの報告\n\n{out[-1]['summary']}\n", encoding="utf-8")
+            with lane.registry(w.root) as reg, reg.db:
+                for x in ideas:
+                    reg.db.execute("insert into trials (ts, run_id, name, version, kind, passed, result_json, source) "
+                                   "values (?, ?, ?, ?, 'x', ?, '{}', '')",
+                                   (ts, run, x["name"], x["version"], int(x["to"] != "test failed")))
+        with lane.registry(w.root) as reg, reg.db:
+            for i in range(seals):
+                reg.db.execute("insert into seals (ts, name, version, passed) values (?, ?, ?, 0)",
+                               (w.now, f"s{i}", f"s{i}"))
+        (w.root / "state" / f"{lane.key}_agent_runs.jsonl").write_text(
+            "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in out), encoding="utf-8")
+        w.lane_runs[lane.key] = [f"{lane.key}-{x['run_id']}" for x in out]
 
 
 def posts(w: SimpleNamespace) -> list[tuple[float, dict]]:

@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 
 DOMAIN_TAG = {"hl": None, "eq": "moomoo", "fx": "mt5", "gold": "gold", "jp225": "gold", "majors": "gold"}
 DOMAIN_JA = {"hl": "HL", "eq": "株", "fx": "FX", "gold": "GOLD", "jp225": "日経225", "majors": "主要通貨"}
+APP_DOMAINS = frozenset(k for k, tag in DOMAIN_TAG.items() if tag == "gold")     # answered in the GOLD app too
 RESULT_JA = {"tests_failed": "テストに通りませんでした", "rejected_policy": "触れてはいけないファイルを変えていました",
              "error": "途中でエラーになりました"}
 LOCK = PROJECT_ROOT / "state" / "agent.lock"
@@ -200,8 +201,9 @@ def close_decision(key: str, status: str, user_id: int | str, answer: str | None
     msg = f"☑ 判断項目 `{key}` を「{fixer.decided_text(item)}」で閉じました。"
     if before is not None and before != fixer.decided_text(item):
         msg += f"（前の答え「{before}」から変更）"
-    if "gold" in (item.get("domains") or []):            # nobody carries an answer out until a session at the PC does
-        msg += "\nGOLD の研究は、次の回からこの答えに従います。"
+    lanes = [DOMAIN_JA[x] for x in item.get("domains") or [] if x in APP_DOMAINS]
+    if lanes:                                            # nobody carries an answer out until a session at the PC does
+        msg += f"\n{'・'.join(lanes)} の研究は、次の回からこの答えに従います。"
         if item.get("answer"):
             msg += "入れ替え・設定・コードの変更など、PC での作業が要るものは、まだ行われていません。"
     return msg
@@ -250,9 +252,10 @@ class AutofixWatch:
     async def _emit_post(self, domain: str, text: str) -> None:
         """No key: no buttons, the channel the Merge click was in. In the GOLD app what failed is a fault, and what
         worked stands in the inbox without a notification (`category`, `quiet`: read by the app only)."""
-        if domain == "gold" and text.startswith("⚠"):
+        if domain in APP_DOMAINS and text.startswith("⚠"):
             return await self._emit(domain, "alert", text, once=True)
-        await self._emit(domain, "autofix", text, **({"category": "fault", "quiet": True} if domain == "gold" else {}))
+        quiet = {"category": "fault", "quiet": True} if domain in APP_DOMAINS else {}
+        await self._emit(domain, "autofix", text, **quiet)
 
     async def _emit_each(self, domains: tuple[str, ...], kind: str, text: str, **extra) -> None:
         for domain in domains:
