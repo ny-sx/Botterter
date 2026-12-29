@@ -99,6 +99,7 @@ Entries, patterns, filters:
 Outside gold's own prices:
 - [world_survey_20261225](fx_gold/world_survey_20261225.md) — failed — eleven ideas from options, COT, rates, ETF flows, other markets; data warnings
 - [prereg_20261229_fix30](fx_gold/prereg_20261229_fix30.md) — failed — London fixes, 30 min before and after against other clock times: no reversal; the AM slip is as small as the cost
+- [prereg_20261229_hold](fx_gold/prereg_20261229_hold.md) — failed — always long on the swap-free account with a weekly filter and a crash exit: no better than random exits; XM's swap-free clause
 - [cross_asset_20261224](fx_gold/cross_asset_20261224.md) — failed — dollar, stocks, silver as filters
 - [other_markets_20261225](fx_gold/other_markets_20261225.md) — slow_pool / week_stretch rules on 49 other markets: no better than random
 - [prereg_20261227_transfer](fx_gold/prereg_20261227_transfer.md) — failed — the 12 modules adjusted to 26 XM markets
