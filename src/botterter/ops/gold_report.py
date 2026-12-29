@@ -194,6 +194,8 @@ def gate_text(r, root: Path | None = None) -> str:
         lines.append("フォワード用ホスト EA（KIWAMI デモ）に組み込みます")
     if needs:
         lines.append(needs)
+    if r["passed"] and s.get("seen"):
+        lines.append("デモの取引や最新の相場を見て生まれた案なので、本番候補の強さ t はフォワードの取引だけで計算します")
     if need:
         lines += ["", "**合否を決める項目**"] + [f"{'✅' if ok else '❌'} {check_text(k, m, s)}" for k, ok, m in need]
     if shown:

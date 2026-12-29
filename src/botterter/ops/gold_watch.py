@@ -81,7 +81,10 @@ def _evidence_text(d: dict) -> str:
     """The evidence behind a live candidate (forward.evaluate_versions), for the promotion question (2026-12-24)."""
     if d.get("unseen_t") is None:
         return ""
-    return (f"\n研究が見ていない取引（ゲートの最終確認期間とフォワード）の合計の強さは t = {float(d['unseen_t']):.1f} です。"
+    what = "フォワードの取引だけで計算した強さは" if d.get("seen") else \
+        "研究が見ていない取引（ゲートの最終確認期間とフォワード）の合計の強さは"
+    why = "デモの取引や最新の相場を見て生まれた案なので、ゲートの最終確認期間は数えていません。" if d.get("seen") else ""
+    return (f"\n{what} t = {float(d['unseen_t']):.1f} です。{why}"
             f"フォワードの {int(d.get('r_trades') or 0)} 回のうち {int(d.get('live_closes') or 0)} 回は本番でも取れる"
             f"取引で、その合計は {float(d.get('live_r') or 0):+.1f}R です。")
 

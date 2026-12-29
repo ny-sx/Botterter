@@ -19,6 +19,9 @@ PARAMS:
 // - Optional OVERNIGHT: yes (human decision 2026-12-23): the framework keeps this module's position over the weekday
 //   daily break (KIWAMI GOLD# has no swap) up to overnight_max_hold_min; flat on Friday evening, at the weekend
 //   and on the days in early_closes. Without it (the default) every position is closed before the daily break.
+// - Optional SEEN: yes (human decision 2026-12-29): the idea, or a change to it, came from looking at trades of the demo
+//   or at gold's market of the newest 90 days (a human's comment, the weekly demo review, the AI trader's records). The
+//   gate is the same, but only the module's own trades on the demo count for a live candidacy. In doubt: yes.
 // - Exactly one class, named C + the NAME in CamelCase (gold_asia_breakout -> CGoldAsiaBreakout), derived from
 //   CGoldSignal. Nothing else at the top level (no global variables, functions, #define or other #include).
 // - SetParam(key, value) sets every PARAMS key (called before Init). Init creates indicator handles. OnBar runs once
