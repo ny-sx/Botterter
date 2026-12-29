@@ -19,7 +19,7 @@ from ...fsutil import write_json
 from ..gold import m1
 from ..gold.settings import load_gold_settings, paths as gold_paths
 from ..gold.tester import Launcher, TesterLock, lock_stale_s
-from ..jp225.bars import KEEP_SELECTED
+from ..jp225.bars import KEEP_SELECTED, left, missing, save
 from ..servertime import utc_to_server_s
 
 log = logging.getLogger(__name__)
@@ -61,7 +61,8 @@ def update(cfg: dict, j: dict, data_dir: Path, root: Path | None = None, now_ms:
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
     end_ms = majors_visible_end_ms(now_ms)
     until = datetime.fromtimestamp((end_ms - MIN_MS) / 1000, tz=timezone.utc).date()
-    before = _state(data_dir).get("until")
+    st = {"part": {}, **_state(data_dir)}
+    before = st.get("until")
     # the month the last complete reading ended in was only half there, however long ago that is
     again = date.fromisoformat(before).replace(day=1) if before else until
     term, launcher = Path(g["tester"]["terminal"]), launcher or Launcher()
@@ -74,14 +75,14 @@ def update(cfg: dict, j: dict, data_dir: Path, root: Path | None = None, now_ms:
         free = launcher.free_mb()
         if free < float(g["tester"]["min_free_mb"]):
             return f"majors bars: only {free:,.0f} MB of memory free"
-        n, empty = 0, []
+        n, empty, part = 0, [], []
         with (opener(term) if opener else m1.TerminalSession(term, launcher)) as s:
             for pair in (*j["pairs"], *j["material"]):
                 sym = pair + j["symbol_suffix"]
                 try:
                     for m in months(until):
-                        p = path(data_dir, pair, m)
-                        if p.exists() and m < again:
+                        p, key = path(data_dir, pair, m), f"{pair} {m:%Y-%m}"
+                        if m < again and not missing(p, m, until, st["part"], key):
                             continue
                         a, b = _ms(m), min(_ms(m1._next(m)), end_ms) - MIN_MS
                         rule = j["server_time"]
@@ -90,20 +91,18 @@ def update(cfg: dict, j: dict, data_dir: Path, root: Path | None = None, now_ms:
                         df = df[(df["ts"] >= a) & (df["ts"] <= b)]
                         if df.empty:
                             if m1._next(m) <= until:       # the last month may begin with a weekend
-                                empty.append(f"{pair} {m:%Y-%m}")
+                                empty.append(key)
                             continue
-                        p.parent.mkdir(parents=True, exist_ok=True)
-                        tmp = p.with_suffix(".tmp")
-                        df.to_parquet(tmp, index=False)
-                        tmp.replace(p)
+                        if not save(df, p, m, until, st["part"], key):
+                            part.append(key)
                         n += len(df)
                 finally:
                     if sym not in KEEP_SELECTED:
                         s.mt5.symbol_select(sym, False)
-        if empty:
-            return f"majors bars: {n:,} bars read, nothing for {', '.join(empty[:5])} ({len(empty)} months)"
-        write_json(Path(data_dir) / MAJORS_VIEW / "_state.json", {"at": now_ms / 1000, "until": until.isoformat()})
-        return f"majors bars: {n:,} bars read"
+        if not empty and not part:
+            st.update(at=now_ms / 1000, until=until.isoformat())
+        write_json(Path(data_dir) / MAJORS_VIEW / "_state.json", st)
+        return f"majors bars: {n:,} bars read" + left(empty, part)
     except Exception as e:  # noqa: BLE001 - the terminal may refuse; the next run tries again and age_days tells
         log.exception("majors bars")
         return f"majors bars: not read ({type(e).__name__}: {e})"

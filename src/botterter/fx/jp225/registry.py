@@ -8,14 +8,17 @@ import json
 import os
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from ...data.query import JP225_RUN_ENV as RUN_ENV
 from . import lab
 from .settings import paths
 
-RUN_ENV = "BOTTERTER_JP225_RUN"
 WEEK_S = 7 * 86400
+MEASURE_WAIT_S = 1800.0         # a measurement started while another one runs waits for it this long
 DDL = """
 create table if not exists trials (id integer primary key, ts real not null, run_id text, name text not null,
     version text not null unique, kind text not null, passed integer not null, result_json text not null,
@@ -38,6 +41,7 @@ class Jp225Registry:
         return paths(root).registry
 
     def __init__(self, root: Path | None = None):
+        self.root = root
         p = self.file(root)
         p.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(p, timeout=60)
@@ -49,6 +53,21 @@ class Jp225Registry:
 
     def __exit__(self, *exc) -> None:
         self.db.close()
+
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        """One measurement of the lane at a time, from the look at the limits to the record: started together, seven
+        ideas passed a limit of three (found 2026-12-30). The lock is a transaction on a file of its own, so it ends with
+        the process that holds it, whatever happens to it, and the records stay readable meanwhile."""
+        lock = sqlite3.connect(self.file(self.root).with_name("measuring.lock"), timeout=MEASURE_WAIT_S, isolation_level=None)
+        try:
+            try:
+                lock.execute("begin exclusive")
+            except sqlite3.OperationalError as e:
+                raise Refused(f"別の案を測っている途中です。終わってからもう一度試してください（{e}）") from None
+            yield
+        finally:
+            lock.close()
 
     def trials(self) -> list[sqlite3.Row]:
         return self.db.execute("select * from trials order by id").fetchall()
@@ -73,6 +92,10 @@ class Jp225Registry:
 
     def test(self, idea: lab.Idea, source: str, j: dict, data_dir: Path | None = None) -> tuple[dict, bool]:
         """(result, measured now). A version that was measured before is answered from the record."""
+        with self._alone():
+            return self._test(idea, source, j, data_dir)
+
+    def _test(self, idea: lab.Idea, source: str, j: dict, data_dir: Path | None) -> tuple[dict, bool]:
         old = self.trial(idea.version)
         if old is not None:
             return json.loads(old["result_json"]), False
@@ -94,6 +117,10 @@ class Jp225Registry:
 
     def seal(self, idea: lab.Idea, j: dict, data_dir: Path | None = None) -> bool:
         """The one look at the sealed years. A crash is no look: it is raised by its type only and not counted."""
+        with self._alone():
+            return self._seal(idea, j, data_dir)
+
+    def _seal(self, idea: lab.Idea, j: dict, data_dir: Path | None) -> bool:
         old = self.db.execute("select passed from seals where version = ?", (idea.version,)).fetchone()
         if old is not None:
             return bool(old["passed"])

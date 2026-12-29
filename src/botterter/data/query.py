@@ -52,6 +52,10 @@ EQ_DATASETS = {
 JP225_DATASETS = {"fx_jp225_m1": "fx_jp225_m1/*.parquet", "fx_jp225_ctx": "fx_jp225_ctx/*/*.parquet"}
 JP225_SEALED = ("2021-01-01", "2024-01-01")        # [from, to)
 JP225_HOLDOUT_DAYS = 90
+# set by agent/jp225_run.py for its research runs: XM's daily and hourly bars, Dukascopy's and the daily USDJPY show the
+# sealed years and the newest days, so they have no view there (until 2026-12-30 only the rules said so)
+JP225_RUN_ENV = "BOTTERTER_JP225_RUN"
+JP225_HIDDEN_VIEWS = ("fx_bars", "fx_quotes", "fx_duka", "usdjpy")
 # Major currencies lane (fx/majors, 2026-12-28): XM's M1 bars of the traded and the observed pairs. The sealed years lie
 # in a dataset of their own, whose view exists only for who asks for it (respect_cutoff=False: lab.seal_idea);
 # the newest days and the years with daily bars among the minutes (2017 to 2018-09) are not even read from the terminal
@@ -227,9 +231,11 @@ def _majors_views(con: duckdb.DuckDBPyConnection, data_dir: Path, respect_cutoff
                 f" and (ts < {_day_ms(a)} or ts >= {_day_ms(b)})" for a, b in MAJORS_SEALED)
         con.execute(f"create view {ds} as select * from read_parquet('{(data_dir / ds).as_posix()}/*/*.parquet', "
                     f"hive_partitioning=false, union_by_name=true){w}")
-    if respect_cutoff and os.environ.get(MAJORS_RUN_ENV):
-        for ds in MAJORS_HIDDEN_VIEWS:
-            con.execute(f"drop view if exists {ds}")
+    for env, hidden in ((MAJORS_RUN_ENV, MAJORS_HIDDEN_VIEWS),
+                        (JP225_RUN_ENV, (*JP225_HIDDEN_VIEWS, MAJORS_VIEW))):
+        if respect_cutoff and os.environ.get(env):
+            for ds in hidden:
+                con.execute(f"drop view if exists {ds}")
 
 
 def connect(data_dir: Path | None = None, dedup: bool = True, respect_cutoff: bool = True) -> duckdb.DuckDBPyConnection:

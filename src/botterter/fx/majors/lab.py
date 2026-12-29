@@ -29,6 +29,7 @@ COLUMNS = ["pair", "ts", "dir", "stop_bps", "target_bps", "hold_min"]
 LEAK_POINTS = 12                 # moments per era at which the signals are computed again without the future
 PLACEBO_DAYS = 20                # other days for every day with trades
 PLACEBO_DRAWS = 1000
+CHAIN_DAYS = 14                  # calendar days after which trades that never stop overlapping begin a new bet
 BASKETS = ("USD", "JPY")
 
 
@@ -169,21 +170,40 @@ def simulate(b: Book, s: pd.DataFrame, cost: float = 1.0) -> pd.DataFrame:
     return tr.sort_values(["ts", "pair"]).reset_index(drop=True)
 
 
+def bets(b: Book, tr: pd.DataFrame) -> np.ndarray:
+    """For every trade the first day of its bet. The trades of one day are one bet; a trade entered on a later day while
+    one of another pair is still open belongs to the same bet: the dollar or the yen moves both (until 2026-12-30 every
+    day counted as a bet of its own, and yen pairs entered on Monday, Tuesday and Wednesday made luck look like skill)."""
+    day, out = tr["day"].to_numpy("int64"), np.empty(len(tr), dtype="int64")
+    ends = np.array([b.tapes[p].ts[x] for p, x in zip(tr["pair"], tr["x"], strict=True)], dtype="int64")
+    first, last, until = None, None, -1
+    for i in np.argsort(tr["ts"].to_numpy(), kind="stable"):
+        if first is None or day[i] != last and (tr["ts"].iat[i] > until or day[i] - first >= CHAIN_DAYS):
+            first = day[i]
+        last, until, out[i] = day[i], max(until, ends[i]), first
+    return out
+
+
 def placebo(b: Book, tr: pd.DataFrame, seed: int) -> tuple[np.ndarray, np.ndarray]:
-    """(sum of R, number of trades) of PLACEBO_DRAWS sets of trades like these on other days: all trades of a day move
-    together to one other day, to the same New York time, with the same direction, stop, target and holding time. Moved
-    one by one, five pairs would look like five independent bets."""
+    """(sum of R, number of trades) of PLACEBO_DRAWS sets of trades like these on other days: all trades of a bet move
+    together, to the same New York time, with the same direction, stop, target and holding time. Moved one by one, five
+    pairs would look like five independent bets. A bet of several days moves to the same weekday, so that no trade of it
+    falls on a weekend."""
     rng = np.random.default_rng(seed)
     days = np.unique(np.concatenate(list(b.day.values())))
-    own, code = np.unique(tr["day"].to_numpy(), return_inverse=True)
+    day, bet = tr["day"].to_numpy("int64"), bets(b, tr)
+    own, code = np.unique(bet, return_inverse=True)
     other = rng.choice(days, (len(own), PLACEBO_DAYS))
-    shift = mk.day_start(other.ravel()).reshape(other.shape) - mk.day_start(own)[:, None]
+    for i in np.unique(code[day != bet]):
+        other[i] = rng.choice(days[(days - own[i]) % 7 == 0], PLACEBO_DAYS)
+    to = other[code] + (day - bet)[:, None]
+    shift = mk.day_start(to.ravel()).reshape(to.shape) - mk.day_start(day)[:, None]
     total, count = np.zeros(other.shape), np.zeros(other.shape)
     for i, (pair, ts, d, stop, target, hold) in enumerate(
             tr[["pair", "ts", "dir", "stop_bps", "target_bps", "hold_min"]].itertuples(index=False)):
         t = b.tapes[pair]
         for k in range(PLACEBO_DAYS):
-            e = entry_bar(t, int(ts + shift[code[i], k]), int(hold))
+            e = entry_bar(t, int(ts + shift[i, k]), int(hold))
             if e >= 0:
                 unit = t.o[e] / 1e4
                 total[code[i], k] += trade(t, e, int(d), stop * unit, target * unit, int(hold))[1] / (stop * unit)
@@ -246,6 +266,7 @@ def test_idea(idea: Idea, j: dict, data_dir: Path | None = None) -> dict:
     for era in mk.ERAS:
         book, s = _era(idea, j, era, data_dir)
         tr = simulate(book, s)
+        tr["bet"] = bets(book, tr)
         eras[era] = {"trades": len(tr), "days": int(tr["day"].nunique()), "mean_r": _mean(tr["r"]),
                      "win": _mean(tr["r"] > 0), "stressed_r": _mean(simulate(book, s, b["cost_stress"])["r"]),
                      "by_year": {int(y): [len(g), round(float(g.mean()), 3)] for y, g in tr["r"].groupby(
@@ -264,7 +285,7 @@ def test_idea(idea: Idea, j: dict, data_dir: Path | None = None) -> dict:
     rest = _mean(tr.loc[tr["pair"] != best, "r"])
     basket = {c: [float(x) for x in np.vstack(v).mean(axis=0)] for c, v in pairs_of.items() if sum(map(len, v))}
     res = {"eras": eras, "trades": len(tr), "days": sum(e["days"] for e in eras.values()), "mean_r": mean,
-           "t": daily_t(tr["r"], tr["day"].to_numpy()), "placebo": float((luck < mean).mean()) if len(luck) else 0.0,
+           "t": daily_t(tr["r"], tr["bet"].to_numpy()), "placebo": float((luck < mean).mean()) if len(luck) else 0.0,
            "by_pair": {p: [int(r["count"]), round(float(r["mean"]), 3)] for p, r in by_pair.iterrows()},
            "best_pair": best, "without_best_r": rest, "basket_r": basket}
     ok = eras.values()
@@ -285,7 +306,7 @@ def test_idea(idea: Idea, j: dict, data_dir: Path | None = None) -> dict:
 
 
 def simulate_nothing() -> pd.DataFrame:
-    return simulate(Book({}, {}, {}), pd.DataFrame(columns=COLUMNS))
+    return simulate(Book({}, {}, {}), pd.DataFrame(columns=COLUMNS)).assign(bet=0)
 
 
 def seal_idea(idea: Idea, j: dict, data_dir: Path | None = None) -> bool:
@@ -297,7 +318,8 @@ def seal_idea(idea: Idea, j: dict, data_dir: Path | None = None) -> bool:
         for era in mk.SEALED[:1] if idea.kind in SEEN_KINDS else mk.SEALED:
             book, s = _era(idea, j, era, data_dir)
             parts.append(simulate(book, s))
+            parts[-1]["bet"] = bets(book, parts[-1])
             hard.append(simulate(book, s, b["cost_stress"])["r"])
         tr = pd.concat(parts, ignore_index=True)
         return bool(all(_mean(p["r"]) > 0 for p in parts) and tr["day"].nunique() >= b["seal_min_days"]
-                    and _mean(pd.concat(hard)) > 0 and daily_t(tr["r"], tr["day"].to_numpy()) >= b["seal_min_t"])
+                    and _mean(pd.concat(hard)) > 0 and daily_t(tr["r"], tr["bet"].to_numpy()) >= b["seal_min_t"])

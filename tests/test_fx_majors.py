@@ -298,6 +298,34 @@ def test_luck_is_measured_with_the_days_trades_kept_together():
     assert width[1] == pytest.approx(width[0], rel=0.15)
 
 
+def test_trades_that_overlap_across_days_are_one_bet():
+    b = book(days=60)
+    held = lab.simulate(b, sig(("USDJPY", "2024-01-15 09:00", 1, 4000), ("EURJPY", "2024-01-16 09:00", 1, 2000),
+                               ("GBPJPY", "2024-01-17 09:00", 1, 60), ("USDJPY", "2024-01-22 09:00", 1, 60),
+                               ("EURJPY", "2024-01-22 11:00", 1, 60), ("USDJPY", "2024-01-23 09:00", 1, 60)))
+    first = held["day"].iat[0]
+    assert (lab.bets(b, held) - first).tolist() == [0, 0, 0, 7, 7, 8]
+    chain = lab.simulate(b, sig(*((p, f"{d:%Y-%m-%d} 09:00", 1, 2000) for k, d in enumerate(
+        pd.date_range("2024-01-11", periods=40)) for p in (J["pairs"][k % 2],))))
+    assert np.unique(np.diff(np.unique(lab.bets(b, chain)))).tolist() == [lab.CHAIN_DAYS]      # never flat: cut, not one
+
+
+def test_luck_moves_a_bet_of_several_days_as_one():
+    """Three yen pairs entered on Monday, Tuesday and Wednesday and held on: their chance results are as wide as one
+    trade's, and no trade of them falls on a weekend."""
+    b = book(days=200)
+    c = 100 * np.exp(np.cumsum(np.random.default_rng(1).normal(0, 1e-4, 200 * 1440)))
+    t = b.tapes["USDJPY"]
+    same = lab.Tape(t.ts, np.append(100, c[:-1]), c, c, c, t.spread * 0, t.slip * 0, t.end)
+    b = lab.Book({p: same for p in b.tapes}, b.allowed, b.day)
+    mondays = pd.date_range("2024-01-15", periods=25, freq="7D")
+    rows = [(p, f"{d + pd.Timedelta(days=k):%Y-%m-%d} 09:00", 1, 5760 - 1440 * k) for d in mondays
+            for k, p in enumerate(("USDJPY", "EURJPY", "GBPJPY"))]
+    one, three = lab.simulate(b, sig(*rows[::3])), lab.simulate(b, sig(*rows))
+    width = [np.std(s / n) for s, n in (lab.placebo(b, one, 7), lab.placebo(b, three, 7))]
+    assert width[1] > 0.75 * width[0]                    # moved day by day: about 0.5
+
+
 # ------------------------------------------------------------------ the idea file
 @pytest.mark.parametrize("old,new,why", [
     ("mj_euro", "mj_other", "NAME"), ("residual", "luck", "KIND"), ("('EURUSD', 'EURJPY')", "()", "PAIRS"),
@@ -458,12 +486,15 @@ def test_settings_have_no_silent_default(section, key):
 # ------------------------------------------------------------------ the bars
 class Terminal:
     def __init__(self):
-        self.asked, self.dropped = [], []
+        self.asked, self.dropped, self.short = [], [], set()
         self.mt5 = SimpleNamespace(symbol_select=lambda s, on: self.dropped.append((s, on)))
 
     def rates(self, sym, a, b):
         self.asked.append((sym, pd.Timestamp(a, unit="s"), pd.Timestamp(b, unit="s")))
-        return [dict(time=x, open=1.0, high=1.0, low=1.0, close=1.0, tick_volume=1, spread=6) for x in (a, b)]
+        have = (*range(a, b, 86400), b)                  # a bar a day
+        if (sym, str(self.asked[-1][1].date())) in self.short:
+            have = have[-5:]
+        return [dict(time=x, open=1.0, high=1.0, low=1.0, close=1.0, tick_volume=1, spread=6) for x in have]
 
 
 def test_the_terminal_is_never_asked_for_hidden_or_unused_days(tmp_path, monkeypatch):
@@ -483,6 +514,12 @@ def test_the_terminal_is_never_asked_for_hidden_or_unused_days(tmp_path, monkeyp
     t.asked.clear()
     bars.update({}, J, tmp_path, now_ms=ms("2024-08-20"), **kw)                         # after a pause: March is completed
     assert sorted({str(a.date()) for s, a, _ in t.asked if s == "USDJPY#"}) == ["2024-03-01", "2024-04-01", "2024-05-01"]
+    t.asked.clear()
+    f = bars.path(tmp_path, "EURUSD", date(2022, 5, 1))
+    pd.read_parquet(f).tail(5).to_parquet(f)             # a part that an earlier version took for the month
+    t.short.add(("EURUSD#", "2022-05-01"))
+    assert "only a part of EURUSD 2022-05" not in bars.update({}, J, tmp_path, now_ms=ms("2024-08-21"), **kw)
+    assert ("EURUSD#", pd.Timestamp("2022-05-01 03:00")) in {x[:2] for x in t.asked}          # asked once more, no more there
     busy = SimpleNamespace(running=lambda p: True, free_mb=lambda: 9999.0)
     assert "open" in bars.update({}, J, tmp_path, **{**kw, "launcher": busy})
 
