@@ -193,7 +193,7 @@ def test_a_failed_step_of_the_worker_is_told_in_japanese(line, parts):
 def test_every_step_of_the_worker_has_its_words():
     """Any step can end in `FAILED <the error>`. A new step in fx/gold/cli.py without words is found here."""
     steps = re.findall(r'\("([a-z0-9 ]+)", lambda', inspect.getsource(cli.worker))
-    assert len(steps) == 20
+    assert len(steps) == 21
     live = {"live terminal", "live eval", "live host"}
     for step in steps:
         ja, en = W.worker_ja(f"{step}: FAILED OSError(13, 'x')")

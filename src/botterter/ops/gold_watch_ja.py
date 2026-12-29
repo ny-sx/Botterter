@@ -140,6 +140,7 @@ _WORKER_JA = (
     (r"screen: .*", f"1 日 1 回の売買条件の下調べができませんでした。{NOT_LIVE}"),
     (r"old years: FAILED (\S+) v(\S+): no result on the old years .*",
      f"`{{0}}` v{{1}} の古い年の成績を測れませんでした。{NOT_LIVE}"),
+    (r"short: .*", f"短期枠の点検ができませんでした。次の回にもう一度試します。{NOT_LIVE}"),
     (r"old years: .*", f"古い年の成績を測れませんでした。{NOT_LIVE}"),
 )
 _TERMINALS_JA = {"forward": "デモ（フォワード）用の", "(collector, calendar)": "データと指標カレンダーを集める"}
