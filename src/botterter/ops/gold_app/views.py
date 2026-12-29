@@ -54,7 +54,8 @@ STAGES = (("live", "本番", "本番で稼働中", ("live", "approved")),
           ("forward", "フォワード", "フォワード（デモで確認中）", ("forward",)),
           ("next", "待ち", "ゲート・デモの空き待ち", ("waiting", "gate queued", "gate running", "gate manual")),
           ("test", "テスト", "探索テストだけ", ("not gated",)),
-          ("out", "終了", "不合格・終了", ("gate failed", "removed", "retired", "declined", "tainted")))
+          ("out", "終了", "不合格・終了", ("gate failed", "gate returned", "removed", "retired", "declined",
+                                            "tainted")))
 TEST = [key for key, *_ in STAGES].index("test")
 # what P.states says, by its icon: how serious it is
 LEVEL = {"🛑": "stop", "⛔": "stop", "⚠": "fault", "⏸": "hold", "⏳": "hold", "💤": "rest", "ℹ": "info"}

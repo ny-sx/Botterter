@@ -160,6 +160,10 @@ agent:
   max_hypotheses_per_run: 20 # new hypotheses/<name>.py explored per run (exploration is free and logged; 8 -> 20 on 2026-12-09)
   max_confirms_per_run: 2    # one-shot confirmations per run: each raises the bar for every later one
   busy_wait_minutes: 120     # scheduled runs wait this long while you use Claude Code, then skip
+  # 2026-12-29 (human decision): before their gate run a second AI tries to refute the GOLD modules that a research run
+  # sent to the gate (agent/redteam.py, agents/prompts/redteam_gold.md); false = the gate as before
+  redteam_enabled: true
+  redteam_timeout_minutes: 15  # one check; the test took under a minute each
   # 2026-12-19 (human decision): after every research run (HL / eq / fx) the 日報's 懸念 go to a fixer
   # (agent/fixer.py, agents/prompts/fixer.md): code / data bugs -> a tested branch autofix/<domain>-<run> that the
   # human merges with the Merge button on Discord (never merged automatically; gates, money / order paths, config

@@ -94,6 +94,13 @@ def status_text(root: Path | None = None, g: dict | None = None) -> str:
                 lines.append(f"- job {j['id']} {j['name']} v{j['version']}: {j['status']}, "
                              f"{len(st.get('done', []))}/{len(st.get('run_ids', [])) or '?'} points"
                              + (f" ({st['manual_reason']})" if st.get("manual_reason") else ""))
+        back = reg.jobs("returned")
+        if back:      # only the kind of defect: the evidence is for the human (agent/redteam.py)
+            lines += ["", "## Returned before the gate (red team)", ""]
+            for j in back:
+                st = json.loads(j["state_json"] or "{}")
+                lines.append(f"- {j['name']} v{j['version']}: {st['redteam']['category']}"
+                             + (", final" if "resent" in st else ", may be sent once more when that is fixed"))
     if g is not None:
         from .gate import research_run_id
 
