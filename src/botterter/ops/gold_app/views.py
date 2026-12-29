@@ -290,7 +290,7 @@ class Views:
             result |= now.get(int(r["magic"]), {})
         return {**result, "since": r["entered"], "days": r["days"],
                 "due_days": F.next_look(last, r.get("tier"), rules), "first": last is None,
-                "need_closes": need_closes, "t": r["unseen_t"], "need_t": F.need_t(r, rules),
+                "need_closes": need_closes, "t": r["unseen_t"], "need_t": F.need_t(r, rules), "seen": bool(r.get("seen")),
                 "gate_dd_r": r["gate_dd_r"], "warnings": F.warnings_ja(r, fw)}
 
     def _what(self, name: str) -> str:
@@ -421,7 +421,8 @@ class Views:
             except (OSError, UnicodeDecodeError, LintError):
                 continue
             return {"timeframe": h.get("TIMEFRAME"), "family": FAMILY_JA.get(h.get("FAMILY"), "その他"),
-                    "overnight": bool(h.get("OVERNIGHT")), "rationale": " ".join(str(h.get("RATIONALE") or "").split()),
+                    "overnight": bool(h.get("OVERNIGHT")), "seen": h.get("SEEN") is True,
+                    "rationale": " ".join(str(h.get("RATIONALE") or "").split()),
                     "params": [{"name": k, "default": v.get("default"), "grid": v.get("grid")}
                                for k, v in (h.get("PARAMS") or {}).items() if isinstance(v, dict)]}
         return {}

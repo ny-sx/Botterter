@@ -443,6 +443,23 @@ def test_a_strategy_on_the_demo_has_the_result_of_now_and_the_progress_of_the_mo
     assert json.loads(p.read_text(encoding="utf-8")) == morning             # and the decision's own figures do, too
 
 
+def test_a_strategy_born_from_a_look_says_that_only_the_demo_counts(tmp_path):
+    """(human decision 2026-12-29) the header's SEEN: yes, from the pinned file and from the morning's evaluation."""
+    w = build(tmp_path)
+    name = "gold_sample_pool"
+    page = _json(Views(**w.views).module(name))
+    assert page["seen"] is False and page["demo"]["seen"] is False           # rows from before the mark have no such key
+    p = F.forward_state_path(w.root)
+    st = json.loads(p.read_text(encoding="utf-8"))
+    for r in st["rows"]:
+        r["seen"] = r["name"] == name
+    p.write_text(json.dumps(st), encoding="utf-8")
+    f = paths(w.root).state / "modules" / f"{name}_{w.versions[name]}.mqh"
+    f.write_text(f.read_text(encoding="utf-8").replace("\nTIMEFRAME:", "\nSEEN: yes\nTIMEFRAME:", 1), encoding="utf-8")
+    page = _json(Views(**w.views).module(name))
+    assert page["seen"] is True and page["demo"]["seen"] is True
+
+
 def test_without_a_trade_in_the_log_the_demo_has_the_figures_of_the_morning(tmp_path):
     w = build(tmp_path)
     name = "gold_sample_pool"
