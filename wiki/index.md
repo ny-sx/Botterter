@@ -36,6 +36,7 @@ One short line per page: `- [title](path) — status — one-line takeaway`. Num
 - [gold_level_break_vol](fx_gold/gold_level_break_vol.md) — passed, replaced on 2026-12-24 by its break-even version
 - [gold_h1_bb_follow](fx_gold/gold_h1_bb_follow.md) — passed, replaced on 2026-12-24 by gold_h1_bb_follow_h
 - [gold_h1_stair](fx_gold/gold_h1_stair.md) — gate failed 2026-12-29 — four H1 bars with higher highs and lows on the D1 side
+- [gold_clear_sky](fx_gold/gold_clear_sky.md) — not gated 2026-12-29 (newest 6 months flat in the tester) — less than 3 % of the 10-day volume traded beyond the close: follow, overnight
 - [gold_h4_pause](fx_gold/gold_h4_pause.md) — gate failed 2026-12-29 — break of an H4 inside bar on the D1 side
 - [gold_night_long](fx_gold/gold_night_long.md) — gate failed 2026-12-29 — long overnight after an up day
 - [gold_slow_break](fx_gold/gold_slow_break.md) — gate failed 2026-12-25 — 5 / 10-day channel breakout, up to 3 days
