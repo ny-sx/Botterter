@@ -142,10 +142,6 @@ def test_the_defaults_are_the_values_of_the_config():
            ("live", "terminal"), ("live", "metaeditor")}                                     # this PC's: no default
     raw = flat(yaml.safe_load((ROOT / "config" / "fx.yaml").read_text(encoding="utf-8"))["gold"])
     ours = {k: v for k, v in flat(_DEFAULTS).items() if k not in own}
-    # 2026-12-28: in the config only after ops was restarted with the code that knows them (settings.py); then these go
-    late = {k: ours.pop(("forward", k)) for k in ("late_from_days", "late_look_every_days")}
-    slow = ours[("forward", "slow")] = dict(ours[("forward", "slow")])
-    assert (late, slow.pop("late_from_days")) == ({"late_from_days": 85, "late_look_every_days": 20}, 130)
     assert {k: v for k, v in raw.items() if k not in own} == ours
 
 
