@@ -98,7 +98,7 @@ def test_a_file_reader_a_search_and_a_data_view_find_only_cipher_text(w):
     price = f"{w.price():.2f}"
     for f in files:
         raw = f.read_bytes()
-        for word in ("金利", "GOLD", '"buy"', "stop", "target", "reason", "memo", price[:4]):         # bare "buy" turns up in base64 by chance
+        for word in ("金利", "GOLD", '"buy"', '"stop"', '"target"', '"reason"', '"memo"', price[:4]):         # bare "buy" or "memo" turns up in base64 by chance
             assert word.encode() not in raw or f.name == "frozen.json", (f.name, word)
         assert price.encode() not in raw
     seen = duckdb.sql(f"select * from read_csv('{w.p.events.as_posix()}', header=false, columns={{'x': 'varchar'}})").df()
