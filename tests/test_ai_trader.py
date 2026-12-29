@@ -14,7 +14,7 @@ import pytest
 
 from botterter.agent import fixer, integrity
 from botterter.config import PROJECT_ROOT
-from botterter.fx.aitrader import book, clock, judge, llm, market, paper
+from botterter.fx.aitrader import book, clock, judge, llm, market, paper, vault
 from botterter.fx.aitrader import run as R
 from botterter.fx.aitrader.settings import Paths, check, fingerprint, load
 from botterter.fx.gold.settings import load_gold_limits
@@ -22,8 +22,15 @@ from botterter.ops.ai_trader_watch import AiTraderWatch
 
 C = load()
 LIM = load_gold_limits()
+CUTOFFS = ("BOTTERTER_RESEARCH_CUTOFF_MS", "BOTTERTER_AUTOFIX")
 MIN, HOUR, DAY = 60_000, 3_600_000, 86_400_000
 FX = {"server_time": "eet", "bridges": {}}
+
+
+@pytest.fixture(autouse=True)
+def outside_research(monkeypatch):
+    for k in CUTOFFS:                                  # the fixer runs this suite inside its session
+        monkeypatch.delenv(k, raising=False)
 
 
 def jst(text: str) -> int:
@@ -57,17 +64,62 @@ def test_the_trader_gets_no_tools_and_only_the_news_call_gets_the_web():
 
 
 def test_records_are_hidden_from_the_unattended_runs():
-    for name in ("agent", "reviewer", "fixer"):
+    for name in ("agent", "reviewer", "fixer"):         # agent: the research of every domain
         deny = json.loads((PROJECT_ROOT / f"agents/{name}_settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
-        assert "Read(**/state/aitrader/**)" in deny, name
+        for rule in ("Read(**/state/aitrader/**)", "Read(//c/claude/**/state/aitrader/**)", "Read(~/.claude/projects/**/*.jsonl)",
+                     "Bash(*aitrader*)", "PowerShell(*aitrader*)"):
+            assert rule in deny, (name, rule)
     assert not fixer.path_allowed("src/botterter/fx/aitrader/run.py")
     assert "config/ai_trader.yaml" in integrity.PROTECTED_GLOBS
 
 
-def test_it_refuses_to_work_inside_a_research_run(tmp_path, monkeypatch):
-    monkeypatch.setenv("BOTTERTER_RESEARCH_CUTOFF_MS", "1")
-    with pytest.raises(PermissionError):
-        market.Lake(tmp_path, C, "eet")
+@pytest.mark.parametrize("env", CUTOFFS)
+def test_it_refuses_to_work_inside_a_research_run(tmp_path, monkeypatch, env):
+    book.append(tmp_path / "events.jsonl", {"type": "slot"})
+    monkeypatch.setenv(env, "1")
+    for f in (lambda: market.Lake(tmp_path, C, "eet"), lambda: book.read(tmp_path / "events.jsonl"), lambda: book.append(tmp_path / "events.jsonl", {})):
+        with pytest.raises(PermissionError):
+            f()
+
+
+def test_every_unattended_session_carries_the_mark_that_it_refuses():
+    from botterter.agent import research
+    assert "BOTTERTER_RESEARCH_CUTOFF_MS" in research.research_env()
+    for name in ("research", "review", "fixer"):       # the three places that start a session
+        text = (PROJECT_ROOT / f"src/botterter/agent/{name}.py").read_text(encoding="utf-8")
+        assert "env = " in text and "research_env()" in text, name
+
+
+def test_a_file_reader_a_search_and_a_data_view_find_only_cipher_text(w):
+    import duckdb
+    w.at("2027-01-05 08:46", w.buy("2027-01-05 08:46"))
+    files = [f for f in w.p.base.rglob("*") if f.is_file()]
+    assert {f.name for f in files} == {"events.jsonl", "key", "status.json", "frozen.json", f"{jst('2027-01-05 08:45')}.sealed"}
+    price = f"{w.price():.2f}"
+    for f in files:
+        raw = f.read_bytes()
+        for word in ("金利", "GOLD", "buy", "stop", "target", "reason", "memo", price[:4]):
+            assert word.encode() not in raw or f.name == "frozen.json", (f.name, word)
+        assert price.encode() not in raw
+    seen = duckdb.sql(f"select * from read_csv('{w.p.events.as_posix()}', header=false, columns={{'x': 'varchar'}})").df()
+    assert not seen.x.str.contains("slot").any()
+    (w.p.base / "key").unlink()
+    with pytest.raises(ValueError, match="missing"):
+        book.read(w.p.events)
+    with pytest.raises(ValueError, match="missing"):                 # never a second key beside old records
+        book.append(w.p.events, {"type": "slot"})
+
+
+def test_git_never_holds_the_records():
+    for f in ("state/aitrader/v1/events.jsonl", "state/aitrader/trial/inputs/1.sealed", "state/aitrader/v1/key", "logs/aitrader.log"):
+        assert subprocess.run(["git", "check-ignore", "-q", f], cwd=PROJECT_ROOT).returncode == 0, f
+    seen = subprocess.run(["git", "log", "--all", "--format=%h", "--", "state/aitrader", "logs/aitrader*"], cwd=PROJECT_ROOT, capture_output=True, text=True)
+    assert seen.returncode == 0 and seen.stdout.strip() == ""
+
+
+def test_what_the_model_said_does_not_reach_the_log():
+    out = llm.parse('{"type": "assistant", "message": {"content": [{"type": "text", "text": "GOLD 3616"}]}}', "", 1, "m")
+    assert "3616" not in out["error"] and "3616" in out["said"]
 
 
 # ------------------------------------------------------------------ the paper trade
@@ -330,8 +382,8 @@ def test_old_quotes_mean_no_question(w):
 
 def test_a_position_goes_on_after_a_crash(w):
     w.at("2027-01-05 09:46", w.buy("2027-01-05 09:46", stop=20.0))
-    with open(w.p.events, "a", encoding="utf-8") as f:
-        f.write('{"type": "slot", "slot": 17')                    # the power went off while writing
+    with open(w.p.events, "ab") as f:
+        f.write(w.p.events.read_bytes()[:40])                      # the power went off while writing
     first = book.open_order(w.ev)
     assert first and first["id"] == jst("2027-01-05 09:45")
     w.p.lock.write_text("1")
@@ -387,7 +439,10 @@ def test_health_and_the_message_to_the_human(tmp_path):
 
 def test_a_broken_record_is_an_error_and_not_an_empty_one(tmp_path):
     p = tmp_path / "e.jsonl"
-    p.write_text('{"a": 1}\n{"b"\n{"c": 1}\n', encoding="utf-8")
+    for n in range(3):
+        book.append(p, {"a": n})
+    lines = p.read_bytes().split(b"\n")
+    p.write_bytes(b"\n".join([lines[0], lines[1][:-9], *lines[2:]]))
     with pytest.raises(ValueError):
         book.read(p)
 

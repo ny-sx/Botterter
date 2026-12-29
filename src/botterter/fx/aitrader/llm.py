@@ -63,9 +63,10 @@ def parse(stdout: str, stderr: str, code: int, model: str) -> dict:
     out = {"cost": res.get("total_cost_usd"), "output_tokens": (res.get("usage") or {}).get("output_tokens"), "searches": searches}
     said = str(res.get("result") or "")
     if code != 0 or res.get("is_error") or not res:
-        err = f"exit {code}: {(said or stderr or stdout)[-300:]}"
-        return {**out, "error": err, "limit": bool(LIMIT.search(err))}
+        tail = (said or stderr or stdout)[-300:]
+        # a cut-off stream may hold news or prices: it goes to the sealed record, not into the log
+        return {**out, "error": f"exit {code}: {(said or stderr)[-300:] or 'no result'}", "limit": bool(LIMIT.search(tail)), "said": tail}
     if models - {None} != {model}:
         return {**out, "error": f"answered by {sorted(str(m) for m in models)}"}
     a = res.get("structured_output")
-    return {**out, "answer": a} if isinstance(a, dict) else {**out, "error": f"no answer in the asked form: {said[-200:]}"}
+    return {**out, "answer": a} if isinstance(a, dict) else {**out, "error": "no answer in the asked form", "said": said[-2000:]}

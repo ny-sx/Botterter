@@ -8,11 +8,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ...data.query import duck, research_cutoff_ms
+from ...data.query import duck
 from ..indicators import atr, parabolic_sar, rsi
 from ..servertime import offset_s, server_to_utc_ms, utc_to_server_ms
 from .clock import DAY_MS, JST, MIN_MS
 from .paper import Quotes, charged_half
+from .vault import refuse_inside_research
 
 TFS = {"M5": (5, 36), "M15": (15, 48), "H1": (60, 48), "H4": (240, 42), "D1": (1440, 25)}     # minutes, bars shown
 JA = {"M5": "5 分足", "M15": "15 分足", "H1": "1 時間足", "H4": "4 時間足", "D1": "日足"}
@@ -44,8 +45,7 @@ def _own_clock(ts: np.ndarray, stored: str, real: str) -> np.ndarray:
 
 class Lake:
     def __init__(self, data_dir: Path, c: dict, stored_clock: str):
-        if research_cutoff_ms() is not None:
-            raise PermissionError("the AI trader sees the newest days: never inside a research run")
+        refuse_inside_research()
         self.dir, self.c, self.stored = data_dir, c, stored_clock
 
     def quotes(self, symbols: list[str], from_ms: int, to_ms: int) -> pd.DataFrame:

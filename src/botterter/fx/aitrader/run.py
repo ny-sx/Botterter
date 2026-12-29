@@ -17,7 +17,7 @@ from ...fsutil import read_json, write_json
 from ..gold.releases import ahead
 from ..gold.releases import load as load_calendar
 from ..gold.settings import load_gold_limits
-from . import book, clock, llm
+from . import book, clock, llm, vault
 from .market import Lake, View, releases_text
 from .paper import walk
 from .settings import Paths, fingerprint, paths, prompt
@@ -186,7 +186,7 @@ class Runner:
             text = "\n\n".join([view.text(), releases_text(cal, now_ms), self.news_text(now_ms), f"## 自分の教訓ノート\n{self.note() or '（まだありません）'}",
                                 self.today_text(now_ms), self.position_text(o, t, now_ms)])
             (self.p.base / "inputs").mkdir(parents=True, exist_ok=True)
-            (self.p.base / "inputs" / f"{slot}.txt").write_text(text, encoding="utf-8")
+            (self.p.base / "inputs" / f"{slot}.sealed").write_bytes(vault.seal(self.p.base, text, new=not self.events))
             left = (slot + ALL_DONE_MIN * clock.MIN_MS - now_ms) / 1000
             r = self.ask(self.claude, self.c["model"], self.c["effort"]["trader"], prompt("trader", self.root), text, trader_schema(o is not None), min(TRADER_S, left))
             done = self.ms()
@@ -195,7 +195,8 @@ class Runner:
             if r["limit"]:
                 return self.add({**row, "outcome": "limit", "why": r["error"]})
             if r["error"]:
-                row["why"] = r["error"]
+                row["why"] = r["error"]                    # also goes to the log: never what the model said
+                row["said"] = r.get("said")
                 log.warning("slot %s try %d: %s", slot, n + 1, r["error"])
                 continue
             bad = check_answer(r["answer"], None if o is None else {**o, "stop_now": t.stop}, view.price, view.atr_h1, self.c)

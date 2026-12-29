@@ -1,4 +1,4 @@
-"""The records of the AI trader: one append-only line per slot, close and lesson. The open position is always worked out
+"""The records of the AI trader: one append-only, encrypted line (vault.py) per slot, close and lesson. The open position is always worked out
 from them and the collected quotes, so a crash or a restart loses nothing and nothing happens twice."""
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from . import clock
+from . import clock, vault
 
 ACTED = {"entry", "pass", "hold", "close", "tighten", "blocked"}      # the slot was used as meant
 LOCK_MAX_S = 20 * 60
@@ -23,9 +23,9 @@ def read(path: Path) -> list[dict]:
     out = []
     for n, line in enumerate(lines):
         try:
-            out.append(json.loads(line))
-        except ValueError:
-            raise ValueError(f"{path}: line {n + 1} is broken") from None
+            out.append(json.loads(vault.unseal(path.parent, line)))
+        except ValueError as e:
+            raise ValueError(f"{path}: line {n + 1} is broken ({e})") from None
     return out
 
 
@@ -35,8 +35,9 @@ def append(path: Path, row: dict) -> None:
     if raw and raw[-1:] != b"\n":                      # a power failure cut the last line off: read() never counted it
         with open(path, "r+b") as f:
             f.truncate(raw.rfind(b"\n") + 1)
-    with open(path, "a", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    line = vault.seal(path.parent, json.dumps(row, ensure_ascii=False), new=not raw)
+    with open(path, "ab") as f:
+        f.write(line + b"\n")
         f.flush()
         os.fsync(f.fileno())
 
