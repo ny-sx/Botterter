@@ -80,6 +80,7 @@ Exits, sizing, management:
 - [prereg_20261227_small_target](fx_gold/prereg_20261227_small_target.md) — failed — small targets and wider stops
 - [prereg_20261228_exit_judgement](fx_gold/prereg_20261228_exit_judgement.md) — failed — a score for each trade, exits at chart levels; weak lead for size: the day after a quiet day
 - [prereg_20261228_double_entry](fx_gold/prereg_20261228_double_entry.md) — failed — a second position when another signal is lit
+- [GOLD: overlap before profit, and where ideas come from](fx_gold/lineage.md) — rule since 2026-12-29: `precheck` before any R; above 40 % = same trades, not measured
 - [prereg_20261229_hours](fx_gold/prereg_20261229_hours.md) — failed — the 12 modules only in their good hours
 - [prereg_20261229_quick_rotation](fx_gold/prereg_20261229_quick_rotation.md) — failed — releasing what is hot now and withdrawing quickly; led to the renewal and the short lane
 - [GOLD: dip buying after a confirmed turn 2026-12-29](fx_gold/prereg_20261229_turn_dip.md) — human's request, M5 with H1 and H4: failed, no better than random entries; closed
