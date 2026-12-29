@@ -85,7 +85,7 @@ def test_the_weeks_that_count_and_the_longer_time_of_a_rare_one():
 def _look(root, demo, today=LOOK):
     with GoldRegistry(root=root) as reg:
         name, version = next(iter(reg.slots().values()))
-        return RN.look(reg.forward_events(name, version), demo, today, G)
+        return RN.look(reg.forward_events(name, version), demo, today, G, today)
 
 
 def _went_live(root, day: date = ENTERED) -> None:
@@ -111,11 +111,18 @@ def test_below_zero_goes_to_the_bench_and_nothing_else_does(tmp_path, root):
 
 
 # ---------------------------------------------------------------- from the live account to the bench and back
-def _run(monkeypatch, g, root, demo, day: date, launcher) -> list[str]:
-    """One worker cycle on that day: its live steps."""
+def _forward_runs(g, now: float, **kw) -> None:
+    """The status file of the forward host, at work now."""
+    _status(g, login="999", **{"kind": "forward", "build": "fwd-x", "trade_mode": "demo", "ts_utc": str(int(now)),
+                               "server_time": str(int(now)), **kw})
+
+
+def _run(monkeypatch, g, root, demo, day: date, launcher, **fwd) -> list[str]:
+    """One worker cycle on that day: its live steps. fwd: what the forward host's status file says else."""
     monkeypatch.setattr(L, "host_trades", lambda g, prefix="fwd-": demo if prefix == "fwd-" else pd.DataFrame())
     now = _s(day)
     monkeypatch.setattr(time, "time", lambda: now)
+    _forward_runs(g, now, **fwd)
     out = L.evaluate_live(g, root, now_s=now)
     st = L.live_state(root)
     if st:
@@ -175,6 +182,58 @@ def test_a_live_version_is_renewed_benched_and_put_back_by_a_human(tmp_path, roo
     assert row["renewal"]["next"] == date(2027, 6, 15) and row["since"] == ENTERED.isoformat()
 
 
+def test_a_look_waits_until_the_forward_host_has_run_on_its_day(tmp_path, root, monkeypatch):
+    """The terminal was down over the look day: the EA logs what closed meanwhile only after its next start. Until
+    2026-12-30 the first cycle recorded the look without that loss, and it was never made again."""
+    _, g = _live_cfg(tmp_path, root)
+    fl = FakeLauncher(root, tmp_path / "common")
+    monkeypatch.setattr(time, "time", lambda: _s(ENTERED))
+    m = _approved(root)
+    _run(monkeypatch, g, root, _demo(ENTERED, 0.2, 20), ENTERED, fl)
+    short = _demo(LOOK, 0.02, 20)
+    before = str(int(_s(LOOK - timedelta(days=3))))
+    for off in ({"ts_utc": before, "server_time": before}, {"server_time": before}, {"connected": "0"}):
+        _run(monkeypatch, g, root, short, LOOK, fl, **off)
+        assert _state(root, m) == ("live", ["entered", "alarm", "live_entered"]), off
+    late = pd.concat([short, _demo(LOOK, -1.0, 1).assign(position_id=99)])
+    assert "live_benched" in _run(monkeypatch, g, root, late, LOOK, fl)[0]
+    assert _state(root, m)[0] == "bench"
+
+
+def test_a_stop_by_a_look_is_recorded_as_one_when_the_figures_have_changed(tmp_path, root, monkeypatch):
+    """ops stops it, then a trade is excluded: recorded as staying, it would be live and stopped for good."""
+    _, g = _live_cfg(tmp_path, root)
+    fl = FakeLauncher(root, tmp_path / "common")
+    monkeypatch.setattr(time, "time", lambda: _s(ENTERED))
+    m = _approved(root)
+    _run(monkeypatch, g, root, _demo(ENTERED, 0.2, 20), ENTERED, fl)
+    _forward_runs(g, _s(LOOK))
+    L.stop_due(g, L.judge_live(g, root, _s(LOOK), pd.DataFrame(), _demo(LOOK, -0.1, 20)))
+    assert C.read_control(g)["stops"]
+    # the control file cannot be read: nothing is recorded, the next cycle does it
+    with monkeypatch.context() as mp:
+        mp.setattr(C, "read_control", lambda g: (_ for _ in ()).throw(PermissionError(13, "in use")))
+        mp.setattr(L, "host_trades", lambda g, prefix="fwd-": _demo(LOOK, 0.1, 20))
+        assert "FAILED" in str(L.evaluate_live(g, root, _s(LOOK), pd.DataFrame())) and _state(root, m)[0] == "live"
+    out = _run(monkeypatch, g, root, _demo(LOOK, 0.1, 20), LOOK, fl)
+    assert "live_benched" in out[0] and "-2.0R" in out[0] and _state(root, m)[0] == "bench"
+    _run(monkeypatch, g, root, _demo(LOOK, 0.1, 20), LOOK, fl)
+    assert not C.read_control(g)["stops"]
+
+
+def test_it_is_not_put_back_while_a_newer_look_is_still_to_be_made(tmp_path, root, monkeypatch):
+    _, g = _live_cfg(tmp_path, root)
+    fl = FakeLauncher(root, tmp_path / "common")
+    m = _benched(tmp_path, root, monkeypatch, g, fl)
+    third, fourth = date(2027, 3, 22), date(2027, 4, 19)
+    _run(monkeypatch, g, root, _demo(third, 0.1, 20), third, fl)
+    monkeypatch.setattr(time, "time", lambda: _s(fourth, 5))
+    with pytest.raises(GoldRefused, match="04/19 の定期点検がまだ"):
+        P.decide(g, f"{m.name}@{m.version}", True, "app:1", root)
+    _run(monkeypatch, g, root, _demo(fourth, 0.1, 20), fourth, fl)
+    assert "控えから本番に戻しました" in P.decide(g, f"{m.name}@{m.version}", True, "app:1", root)
+
+
 def test_a_question_goes_away_when_the_next_look_is_below_zero(tmp_path, root, monkeypatch):
     _, g = _live_cfg(tmp_path, root)
     fl = FakeLauncher(root, tmp_path / "common")
@@ -216,6 +275,7 @@ def test_the_other_ways_off_the_live_account_stay_final(tmp_path, root, monkeypa
     lost = _demo(LOOK, -1.0, 16, every_days=1).assign(run_id="live-x")
     monkeypatch.setattr(L, "host_trades", lambda g, prefix="fwd-": _demo(LOOK, -0.1, 20))
     monkeypatch.setattr(time, "time", lambda: _s(LOOK))
+    _forward_runs(g, _s(LOOK))
     out = L.evaluate_live(g, root, now_s=_s(LOOK), trades=lost)
     assert len(out) == 1 and "live_retired" in out[0] and _state(root, m)[0] == "retired"
 
@@ -241,7 +301,7 @@ def test_the_bench_ends_after_the_longest_time_on_the_demo_and_with_the_demo_s_o
     m = _benched(tmp_path, root, monkeypatch, g, FakeLauncher(root, tmp_path / "common"))
     day = RN.look_days(ENTERED, LOOK + timedelta(days=395), 20)[0]
     with GoldRegistry(root=root) as reg:
-        assert "removed" in RN.judge_bench(reg, _demo(day, -0.1, 20), day, g)[0]
+        assert "removed" in RN.judge_bench(reg, _demo(day, -0.1, 20), day, g, day)[0]
         assert reg.status(m.name, m.version) == "removed"
     row = {"removed": False, "status": "bench", "gate_dd_r": -10.0, "dd_r": -21.0, "e_short": 1.0}
     assert FW.decide(row, G)[0] == "removed" and FW.decide({**row, "dd_r": -5.0}, G) == (None, "")
@@ -256,6 +316,7 @@ def test_a_trade_that_a_human_closed_and_one_without_a_risk_do_not_count(tmp_pat
                       _demo(LOOK, -9.0, 1, risk=0.0).assign(position_id=98)])
     with GoldRegistry(root=root) as reg:
         reg.forward_event(m.name, m.version, "excluded", {"position": 99, "net": -9000.0, "r": -9.0})
+    _forward_runs(g, _s(LOOK))
     row = L.judge_live(g, root, _s(LOOK), pd.DataFrame(), demo)[0]
     assert row["why"] is None and row["renewal"]["closes"] == 20 and round(row["renewal"]["r"], 6) == 2.0
 
@@ -269,8 +330,10 @@ def test_during_a_research_run_it_is_stopped_and_recorded_after_it(tmp_path, roo
     monkeypatch.setattr(time, "time", lambda: _s(LOOK))
     with monkeypatch.context() as mp:
         mp.setattr(L, "research_lock_held", lambda root=None: True)
+        _forward_runs(g, _s(LOOK))
         assert "its record waits" in L.evaluate_live(g, root, now_s=_s(LOOK), trades=pd.DataFrame())[-1]
     assert _state(root, m)[0] == "live" and C.read_control(g)["stops"]
+    _forward_runs(g, _s(LOOK + timedelta(days=1)))
     L.evaluate_live(g, root, now_s=_s(LOOK + timedelta(days=1)), trades=pd.DataFrame())
     assert _state(root, m)[0] == "bench"
 

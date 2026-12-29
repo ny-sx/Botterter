@@ -548,6 +548,21 @@ def forward_positions(g: dict, now_s: float | None = None) -> int | None:
         return None
 
 
+def demo_read_to(g: dict, now_s: float | None = None) -> date | None:
+    """The server day of the forward host's last price while it runs and is connected: up to there its log holds every
+    close. None: it is down, and closes of that time are still to be logged."""
+    from .live import read_statuses, status_age_min       # live.py imports this module
+
+    rows = read_statuses(g, "forward")
+    age = status_age_min(rows[0], now_s) if rows else None
+    if age is None or age > float(g["live"]["stale_min"]) or rows[0].get("connected") != "1":
+        return None
+    try:
+        return datetime.fromtimestamp(int(rows[0]["server_time"]), tz=timezone.utc).date()
+    except (KeyError, ValueError):
+        return None
+
+
 def _restart_forward(term: Path) -> str:
     from .live import restart_terminal       # live.py imports this module
 
