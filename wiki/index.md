@@ -100,6 +100,7 @@ Entries, patterns, filters:
 - [prereg_20261229_reeval](fx_gold/prereg_20261229_reeval.md) — closed — 69 near misses against the new bar: about as many pass as by luck
 - [prereg_20261228_human_eye](fx_gold/prereg_20261228_human_eye.md) — not shown — the human's eye on 160 hidden charts
 - [prereg_20261229_ai_eye](fx_gold/prereg_20261229_ai_eye.md) — not shown — the AI's eye on 320 hidden charts
+- [prereg_20261229_ai_trader](fx_gold/prereg_20261229_ai_trader.md) — record — the AI trader on paper; counted from 2027-01-05, no results before a look
 
 Outside gold's own prices:
 - [world_survey_20261225](fx_gold/world_survey_20261225.md) — failed — eleven ideas from options, COT, rates, ETF flows, other markets; data warnings

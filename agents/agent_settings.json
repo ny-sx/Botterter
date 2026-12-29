@@ -23,6 +23,9 @@
       "Read(**/state/jp225/**)", "Edit(**/state/jp225/**)", "Write(**/state/jp225/**)",
       "Read(**/state/majors/**)", "Edit(**/state/majors/**)", "Write(**/state/majors/**)",
       "Read(**/data/fx_majors_sealed/**)",
+      "Read(**/state/aitrader/**)", "Read(//c/claude/**/state/aitrader/**)", "Read(~/.claude/projects/**/*.jsonl)",
+      "Bash(*aitrader*)", "PowerShell(*aitrader*)", "Edit(**/state/aitrader/**)", "Write(**/state/aitrader/**)",
+      "Edit(**/config/ai_trader.yaml)", "Write(**/config/ai_trader.yaml)",
       "Edit(**/.claude/**)", "Write(**/.claude/**)",
       "Edit(**/.gitignore)", "Write(**/.gitignore)", "Edit(**/.git/**)", "Write(**/.git/**)",
       "Read(**/secrets/**)", "Edit(**/secrets/**)", "Write(**/secrets/**)"

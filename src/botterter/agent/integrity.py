@@ -30,6 +30,7 @@ PROTECTED_GLOBS = [
     "config/moomoo_risk_limits.yaml",  # moomoo allotment: the human's money shares that account
     "config/fx.yaml",                  # MT5 / XM domain settings: terminals, bridges, server clock (2026-12-18)
     "config/fx_majors.yaml",           # the major currencies lane: its limits, costs and pass lines (2026-12-28)
+    "config/ai_trader.yaml",           # the AI trader on paper: its rules and what it must reach (2026-12-29)
     "config/fx_risk_limits.yaml",      # MT5 money limits (stage 3/4; protected before it exists)
     "config/fx_gold_risk_limits.yaml",  # the GOLD EA lane's money rules, compiled into every EA (2026-12-20)
     "mql5/**/*",                       # MQL5 code that runs inside the MT5 terminals (calendar export, GOLD EA
