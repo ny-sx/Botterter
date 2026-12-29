@@ -20,6 +20,7 @@ You did **not** write the module `{name}` (module @ file version). Another agent
 4. **Concentration and fragility**: profit made by one year, one month or a handful of days; only one grid point working; very different parameters chosen per window; very few trades per window.
 5. **Tails**: stops placed far away with tight targets (high win rate hiding rare large losses), averaging into losers, trailing logic that never lets a loss reach the stop in the tester but would live.
 6. **The idea**: is the RATIONALE a real, classic GOLD behaviour (sessions, fixes, round numbers, post-release moves), chosen before the test with textbook parameters, or a fitted pattern? Is it just gold's drift (mostly long in a rising market)?
+7. **The mark `SEEN: yes`** (human decision 2026-12-29, `agents/rules/gold.md`): when the RATIONALE, the module's wiki page or its `- gold:` line shows that the idea, or an earlier version of it, came from the demo's trades or gold's newest 90 days and the header has no `SEEN: yes`, report it as a `concern` of high severity: its holdout would be counted as evidence. The file cannot be changed after the gate.
 
 ## Verdict
 - `reject`: a **concrete defect that invalidates the gate result** (an unclosed-bar read, a clock error, a logic bug, costs clearly understated). Show the evidence: the line of code, or a query and its numbers. A reject removes the version from the forward host.

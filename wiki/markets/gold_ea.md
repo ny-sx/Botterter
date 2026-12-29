@@ -313,6 +313,10 @@ figures, no part of the pass rule). Looks outside the gate stand in `wiki/fx_gol
   own t over 2021-2023 (`old_years.py`) is below `old_years_min_t` (1.0), or not measured yet, needs
   `min_unseen_t_recent` (2.0): simulated, that asks about 6 instead of 17 % of the weak passes without an edge and 18
   instead of 34 % of those with an annual Sharpe of 1 (`wiki/fx_gold/prereg_20261227_funnel.md`).
+- **Ideas born from a look** (human decision 2026-12-29): a module whose header says `SEEN: yes` came from the demo's trades or
+  from gold's market in the newest 90 days, so the holdout is no evidence for it. The gate is the same, but the holdout counts
+  as 0 trades in its unseen t (`grade_passes` reads the mark from the pinned file), which is not known before its first
+  trade on the demo. When to set the mark: `agents/rules/gold.md`. No version gated before that day has it.
 - **Only trades the live account can take** (`live_risk`, at `gold.tester.deposit`) count for the closes, the R and
   unseen t of a candidacy. Since the lot rule of the same day (**Lots** under "Live" below) those are all trades of
   today's modules; before it, a trade whose minimum lot risked more than 1 % of 300,000 JPY did not count. Removal from
