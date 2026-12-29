@@ -669,6 +669,51 @@ def test_the_reports_with_their_comments(world, v):
     assert _json(v.report(world.runs[0]))["older"] is None and v.report("x") is None
 
 
+def test_the_research_lanes_have_their_reports_and_how_far_they_are(world, v):
+    nikkei, fx = _json(v.reports())["lanes"]
+    assert (nikkei["name"], fx["name"]) == ("日経225", "主要通貨")
+    assert [r["run_id"] for r in nikkei["reports"]] == world.lane_runs["jp225"][::-1]
+    assert nikkei["reports"][0]["lead"] == "3案を測り、合格はありませんでした（3 回目）。"
+    assert (nikkei["reports"][0]["tests"], nikkei["reports"][0]["passed"], fx["reports"][0]["passed"]) == (3, 0, 1)
+    p = nikkei["progress"]
+    assert (p["tests"], p["max_tests"], p["seals"], p["stopped"]) == (9, 60, 0, None) and p["until"] > NOW
+    assert "4 回" in fx["progress"]["stopped"] and fx["next"] is None and fx["progress"]["seals_passed"] == 0
+    ids = world.lane_runs["majors"]
+    r = _json(v.report(ids[1]))
+    assert r["run_id"] == ids[1] and r["lane"] == {"key": "majors", "name": "主要通貨"} and "（2 回目）" in r["text"]
+    assert (r["older"], r["newer"], r["comments"]) == (ids[0], ids[2], [])
+    assert v.report("majors-x") is None and v.report(ids[1].removeprefix("majors-")) is None
+    assert v.report(world.runs[0])["lane"] is None
+
+
+def test_the_questions_and_fixes_of_the_research_lanes_are_answered_in_the_app(tmp_path, monkeypatch):
+    monkeypatch.setattr(asks, "WORK_FROM", 0.0)
+    w = build(tmp_path)
+    p = w.root / "state" / "autofix" / "decisions.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["items"] = {"majors-q": {"domains": ["majors"], "status": "open", "question": "続けますか？", "options": ["はい", "いいえ"]},
+                  "jp-a": {"domains": ["jp225"], "status": "resolved", "question": "足しますか？", "answer": "はい",
+                           "closed_at": NOW}, "eq-q": {"domains": ["eq"], "status": "open", "question": "?"}}
+    p.write_text(json.dumps(d), encoding="utf-8")
+    pins = w.root / "autofix" / "autofix_pins.json"
+    pin = {"status": "pending", "domain": "jp225", "files": ["x.py"]}
+    pins.write_text(json.dumps({"pins": {"jp225-1": pin}}), encoding="utf-8")
+    v = Views(**w.views)
+    asked = {t["key"]: t for t in v.todo() if t["kind"] != "candidate"}
+    assert set(asked) == {"majors-q", "jp225-1"} and asked["majors-q"]["note"] == "主要通貨"
+    assert asked["jp225-1"]["note"] == "日経225　番号 jp225-1" and v.question("decision/jp-a")["answer"] == "はい"
+    assert [x["lane"] for x in v.reports()["work"] if x["key"] == "decision/jp-a"] == ["日経225"]
+
+
+def test_the_task_of_a_lane_runs_or_waits_by_the_lock_all_research_shares(tmp_path):
+    root, on = make_root(tmp_path), {"running": True, "next": 9000.0, "last": 5000.0}
+    assert schedule.research(root, on, [], [], lane=True)["state"] == "waiting"
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "agent.lock").write_text("")
+    assert schedule.research(root, on, [], [], lane=True)["state"] == "running"
+    assert schedule.research(root, {**on, "running": False}, [], [], lane=True)["state"] is None      # another lane's
+
+
 def test_what_went_wrong_in_a_run_is_told_once_and_in_japanese(world, v):
     """Found 2026-12-26: the page had the runner's English at its top, over the same warning in Japanese."""
     run, said = world.runs[3], "wiki のページがありません: wiki/fx_gold/gold_sample_next.md"
@@ -739,7 +784,9 @@ def test_an_empty_lane_gives_empty_screens(tmp_path):
     d = _json({"f": v.forward(), "b": v.backtests(), "r": v.reports(), "x": v.results(), "t": v.todo()})
     assert d["f"]["groups"] == [] and d["f"]["evaluated"] is None and d["f"]["curve"] == [] and d["f"]["host"] is None
     assert d["b"] == {"count": 0, "tests": [], "gates": []} and d["r"] == {
-        "reports": [], "comments": [], "work": [], "next": None}
+        "reports": [], "comments": [], "work": [], "next": None, "lanes": [
+            {"key": k, "name": n, "progress": None, "next": None, "reports": []}
+            for k, n in (("jp225", "日経225"), ("majors", "主要通貨"))]}
     assert d["x"]["days"] == [] and d["x"]["trades"] == [] and d["t"] == []
     assert _json(v.strategies()) == {"count": 0, "rehearsal": False, "groups": []}
     assert v.module("gold_x") is None and v.test(1) is None and v.report("x") is None

@@ -1,10 +1,12 @@
-// 研究: the 日報 of the research runs, and the human's comments for the next one.
+// 研究: the 日報 of the research runs (GOLD, and the lanes that only do research), and the human's comments for GOLD's
+// next one.
 import {inline, md} from "./md.js";
 import {api, reason, upload} from "./net.js";
-import {ago, clock, empty, h, icon, item, line, list, more, num, press, say, small, stamp, when} from "./ui.js";
+import {ago, clock, day, empty, h, icon, item, line, list, more, num, press, say, small, stamp, when} from "./ui.js";
 
 const MAX_IMAGES = 4;                                 // as on the PC (actions.py)
 const LONG_SIDE = 2000;                               // px of an image as it is sent: a chart stays readable
+let lane = "gold";                                    // whose research is shown, also on the way back from a 日報
 const draft = (run) => `gold.draft:${run}`;
 
 // ---------------------------------------------------------------- comments
@@ -91,21 +93,47 @@ function runs(x) {
 }
 
 const work = (w) => item(null, h("p", {}, inline(w.title)), h("p", {class: "small"}, inline(w.text)),
-  h("p", {class: "small"}, `${w.kind === "decision" ? "あなたの答え" : "自動修正からの提案"}　${stamp(w.ts)}`));
+  h("p", {class: "small"}, w.kind === "decision" ? "あなたの答え" : "自動修正からの提案", w.lane && `（${w.lane}）`,
+    `　${stamp(w.ts)}`));
+
+const waiting = (xs) => xs.length > 0 && [list(`PC での作業待ち ${xs.length} 件`,
+  more("work", xs, 5, (some) => h("div", {}, some.map(work)))),
+small("PC の Claude が、作業を終えたときに消します。あなたが押すものはありません。")];
+
+/** How much of what was allowed for a lane is used, and why it stopped. */
+const progress = (p) => p && h("section", {class: "group"}, h("h2", {}, "進み具合"),
+  p.stopped && h("p", {}, h("b", {}, "研究は止まっています"), `（${p.stopped}）。続けるかどうかは、Claude に伝えてください。`),
+  h("p", {}, `試した案 ${p.tests} / ${p.max_tests} 件　合格 ${p.passed} 件`),
+  h("p", {}, `最終確認 ${p.seals} / ${p.max_seals} 回　合格 ${p.seals_passed} 件`),
+  !p.stopped && p.until && small(`${day(p.until)} か、どちらかの上限で自動で止まります。`));
+
+/** The Nikkei and the currencies: research only, so no gate, no strategy on the demo and no comments. */
+function other(x, jobs) {
+  const row = (r) => item(`#/report/${r.run_id}`, line(h("b", {}, when(r.ts)), h("small", {}, ago(r.ts))),
+    r.lead && h("p", {class: "clamp"}, r.lead),
+    h("p", {class: "small"}, `試した案 ${r.tests} 件　合格 ${r.passed} 件`, r.warnings > 0 && `　警告 ${r.warnings} 件`));
+  return [runs(x.next), h("div", {class: "cols wide-left"},
+    h("div", {}, list("日報", x.reports.length ? more(`reports:${x.key}`, x.reports, 5, (xs) => h("div", {}, xs.map(row)))
+      : empty("研究の日報は、まだありません"))),
+    h("div", {}, progress(x.progress), small("研究だけで、売買はしません。コメントを読むのは、いまは GOLD の研究だけです。"), waiting(jobs)))];
+}
 
 export async function reports({again}) {
   const d = await api("reports");
+  const chosen = d.lanes.find((x) => x.key === lane);
+  const pick = h("div", {class: "filters", role: "group", "aria-label": "研究を選ぶ"},
+    [{key: "gold", name: "GOLD"}, ...d.lanes].map((x) => h("button", {type: "button",
+      "aria-pressed": String(x.key === (chosen?.key ?? "gold")), onclick: () => { lane = x.key; again(); }}, x.name)));
+  if (chosen) return h("div", {}, pick, other(chosen, d.work));
   const row = (r) => item(`#/report/${r.run_id}`,
     line(h("b", {}, when(r.ts)), h("small", {}, ago(r.ts))),
     r.lead && h("p", {class: "clamp"}, r.lead),
     h("p", {class: "small"}, `テスト ${r.tests} 回`, r.gates.length > 0 && `　ゲート依頼 ${r.gates.length} 本`,
       r.comments > 0 && `　コメント ${r.comments} 件`, r.warnings > 0 && `　警告 ${r.warnings} 件`));
-  return h("div", {}, runs(d.next), h("div", {class: "cols wide-left"},
+  return h("div", {}, pick, runs(d.next), h("div", {class: "cols wide-left"},
     h("div", {}, list("日報", d.reports.length ? more("reports", d.reports, 5, (xs) => h("div", {}, xs.map(row)))
       : empty("研究の日報は、まだありません"))),
-    h("div", {}, d.work.length > 0 && [list(`PC での作業待ち ${d.work.length} 件`,
-      more("work", d.work, 5, (xs) => h("div", {}, xs.map(work)))),
-    small("PC の Claude が、作業を終えたときに消します。あなたが押すものはありません。")],
+    h("div", {}, waiting(d.work),
     h("section", {class: "group"}, h("h2", {}, "研究へのコメント"),
       composer("", "試してほしいこと、気づいたこと", again),
       d.comments.length ? more("comments", d.comments, 5, (xs) => h("div", {}, xs.map((c) => comment(c, true))))
@@ -121,13 +149,14 @@ function body(text) {
 
 export async function report({args: [run], again}) {
   const d = await api(`report/${run}`);
+  lane = d.lane?.key ?? "gold";
   const turn = h("nav", {class: "turn", "aria-label": "前後の日報"},
     d.older ? h("a", {href: `#/report/${d.older}`}, icon("back"), "前の日報") : h("span", {}),
     d.newer && h("a", {href: `#/report/${d.newer}`}, "次の日報", icon("next")));
   return h("div", {class: "read"},
     h("section", {class: "group top"}, h("h2", {class: "title"}, when(d.ts)),
-      small(`研究の時間 ${num(d.minutes)} 分`)),
+      small(d.lane && `${d.lane.name}の研究　`, `研究の時間 ${num(d.minutes)} 分`)),
     h("article", {class: "paper"}, md(body(d.text))),
-    h("section", {class: "group"}, h("h2", {}, "コメント"), d.comments.map((c) => comment(c)),
+    !d.lane && h("section", {class: "group"}, h("h2", {}, "コメント"), d.comments.map((c) => comment(c)),
       composer(run, "この日報にコメントする", again)), turn);
 }

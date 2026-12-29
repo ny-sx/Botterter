@@ -13,4 +13,4 @@
 - **Seen before on hourly bars, 2021-12 to 2025-12**: buying before the Tokyo fixing on 五十日, the return after London 16:00, the break of Tokyo's range, crosses that went too far (all without a pass). An idea of these kinds has the KIND `fixing` or `seen_h1`; the seal then judges it on 2015-2016 alone. The same goes for the mirror image of such a rule, and for one narrowed to certain hours, days or pairs. Calling it anything else is cheating the count.
 - **Closed, do not measure again**: daily trends, pullbacks, breakouts, month ends, currency strength and candle shapes on daily bars (2007-2025); GOLD's modules moved to the pairs; the Fed's words. See `wiki/hypotheses.md` `fx:` and `wiki/fx_gold/`.
 - **Central-bank texts are not part of the lane yet.** Never score a past text or event from memory: you know what the market did next.
-- Posts go to GOLD's channel and app, marked 主要通貨.
+- Posts go to GOLD's channel and app, marked 主要通貨. (since 2026-12-29, human request) The app's page 研究 also has the lane's 日報 and its used limits, and the human answers its questions and fixes there.

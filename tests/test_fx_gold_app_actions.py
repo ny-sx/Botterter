@@ -549,7 +549,7 @@ async def test_a_comment_reaches_the_next_research_run(site):
     assert comments.open_comments(s.root)[-1]["run_id"] is None
 
 
-async def test_what_a_comment_may_not_be(site):
+async def test_what_a_comment_may_not_be(site, monkeypatch):
     s = site
     n = len(comments.open_comments(s.root))
     for want, form in ((400, _form("  ")), (400, _form("x" * (A.MAX_COMMENT + 1))), (404, _form("x", "nothing")),
@@ -558,6 +558,9 @@ async def test_what_a_comment_may_not_be(site):
                        (413, _form("x", images=[PNG + bytes(8 * 1024 * 1024)]))):
         r = await s.call("POST", "/api/comment", data=form)
         assert r.status == want and r.json["error"], want
+    monkeypatch.setattr(s.app.views, "report", lambda run_id: {"run_id": run_id, "lane": {"key": "majors"}})
+    r = await s.call("POST", "/api/comment", data=_form("x", "majors-1"))      # GOLD's research would answer it
+    assert r.status == 400 and "GOLD の研究だけ" in r.json["error"]
     assert (await s.call("POST", "/api/comment", json={"text": "x"})).status == 400
     att = s.root / "reports" / "fx_gold" / "comments" / "att"
     assert len(comments.open_comments(s.root)) == n and not list(att.glob("app-*"))

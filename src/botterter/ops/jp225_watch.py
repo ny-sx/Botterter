@@ -33,8 +33,10 @@ class Jp225Watch:
         except (FileNotFoundError, json.JSONDecodeError):
             self.state = {"runs_seen": len(_lines(self.runs)), "skips_seen": len(_lines(self.skips))}
 
-    async def emit(self, text: str, file: str | None = None) -> None:
-        await self.events.put({"kind": "daily", "text": text, "domain": DOMAIN, **({"file": file} if file else {})})
+    async def emit(self, text: str, file: str | None = None, ref: str | None = None) -> None:
+        """ref: the 日報 in the GOLD app (gold_app/lanes.py). It is no `run_id`: a reply to that goes to GOLD's run."""
+        await self.events.put({"kind": "daily", "text": text, "domain": DOMAIN, **({"file": file} if file else {}),
+                               **({"ref": ref} if ref else {})})
 
     async def check_runs(self) -> None:
         lines = _lines(self.runs)
@@ -50,7 +52,8 @@ class Jp225Watch:
             out += [f"・{s['name']}: {TO_JA.get(s['to'], s['to'])}" for s in r.get("strategies") or []]
             if r.get("warnings"):
                 out += ["", f"⚠ 警告（{len(r['warnings'])} 件）", *warnings_ja(r["warnings"])]
-            await self.emit("\n".join(out), file=str(report) if report.exists() else None)
+            await self.emit("\n".join(out), file=str(report) if report.exists() else None,
+                            ref=f"report/{self.lane}-{r['run_id']}")
         self.state["runs_seen"] = len(lines)
 
     async def tick(self) -> None:
