@@ -8,8 +8,9 @@ $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root ".venv\Scripts\botterterw.exe"
 if (-not (Test-Path $exe)) { throw "not found: $exe" }
 $action = New-ScheduledTaskAction -Execute $exe -Argument "aitrader run" -WorkingDirectory $root
-$trigger = New-ScheduledTaskTrigger -Daily -At "08:45"
-$trigger.Repetition = (New-ScheduledTaskTrigger -Once -At "08:45" -RepetitionInterval (New-TimeSpan -Hours 1) `
+$first = Get-Date -Year 2026 -Month 12 -Day 31 -Hour 8 -Minute 45 -Second 0      # after the trial that ran by hand
+$trigger = New-ScheduledTaskTrigger -Daily -At $first
+$trigger.Repetition = (New-ScheduledTaskTrigger -Once -At $first -RepetitionInterval (New-TimeSpan -Hours 1) `
     -RepetitionDuration (New-TimeSpan -Hours 17 -Minutes 5)).Repetition
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20) `
     -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
