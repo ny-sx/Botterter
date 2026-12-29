@@ -63,6 +63,12 @@ _DEFAULTS: dict[str, Any] = {
              # renew_weeks weeks on the forward demo: below 0 R it goes to the bench. With fewer than renew_min_closes
              # closes there, the last renew_long_weeks weeks
              "renew_every_days": 20, "renew_weeks": 13, "renew_long_weeks": 26, "renew_min_closes": 8},
+    # (human decision 2026-12-29, short.py) modules made for the market of now: `slots` of them on the forward demo,
+    # never on the real account. To enter: above 0 over the last test_weeks weeks with min_trades trades, at most
+    # max_overlap of the trades shared with another version. Looked at every look_every_days business days, out after
+    # max_days. pool_weeks weeks after the first one entered all their trades are judged once: t >= pool_min_t
+    "short": {"slots": 5, "test_weeks": 26, "min_trades": 10, "max_overlap": 0.4, "look_every_days": 20, "max_days": 91,
+              "pool_weeks": 26, "pool_min_t": 2.0},
 }
 
 # key: (lowest, highest, integer)
@@ -207,6 +213,10 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
             int(lv["renew_long_weeks"]) < int(lv["renew_weeks"]):
         raise ValueError("gold.live.renew_every_days, renew_weeks and renew_min_closes must be >= 1, renew_long_weeks "
                          ">= renew_weeks")
+    sh = g["short"]
+    if min(int(sh[k]) for k in ("test_weeks", "min_trades", "look_every_days", "max_days", "pool_weeks")) < 1 or \
+            int(sh["slots"]) < 0 or not 0 < float(sh["max_overlap"]) <= 1 or float(sh["pool_min_t"]) < 0:
+        raise ValueError("gold.short: slots and pool_min_t must be >= 0, max_overlap in (0, 1], the others >= 1")
     if not 0 < float(g["forward"]["fdr_alpha"]) < 1:
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
     if not 0 <= float(g["forward"]["min_unseen_t"]) <= 5:
@@ -363,6 +373,10 @@ class GoldPaths:
     @property
     def strategies(self) -> Path:
         return self.root / "strategies" / "gold"
+
+    @property
+    def short_strategies(self) -> Path:     # the short lane (short.py): never read by the daily research
+        return self.root / "strategies" / "gold_short"
 
     @property
     def mql5(self) -> Path:

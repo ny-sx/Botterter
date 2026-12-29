@@ -34,6 +34,7 @@ botterter fx gold gate            the one gate run of a file version -> queued -
 botterter fx gold worker          (operating PC, every 15 min) journal scan -> taints, gate jobs, forward host, evaluation
 botterter fx gold replace a:b     (operating PC, a human's decision) the waiting module b runs in the forward host instead of a
 botterter fx gold exclude <pos>   (operating PC, a human's decision) a forward trade that the kill switch closed does not count
+botterter fx gold short add <file> | end <name> --why <text> | status   (operating PC) the short lane of the demo
 botterter fx gold bundle          (operating PC, read-only) the frozen bundle's score, a result only from its look dates on (`bundle_v1.md`)
 botterter fx gold live --rehearse (operating PC, a human) the live lane on a demo account (`gold_live_runbook.md`); --off ends it
 state/fx/gold/                    registry.sqlite (records), runs/ (raw tester logs, holdout included: hidden from agents),
@@ -181,6 +182,19 @@ R ≤ 0 after 20 business days (`early_remove_days`), no candidacy after 364 day
 reviewer's reject, a strong pass that takes its slot, or a human's replacement by a waiting version
 (`fx gold replace <old>:<new>`, since 2026-12-24: the new one gets the free slot first and starts its own forward record;
 answering the question on Discord does not run it, a human runs the command).
+
+### The short lane (human decision 2026-12-29; `fx/gold/short.py`, `gold.short`)
+- What it is for: tests on 34,776 GOLD rules and 43 other markets did not show that releasing what is hot now earns
+  anything. This lane asks the same of modules with a reason, on new trades and without money. The rule is in
+  `agents/rules/gold.md`, how a module is written in `strategies/gold_short/README.md`, its record in
+  `wiki/fx_gold/short_lane.md` (not for research runs).
+- In the host they are entries like the others (magic 78000 + slot id, the demo's limits), added by `update_host` after
+  `plan_host`; they take none of the 30 slots, and no strong pass displaces them. Without a gate result their status is
+  `not gated`, so neither the daily evaluation nor any question about the real account ever sees them.
+- Records in `forward_events`: `short_checked`, `short_entered`, `short_looked`, `short_ended`, `short_pool`. The worker's
+  step `short` runs before `host`, so what ended leaves with the same run. A look counts the closes before its day; a
+  demo log without any trade is taken for unread and gives no look (13 weeks and `ENDS_ON` end a module all the same).
+- Seen: posts on the GOLD channel and 短期枠 on the app's page フォワード.
 
 ### Looks, free slots, slow passes, 3 live modules (human decisions 2026-12-25, after the overall review)
 - **A look every 10 business days** (`look_every_days`, `look_due`): a version is judged when it has the business days of its

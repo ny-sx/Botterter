@@ -17,6 +17,7 @@ One short line per page: `- [title](path) — status — one-line takeaway`. Num
 - [Trader notes](fx_gold/trader_notes.md) — reference — what the human's comments taught
 - [Use of the hidden periods](fx_gold/hidden_use.md) — record — whoever looks at hidden days adds a line, no results
 - [Bundle v1](fx_gold/bundle_v1.md) — running, record only — 12 modules frozen on 2026-12-27, first look 2027-03-29, nothing in between
+- [Short lane](fx_gold/short_lane.md) — not for research runs, they do not open it — modules for the market of now, demo only
 
 ## GOLD: modules on the forward demo (12, state of 2026-12-29)
 - [gold_level_break_hv](fx_gold/gold_level_break_hv.md) — M5 break of a $50 / H1 swing / prior-day level while volatility is high

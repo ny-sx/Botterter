@@ -22,6 +22,7 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
   forward_events live_entered / live_retired           a version entered / left the live host (buttons)
   live_renewed / live_benched / bench_ready            the looks of the renewal (fx/gold/renewal.py); bench_ready asks
                                                          on the approvals channel (本番に戻す)
+  short_entered / _looked / _ended / short_pool        (2026-12-29) the short lane of the demo (fx/gold/short.py)
   the removal rule (live.judge_live, 2026-12-24)       checked here every 2 minutes: the version is stopped on the live
                                                          host at once, the worker records it and rebuilds
   Common\\Files\\botterter_gold\\halt_<login>.txt        the live host halted itself (再開 button)
@@ -334,6 +335,31 @@ class GoldWatch:
         elif r["event"] == "removed":
             await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: {why}",
                             ref=f"module/{key}")
+        elif r["event"].startswith("short_"):
+            await self._short_event(r, d)
+
+    async def _short_event(self, r, d: dict) -> None:
+        """The short lane of the demo (fx/gold/short.py). A module that did not pass its check is nothing to tell."""
+        from ..fx.gold import short as SH
+        from ..fx.gold.registry import GoldRegistry
+
+        with GoldRegistry(root=self.root) as reg:
+            words = SH._of(reg.forward_events(r["name"], r["version"]), SH.CHECKED) or {}
+        name, page, text = f"GOLD 短期枠 `{r['name']}`", {"ref": "page/forward"}, None
+        if r["event"] == SH.ENTERED:
+            text = (f"▶ {name} をデモに組み込みました（本番には出ません）\n今だけの理由: {words.get('why_now')}\n"
+                    f"終わる条件: {words.get('ends_when')}")
+        elif r["event"] == SH.LOOKED:
+            text = (f"🔁 {name} は、点検でデモを続けます: 入ってからの合計 {float(d['r']):+.1f}R（決済 {d['closes']} 回）。"
+                    f"次の点検は {d['next']} です\n終わる条件: {words.get('ends_when')}\n"
+                    "もう起きていたら、Claude に「終わらせて」と伝えてください")
+        elif r["event"] == SH.ENDED:
+            text = f"⏹ {name} を終わりにします: {d.get('why')}（デモから外します）"
+        elif r["event"] == SH.JUDGED:
+            text = (f"🏁 GOLD 短期枠のまとめての判定（{d['day']} まで）: {SH.pool_ja(d)}\n"
+                    "本番には何も起きません。新しい案は、続け方を決めるまで入りません。Claude と相談してください")
+        if text:
+            await self.emit(text, **page)
 
     async def check_rehearsal(self) -> None:
         """A rehearsal of the real account began or ended (fx/gold/rehearse.py), and what happened to its modules."""

@@ -172,11 +172,19 @@ def check_test_budget(reg: GoldRegistry, m: Module, g: dict) -> None:
         raise GoldRefused(f"this research run has used its {b['tests_per_run']} tests (gold.budget.tests_per_run)")
 
 
+def _not_short(m: Module) -> None:
+    """(human decision 2026-12-29) Nothing leads from the short lane (short.py) to the real account."""
+    if m.short:
+        raise GoldRefused(f"{m.name} is of the short lane: its one test is `botterter fx gold short add`, and it never "
+                          "goes to the gate")
+
+
 def run_test(path: str | Path, params_spec: str | None, from_d, to_d, cfg: dict, g: dict,
              root: Path | None = None, tester: Tester | None = None) -> tuple[RunResult, str]:
     from .mql import parse_params
 
     m = load_module(path, root)
+    _not_short(m)
     with GoldRegistry(root=root) as reg:
         why = reg.tainted(m.name, m.version)
         if why:
@@ -317,6 +325,7 @@ def test_text(res: RunResult, g: dict, note: str | None = None) -> str:
 # ------------------------------------------------------------------ gate request
 def request_gate(path: str | Path, g: dict, root: Path | None = None) -> int:
     m = load_module(path, root)
+    _not_short(m)
     grid = m.grid()
     if len(grid) > int(g["gate"]["max_grid"]):
         raise GoldRefused(f"grid of {len(grid)} points > gold.gate.max_grid {g['gate']['max_grid']}")

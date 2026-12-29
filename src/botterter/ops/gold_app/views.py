@@ -26,6 +26,7 @@ from ...fx.gold import control as C
 from ...fx.gold import forward as F
 from ...fx.gold import live as L
 from ...fx.gold import rehearse as RH
+from ...fx.gold import short
 from ...fx.gold.excluded import EVENT as EXCLUDED
 from ...fx.gold.excluded import excluded_positions, without
 from ...fx.gold.mql import LintError, parse_header
@@ -406,9 +407,15 @@ class Views:
                 "demo_account": self._demo_account(g),
                 "host": next((x for x in GF.lanes(self.root) if x["name"] == GF.DEMO), None),
                 "slots": [sum(i["status"] in F.IN_A_SLOT for i in items), int(g["forward"]["max_modules"])],
-                "rules": F.rules_ja(g), "curve": _by_day(t) if len(t) else [], "modules": len(on),
+                "short": self._short(g), "rules": F.rules_ja(g),
+                "curve": _by_day(t) if len(t) else [], "modules": len(on),
                 "net": LR.money(t), "r": LR.r_sum(t), "trades": len(t),
                 "today": {"trades": len(late), "net": LR.money(late)}}
+
+    def _short(self, g: dict) -> dict | None:
+        """The short lane of the demo (fx/gold/short.py); None before its first module."""
+        o = short.overview(g, self.root, self.clock())
+        return {**o, "judged": o["judged"] and short.pool_ja(o["judged"])} if o["items"] else None
 
     def backtests(self) -> dict:
         """バックテスト: the exploration tests and the gate's verdicts, the newest first."""

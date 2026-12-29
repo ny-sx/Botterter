@@ -143,6 +143,7 @@ def test_the_defaults_are_the_values_of_the_config():
     raw = flat(yaml.safe_load((ROOT / "config" / "fx.yaml").read_text(encoding="utf-8"))["gold"])
     # (2026-12-29) the renewal (fx/gold/renewal.py): into fx.yaml once ops was restarted with the code that knows them
     later = {("live", k) for k in ("renew_every_days", "renew_weeks", "renew_long_weeks", "renew_min_closes")}
+    later |= {("short", k) for k in _DEFAULTS["short"]}                    # ... and the short lane (fx/gold/short.py)
     ours = {k: v for k, v in flat(_DEFAULTS).items() if k not in own | later}
     assert {k: v for k, v in raw.items() if k not in own} == ours
 

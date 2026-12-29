@@ -65,7 +65,7 @@ import pandas as pd
 
 from ...discovery.estats import batch_evidence, e_bh, self_scaled_e
 from ..servertime import utc_to_server_ms
-from . import old_years
+from . import old_years, short
 from .excluded import excluded_positions, without
 from .gate import GoldRefused, evaluate, job_results, research_ideas, research_lock_held, research_session
 from .mql import FRAMEWORK_FILES, Module, framework_hash, load_pinned
@@ -455,10 +455,12 @@ def update_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher
         return "a gold research run is going on: the host waits"
     with GoldRegistry(root=root) as reg:
         entries, entering, leaving = plan_host(reg, g, root)
+        of_now, new_of_now = short.host_entries(reg, root)      # the short lane: its own slots beside the others
+        entries += of_now
         bh = build_hash(entries, root)
         sp = host_state_path(root)
         prev = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
-        if prev.get("build_hash") == bh and not entering:
+        if prev.get("build_hash") == bh and not entering and not new_of_now:
             return f"host up to date ({len(entries)} modules, build {bh})"
         if not (term / "terminal64.exe").exists() and not (term / "MQL5").exists():
             return f"the forward terminal is not installed ({term})"
@@ -487,6 +489,7 @@ def update_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher
                 reg.forward_event(e["name"], e["version"], "entered", {
                     "magic": e["magic"], "params": e["params"], "build": build_id,
                     "tier": evidence_tier(_gate_summary(reg, e["name"], e["version"]), g["forward"])})
+        short.entered(reg, new_of_now, build_id)
         now = time.time()
         # a build that replaces one the EA has not loaded yet keeps its place in the wait for a flat host
         got = loaded_host(term)
@@ -497,7 +500,7 @@ def update_host(cfg: dict, g: dict, root: Path | None = None, launcher: Launcher
                                   "modules": [{k: e[k] for k in ("name", "version", "magic", "params")}
                                               for e in entries]}, indent=1), encoding="utf-8")
         return f"host {build_id} compiled with {len(entries)} modules" + (
-            f" ({len(entering)} entered)" if entering else "") + (
+            f" ({len(entering) + len(new_of_now)} entered)" if entering or new_of_now else "") + (
             f", {len(leaving)} left for a stronger one" if leaving else "")
 
 

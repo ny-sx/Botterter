@@ -1487,3 +1487,25 @@ async def test_a_version_on_the_bench_is_put_back_with_one_button(site, tmp_path
         await t.js(f"location.hash = '#/module/{name}@{w.versions[name]}'")
         assert "undefined" not in await says(t, "控えから本番に戻しますか？", "控えでデモを続けています", "本番から外して控えに回した")
         assert t.errors == []
+
+
+async def test_the_short_lane_stands_on_the_forward_page_without_the_result_of_all(site, tmp_path):
+    """(2026-12-29) Modules for the market of now: why now, what ends them, and the day on which all are judged."""
+    s, w = site, build(tmp_path)
+    words = {"passed": True, "why_now": "発表が続き、欧州の朝に動く日が増えているため", "ends_when": "朝の値幅が戻ったら終わり",
+             "ends_on": None, "run_id": "x"}
+    with GoldRegistry(root=w.root) as reg:
+        for k, name in enumerate(("gold_short_morning", "gold_short_gap", "gold_short_new")):
+            reg.forward_event(name, "0123456789ab", "short_checked", words)
+            if k < 2:
+                magic = reg.slot(name, "0123456789ab")
+                reg.forward_event(name, "0123456789ab", "short_entered", {"magic": magic, "build": "fwd-x"})
+        reg.forward_event("gold_short_gap", "0123456789ab", "short_ended", {"why": "朝の値幅が戻ったため"})
+    s.views.__dict__.update(Shown(**w.views).__dict__)
+    async with s.tab("#/forward") as t:
+        said = await says(t, "短期枠（今の相場向け、デモだけ） 2 / 5 本", "gold_short_morning", "今だけの理由: 発表が続き",
+                          "終わる条件: 朝の値幅", "組み込み待ち", "まとめて 1 回だけ判定します", "本番には出ません", "終わったもの 1 本")
+        assert "undefined" not in said and "NaN" not in said
+        await t.js("[...document.querySelectorAll('summary')].at(-1).click()")
+        await says(t, "終わった理由: 朝の値幅が戻ったため")
+        assert await t.js("document.documentElement.scrollWidth - innerWidth") <= 0 and t.errors == []
