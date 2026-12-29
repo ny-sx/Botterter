@@ -233,10 +233,12 @@ class GoldView(discord.ui.View):
     """本番に昇格 / 見送り for a GOLD EA version whose forward met the live-candidate rule (2026-12-20; since
     2026-12-22 an approval goes into the live host automatically, fx/gold/live.py)."""
 
-    def __init__(self, bot: OpsBot, key: str):
+    def __init__(self, bot: OpsBot, key: str, back: bool = False):
+        """back: a version on the bench (fx/gold/renewal.py). Without an answer it stays there: nothing to decline."""
         super().__init__(timeout=None)
         self.bot = bot
-        for label, action, style in (("本番に昇格", "goldcand", "success"), ("見送り", "goldskip", "secondary")):
+        for label, action, style in ((("本番に戻す", "goldcand", "success"),) if back else
+                                     (("本番に昇格", "goldcand", "success"), ("見送り", "goldskip", "secondary"))):
             b = discord.ui.Button(label=label, style=getattr(discord.ButtonStyle, style),
                                   custom_id=f"{action}:{key}"[:100])
             b.callback = self._cb
@@ -534,6 +536,8 @@ class OpsBot(discord.Client):
 
             with GoldRegistry() as reg:
                 for r in reg.forward_events():
+                    if r["event"] == "bench_ready" and reg.status(r["name"], r["version"]) == "bench ready":
+                        self.add_view(GoldView(self, f"{r['name']}@{r['version']}", back=True))
                     if r["event"] == "alarm" and reg.status(r["name"], r["version"]) == "candidate":
                         self.add_view(GoldView(self, f"{r['name']}@{r['version']}"))
                     if r["event"] == "live_entered" and reg.status(r["name"], r["version"]) == "live":
@@ -637,7 +641,8 @@ class OpsBot(discord.Client):
             await self.post(channel, ev["text"], file=Path(ev["file"]) if ev.get("file") else None, image=image)
             return
         if channel in ("gold", "gold_strategy", "gold_approvals", "gold_ops"):   # GOLD: promotion and live buttons only
-            view = (GoldView(self, ev["strategy"]) if ev["kind"] == "gold_candidate" and ev.get("strategy")
+            view = (GoldView(self, ev["strategy"], back=ev.get("view") == "return")
+                    if ev["kind"] == "gold_candidate" and ev.get("strategy")
                     else GoldLiveView(self, ev["view"], ev.get("strategy"))
                     if ev["kind"] == "gold_live" and ev.get("view") in ("halt", "module")
                     else None)

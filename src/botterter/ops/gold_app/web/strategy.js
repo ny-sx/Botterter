@@ -2,7 +2,7 @@
 import {reply} from "./act.js";
 import {columns, curve} from "./charts.js";
 import {demoAccount, nextLook, PASSED, stats, testRow, verdict} from "./lane.js";
-import {toGo} from "./live.js";
+import {nextRenewal, toGo} from "./live.js";
 import {inline, md, wrapped} from "./md.js";
 import {api} from "./net.js";
 import {trade} from "./results.js";
@@ -29,7 +29,7 @@ export async function strategies() {
     box.replaceChildren(h("div", {class: "filters", role: "group", "aria-label": "段階で絞り込む"},
       pick("", "すべて", d.count), d.groups.map((g) => pick(g.key, g.name, g.items.length))),
     stage ? h("div", {class: "read"}, d.groups.filter((g) => g.key === stage).map((g) => group(g, d.rehearsal)))
-      : h("div", {class: "cols"}, [["live", "candidate", "forward"], ["next", "test", "out"]].map((keys) =>
+      : h("div", {class: "cols"}, [["live", "bench", "candidate", "forward"], ["next", "test", "out"]].map((keys) =>
         h("div", {}, d.groups.filter((g) => keys.includes(g.key)).map((g) => group(g, d.rehearsal, LONG[g.key]))))));
     box.querySelector(".filters").scrollLeft = at;
   };
@@ -61,6 +61,8 @@ const FIGURES = {
     typeof m.end?.r === "number" && [`${m.end.of} `, pnl(m.end.r, "R")]]],
 };
 FIGURES.candidate = FIGURES.forward;
+FIGURES.bench = (m) => [m.demo ? pnl(m.demo.r, "R", "b") : chip("これから"),
+  [m.status_ja, m.demo && `デモ ${m.demo.trades} 回`]];
 
 function entry(m, key, rehearsal) {
   const [main, ...lines] = FIGURES[key](m, rehearsal);
@@ -81,7 +83,7 @@ export async function strategy({args: [key]}) {
       h("p", {class: "chips"}, chip(d.status_ja, STATUS[d.status]), d.tier_ja && chip(d.tier_ja, TIER[d.tier]),
         [d.family, d.overnight && "夜またぎあり", d.slow && "取引が少ない戦略", d.seen && "見て生まれた案"].map((x) => x && chip(x))),
       about(d)),
-    d.question && card("本番に昇格しますか？", promotion(d), reply(d.question)),
+    d.question && card(d.question.back ? "控えから本番に戻しますか？" : "本番に昇格しますか？", promotion(d), reply(d.question)),
     h("div", {class: d.result ? "cols trio" : "cols"},
       h("div", {}, d.live && liveCard(d.live, d.rehearsal), d.demo && demoCard(id, d)),
       d.result && h("div", {}, gate(id, d.result, d.old_years), (d.review || d.result.passed) && review(id, d.review)),
@@ -111,7 +113,7 @@ function liveCard(x, rehearsal) {
     h("p", {class: "small"}, pnl(x.net), `　${x.trades} 回（${x.wins} 勝）　${isoDay(x.since)} から`),
     x.expected && small(x.expected),
     x.trial && progress("試用期間", x.trial[0], x.trial[1], `${x.trial[0]} / ${x.trial[1]} 回`),
-    x.why ? notice("stop", `${rehearsal ? "リハーサル" : "本番"}から外れます: ${x.why}`) : toGo(x));
+    x.why ? notice("stop", `${rehearsal ? "リハーサル" : "本番"}から外れます: ${x.why}`) : [toGo(x), nextRenewal(x.look)]);
 }
 
 function demoCard(id, d) {
@@ -124,6 +126,7 @@ function demoCard(id, d) {
     small(demoAccount(d.demo_account)),
     d.left_out.trades > 0 && small(`ほかに強制決済 ${d.left_out.trades} 回（集計外、`, pnl(d.left_out.net), "）"),
     d.status === "candidate" && small("本番候補の条件を満たして、昇格するかどうかの答えを待っています。"),
+    ["bench", "bench ready"].includes(d.status) && small("本番から外れて、控えでデモを続けています。定期点検で直近の成績がプラスなら、本番に戻せます。"),
     d.status === "live" && small("本番に上げたあとも、約定の差を見るために動かし続けています。"),
     t && curve(`demo:${id}`, {title: "累計の損益（デモ、円）", points: t.curve}),
     d.status === "forward" && [h("h3", {}, "本番候補まで"),

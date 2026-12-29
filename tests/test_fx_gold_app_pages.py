@@ -18,6 +18,7 @@ import pytest
 from aiohttp import web
 from gold_app_sample import NOW, build, posts, write_status
 
+from botterter.fx.gold.registry import GoldRegistry
 from botterter.ops.gold_app import server as S
 from botterter.ops.gold_app.server import GoldApp
 from botterter.ops.gold_app.views import Views
@@ -1460,3 +1461,29 @@ async def test_a_page_that_does_not_load_says_how_to_stop(site):
     site.files = {"/charts.js": "export const curve = ;"}
     async with site.tab(fast=True) as t:
         await says(t, "画面を読み込めません", "/gold_stop", "MT5 アプリ", "2 つ目のデモ口座", "新しい建玉が出たら")
+
+
+async def test_a_version_on_the_bench_is_put_back_with_one_button(site, tmp_path):
+    """The renewal (2026-12-29): the bench has its own group, its question only 本番に戻す, and a live version says when it
+    is looked at next."""
+    s, name = site, "gold_sample_level"
+    w = build(tmp_path)
+    with GoldRegistry(root=w.root) as reg:
+        for event in ("live_benched", "bench_ready"):
+            reg.forward_event(name, w.versions[name], event,
+                              {"why": "デモの直近 13 週が +2.0R（決済 20 回）", "look": "2026-12-14"})
+    s.views.__dict__.update(Shown(**w.views).__dict__)
+    async with s.tab("#/live") as t:
+        said = await says(t, "控えから本番に戻しますか？", "次の点検", "デモの直近")
+        assert "本番の戦略 1 本" in said
+        await tap(t, "控えから本番に戻しますか？")
+        sheet = await says(t, "本番に戻す", where=f"{SHEET}.innerText")
+        assert "見送る" not in sheet and "デモの損益" in sheet
+        await tap(t, "本番に戻す")
+        await t.until(f"!{OPEN}")
+        assert s.sent == [{"op": "promote", "key": f"{name}@{w.versions[name]}"}]
+        await t.js("location.hash = '#/strategies'")
+        await says(t, "本番の控え（デモで点検中） 1 本", "復帰の質問中")
+        await t.js(f"location.hash = '#/module/{name}@{w.versions[name]}'")
+        assert "undefined" not in await says(t, "控えから本番に戻しますか？", "控えでデモを続けています", "本番から外して控えに回した")
+        assert t.errors == []

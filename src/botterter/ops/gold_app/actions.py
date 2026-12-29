@@ -187,11 +187,12 @@ class Actions:
             case "promote" | "skip":
                 self._still_open("candidate", key)
                 on = op == "promote"
+                back = P.returning(key, root)
                 return Plan(lambda: P.decide(g, key, on, who, root), P.promote_question(key, root)
                             if on else f"{P.version_ja(name, version)}を見送ります。デモのフォワードからも外れ、この版はもう候補に"
                             "戻りません。迷うときは、答えずに閉じておけます。"
                             + ("リハーサル中でも、本物の記録に残ります。" if RH.running(root) else ""),
-                            "本番に昇格" if on else "見送る", pin=on, ends=not on, ref=f"module/{key}")
+                            ("本番に戻す" if back else "本番に昇格") if on else "見送る", pin=on, ends=not on, ref=f"module/{key}")
             case "merge" | "discard":
                 fix = self._still_open("fix", key)["title"].removesuffix("を取り込みますか？")
                 store = af.AutofixStore(self.views.autofix)

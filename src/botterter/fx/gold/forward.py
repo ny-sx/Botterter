@@ -77,7 +77,8 @@ from .tester import (LOG_DIR, CompileError, Launcher, Tester, TesterUnavailable,
 
 log = logging.getLogger(__name__)
 FWD_EXPERT = "GoldHostFwd"
-ACTIVE = ("forward", "candidate", "approved", "live")   # live versions keep running on the demo too
+# live versions keep running on the demo too, and so do those on the bench (renewal.py)
+ACTIVE = ("forward", "candidate", "approved", "live", "bench", "bench ready")
 IN_A_SLOT = ("forward", "candidate")                    # they take one of the max_modules slots
 OUT_ENTRIES = (1, 2, 3)          # DEAL_ENTRY_OUT, _INOUT, _OUT_BY
 # what the framework builds: a live build may trade a real account, a forward build has the forward demo's limits, a
@@ -1063,6 +1064,7 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
 
 
 STATUS_JA = {"forward": "フォワード中", "candidate": "本番候補", "approved": "昇格済み", "live": "本番稼働中",
+             "bench": "本番の控え", "bench ready": "本番の控え（復帰の質問中）",
              "retired": "本番から外したもの", "removed": "終了", "declined": "見送り", "tainted": "無効"}
 
 

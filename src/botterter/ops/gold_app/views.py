@@ -30,6 +30,7 @@ from ...fx.gold.excluded import EVENT as EXCLUDED
 from ...fx.gold.excluded import excluded_positions, without
 from ...fx.gold.mql import LintError, parse_header
 from ...fx.gold.registry import GoldRegistry
+from ...fx.gold.renewal import ON_BENCH
 from ...fx.gold.settings import load_gold_limits, paths
 from ...fx.gold.summaries import FAMILY_JA, summary_line, written_details
 from ...fx.gold.tester import trade_stats, weekdays
@@ -42,10 +43,12 @@ from . import asks, lanes, schedule
 
 # フォワード: what the demo has to show something about. Live versions run on there too, to compare the fills
 # (forward.ACTIVE), but the human looks for them in 戦略 (2026-12-25)
-ON_DEMO = (("candidate", "本番候補（答えを待っています）", ("candidate",)), ("forward", "デモで確認中", ("forward",)),
+ON_DEMO = (("candidate", "本番候補（答えを待っています）", ("candidate",)),
+           ("bench", "本番の控え（デモで点検中）", ON_BENCH), ("forward", "デモで確認中", ("forward",)),
            ("waiting", "デモの空き待ち", ("waiting",)))
 # 戦略: how far a strategy has come, the furthest first: key, name of the filter, title, statuses (others: the last)
 STAGES = (("live", "本番", "本番で稼働中", ("live", "approved")),
+          ("bench", "控え", "本番の控え（デモで点検中）", ON_BENCH),
           ("candidate", "候補", "本番候補（答えを待っています）", ("candidate",)),
           ("forward", "フォワード", "フォワード（デモで確認中）", ("forward",)),
           ("next", "待ち", "ゲート・デモの空き待ち", ("waiting", "gate queued", "gate running", "gate manual")),
@@ -56,10 +59,13 @@ TEST = [key for key, *_ in STAGES].index("test")
 LEVEL = {"🛑": "stop", "⛔": "stop", "⚠": "fault", "⏸": "hold", "⏳": "hold", "💤": "rest", "ℹ": "info"}
 MAX_TRADES = 300                # in one list
 MAX_TESTS = 300
-ANSWERED = ("approved", "live", "retired", "declined", "removed", "tainted")      # the question about a version is over
+ANSWERED = ("approved", "live", "bench", "retired", "declined", "removed", "tainted")  # its question is over
 AGENDA_H = 7 * 24
+ASKED = ("candidate", "bench ready")               # a question about it waits for the human
 EVENT_JA = {"entered": "デモに組み込み", "alarm": "本番候補の条件を満たした", "removed": "デモから外した",
             "live_entered": "本番に組み込み", "live_trial_passed": "本番の試用期間を終えた", "live_retired": "本番から外した",
+            "live_renewed": "定期点検で本番を続けた", "live_benched": "本番から外して控えに回した",
+            "bench_ready": "控えの点検でプラスに戻った", "bench_waits": "控えの点検（まだ戻れない）",
             EXCLUDED: "強制決済した取引を、フォワードの集計から外した"}
 
 
@@ -186,9 +192,14 @@ class Views:
         return {**{k: r[k] for k in ("name", "version", "tag", "r", "net", "trades", "wins", "why", "limit_r", "since",
                                      "trial_left")},
                 "left_r": r["limit_r"] + r["dd_now"], "expected": LR.expected_text(r) if r["trades"] else None,
-                "trial": [trial["closes"], int(limits["live_trial_trades"])]
+                "look": Views._look(r["renewal"]), "trial": [trial["closes"], int(limits["live_trial_trades"])]
                 if trial.get("state") == "trial" else None,
                 "trial_limit": None if r["trial_left"] is None else trial["limit"]}
+
+    @staticmethod
+    def _look(x: dict | None) -> dict | None:
+        """The next look of the renewal, and what the demo's last weeks add up to now (fx/gold/renewal.py)."""
+        return x and {"next": x["next"].isoformat(), **{k: x[k] for k in ("weeks", "closes", "r", "enough")}}
 
     def _on_live(self, g: dict) -> dict[tuple[str, str], dict]:
         """The versions on the real account, in a rehearsal those on its demo account."""
@@ -210,10 +221,12 @@ class Views:
         out = []
         with GoldRegistry(root=self.root) as reg:
             for name, version in reg.slots().values():
-                if reg.status(name, version) == "candidate":
+                if (st := reg.status(name, version)) in ASKED:
+                    back = st == "bench ready"
                     out.append({"kind": "candidate", "key": f"{name}@{version}", "text": "", "options": [],
-                                "title": f"{P.version_ja(name, version)}を本番に昇格しますか？",
-                                "ref": f"module/{name}@{version}"})
+                                "title": f"{P.version_ja(name, version)}を"
+                                         f"{'控えから本番に戻しますか？' if back else '本番に昇格しますか？'}",
+                                "back": back, "ref": f"module/{name}@{version}"})
         for fid, pin in AutofixStore(self.autofix).load()["pins"].items():
             if pin.get("status") == "pending" and pin.get("domain") in APP_DOMAINS:
                 out.append({"kind": "fix", "key": fid, "title": f"{asks.fix_title(self.base, fid, pin)}を取り込みますか？",
@@ -448,7 +461,7 @@ class Views:
             approval = reg.approval(name, version)
             left_out = [x for x in excluded_positions(reg).values() if (x["name"], x["version"]) == (name, version)]
             old_years, ask = asks.years_before(reg, name, version), None
-            if item["status"] == "candidate":
+            if item["status"] in ASKED:
                 ask = asks.promotion(reg, g, self.root, name, version)
         details = written_details(name, self.root)
         head = self._header(name, version)
@@ -468,7 +481,7 @@ class Views:
                 "left_out": {"trades": len(left_out), "net": sum(float(x["net"]) for x in left_out)},
                 "steps": sorted(steps, key=lambda x: x["ts"]), "old_years": old_years, "ask": ask,
                 "review": asks.review(self.base, name, version),
-                "question": self.question(f"module/{name}@{version}") if item["status"] == "candidate" else None,
+                "question": self.question(f"module/{name}@{version}") if item["status"] in ASKED else None,
                 "result": self._gate(res) if res else None, "demo_trades": self._demo_trades(g, magic),
                 "tests": [self._test_row(r) for r in sorted(tests, key=lambda r: -r["id"])],
                 "versions": [v for v in dict.fromkeys(reversed(known)) if v != version]}
@@ -664,7 +677,7 @@ class Views:
         with L.registry(self.root) as reg:
             for (_, name, version), x in t.groupby(["magic", "module", "version"]) if len(t) else ():
                 events = reversed(reg.forward_events(name, version))
-                end = next((e for e in events if e["event"] == "live_retired"), None)
+                end = next((e for e in events if e["event"] in ("live_retired", "live_benched")), None)
                 why = _load(end["detail_json"]).get("why") if end else None
                 out.append({"own": x, "name": name, "version": version, "net": LR.money(x), "r": LR.r_sum(x),
                             "trades": len(x), "wins": int((x["net"] > 0).sum()), "why": why and F.reason_ja(why),

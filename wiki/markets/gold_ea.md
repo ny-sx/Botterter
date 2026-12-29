@@ -359,7 +359,7 @@ figures, no part of the pass rule). Looks outside the gate stand in `wiki/fx_gol
   again (`gold.live.restart`); its chart comes back with the new build. Ops alerts when the status file does not
   show the new build within 15 min. A build that adds a module waits while
   the live host holds a position (status file); a removal goes ahead. `live_entered` / `live_retired` in
-  `forward_events`; statuses `approved` → `live` → `retired`.
+  `forward_events`; statuses `approved` → `live` → `retired`, or since 2026-12-29 `bench` → `bench ready` → `approved` again.
 - **Lots** (human decision 2026-12-24: 「通常の資産管理でエントリーできる場合は今までと同じルールで管理」「資金不足による
   エントリー拒否の場合のみ最小ロットである0.01でのエントリーを認める」): 1 % of the balance at the stop as before, at most 0.10
   lot. Where that is less than the minimum lot the entry goes in with 0.01 lot, whatever it risks (before: refused below
@@ -410,6 +410,19 @@ figures, no part of the pass rule). Looks outside the gate stand in `wiki/fx_gol
   the cases although it earns as tested, with 25 R in 30 %; without an edge in 100 % and 95 %. The price: the worst
   tenth of the years without an edge loses 12 % of the balance (10 %), and an account halt comes in 20 % of the years as
   tested (9 %). Table: `../fx_gold/external_review_20261225.md`.
+- **Renewal** (human decision 2026-12-29, 「フォワードを通過したからと言って、今後ずっと利益を生み出せる可能性はほぼ 0」;
+  `fx/gold/renewal.py`, `gold.live.renew_*`): every 20 business days after going live, the R of the version's own closes
+  on the forward demo in the 13 weeks before that day (26 weeks with fewer than 8 closes there; fewer than 8 even then
+  say nothing and it stays). Below 0: ops stops it on the host at once like a removal, the worker records `live_benched`
+  and builds the host without it, its demo goes on (no slot). The looks go on in the same series: above 0 `bench_ready`,
+  a question with the one button 本番に戻す (PIN in the app); else `bench_waits`, and an open question is withdrawn. Going
+  back needs no gate, but the limits of a promotion hold (3 modules, no same trades), the looks start anew from that day,
+  and the fall in R and the total at the 60th close go on from the first live close. 364 days on the bench: out of the
+  demo. A look is judged on the trades before its day, so a PC that was off changes nothing; a demo log without any trade
+  of the version is taken for unread and gives no verdict. What it is worth: on the 12 forward modules' past it was about
+  as good as the removal rule alone (2015-2020 +53 R against +51 R, since 2024 +912 R against +979 R); in a simulation
+  where 30 % of the modules are real and their edges last 3 to 12 months it earns 1.5 to 2.3 times as much, and nothing
+  less when edges last. An insurance, not a source of profit.
 - **Account halts by the number of live modules** (`HALTS_A_YEAR`, from the year under **Lots**, when all trade as
   backtested): 0.3 a year with 1, 1 with 2, 2 with 3, 5 with 5, 11 with 10. The question 本番に昇格 says so, with the risk
   of one trade at today's balance and the share of trades that go in with 0.01 lot above 1 %. Since 2026-12-25 it also

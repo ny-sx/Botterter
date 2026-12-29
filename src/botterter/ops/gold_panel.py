@@ -39,6 +39,7 @@ from ..fx.gold.forward import host_trades, same_as, server_date
 from ..fx.gold.gate import GoldRefused
 from ..fx.gold.mql import load_pinned
 from ..fx.gold.registry import GoldRegistry
+from ..fx.gold.renewal import ON_BENCH
 from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
 from .gold_faults import details_ja, restart, why
@@ -455,6 +456,9 @@ def from_where(root: Path | None) -> tuple[str, str]:
         ("本番", "戻すにはゲートからやり直しです。")
 
 
+BENCHED = "デモは続けます。次からの定期点検で、デモの直近の成績がプラスに戻ったら、本番に戻すかどうかをお聞きします。"
+
+
 def remove_question(key: str, root: Path | None = None) -> str:
     (name, _, version), (where, then) = key.partition("@"), from_where(root)
     return (f"{version_ja(name, version)}を{where}から外しますか？ すぐに新規を止め、建玉を閉じます（市場が閉まっていれば、開いたときに"
@@ -489,9 +493,16 @@ def remove(g: dict, key: str, who: str, root: Path | None = None) -> str:
                    f"{which}を外す指示は出しましたが、まだ効いていません。", e)
 
 
+def returning(key: str, root: Path | None = None) -> bool:
+    """The version was on the real account and waits on the bench to go back (fx/gold/renewal.py)."""
+    name, _, version = key.partition("@")
+    with GoldRegistry(root=root) as reg:
+        return reg.status(name, version) in ON_BENCH
+
+
 def promote_question(key: str, root: Path | None = None) -> str:
     name, _, version = key.partition("@")
-    return f"{version_ja(name, version)}を本番に昇格します。" + (
+    return f"{version_ja(name, version)}を{'控えから本番に戻します' if returning(key, root) else '本番に昇格します'}。" + (
         "いまはリハーサル中なので、本物の記録に残すだけで、リハーサルには入りません。リハーサルが終わると、GOLD ワーカーが本番の EA に"
         "組み込み、実際のお金で取引を始めます。" if RH.running(root) else
         "15 分ごとの GOLD ワーカーが本番の EA に組み込み、実際のお金で取引を始めます。")
@@ -504,7 +515,14 @@ def decide(g: dict, key: str, promote: bool, who: str, root: Path | None = None)
     try:
         with _DECIDING, GoldRegistry(root=root) as reg:
             st = reg.status(name, version)
-            if st != "candidate":
+            back = st == "bench ready"
+            if back and not promote:
+                raise GoldRefused(f"`{name}` v{version} は、答えなければ控えのまま続きます。見送る操作は要りません")
+            if back and any((s["name"], s["version"]) == (name, version) for s in C.read_control(g)["stops"]):
+                # still in the build that stopped it: put back now, it would stay stopped there
+                raise GoldRefused(f"`{name}` v{version} は、本番の EA からまだ外し終わっていません。GOLD ワーカー（15 分ごと）の"
+                                  "あとで、もう一度押してください")
+            if st != "candidate" and not back:
                 raise GoldRefused(f"`{name}` v{version} は本番候補ではありません（いまの状態: {L.STATUS_JA.get(st, st)}）")
             if promote:
                 # (human decision 2026-12-24) versions that make the same trades run side by side on the demo, but only
@@ -528,13 +546,13 @@ def decide(g: dict, key: str, promote: bool, who: str, root: Path | None = None)
     except Exception as e:      # noqa: BLE001
         log.exception("gold decision on %s not recorded", key)
         raise GoldRefused(f"確認か記録に失敗したので、昇格も見送りもしていません（{type(e).__name__}: {e}）") from e
-    which = version_ja(name, version)
+    which, done = version_ja(name, version), "控えから本番に戻しました" if back else "本番に昇格しました"
     if not promote:
         return f"⏭ GOLD {which}を見送りました（次の再生成でフォワードから外れます）。"
     if RH.running(root):
-        return (f"✅ GOLD {which}を本番に昇格しました。いまはリハーサル中なので、本物の記録に残しただけで、リハーサルには入りません。"
+        return (f"✅ GOLD {which}を{done}。いまはリハーサル中なので、本物の記録に残しただけで、リハーサルには入りません。"
                 "リハーサルが終わると、GOLD ワーカー（15 分ごと）が本番の EA に組み込みます。デモでのフォワードも続けます。")
-    return (f"✅ GOLD {which}を本番に昇格しました。GOLD ワーカー（15 分ごと）が本番ホスト EA（GoldHostLive）に"
+    return (f"✅ GOLD {which}を{done}。GOLD ワーカー（15 分ごと）が本番ホスト EA（GoldHostLive）に"
             "組み込みます。本番ホストがポジションを持っている間は、決済されるまで待ちます。デモでのフォワードも続けます。")
 
 

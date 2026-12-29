@@ -58,7 +58,11 @@ _DEFAULTS: dict[str, Any] = {
                          "late_from_days": 130}},
     "live": {"terminal": None, "metaeditor": None, "stale_min": 5, "restart": True, "autostart": True,
              "max_modules": 3, "same_trades_max": 0.5, "remove_dd_mult": 1.5, "remove_dd_max_r": 15.0,
-             "remove_wide_sd_r": 1.5, "remove_wide_max_r": 25.0, "remove_check_from": 60, "remove_check_every": 20},
+             "remove_wide_sd_r": 1.5, "remove_wide_max_r": 25.0, "remove_check_from": 60, "remove_check_every": 20,
+             # (human decision 2026-12-29, renewal.py) every renew_every_days business days a live version's last
+             # renew_weeks weeks on the forward demo: below 0 R it goes to the bench. With fewer than renew_min_closes
+             # closes there, the last renew_long_weeks weeks
+             "renew_every_days": 20, "renew_weeks": 13, "renew_long_weeks": 26, "renew_min_closes": 8},
 }
 
 # key: (lowest, highest, integer)
@@ -199,6 +203,10 @@ def load_gold_settings(cfg: dict | None = None, root: Path | None = None) -> dic
                          "[remove_dd_max_r, 100]")
     if int(lv["remove_check_from"]) < 1 or int(lv["remove_check_every"]) < 1:
         raise ValueError("gold.live.remove_check_from and remove_check_every must be >= 1")
+    if min(int(lv[k]) for k in ("renew_every_days", "renew_weeks", "renew_min_closes")) < 1 or \
+            int(lv["renew_long_weeks"]) < int(lv["renew_weeks"]):
+        raise ValueError("gold.live.renew_every_days, renew_weeks and renew_min_closes must be >= 1, renew_long_weeks "
+                         ">= renew_weeks")
     if not 0 < float(g["forward"]["fdr_alpha"]) < 1:
         raise ValueError("gold.forward.fdr_alpha must be in (0, 1)")
     if not 0 <= float(g["forward"]["min_unseen_t"]) <= 5:
