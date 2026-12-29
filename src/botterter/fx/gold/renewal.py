@@ -4,8 +4,8 @@ live the last `renew_weeks` weeks there are added up. Below 0 it leaves the real
 on, and it is looked at on the same days. Above 0 again the human is asked whether it goes back (本番に戻す), without a
 new gate. The machine takes out, only a human puts in.
 
-What it is worth (wiki/fx_gold/, tests of 2026-12-29): an insurance against edges that end, no extra profit. Every other
-way off the live account (live.decide_live, the trial, a human) stays as it was and is final.
+What it is worth (wiki/fx_gold/prereg_20261229_quick_rotation.md): an insurance against edges that end, no extra
+profit. Every other way off the live account (live.decide_live, the trial, a human) stays as it was and is final.
 
 A look is read off the demo's trades that closed before its day, so it does not matter when or how often it is asked,
 and one that fell on a day without the PC is made up for. Its record in forward_events carries that day (`look`):

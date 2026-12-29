@@ -1,8 +1,8 @@
 """The short lane of the GOLD forward demo (human decision 2026-12-29, 「短期枠」): modules made for the market of now, on
 the demo only, out again after 13 weeks at the latest.
 
-Tests on the past could not show that quick releases earn anything (wiki/fx_gold/, 2026-12-29), so this lane measures it
-with new trades and without money. A module (strategies/gold_short/, header SHORT: yes) may come from the newest market,
+Tests on the past could not show that quick releases earn anything (wiki/fx_gold/prereg_20261229_quick_rotation.md), so
+this lane measures it with new trades and without money. A module (strategies/gold_short/, header SHORT: yes) may come from the newest market,
 which the daily research never sees; it says in advance why it works now (WHY_NOW) and what ends it (ENDS_WHEN, and
 ENDS_ON where that is a day). `add` runs it once in MT5's tester over the last `test_weeks` weeks at its defaults and
 lets it in when it is above 0 there, also with one more spread a trade, and makes trades of its own. The worker builds
