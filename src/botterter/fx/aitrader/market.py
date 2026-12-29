@@ -189,7 +189,7 @@ class View:
 
 def releases_text(cal: pd.DataFrame | None, now_ms: int) -> str:
     """The last day's and the next 36 hours' releases, with results where they are out."""
-    head = "## 経済指標（日本時間。重要度 2 = 中、3 = 高。過ぎた時刻で結果が空の物は、結果を取得できていない）"
+    head = "## 経済指標（日本時間。重要度 2 = 中、3 = 高。結果の数字は取れないので空のまま）"
     if cal is None or cal.empty:
         return head + "\n予定表を読めませんでした。"
     lo, hi = now_ms - DAY_MS, now_ms + int(1.5 * DAY_MS)
