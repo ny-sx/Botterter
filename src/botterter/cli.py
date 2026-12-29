@@ -73,7 +73,7 @@ def _windowless_stdio(args) -> None:
 def runs_hidden(args) -> bool:
     """Scheduled commands that start console programs (git, powershell, claude): child.run_hidden."""
     action = getattr(args, "action", None)
-    return (args.cmd == "agent" and action == "run") or (args.cmd == "fx" and action == "gold")
+    return (args.cmd in ("agent", "aitrader") and action == "run") or (args.cmd == "fx" and action == "gold")
 
 
 def _run_hidden(args, argv: list[str]) -> int:
@@ -929,6 +929,14 @@ def cmd_fx(args) -> None:
     run(args)
 
 
+def cmd_aitrader(args) -> None:
+    from .fx.aitrader.cli import run
+
+    s = load_settings()
+    setup_logging(s.log_dir, "aitrader")
+    run(args)
+
+
 def main(argv: list[str] | None = None) -> None:
     _safe_stdio()
     p = argparse.ArgumentParser(prog="botterter")
@@ -964,6 +972,10 @@ def main(argv: list[str] | None = None) -> None:
                    ).set_defaults(fn=cmd_fastlane)
     sub.add_parser("newlistings", help="first days of new HL listings: spread, mark-oracle, funding "
                    "(reports/new_listings.md)").set_defaults(fn=cmd_newlistings)
+    ai = sub.add_parser("aitrader", help="the AI trader on paper (no orders; wiki/fx_gold/prereg_20261229_ai_trader.md)")
+    ai.add_argument("action", choices=["run", "status", "look"], help="run: this hour's slot; look: the verdict, when due")
+    ai.add_argument("--trial", action="store_true", help="a trial with records of its own that never count")
+    ai.set_defaults(fn=cmd_aitrader)
     ag = sub.add_parser("agent")
     ag.add_argument("action", choices=["run", "history", "review"])
     ag.add_argument("--name", help="review: strategy to review")
