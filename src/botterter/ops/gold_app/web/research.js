@@ -100,19 +100,20 @@ const waiting = (xs) => xs.length > 0 && [list(`PC での作業待ち ${xs.lengt
   more("work", xs, 5, (some) => h("div", {}, some.map(work)))),
 small("PC の Claude が、作業を終えたときに消します。あなたが押すものはありません。")];
 
-/** How much of what was allowed for a lane is used, and why it stopped. */
+/** How much of what was allowed for a lane is used. */
 const progress = (p) => p && h("section", {class: "group"}, h("h2", {}, "進み具合"),
-  p.stopped && h("p", {}, h("b", {}, "研究は止まっています"), `（${p.stopped}）。続けるかどうかは、Claude に伝えてください。`),
   h("p", {}, `試した案 ${p.tests} / ${p.max_tests} 件　合格 ${p.passed} 件`),
   h("p", {}, `最終確認 ${p.seals} / ${p.max_seals} 回　合格 ${p.seals_passed} 件`),
-  !p.stopped && p.until && small(`${day(p.until)} か、どちらかの上限で自動で止まります。`));
+  !p.stopped && p.until && small(`${day(p.until)}か、どちらかの上限で自動で止まります。`));
 
 /** The Nikkei and the currencies: research only, so no gate, no strategy on the demo and no comments. */
 function other(x, jobs) {
   const row = (r) => item(`#/report/${r.run_id}`, line(h("b", {}, when(r.ts)), h("small", {}, ago(r.ts))),
     r.lead && h("p", {class: "clamp"}, r.lead),
     h("p", {class: "small"}, `試した案 ${r.tests} 件　合格 ${r.passed} 件`, r.warnings > 0 && `　警告 ${r.warnings} 件`));
-  return [runs(x.next), h("div", {class: "cols wide-left"},
+  const over = x.progress?.stopped;
+  return [runs(x.next), over && h("section", {class: "group top"}, h("p", {}, h("b", {}, "研究は止まっています"),
+    `（${over}）。続けるかどうかは、Claude に伝えてください。`)), h("div", {class: "cols wide-left"},
     h("div", {}, list("日報", x.reports.length ? more(`reports:${x.key}`, x.reports, 5, (xs) => h("div", {}, xs.map(row)))
       : empty("研究の日報は、まだありません"))),
     h("div", {}, progress(x.progress), small("研究だけで、売買はしません。コメントを読むのは、いまは GOLD の研究だけです。"), waiting(jobs)))];
