@@ -266,6 +266,7 @@ def test_what_failed_after_a_merge_is_a_fault_in_the_gold_app():
     failed, done = asyncio.run(go("gold", "⚠ x")), asyncio.run(go("gold", "♻ x"))
     assert (failed["kind"], describe(failed)["category"], failed["once"]) == ("alert", "fault", True)
     assert (done["kind"], describe(done)["category"], done["quiet"]) == ("autofix", "fault", True)
+    assert asyncio.run(go("majors", "⚠ x"))["kind"] == "alert" and asyncio.run(go("jp225", "♻ x"))["quiet"]
     assert asyncio.run(go("hl", "♻ x")) == {"kind": "autofix", "text": "♻ x"}
     assert asyncio.run(go("hl", "⚠ x"))["kind"] == "autofix"               # the channel the Merge click was in
 

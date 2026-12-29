@@ -187,11 +187,12 @@ class Actions:
             case "promote" | "skip":
                 self._still_open("candidate", key)
                 on = op == "promote"
+                back = P.returning(key, root)
                 return Plan(lambda: P.decide(g, key, on, who, root), P.promote_question(key, root)
                             if on else f"{P.version_ja(name, version)}を見送ります。デモのフォワードからも外れ、この版はもう候補に"
                             "戻りません。迷うときは、答えずに閉じておけます。"
                             + ("リハーサル中でも、本物の記録に残ります。" if RH.running(root) else ""),
-                            "本番に昇格" if on else "見送る", pin=on, ends=not on, ref=f"module/{key}")
+                            ("本番に戻す" if back else "本番に昇格") if on else "見送る", pin=on, ends=not on, ref=f"module/{key}")
             case "merge" | "discard":
                 fix = self._still_open("fix", key)["title"].removesuffix("を取り込みますか？")
                 store = af.AutofixStore(self.views.autofix)
@@ -213,7 +214,7 @@ class Actions:
     def _answer(self, key: str, d: dict, who: str) -> Callable[[], str]:
         """判断待ちへの回答: one of the options, own words, or 不要. A later answer replaces an earlier one."""
         item = self.views.decisions()["items"].get(key)
-        if item is None or "gold" not in (item.get("domains") or []):
+        if item is None or af.APP_DOMAINS.isdisjoint(item.get("domains") or []):
             raise Refused(404, "この質問は見つかりません")
         option, text = d.get("option"), str(d.get("text") or "").strip()
         if type(option) is int and 0 <= option < len(fixer.decision_options(item)):
@@ -297,8 +298,11 @@ class Actions:
             raise Refused(400, "コメントを書いてください")
         if len(text) > MAX_COMMENT or len(images) > MAX_IMAGES:
             raise Refused(400, f"コメントは {MAX_COMMENT:,} 文字、画像は {MAX_IMAGES} 枚までです")
-        if run_id and self.views.report(run_id) is None:
+        about = self.views.report(run_id) if run_id else None
+        if run_id and about is None:
             raise Refused(404, "この日報は見つかりません")
+        if about and about["lane"]:                         # only GOLD's research reads and answers comments
+            raise Refused(400, "コメントを読むのは、GOLD の研究だけです")
         kinds = [next((ext for magic, ext in IMAGES if b.startswith(magic)), None) for b in images]
         if None in kinds:
             raise Refused(400, "画像は PNG か JPEG だけ送れます")

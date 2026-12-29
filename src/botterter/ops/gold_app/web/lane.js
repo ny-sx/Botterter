@@ -22,9 +22,11 @@ export async function forward() {
   const d = await api("forward");
   const down = d.host?.word === "NG" && notice("fault", h("b", {}, `${d.host.name}: `), d.host.text);
   const host = d.host && !down && small(`${d.host.name}: ${d.host.word}`);
-  if (!d.groups.length) return h("div", {}, down || host, card(null, empty("デモで確認中の戦略は、まだありません")));
+  if (!d.groups.length) return h("div", {}, down || host, card(null, empty("デモで確認中の戦略は、まだありません")),
+    d.short && shortLane(d.short));
   const lead = d.evaluated && h("p", {class: "small lead"},
     `戦略ごとの R と決済は今の値、営業日と強さ t は朝の集計（${stamp(d.evaluated)}）です。判定も朝の集計で行います。`);
+  const now = d.short && shortLane(d.short);
   const groups = (wanted) => d.groups.filter((g) => (g.key === "candidate") === wanted)
     .map((g) => list(`${g.title} ${g.items.length} 本`, g.items.map(onDemo)));
   const asked = groups(true);
@@ -40,8 +42,26 @@ export async function forward() {
         fold("rules", "本番候補になる条件・デモから外れる条件", () => md(d.rules.join("\n")))),
         asked.length > 0 && [lead, asked]),
       h("div", {}, !asked.length && lead, groups(false),
-        small("合格の強い順、同じ強さなら R の大きい順です。目標の日数と回数は、合格の強さで違います。"))));
+        small("合格の強い順、同じ強さなら R の大きい順です。目標の日数と回数は、合格の強さで違います。"), now)));
 }
+
+/** The short lane: modules for the market of now, on the demo only, judged all together on one day. */
+function shortLane(s) {
+  const on = s.items.filter((x) => x.state !== "ended"), over = s.items.filter((x) => x.state === "ended");
+  return [list(`短期枠（今の相場向け、デモだけ） ${s.slots[0]} / ${s.slots[1]} 本`,
+      on.length ? on.map(ofNow) : empty("いま動いているものはありません"),
+      over.length > 0 && item(null, fold("short-over", `終わったもの ${over.length} 本`, () => over.map(ofNow)))),
+    s.judged ? notice("info", h("span", {}, "まとめての判定: "), md(s.judged))
+      : s.judge_on && small(`${isoDay(s.judge_on)}に、全部の取引をまとめて 1 回だけ判定します（いま決済 ${num(s.closes)} 回）。`,
+        "それまで合計の成績は出しません。本番には出ません。")];
+}
+
+const ofNow = (x) => item(null,
+  line(h("b", {}, wrapped(x.name)), x.entered ? pnl(x.r, "R", "b") : chip(x.state_ja)),
+  x.entered && line([`${isoDay(x.entered)}から ${x.days} 営業日`], `決済 ${num(x.closes)} 回`, "small"),
+  x.state === "running" && small(`次の点検 ${isoDay(x.next)}、遅くとも ${isoDay(x.last)}まで`),
+  x.why && small(`終わった理由: ${x.why}`),
+  small("今だけの理由: ", x.why_now), small("終わる条件: ", x.ends_when));
 
 const goal = (name, have, need, digits) => {
   const part = need > 0 ? Math.min(1, Math.max(0, have / need)) : 1;

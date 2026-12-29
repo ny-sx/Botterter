@@ -18,6 +18,7 @@ import pytest
 from aiohttp import web
 from gold_app_sample import NOW, build, posts, write_status
 
+from botterter.fx.gold.registry import GoldRegistry
 from botterter.ops.gold_app import server as S
 from botterter.ops.gold_app.server import GoldApp
 from botterter.ops.gold_app.views import Views
@@ -1333,6 +1334,21 @@ async def test_the_research_page_says_when_the_next_run_is_and_what_waits_at_the
         assert said.index("次の研究は") < said.index("日報", said.index("次の研究は"))
 
 
+async def test_the_research_page_has_the_nikkei_and_the_currencies(site):
+    async with site.tab("#/reports") as t:
+        await says(t, "日報", "研究へのコメント")
+        await tap(t, "日経225")
+        await says(t, "試した案 9 / 60 件", "最終確認 0 / 5 回", "合格はありません")
+        await tap(t, "主要通貨")
+        said = await says(t, "研究は止まっています", "最終確認 4 / 4 回")
+        assert "研究へのコメント" not in said
+        await t.js(f"location.hash = '#/report/{site.world.lane_runs['majors'][1]}'")
+        said = await says(t, "主要通貨の研究", "（2 回目）", "前の日報")
+        assert "コメント" not in said
+        await t.js("history.back()")
+        await says(t, "研究は止まっています")                              # the choice is kept on the way back
+
+
 async def test_the_forward_page_says_when_the_demo_does_not_trade(site):
     async with site.tab("#/forward") as t:
         said = await says(t, "デモの損益", "フォワードの EA: OK", "強い合格", "の判定まで あと 2 営業日", "合格の強い順")
@@ -1445,3 +1461,51 @@ async def test_a_page_that_does_not_load_says_how_to_stop(site):
     site.files = {"/charts.js": "export const curve = ;"}
     async with site.tab(fast=True) as t:
         await says(t, "画面を読み込めません", "/gold_stop", "MT5 アプリ", "2 つ目のデモ口座", "新しい建玉が出たら")
+
+
+async def test_a_version_on_the_bench_is_put_back_with_one_button(site, tmp_path):
+    """The renewal (2026-12-29): the bench has its own group, its question only 本番に戻す, and a live version says when it
+    is looked at next."""
+    s, name = site, "gold_sample_level"
+    w = build(tmp_path)
+    with GoldRegistry(root=w.root) as reg:
+        for event in ("live_benched", "bench_ready"):
+            reg.forward_event(name, w.versions[name], event,
+                              {"why": "デモの直近 13 週が +2.0R（決済 20 回）", "look": "2026-12-14"})
+    s.views.__dict__.update(Shown(**w.views).__dict__)
+    async with s.tab("#/live") as t:
+        said = await says(t, "控えから本番に戻しますか？", "次の点検", "デモの直近")
+        assert "本番の戦略 1 本" in said
+        await tap(t, "控えから本番に戻しますか？")
+        sheet = await says(t, "本番に戻す", where=f"{SHEET}.innerText")
+        assert "見送る" not in sheet and "デモの損益" in sheet
+        await tap(t, "本番に戻す")
+        await t.until(f"!{OPEN}")
+        assert s.sent == [{"op": "promote", "key": f"{name}@{w.versions[name]}"}]
+        await t.js("location.hash = '#/strategies'")
+        await says(t, "本番の控え（デモで点検中） 1 本", "復帰の質問中")
+        await t.js(f"location.hash = '#/module/{name}@{w.versions[name]}'")
+        assert "undefined" not in await says(t, "控えから本番に戻しますか？", "控えでデモを続けています", "本番から外して控えに回した")
+        assert t.errors == []
+
+
+async def test_the_short_lane_stands_on_the_forward_page_without_the_result_of_all(site, tmp_path):
+    """(2026-12-29) Modules for the market of now: why now, what ends them, and the day on which all are judged."""
+    s, w = site, build(tmp_path)
+    words = {"passed": True, "why_now": "発表が続き、欧州の朝に動く日が増えているため", "ends_when": "朝の値幅が戻ったら終わり",
+             "ends_on": None, "run_id": "x"}
+    with GoldRegistry(root=w.root) as reg:
+        for k, name in enumerate(("gold_short_morning", "gold_short_gap", "gold_short_new")):
+            reg.forward_event(name, "0123456789ab", "short_checked", words)
+            if k < 2:
+                magic = reg.slot(name, "0123456789ab")
+                reg.forward_event(name, "0123456789ab", "short_entered", {"magic": magic, "build": "fwd-x"})
+        reg.forward_event("gold_short_gap", "0123456789ab", "short_ended", {"why": "朝の値幅が戻ったため"})
+    s.views.__dict__.update(Shown(**w.views).__dict__)
+    async with s.tab("#/forward") as t:
+        said = await says(t, "短期枠（今の相場向け、デモだけ） 2 / 5 本", "gold_short_morning", "今だけの理由: 発表が続き",
+                          "終わる条件: 朝の値幅", "組み込み待ち", "まとめて 1 回だけ判定します", "本番には出ません", "終わったもの 1 本")
+        assert "undefined" not in said and "NaN" not in said
+        await t.js("[...document.querySelectorAll('summary')].at(-1).click()")
+        await says(t, "終わった理由: 朝の値幅が戻ったため")
+        assert await t.js("document.documentElement.scrollWidth - innerWidth") <= 0 and t.errors == []

@@ -26,10 +26,12 @@ from ...fx.gold import control as C
 from ...fx.gold import forward as F
 from ...fx.gold import live as L
 from ...fx.gold import rehearse as RH
+from ...fx.gold import short
 from ...fx.gold.excluded import EVENT as EXCLUDED
 from ...fx.gold.excluded import excluded_positions, without
 from ...fx.gold.mql import LintError, parse_header
 from ...fx.gold.registry import GoldRegistry
+from ...fx.gold.renewal import ON_BENCH
 from ...fx.gold.settings import load_gold_limits, paths
 from ...fx.gold.summaries import FAMILY_JA, summary_line, written_details
 from ...fx.gold.tester import trade_stats, weekdays
@@ -37,29 +39,35 @@ from .. import gold_faults as GF
 from .. import gold_live_report as LR
 from .. import gold_panel as P
 from .. import gold_report as GR
-from ..autofix_watch import AutofixStore
-from . import asks, schedule
+from ..autofix_watch import APP_DOMAINS, AutofixStore
+from . import asks, lanes, schedule
 
 # フォワード: what the demo has to show something about. Live versions run on there too, to compare the fills
 # (forward.ACTIVE), but the human looks for them in 戦略 (2026-12-25)
-ON_DEMO = (("candidate", "本番候補（答えを待っています）", ("candidate",)), ("forward", "デモで確認中", ("forward",)),
+ON_DEMO = (("candidate", "本番候補（答えを待っています）", ("candidate",)),
+           ("bench", "本番の控え（デモで点検中）", ON_BENCH), ("forward", "デモで確認中", ("forward",)),
            ("waiting", "デモの空き待ち", ("waiting",)))
 # 戦略: how far a strategy has come, the furthest first: key, name of the filter, title, statuses (others: the last)
 STAGES = (("live", "本番", "本番で稼働中", ("live", "approved")),
+          ("bench", "控え", "本番の控え（デモで点検中）", ON_BENCH),
           ("candidate", "候補", "本番候補（答えを待っています）", ("candidate",)),
           ("forward", "フォワード", "フォワード（デモで確認中）", ("forward",)),
           ("next", "待ち", "ゲート・デモの空き待ち", ("waiting", "gate queued", "gate running", "gate manual")),
           ("test", "テスト", "探索テストだけ", ("not gated",)),
-          ("out", "終了", "不合格・終了", ("gate failed", "removed", "retired", "declined", "tainted")))
+          ("out", "終了", "不合格・終了", ("gate failed", "gate returned", "removed", "retired", "declined",
+                                            "tainted")))
 TEST = [key for key, *_ in STAGES].index("test")
 # what P.states says, by its icon: how serious it is
 LEVEL = {"🛑": "stop", "⛔": "stop", "⚠": "fault", "⏸": "hold", "⏳": "hold", "💤": "rest", "ℹ": "info"}
 MAX_TRADES = 300                # in one list
 MAX_TESTS = 300
-ANSWERED = ("approved", "live", "retired", "declined", "removed", "tainted")      # the question about a version is over
+ANSWERED = ("approved", "live", "bench", "retired", "declined", "removed", "tainted")  # its question is over
 AGENDA_H = 7 * 24
+ASKED = ("candidate", "bench ready")               # a question about it waits for the human
 EVENT_JA = {"entered": "デモに組み込み", "alarm": "本番候補の条件を満たした", "removed": "デモから外した",
             "live_entered": "本番に組み込み", "live_trial_passed": "本番の試用期間を終えた", "live_retired": "本番から外した",
+            "live_renewed": "定期点検で本番を続けた", "live_benched": "本番から外して控えに回した",
+            "bench_ready": "控えの点検でプラスに戻った", "bench_waits": "控えの点検（まだ戻れない）",
             EXCLUDED: "強制決済した取引を、フォワードの集計から外した"}
 
 
@@ -112,6 +120,8 @@ class Views:
         the scheduled research (schedule.Schedule)."""
         self.root, self.settings, self.autofix, self.clock = root, settings, autofix, clock
         self.task = task or (schedule.Schedule() if root is None else lambda: None)
+        self.lane_tasks = {x.key: schedule.Schedule(lane=x.key) if root is None else (lambda: None)
+                           for x in lanes.LANES}
         self.base = paths(root).root
 
     # ---- 本番
@@ -184,9 +194,14 @@ class Views:
         return {**{k: r[k] for k in ("name", "version", "tag", "r", "net", "trades", "wins", "why", "limit_r", "since",
                                      "trial_left")},
                 "left_r": r["limit_r"] + r["dd_now"], "expected": LR.expected_text(r) if r["trades"] else None,
-                "trial": [trial["closes"], int(limits["live_trial_trades"])]
+                "look": Views._look(r["renewal"]), "trial": [trial["closes"], int(limits["live_trial_trades"])]
                 if trial.get("state") == "trial" else None,
                 "trial_limit": None if r["trial_left"] is None else trial["limit"]}
+
+    @staticmethod
+    def _look(x: dict | None) -> dict | None:
+        """The next look of the renewal, and what the demo's last weeks add up to now (fx/gold/renewal.py)."""
+        return x and {"next": x["next"].isoformat(), **{k: x[k] for k in ("weeks", "closes", "r", "enough")}}
 
     def _on_live(self, g: dict) -> dict[tuple[str, str], dict]:
         """The versions on the real account, in a rehearsal those on its demo account."""
@@ -208,17 +223,19 @@ class Views:
         out = []
         with GoldRegistry(root=self.root) as reg:
             for name, version in reg.slots().values():
-                if reg.status(name, version) == "candidate":
+                if (st := reg.status(name, version)) in ASKED:
+                    back = st == "bench ready"
                     out.append({"kind": "candidate", "key": f"{name}@{version}", "text": "", "options": [],
-                                "title": f"{P.version_ja(name, version)}を本番に昇格しますか？",
-                                "ref": f"module/{name}@{version}"})
+                                "title": f"{P.version_ja(name, version)}を"
+                                         f"{'控えから本番に戻しますか？' if back else '本番に昇格しますか？'}",
+                                "back": back, "ref": f"module/{name}@{version}"})
         for fid, pin in AutofixStore(self.autofix).load()["pins"].items():
-            if pin.get("status") == "pending" and pin.get("domain") == "gold":
+            if pin.get("status") == "pending" and pin.get("domain") in APP_DOMAINS:
                 out.append({"kind": "fix", "key": fid, "title": f"{asks.fix_title(self.base, fid, pin)}を取り込みますか？",
-                            "note": f"番号 {fid}", "options": [],
+                            "note": "　".join(filter(None, (asks.lane_ja([pin["domain"]]), f"番号 {fid}"))), "options": [],
                             "text": "変えるファイル:\n" + "\n".join(f"- `{f}`" for f in pin["files"]), "ref": f"fix/{fid}"})
         return out + [self._decision(key, item) for key, item in self.decisions()["items"].items()
-                      if "gold" in (item.get("domains") or []) and item.get("status", "open") == "open"]
+                      if not APP_DOMAINS.isdisjoint(item.get("domains") or []) and item.get("status", "open") == "open"]
 
     def decisions(self) -> dict:
         """The queue that an answer goes to as well (autofix_watch.close_decision)."""
@@ -227,7 +244,7 @@ class Views:
     @staticmethod
     def _decision(key: str, item: dict) -> dict:
         return {"kind": "decision", "key": key, "title": fixer.decision_stem(item), "ref": f"decision/{key}",
-                "text": item.get("detail") or "",
+                "text": item.get("detail") or "", "note": asks.lane_ja(item.get("domains")),
                 "options": [fixer.option_label(i, o) for i, o in enumerate(fixer.decision_options(item))]}
 
     def question(self, ref: str | None) -> dict | None:
@@ -235,7 +252,7 @@ class Views:
         found = next((t for t in self.todo() if t["ref"] == ref), None)
         key = (ref or "").removeprefix("decision/")
         item = self.decisions()["items"].get(key) if found is None and key != ref else None
-        if item is None or "gold" not in (item.get("domains") or []):
+        if item is None or APP_DOMAINS.isdisjoint(item.get("domains") or []):
             return found
         return {**self._decision(key, item), "answer": fixer.decided_text(item)}
 
@@ -391,9 +408,15 @@ class Views:
                 "demo_account": self._demo_account(g),
                 "host": next((x for x in GF.lanes(self.root) if x["name"] == GF.DEMO), None),
                 "slots": [sum(i["status"] in F.IN_A_SLOT for i in items), int(g["forward"]["max_modules"])],
-                "rules": F.rules_ja(g), "curve": _by_day(t) if len(t) else [], "modules": len(on),
+                "short": self._short(g), "rules": F.rules_ja(g),
+                "curve": _by_day(t) if len(t) else [], "modules": len(on),
                 "net": LR.money(t), "r": LR.r_sum(t), "trades": len(t),
                 "today": {"trades": len(late), "net": LR.money(late)}}
+
+    def _short(self, g: dict) -> dict | None:
+        """The short lane of the demo (fx/gold/short.py); None before its first module."""
+        o = short.overview(g, self.root, self.clock())
+        return {**o, "judged": o["judged"] and short.pool_ja(o["judged"])} if o["items"] else None
 
     def backtests(self) -> dict:
         """バックテスト: the exploration tests and the gate's verdicts, the newest first."""
@@ -446,7 +469,7 @@ class Views:
             approval = reg.approval(name, version)
             left_out = [x for x in excluded_positions(reg).values() if (x["name"], x["version"]) == (name, version)]
             old_years, ask = asks.years_before(reg, name, version), None
-            if item["status"] == "candidate":
+            if item["status"] in ASKED:
                 ask = asks.promotion(reg, g, self.root, name, version)
         details = written_details(name, self.root)
         head = self._header(name, version)
@@ -466,7 +489,7 @@ class Views:
                 "left_out": {"trades": len(left_out), "net": sum(float(x["net"]) for x in left_out)},
                 "steps": sorted(steps, key=lambda x: x["ts"]), "old_years": old_years, "ask": ask,
                 "review": asks.review(self.base, name, version),
-                "question": self.question(f"module/{name}@{version}") if item["status"] == "candidate" else None,
+                "question": self.question(f"module/{name}@{version}") if item["status"] in ASKED else None,
                 "result": self._gate(res) if res else None, "demo_trades": self._demo_trades(g, magic),
                 "tests": [self._test_row(r) for r in sorted(tests, key=lambda r: -r["id"])],
                 "versions": [v for v in dict.fromkeys(reversed(known)) if v != version]}
@@ -556,8 +579,8 @@ class Views:
                 "stats": self._stats(t, float(self.settings()[1]["tester"]["deposit"])) if t is not None else None}
 
     # ---- 研究
-    def _runs(self) -> list[dict]:
-        return _lines(self.base / "state" / "gold_agent_runs.jsonl")
+    def _runs(self, lane: str = "gold") -> list[dict]:
+        return _lines(self.base / "state" / f"{lane}_agent_runs.jsonl")
 
     def _comments(self) -> list[dict]:
         """Every comment with its answers, the newest first."""
@@ -582,24 +605,42 @@ class Views:
                             for r in reversed(self._runs())],
                 "comments": said, "work": asks.waiting_work(self.base),
                 "next": schedule.research(self.root, self.task(), self._runs(),
-                                          _lines(self.base / "state" / "gold_agent_skips.jsonl"))}
+                                          _lines(self.base / "state" / "gold_agent_skips.jsonl")),
+                "lanes": [self._lane(x) for x in lanes.LANES]}
+
+    def _lane(self, lane: lanes.Lane) -> dict:
+        """The research of the Nikkei or of the currencies: no gate, no comments (2026-12-29)."""
+        runs, far = self._runs(lane.key), lanes.progress(lane, self.root)
+        skips = _lines(self.base / "state" / f"{lane.key}_agent_skips.jsonl")
+        over = far and far["stopped"]           # its task goes on starting, but no research does
+        return {"key": lane.key, "name": lane.name, "progress": far,
+                "next": None if over else schedule.research(self.root, self.lane_tasks[lane.key](), runs, skips, True),
+                "reports": [{"run_id": f"{lane.key}-{r['run_id']}", "ts": r["started"],
+                             "tests": (r.get("candidates_touched") or {}).get(f"{lane.key}_tests", 0),
+                             "passed": sum(s["to"] != "test failed" for s in r.get("strategies") or []),
+                             "lead": lead(r.get("summary") or ""), "warnings": len(r.get("warnings") or [])}
+                            for r in reversed(runs)]}
 
     def report(self, run_id: str) -> dict | None:
-        runs = self._runs()
+        """run_id: that of a GOLD run, or `<lane>-<run>`."""
+        lane, run_id = lanes.of(run_id) or (None, run_id)
+        runs, pre = self._runs(lane.key if lane else "gold"), f"{lane.key}-" if lane else ""
+        folder = self.base / "reports" / lane.key if lane else paths(self.root).reports
         i = next((i for i, r in enumerate(runs) if r["run_id"] == run_id), None)
         if i is None:
             return None
         r = runs[i]
         try:
-            text = daily_report_path(r["started"], paths(self.root).reports / "daily").read_text(encoding="utf-8")
+            text = daily_report_path(r["started"], folder / "daily").read_text(encoding="utf-8")
         except FileNotFoundError:                                # as the runner would have written it
             text = "\n".join([*(["## ⚠ 要確認", *warnings_ja(r["warnings"]), ""] if r.get("warnings") else []),
                               r.get("summary") or ""])
-        return {"run_id": run_id, "ts": r["started"], "minutes": (r["finished"] - r["started"]) / 60, "text": text,
-                "comments": [c for c in self._comments()
+        return {"run_id": pre + run_id, "lane": lane and {"key": lane.key, "name": lane.name}, "ts": r["started"],
+                "minutes": (r["finished"] - r["started"]) / 60, "text": text,
+                "comments": [] if lane else [c for c in self._comments()
                              if run_id in (c["run_id"], *(a["run_id"] for a in c["answers"]))],
-                "older": runs[i - 1]["run_id"] if i else None,
-                "newer": runs[i + 1]["run_id"] if i + 1 < len(runs) else None}
+                "older": pre + runs[i - 1]["run_id"] if i else None,
+                "newer": pre + runs[i + 1]["run_id"] if i + 1 < len(runs) else None}
 
     # ---- 成績
     def results(self) -> dict:
@@ -644,7 +685,7 @@ class Views:
         with L.registry(self.root) as reg:
             for (_, name, version), x in t.groupby(["magic", "module", "version"]) if len(t) else ():
                 events = reversed(reg.forward_events(name, version))
-                end = next((e for e in events if e["event"] == "live_retired"), None)
+                end = next((e for e in events if e["event"] in ("live_retired", "live_benched")), None)
                 why = _load(end["detail_json"]).get("why") if end else None
                 out.append({"own": x, "name": name, "version": version, "net": LR.money(x), "r": LR.r_sum(x),
                             "trades": len(x), "wins": int((x["net"] > 0).sum()), "why": why and F.reason_ja(why),

@@ -318,7 +318,7 @@ def gold_lines(root: Path = PROJECT_ROOT) -> list[str]:
         calls = reg.gate_calls_since(0)
         for c in calls:
             st = reg.status(c["name"], c["version"])
-            if st in ("gate failed", "removed", "declined", "tainted"):
+            if st in ("gate failed", "gate returned", "removed", "declined", "tainted"):
                 hidden += 1
                 continue
             line = f"- `{c['name']}` v{c['version']}：{GOLD_STATUS_JA.get(st, st)}"

@@ -335,7 +335,7 @@ class GoldApp:
     async def _me(self, request: web.Request) -> web.Response:
         d = request[DEVICE]
         return reply({"id": d["id"], "name": d["name"], "phone": bool(d["phone"]), "push": d["push"] is not None,
-                      "push_error": d["push_error"], "prefs": d["prefs"], "key": self.notifier.vapid.public,
+                      "push_error": d["push_error"], "prefs": d["prefs"], "key": Exact(self.notifier.vapid.public),
                       "pin": self.actions.has_pin(), "pin_needs_code": not self._just_registered(d),
                       "address": self.address(),
                       "counted": self.notifier.store.counted(d),

@@ -1089,11 +1089,14 @@ def main(argv: list[str] | None = None) -> None:
                                            "backtest: strategies/fx/<name>.py; gold: the GOLD EA lane's action "
                                            "(lint | compile | test | gate | status | worker | import | probe | profile "
                                            "| forward | replace | exclude | live | resume | comments "
-                                           "| kill | history | screen); jp225, majors: status | bars | test | seal")
+                                           "| kill | history | screen | short); jp225, majors: "
+                                           "status | bars | test | seal")
     fx.add_argument("arg2", nargs="?", help="gold: strategies/gold/<name>.mqh, the job id for import, "
                                             "<old module>:<new module> for replace, or a "
                                             "spec for screen (default strategies/gold/screen_spec.yaml); jp225: "
                                             "strategies/jp225/jp_<idea>.py; majors: strategies/majors/mj_<idea>.py")
+    fx.add_argument("arg3", nargs="?", help="gold short: the module for add, its name for end")
+    fx.add_argument("--why", help="gold short end: why it is over (Japanese)")
     fx.add_argument("--params", help="gold test: k=v,k=v (default: the module's defaults); gold live --rehearse: "
                                      "live_* limits to try out")
     fx.add_argument("--from", dest="from_date", help="gold test: first day YYYY-MM-DD (default: 180 days before the end)")

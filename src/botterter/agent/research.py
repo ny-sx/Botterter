@@ -465,6 +465,17 @@ def _gold_after(settings: Settings, a: dict, rec: "RunRecord", ctx: dict, files_
                                    "family": r["family"]})
         tested = {r["name"] for r in reg.runs(kind="test") if r["research_run"] == rec.run_id}
         rec.candidates_touched = {"gold_tests": reg.count_tests(research_run=rec.run_id)}
+    if a.get("redteam_enabled", True):           # before the worker can start their gate runs: it waits for the lock
+        from .redteam import CATEGORY_JA, check_queued
+
+        checked, said = check_queued(settings)
+        rec.warnings += said
+        for c in checked:
+            if c["verdict"] == "stop":
+                for s in rec.strategies:
+                    if (s["name"], s["version"]) == (c["name"], c["version"]):
+                        s["to"] = "gate returned"
+                rec.warnings.append(f"{c['name']} はゲートの前の点検で差し戻し（{CATEGORY_JA[c['category']]}）")
     ans = record_answers(rec.run_id)
     if ans["error"]:
         rec.warnings.append(ans["error"])

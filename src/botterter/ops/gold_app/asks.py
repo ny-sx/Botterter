@@ -15,6 +15,7 @@ from ...fx.gold import live as L
 from ...fx.gold import old_years
 from ...fx.gold.registry import GoldRegistry
 from ...fx.gold.settings import load_gold_limits
+from ..autofix_watch import APP_DOMAINS, DOMAIN_JA
 
 log = logging.getLogger(__name__)
 VERDICT_JA = {"ok": "指摘なし", "concern": "懸念あり", "reject": "却下", "error": "読み取れず"}
@@ -65,6 +66,12 @@ def promotion(reg: GoldRegistry, g: dict, root: Path | None, name: str, version:
         return None
 
 
+def lane_ja(domains: list[str] | None) -> str | None:
+    """Whose research a question comes from, where it is not (only) GOLD's own."""
+    other = [DOMAIN_JA[d] for d in domains or [] if d in APP_DOMAINS and d != "gold"]
+    return "・".join(other) or None
+
+
 def fix_title(base: Path, fid: str, pin: dict) -> str:
     """An automatic fix by its day and what it repairs: the number says nothing, and the time in it is UTC."""
     ts = pin.get("posted_at")
@@ -80,16 +87,18 @@ def fix_title(base: Path, fid: str, pin: dict) -> str:
 
 # ------------------------------------------------------------------ PC での作業待ち
 def _work(base: Path) -> list[dict]:
-    """Answers and proposals that somebody at the PC has to look at, done or not: {kind, key, title, text, ts}."""
+    """Answers and proposals that somebody at the PC has to look at, done or not: {kind, key, title, text, ts, lane};
+    lane: whose research asked, where it was not GOLD's."""
     folder = base / "state" / "autofix"
     out = [{"kind": "decision", "key": f"decision/{k}", "title": fixer.decision_stem(v), "text": f"答え: {v['answer']}",
-            "ts": float(v.get("closed_at") or 0)}
+            "ts": float(v.get("closed_at") or 0), "lane": lane_ja(v.get("domains"))}
            for k, v in fixer.load_decisions(folder / "decisions.json")["items"].items()
-           if "gold" in (v.get("domains") or []) and v.get("status") == "resolved" and v.get("answer")]
+           if not APP_DOMAINS.isdisjoint(v.get("domains") or []) and v.get("status") == "resolved" and v.get("answer")]
     for p in fixer._read_jsonl(folder / "proposals.jsonl"):
-        if p.get("domain") == "gold":
+        if p.get("domain") in APP_DOMAINS:
             out += [{"kind": "proposal", "key": f"{p['id']}:{n}", "title": str(i.get("title") or ""),
-                     "text": str(i.get("summary") or ""), "ts": float(p.get("finished") or p.get("started") or 0)}
+                     "text": str(i.get("summary") or ""), "ts": float(p.get("finished") or p.get("started") or 0),
+                     "lane": lane_ja([p["domain"]])}
                     for n, i in enumerate(p.get("items") or [], 1) if i.get("kind") == "protected"]
     return out
 

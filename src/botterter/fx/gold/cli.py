@@ -14,6 +14,8 @@
   replace <old>:<new>  (2026-12-24) a human's decision: the waiting module <new> replaces <old> in the forward host
   exclude <position>[,<position>]  (2026-12-24) a human's decision: forward trades that the kill switch closed do not
                        count in the forward record (fx/gold/excluded.py)
+  short add <module> | end <name> --why <text> | status   (2026-12-29) the short lane of the demo: the one check of a
+                       strategies/gold_short/ module, its end, what runs there (fx/gold/short.py)
   live                 (2026-12-22) build GoldHostLive into the live terminal now (also with no module: the first
                        setup), evaluate the live versions and show the live status
   live --rehearse      (2026-12-24, before money is deposited) every forward version in the live terminal, logged in
@@ -49,9 +51,9 @@ from .tester import Launcher
 log = logging.getLogger(__name__)
 ACTIONS = ("lint", "compile", "test", "gate", "status", "worker", "import", "probe", "profile", "forward", "replace",
            "exclude", "live", "resume", "restart-live", "comments", "kill", "history", "screen", "done",
-           "bundle")
+           "bundle", "short")
 OPERATING_ONLY = ("worker", "import", "probe", "forward", "replace", "exclude", "live", "resume", "restart-live",
-                  "kill", "done", "bundle")
+                  "kill", "done", "bundle", "short")
 
 
 def _need(arg: str | None, usage: str) -> str:
@@ -92,6 +94,13 @@ def status_text(root: Path | None = None, g: dict | None = None) -> str:
                 lines.append(f"- job {j['id']} {j['name']} v{j['version']}: {j['status']}, "
                              f"{len(st.get('done', []))}/{len(st.get('run_ids', [])) or '?'} points"
                              + (f" ({st['manual_reason']})" if st.get("manual_reason") else ""))
+        back = reg.jobs("returned")
+        if back:      # only the kind of defect: the evidence is for the human (agent/redteam.py)
+            lines += ["", "## Returned before the gate (red team)", ""]
+            for j in back:
+                st = json.loads(j["state_json"] or "{}")
+                lines.append(f"- {j['name']} v{j['version']}: {st['redteam']['category']}"
+                             + (", final" if "resent" in st else ", may be sent once more when that is fixed"))
     if g is not None:
         from .gate import research_run_id
 
@@ -233,7 +242,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
 
     out: list[str] = []
     from .history import worker_step
-    from . import old_years
+    from . import old_years, short
     from .m1 import update as m1_update
     from .xm_ticks import worker_step as keep_xm_ticks
 
@@ -250,6 +259,7 @@ def worker(cfg: dict, g: dict, root: Path | None = None) -> list[str]:
                      ("old bars", lambda: old_years.fetch(cfg, g, root)),
                      ("gate", lambda: run_gate_jobs(cfg, g, root)),
                      ("evidence", lambda: grade_passes(g, root)),       # before the host: its slots follow the tier
+                     ("short", lambda: short.step(g, root)),            # before the host: what ended leaves it
                      ("host", lambda: [update_host(cfg, g, root)]),
                      ("host load", lambda: [check_host_loaded(cfg, g, root)]),
                      ("forward", lambda: evaluate_forward(cfg, g, root)),
@@ -325,6 +335,17 @@ def run(args, cfg: dict) -> None:
         elif action == "exclude":
             from .excluded import exclude
             print(exclude(_need(arg2, "exclude <position id>[,<position id>...]"), g, root))
+        elif action == "short":
+            from . import short
+            sub, what = arg2 or "status", getattr(args, "arg3", None)
+            if sub == "add":
+                print(short.add(_need(what, "short add strategies/gold_short/<name>.mqh"), cfg, g, root))
+            elif sub == "end":
+                print(short.end(_need(what, "short end <name> --why <text>"), getattr(args, "why", None) or "", root))
+            elif sub == "status":
+                print(short.status_text(g, root), end="")
+            else:
+                raise SystemExit("usage: botterter fx gold short <add <module> | end <name> --why <text> | status>")
         elif action == "bundle":
             from .bundle import status_text as bundle_text
             print(bundle_text(g, root), end="")

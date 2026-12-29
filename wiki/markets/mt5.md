@@ -206,7 +206,7 @@ instead of being argued about. Two lanes, two engines (the same `fx/engine.py`),
   unchanged to `strategies/fx/`: the same name and content keep its lab record); M5 .. M30 (the gate cannot judge
   them) -> `lab.promoted` only if it survives e-BH. For a strategy chosen by a lab alarm the gate's holdout overlaps
   the lab period, so its holdout result is not independent (the reviewer is told).
-- **What research sees**: `reports/fx_lab.md` and the strategy status carry counts and alarms only; unalarmed results
+- **What research sees**: `reports/fx_lab.md` (written only while the lab runs; absent since it stands still) and the strategy status carry counts and alarms only; unalarmed results
   cover the gate's holdout period and choosing what to gate from them would bias it. `botterter fx lab` shows every
   version outside a research session. The research agent may add at most 3 lab files per run (every version raises
   the e-BH bar).
@@ -398,7 +398,7 @@ strategies offline; the engine runs only the code (no LLM trade decisions).
    - XM may close a demo account after a period without activity: the engines trade daily, but check XM's
      current rule and the bridges' status if one stops logging in.
 
-Resident tasks and memory (2026-12-20, operating-PC memory work; HANDOFF_MEMORY.md): the bridges, the collector and the
+Resident tasks and memory (2026-12-20, operating-PC memory work): the bridges, the collector and the
 engines start `.venv\Scripts\botterterw.exe` directly (no console, no PowerShell wrapper; `pip install -e .` creates
 it, then re-run `install_fx_tasks.ps1` with the same switches); output that is not logged (a crash's traceback) goes to
 `logs\<command>.err.log`. **Solved 2026-12-24** (the CPU core, see "Cause of the 0x80000004 crashes found" below;

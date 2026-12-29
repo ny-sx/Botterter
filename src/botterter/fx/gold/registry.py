@@ -9,8 +9,9 @@ table; a module version's status is derived from the records, never stored:
   gate_calls      one row per gate request: the "one gate run per file version" rule (unique name + version)
   gate_results    one row per finished gate job (written by the worker, never during a gold research run)
   forward_events  the worker's: entered, alarm (= a live candidate), removed (also by the reviewer step of the research
-                  wrapper), live_entered, live_trial_passed, live_retired; and two that change no status: regraded (the
-                  gate's evidence, forward.grade_passes), old_years (the tester on 2018-07 .. 2023, old_years.py)
+                  wrapper), live_entered, live_trial_passed, live_retired, the looks of the renewal (renewal.py
+                  LOOKS); and two that change no status: regraded (the gate's evidence, forward.grade_passes),
+                  old_years (the tester on 2018-07 .. 2023, old_years.py)
   forward_slots   the magic number of each version that entered the forward host (78000 + id)
   taints          versions whose tester journal shows a run botterter did not record: the gate refuses them
   approvals       a human's Discord decision on a live candidate (approve | decline), written by the ops service;
@@ -143,6 +144,29 @@ class GoldRegistry:
                               (name, version, now, now, research_run))
         self.db.commit()
         return int(cur.lastrowid)
+
+    def returned_job(self, name: str, version: str) -> sqlite3.Row | None:
+        """The gate job of this version when the red team sent it back before the gate (agent/redteam.py)."""
+        job = self._one("select * from gate_jobs where name = ? and version = ? order by id desc limit 1",
+                        (name, version))
+        return job if job is not None and job["status"] == "returned" else None
+
+    def resend(self, name: str, version: str, research_run: str | None) -> int:
+        """Queue a returned version again, once: its gate run was never used. The next check starts afresh."""
+        job = self.returned_job(name, version)
+        st = json.loads(job["state_json"] or "{}") if job is not None else {}
+        if job is None or "resent" in st:
+            raise ValueError(f"{name} v{version} cannot be sent again")
+        st["resent"] = {"run": research_run, "ts": time.time(), "after": st.pop("redteam", None)}
+        self.db.execute("update gate_jobs set status = 'queued', updated = ?, state_json = ? where id = ?",
+                        (time.time(), json.dumps(st, default=float), job["id"]))
+        self.db.commit()
+        return int(job["id"])
+
+    def resent_by(self, research_run: str) -> int:
+        """How many returned versions this research run has sent again (they count in its budget of gate calls)."""
+        states = (json.loads(j["state_json"] or "{}") for j in self.jobs())
+        return sum((s.get("resent") or {}).get("run") == research_run for s in states)
 
     def gate_calls_since(self, ts: float) -> list[sqlite3.Row]:
         return self._all("select * from gate_calls where ts >= ? order by id", (ts,))
@@ -356,10 +380,18 @@ class GoldRegistry:
         return [r for r in last.values() if r["decision"] == "approve"]
 
     # ---- derived status
+    def on_live(self, name: str, version: str) -> bool:
+        """The version was built into the live host and has not left it since (its records, not its approval)."""
+        last = next((r["event"] for r in reversed(self.forward_events(name, version))
+                     if r["event"] in ("live_entered", "live_benched", "live_retired")), None)
+        return last == "live_entered"
+
     def status(self, name: str, version: str) -> str:
-        """tainted | not gated | gate queued | gate running | gate manual | gate failed | waiting (passed, no host
-        slot yet) | forward | candidate | approved | live (in the live build, 2026-12-22) | retired (taken out of
-        live) | declined | removed."""
+        """tainted | not gated | gate queued | gate running | gate manual | gate returned (by the red team, before the
+        gate) | gate failed | waiting (passed, no host
+        slot yet) | forward | candidate | approved | live (in the live build, 2026-12-22) | bench (taken out of
+        live by a look of the renewal, its demo goes on, 2026-12-29) | bench ready (a later look asks the human
+        whether it goes back) | retired (taken out of live for good) | declined | removed."""
         if self.tainted(name, version):
             return "tainted"
         res = self.gate_result(name, version)
@@ -372,7 +404,8 @@ class GoldRegistry:
                 job["status"], f"gate {job['status']}")
         if not res["passed"]:
             return "gate failed"
-        evs = [r["event"] for r in self.forward_events(name, version)]
+        rows = self.forward_events(name, version)
+        evs = [r["event"] for r in rows]
         if "removed" in evs:
             return "removed"
         if "live_retired" in evs:
@@ -381,6 +414,12 @@ class GoldRegistry:
         if a is not None:
             if a["decision"] != "approve":
                 return "declined"
+            left = max((i for i, e in enumerate(evs) if e == "live_benched"), default=None)
+            if left is not None:                        # back on the live account only by a decision made after it
+                if a["ts"] <= rows[left]["ts"]:
+                    last = next(e for e in reversed(evs) if e in ("live_benched", "bench_ready", "bench_waits"))
+                    return "bench ready" if last == "bench_ready" else "bench"
+                evs = evs[left:]
             return "live" if "live_entered" in evs else "approved"
         if "alarm" in evs:
             return "candidate"

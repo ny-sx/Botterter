@@ -165,8 +165,10 @@ FX_STATUS_JA = {"paper": "ゲート合格（デモ口座で取引）", "live_sma
                 "rejected": "不合格（取引しない）", "retired": "終了", "candidate": "検証待ち"}
 # GOLD EA lane (2026-12-20): statuses derived by fx/gold/registry.py GoldRegistry.status
 GOLD_STATUS_JA = {"gate queued": "ゲート待ち", "gate running": "ゲート実行中", "gate manual": "手動テスト待ち",
+                  "gate returned": "ゲート前の点検で差し戻し",
                   "gate failed": "ゲート不合格", "waiting": "合格（フォワード待ち）", "forward": "フォワード中（デモ）",
                   "candidate": "本番昇格の質問中", "approved": "本番承認済み（組み込み待ち）", "live": "本番稼働中",
+                  "bench": "本番の控え（デモで点検中）", "bench ready": "本番の控え（復帰の質問中）",
                   "retired": "本番から外した", "declined": "見送り",
                   "removed": "フォワード終了", "tainted": "無効（記録外のテスト実行）", "not gated": "未ゲート"}
 
@@ -180,9 +182,10 @@ def _gold_gate_counts(days: float) -> tuple[int, int]:
     return len(rows), sum(int(r["passed"]) for r in rows)
 
 
-def _gold_pipeline_lines() -> list[str]:
+def _gold_pipeline_lines(run_id: str = "") -> list[str]:
     """GOLD EA facts for the GOLD 日報 (never in the HL, equity or FX one)."""
     from ..fx.gold.comments import open_comments
+    from ..fx.gold.lineage import report_lines
     from ..fx.gold.registry import GoldRegistry
     from ..fx.gold.settings import paths as gold_paths
 
@@ -204,7 +207,7 @@ def _gold_pipeline_lines() -> list[str]:
     else:
         out.append("- ワーカー: 未起動（運用 PC の `botterter-fx-gold-worker`）")
     out.append(f"- 未回答のコメント: {len(open_comments())} 件（reports/fx_gold/comments.md）")
-    return out
+    return out + report_lines(run_id)
 
 
 def _fx_pipeline_lines() -> list[str]:
@@ -320,8 +323,8 @@ def write_daily_report(rec, out_dir: Path | None = None, domain: str = "hl") -> 
     if ja:
         head = {"eq": "## 全体の状況（株）", "gold": "## 全体の状況（GOLD EA）", "jp225": "## 全体の状況（日経225）",
                 "majors": "## 全体の状況（主要通貨）"}.get(domain, "## 全体の状況（FX）")
-        fn = {"eq": _eq_pipeline_lines, "gold": _gold_pipeline_lines, "jp225": _jp225_pipeline_lines,
-              "majors": _majors_pipeline_lines}.get(domain, _fx_pipeline_lines)
+        fn = {"eq": _eq_pipeline_lines, "gold": lambda: _gold_pipeline_lines(rec.run_id),
+              "jp225": _jp225_pipeline_lines, "majors": _majors_pipeline_lines}.get(domain, _fx_pipeline_lines)
         try:
             lines += [head, "", *fn(), ""]
         except Exception as e:  # noqa: BLE001 - the report must still be written

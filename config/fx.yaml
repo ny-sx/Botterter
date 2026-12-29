@@ -308,6 +308,13 @@ gold:
     remove_wide_max_r: 25
     remove_check_from: 60
     remove_check_every: 20
+    # (human decision 2026-12-29, fx/gold/renewal.py) the renewal: every renew_every_days business days a live version's
+    # last renew_weeks weeks on the forward demo; below 0 R it goes to the bench. With fewer than renew_min_closes closes
+    # there, the last renew_long_weeks weeks
+    renew_every_days: 20
+    renew_weeks: 13
+    renew_long_weeks: 26
+    renew_min_closes: 8
   # (human decision 2026-12-21: weigh the recent past) the holdout is the newest 90 days before the gate day, rolling;
   # research runs see everything before today's holdout start (tester tests and Python's fx_gold_m1 / XAUUSD rows)
   holdout_days: 90              # used when gold.history.xm_real_from is empty
@@ -418,6 +425,17 @@ gold:
                                 # worker closes the forward demo terminal gracefully and starts it again, once per build
                                 # (a running terminal does not reload a recompiled EA; its charts come back with the new
                                 # build, and the host adopts open positions after the reload)
+  # (human decision 2026-12-29, fx/gold/short.py) the short lane: modules made for the market of now, on the forward demo
+  # only, never on the real account
+  short:
+    slots: 5                    # modules at a time
+    test_weeks: 26              # the one check before a module enters: above 0 over these weeks in the tester, with ...
+    min_trades: 10              # ... at least so many trades and ...
+    max_overlap: 0.4            # ... at most this share of them made together with another version
+    look_every_days: 20         # business days between two looks; below 0 R since it entered = out
+    max_days: 91                # calendar days on the demo at most
+    pool_weeks: 26              # so long after the first one entered, the trades of all are judged once, as one: ...
+    pool_min_t: 2.0             # ... mean R above 0 with at least this t
 
 # Nikkei 225 research lane (2026-12-27, agents/rules/jp225.md): one research run a day in Python, no tester, demo or live
 # part. Its M1 bars come from the GOLD lane's tester terminal. The years 2021-2023 are sealed and the newest 90 days hidden
