@@ -333,16 +333,21 @@ def request_gate(path: str | Path, g: dict, root: Path | None = None) -> int:
         why = reg.tainted(m.name, m.version)
         if why:
             raise GoldRefused(f"{m.name} v{m.version} is tainted: {why}")
-        if reg.gate_called(m.name, m.version):
+        back = reg.returned_job(m.name, m.version)          # the red team stopped it before the gate: once more
+        if back is None and reg.gate_called(m.name, m.version):
             raise GoldRefused(f"{m.name} v{m.version} was already sent to the gate (one gate run per file version)")
+        if back is not None and "resent" in json.loads(back["state_json"] or "{}"):
+            raise GoldRefused(f"{m.name} v{m.version} was returned before the gate twice: that is final")
         if not any(r["status"] == "done" for r in reg.runs(version=m.version, kind="test")):
             raise GoldRefused(f"run `botterter fx gold test` on {m.name} v{m.version} once first (it must compile and "
                               "trade before it spends its one gate run)")
         run = research_run_id()
         if run is not None:
-            n = sum(1 for r in reg.gate_calls_since(0) if r["research_run"] == run)
+            n = sum(1 for r in reg.gate_calls_since(0) if r["research_run"] == run) + reg.resent_by(run)
             if n >= int(g["budget"]["gates_per_run"]):
                 raise GoldRefused(f"this research run has sent {n} modules to the gate (gold.budget.gates_per_run)")
+        if back is not None:
+            return reg.resend(m.name, m.version, run)
         pin_module(m, root)
         return reg.request_gate(m.name, m.version, m.family, len(grid), run)
 

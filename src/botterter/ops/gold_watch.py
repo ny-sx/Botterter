@@ -7,6 +7,7 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
                                                          to that run (fx/gold/comments.py)
 - state/fx/gold/registry.sqlite gate_results             gate results (the worker)
 - gate_jobs with status manual                           a tester run the worker could not do: the request to the human
+- gate_jobs with status returned                         stopped by the red team before the gate (2026-12-29)
 - forward_events                                         entered / alarm (live candidate: buttons) / removed
 - taints                                                 tester runs botterter did not record
 - state/fx/gold/worker_status.json                       the worker not running
@@ -125,6 +126,7 @@ class GoldWatch:
         self.state.setdefault("taint_id", _max_id(self.db, "taints", "id"))
         self.state.setdefault("test_id", _max_id(self.db, "tester_runs", "id"))
         self.state.setdefault("manual_seen", [])
+        self.state.setdefault("returned_seen", [])
         self.state.setdefault("alerted", {})
         self.state.setdefault("halts_seen", {})
         self.state.setdefault("live_kill", None)
@@ -278,6 +280,24 @@ class GoldWatch:
                             f"{AT_PC}: 運用 PC の `{d}` に EA・.set・手順（README.md）があります。終わったら "
                             f"`botterter fx gold import {j['id']}`。\n詳細（英語）: {st.get('manual_reason', '?')}",
                             file=self._file(str(d / "README.md")) if st.get("manual_dir") else None, kind="gate")
+
+    async def check_returned(self) -> None:
+        """A version the red team stopped before the gate (agent/redteam.py): the human gets the evidence, research runs
+        only the kind of defect."""
+        from ..agent.redteam import CATEGORY_JA
+
+        for j in _rows_after(self.db, "select * from gate_jobs where status = 'returned' and id > ? order by id", 0):
+            st = json.loads(j["state_json"] or "{}")
+            rt = st["redteam"]
+            key = f"{j['id']}:{rt.get('id')}"
+            if key in self.state["returned_seen"]:
+                continue
+            self.state["returned_seen"].append(key)
+            after = "2 回目なので、この版は終わりです。" if "resent" in st else \
+                "研究 AI には理由の種類だけを伝えます。直せば、もう 1 回だけ出せます。"
+            await self.emit(f"↩ GOLD `{j['name']}` v{j['version']} を、ゲートの前の点検で差し戻しました"
+                            f"（{CATEGORY_JA[rt['category']]}）\n{rt['evidence']}\n{after}操作は要りません。",
+                            kind="gate", ref=f"module/{j['name']}@{j['version']}")
 
     async def check_forward(self) -> None:
         for r in _rows_after(self.db, "select * from forward_events where id > ? order by id",
@@ -824,7 +844,8 @@ class GoldWatch:
 
     async def tick(self) -> None:
         for fn in (self.check_settings, self.check_agent_runs, self.check_agent_skips, self.check_gate,
-                   self.check_manual, self.check_forward, self.check_taints, self.check_tests, self.check_worker,
+                   self.check_manual, self.check_returned, self.check_forward, self.check_taints, self.check_tests,
+                   self.check_worker,
                    self.check_rehearsal, self.check_live, self.check_live_report, self.check_heartbeat,
                    self.check_forward_host):
             try:
