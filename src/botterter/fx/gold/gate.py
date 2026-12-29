@@ -529,6 +529,8 @@ def report_text(m: Module, job_id: int, passed: bool, checks: dict, summary: dic
              *([f"- use of the hidden days: {summary['holdout_uses']} versions, this one included, have been judged so far "
                 "on a holdout that overlaps this one by at least half (looks outside the gate: "
                 "wiki/fx_gold/hidden_use.md)"] if summary.get("holdout_uses") else []),
+             *(["- SEEN: yes (the idea came from looking at the demo's trades or the newest 90 days): the checks are the "
+                "same, but for a live candidacy only its own trades on the demo count, not the holdout"] if m.seen else []),
              "", "| check | needed for a pass | ok | detail |", "|---|---|---|---|"]
     req = required_checks(g)
     lines += [f"| {k} | {'yes' if req is None or k in req else 'shown only'} | {'yes' if ok else 'NO'} | {msg} |"
@@ -821,6 +823,8 @@ def finish_job(reg: GoldRegistry, job, m: Module, g: dict, root: Path | None, te
     summary["segments"] = [list(s) for s in state.get("segments", [])]
     if "holdout_net" in summary:
         summary["holdout_uses"] = reg.holdout_uses(m.name, m.version, date.fromisoformat(summary["holdout_start"]), to_d)
+    if m.seen:
+        summary["seen"] = True               # for the texts; the grading reads the pinned file itself
     _finish(reg, job, m, passed, checks, summary, results, g, root)
     return "done"
 
