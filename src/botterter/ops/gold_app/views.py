@@ -1,8 +1,10 @@
 """What each screen of the GOLD app shows, as JSON (human decision 2026-12-25).
 
 Read from the lane's own records, with the functions behind the Discord posts, so that both always say the same.
-Nothing in here writes or decides, and no terminal is asked (the forward demo's figures are those of the morning's
-evaluation). Everything blocks: server.py calls it in a thread.
+Nothing in here writes or decides, and no terminal is asked. The result of a strategy on the forward demo is that of
+now, from the host's own log like the total above it (2026-12-29, human request; before: of the morning's evaluation,
+so the same screen had figures of two times); its business days, its t and the decision stay those of the morning.
+Everything blocks: server.py calls it in a thread.
 
 Times go out as UTC seconds (the pages show Japan time), days as the server's days (ISO). Texts keep their Markdown."""
 from __future__ import annotations
@@ -260,31 +262,42 @@ class Views:
         return {"balance": float(g["forward"]["start_balance"]),
                 "risk_pct": float(load_gold_limits(self.root)["forward_risk_per_trade_pct"])}
 
-    def _demo_today(self, g: dict) -> dict[int, tuple[int, float]]:
-        """magic -> (closes, JPY) on the forward demo since the server's midnight, from the host's own log."""
+    def _demo_now(self, g: dict) -> dict[int, dict]:
+        """magic -> its result on the forward demo up to now, and since the server's midnight, from the host's own log.
+        closes: only what the live account would take, as the evaluation counts them (forward.live_risk)."""
         t = self._demo_log(g)
         if not len(t):
             return {}
-        t = t[t["close_time"] >= pd.Timestamp(F.server_date(self.clock(), g["server_time"]))]
-        return {int(m): (int(len(x)), float(x["net"].sum())) for m, x in t.groupby("magic")}
+        midnight, lim = pd.Timestamp(F.server_date(self.clock(), g["server_time"])), load_gold_limits(self.root)
+        out = {}
+        for magic, x in t.sort_values("close_time", kind="stable").groupby("magic"):
+            late, fits = x[x["close_time"] >= midnight], F.live_risk(x, float(g["tester"]["deposit"]), lim)
+            out[int(magic)] = {"r": LR.r_sum(x), "net": LR.money(x), "trades": len(x),
+                               "closes": int(fits["live_traded"].astype(bool).sum()),
+                               "dd_r": F._dd_r(L.known_risk(x)["r"].to_numpy(dtype=float)),
+                               "today": {"trades": len(late), "net": LR.money(late)}}
+        return out
 
     @staticmethod
-    def _demo(r: dict, fw: dict, today: dict) -> dict:
-        """A version on the forward demo: its result, and what it still needs before 本番に昇格 is asked."""
+    def _demo(r: dict, fw: dict, now: dict[int, dict]) -> dict:
+        """A version on the forward demo: its result, and what it still needs before 本番に昇格 is asked. The result is
+        that of the evaluation (r) for a version that left the demo, and when the log has no trade of it."""
         rules = F.rules_for(r["slow"], fw)
         need_closes, last = F.tier_needs(r.get("tier"), rules)[1], r.get("look_day")
-        n, net = today.get(int(r["magic"]), (0, 0.0))
-        return {"r": r["r"], "net": r["net"], "trades": r["closes"], "since": r["entered"], "days": r["days"],
+        result = {"r": r["r"], "net": r["net"], "trades": r["closes"], "closes": r["live_closes"], "dd_r": r["dd_r"],
+                  "today": {"trades": 0, "net": 0.0}}
+        if not r["removed"]:
+            result |= now.get(int(r["magic"]), {})
+        return {**result, "since": r["entered"], "days": r["days"],
                 "due_days": F.next_look(last, r.get("tier"), rules), "first": last is None,
-                "closes": r["live_closes"], "need_closes": need_closes,
-                "t": r["unseen_t"], "need_t": F.need_t(r, rules), "dd_r": r["dd_r"],
-                "gate_dd_r": r["gate_dd_r"], "warnings": F.warnings_ja(r, fw), "today": {"trades": n, "net": net}}
+                "need_closes": need_closes, "t": r["unseen_t"], "need_t": F.need_t(r, rules),
+                "gate_dd_r": r["gate_dd_r"], "warnings": F.warnings_ja(r, fw)}
 
     def _what(self, name: str) -> str:
         """What a module does, in a line."""
         return summary_line(name, self.root).removeprefix("📝 ")
 
-    def _item(self, reg: GoldRegistry, name: str, version: str, fw: dict, rows: dict, today: dict) -> dict:
+    def _item(self, reg: GoldRegistry, name: str, version: str, fw: dict, rows: dict, now: dict) -> dict:
         st, res, row = reg.status(name, version), reg.gate_result(name, version), rows.get((name, version))
         s = _load(res["summary_json"]) if res else {}
         tier = row.get("tier") if row else \
@@ -294,13 +307,13 @@ class Views:
                 "summary": self._what(name),
                 "gate": {"passed": bool(res["passed"]), "ts": res["ts"], "net": s.get("holdout_net"),
                          "r": s.get("holdout_r")} if res else None,
-                "demo": self._demo(row, fw, today) if row else None}
+                "demo": self._demo(row, fw, now) if row else None}
 
     def _gated(self, g: dict) -> list[dict]:
         """Every version that was sent to the gate."""
-        fw, rows, today = g["forward"], F.last_rows(self.root), self._demo_today(g)
+        fw, rows, now = g["forward"], F.last_rows(self.root), self._demo_now(g)
         with GoldRegistry(root=self.root) as reg:
-            return [{**self._item(reg, c["name"], c["version"], fw, rows, today), "ts": c["ts"]}
+            return [{**self._item(reg, c["name"], c["version"], fw, rows, now), "ts": c["ts"]}
                     for c in reg.gate_calls_since(0)]
 
     def strategies(self) -> dict:
@@ -308,7 +321,7 @@ class Views:
         that are only tested and those that are over, the last one that was sent or tested: a new version in its tests
         must not hide behind the failed gate of an old one, nor an end behind an older test."""
         _, g = self.settings()
-        fw, rows, today, live = g["forward"], F.last_rows(self.root), self._demo_today(g), self._on_live(g)
+        fw, rows, now, live = g["forward"], F.last_rows(self.root), self._demo_now(g), self._on_live(g)
         stage = {s: k for k, (_, _, _, of) in enumerate(STAGES) for s in of}
         found: list[list[dict]] = [[] for _ in STAGES]
         with GoldRegistry(root=self.root) as reg:
@@ -323,7 +336,7 @@ class Views:
             for name, at in seen.items():
                 of = {v: stage.get(reg.status(name, v), len(STAGES) - 1) for v in at}
                 version = min(at, key=lambda v: (min(of[v], TEST), -at[v], v))
-                runs, item = tests.get(name, []), self._item(reg, name, version, fw, rows, today)
+                runs, item = tests.get(name, []), self._item(reg, name, version, fw, rows, now)
                 found[of[version]].append({
                     **item, "ts": at[version], "live": live.get((name, version)), "tests": len(runs),
                     "last": {"net": runs[-1]["net"], "r": runs[-1]["net_r"]} if runs else None,
@@ -425,7 +438,7 @@ class Views:
                 version = known[len(calls) - 1] if calls else tests[-1]["version"]
             if version not in known:
                 return None
-            item = self._item(reg, name, version, g["forward"], F.last_rows(self.root), self._demo_today(g))
+            item = self._item(reg, name, version, g["forward"], F.last_rows(self.root), self._demo_now(g))
             res, evs = reg.gate_result(name, version), reg.forward_events(name, version)
             magic = {nv: m for m, nv in reg.slots().items()}.get((name, version))
             asked = next((c["ts"] for c in calls if c["version"] == version), None)

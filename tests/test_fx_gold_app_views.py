@@ -418,6 +418,41 @@ def test_the_forward_tab_has_what_the_demo_decides_about_with_its_progress(world
     assert (demo["need_closes"], demo["first"]) == (20, False) and demo["days"] < demo["due_days"] <= demo["days"] + 10
 
 
+def test_a_strategy_on_the_demo_has_the_result_of_now_and_the_progress_of_the_morning(tmp_path):
+    """2026-12-29: three trades had closed since the evaluation, and the app said 0 beside a total that had them."""
+    w = build(tmp_path)
+    p = F.forward_state_path(w.root)
+    morning = json.loads(p.read_text(encoding="utf-8"))
+    for r in morning["rows"]:
+        r.update(closes=0, live_closes=0, net=0.0, r=0.0, dd_r=0.0)
+    p.write_text(json.dumps(morning), encoding="utf-8")
+    judged = {r["name"]: r for r in morning["rows"]}
+    v = Views(**w.views)
+    d = _json(v.forward())
+    items = [i for g in d["groups"] for i in g["items"]]
+    assert d["trades"] == sum(i["demo"]["trades"] for i in items) > 0
+    assert d["net"] == pytest.approx(sum(i["demo"]["net"] for i in items), abs=1)
+    assert d["r"] == pytest.approx(sum(i["demo"]["r"] for i in items), abs=0.01)
+    for i in items:
+        x, r = i["demo"], judged[i["name"]]
+        page = _json(v.module(i["name"]))
+        assert page["demo"] == x and page["demo_trades"]["count"] == x["trades"] >= x["closes"] > 0, i["name"]
+        assert x["dd_r"] < 0 and (x["days"], x["t"]) == (r["days"], r["unseen_t"]), i["name"]
+    out = next(n for n, m in MODULES.items() if m[0] == "removed")
+    assert _json(v.module(out))["demo"]["trades"] == 0                      # over: what the evaluation counted stays
+    assert json.loads(p.read_text(encoding="utf-8")) == morning             # and the decision's own figures do, too
+
+
+def test_without_a_trade_in_the_log_the_demo_has_the_figures_of_the_morning(tmp_path):
+    w = build(tmp_path)
+    name = "gold_sample_pool"
+    _log(w, "111", lambda t: t[t["module"] != name])
+    r = F.last_rows(w.root)[name, w.versions[name]]
+    x = _json(Views(**w.views).module(name))["demo"]
+    assert (x["trades"], x["closes"], x["today"]["trades"]) == (r["closes"], r["live_closes"], 0)
+    assert x["r"] == pytest.approx(r["r"]) and x["net"] == pytest.approx(r["net"])
+
+
 def test_the_backtest_tab_has_the_tests_and_the_gates_newest_first(world, v):
     d = _json(v.backtests())
     with GoldRegistry(root=world.root) as reg:
