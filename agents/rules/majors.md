@@ -2,7 +2,7 @@
 
 (2026-12-28) The human chose the major currencies as the next market to **research**, as one group. Design, data check and weak points: `wiki/fx_gold/fx_majors_design_20261228.md`.
 
-- **Research only.** Python on XM KIWAMI's M1 bars. No tester run, demo, live order or MT5 terminal. The step after a sealed pass (ticks, the newest 90 days, a demo) is the human's decision.
+- **Research only.** Python on XM KIWAMI's M1 bars. No tester run, demo, live order or MT5 terminal. What follows a sealed pass: the last rule here; a demo is the human's decision.
 - **One group**: USDJPY, EURUSD, GBPUSD, EURJPY, GBPJPY are traded; CHFJPY, USDCHF, USDCAD are only looked at. An idea is one rule with the same numbers on every pair its reason covers, and `PAIRS` is fixed in the file before the first test. It is judged on the group's result per day. Never keep the pairs that did well: other pairs are a new trial.
 - **Separate from GOLD, the Nikkei lane and the paused `fx` domain**: own ideas, records, reports and trial count.
 - **Eras**: `old` 2018-10-01 .. 2020 and `new` 2024 .. 90 days ago are for research. 2015-2016 and 2021-2023 are **sealed**: one look per idea, four in all, answered with 合格 or 不合格 only. The newest 90 days are hidden from everyone and not on the disk. The view `fx_majors_m1` shows the research years only. Never read `data/fx_majors_sealed/`, `fx_bars`, `fx_duka`, `fx_quotes`, `usdjpy` or any other source of currency prices.
@@ -14,3 +14,9 @@
 - **Closed, do not measure again**: daily trends, pullbacks, breakouts, month ends, currency strength and candle shapes on daily bars (2007-2025); GOLD's modules moved to the pairs; the Fed's words. See `wiki/hypotheses.md` `fx:` and `wiki/fx_gold/`.
 - **Central-bank texts are not part of the lane yet.** Never score a past text or event from memory: you know what the market did next.
 - Posts go to GOLD's channel and app, marked 主要通貨. (since 2026-12-29, human request) The app's page 研究 also has the lane's 日報 and its used limits, and the human answers its questions and fixes there.
+- (since 2026-12-29, human decision) **After a sealed pass: days that neither research nor the AI knew.** The AI that writes the ideas knows the markets up to about 2026-10, the sealed years too, so a sealed pass alone leads to nothing. The unchanged file version is judged once more, without orders, by the lane's judge with the spreads of the real ticks.
+  - The window starts at the later of (a) 90 days before the version was first measured and (b) the first day of the month after the knowledge of the AI that wrote it ends (2026-11-01 today; a newer model moves it). For an idea that came from looking at those days: the day it was first measured.
+  - First look 6 months after the start, with at least 30 days with trades: t of the days >= 1 合格, <= -1 不合格, between them wait. Last look 12 months after the start: mean above 0 合格, else 不合格; with fewer than 30 days with trades the human decides.
+  - No other look, and no figure before the verdict: 合格, 不合格 or 待ち only. Research runs never make or read this check; it also goes on after the lane has ended.
+  - A 合格 only means that the human is asked about a demo. It says that the effect is not gone, not that it earns.
+  - The program is written when the first idea has passed the seal: the bars and ticks can be read afterwards. Whoever sees that pass writes the commit of the judge and of its costs on the idea's wiki page. Reasons and estimates: `wiki/fx_gold/jp_fx_unknown_days_20261229.md`.
