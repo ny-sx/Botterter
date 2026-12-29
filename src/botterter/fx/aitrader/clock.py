@@ -31,6 +31,25 @@ def slots_between(after_ms: int, before_ms: int, c: dict) -> list[int]:
     return [s for s in range(slot_at(after_ms, c) + 3_600_000, before_ms, 3_600_000) if kind(s, c) == "trade"]
 
 
+def day_start(day: str) -> int:
+    """00:00 Tokyo of a date (UTC ms)."""
+    return int(datetime.fromisoformat(str(day)).replace(tzinfo=JST).timestamp() * 1000)
+
+
+def count_start(c: dict) -> int:
+    """The morning of the first counted day: the hours after midnight still belong to the evening before."""
+    return day_start(c["count_from"]) + 6 * 3_600_000
+
+
+def end_of_count(exits: list[int], now_ms: int, c: dict) -> int:
+    """The first moment that no longer counts: after judge.deadline, or after the later one when fewer than
+    judge.pace_per_week trades a week had closed up to judge.pace_check. Only the number of trades is used."""
+    j = c["judge"]
+    first, check = day_start(c["count_from"]), day_start(j["pace_check"]) + DAY_MS
+    slow = now_ms >= check and sum(first <= e < check for e in exits) / ((check - first) / (7 * DAY_MS)) < j["pace_per_week"]
+    return day_start(j["extended_deadline"] if slow else j["deadline"]) + DAY_MS
+
+
 def server_day(ts_ms: int, rule: str) -> str:
     return pd.Timestamp(utc_to_server_ms(ts_ms, rule), unit="ms").strftime("%Y-%m-%d")
 

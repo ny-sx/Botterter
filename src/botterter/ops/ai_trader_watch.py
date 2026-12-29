@@ -10,7 +10,7 @@ from pathlib import Path
 from ..config import PROJECT_ROOT
 from ..fsutil import read_json, write_json
 from ..fx.aitrader import book
-from ..fx.aitrader.settings import load, paths
+from ..fx.aitrader.settings import OVER, load, paths
 
 log = logging.getLogger(__name__)
 EVERY_S = 300
@@ -25,7 +25,7 @@ class AiTraderWatch:
         try:
             c = load(self.root)
             p = paths(c, False, self.root)
-            if read_json(p.looks).get("verdict") in ("passed", "ended"):
+            if read_json(p.looks).get("verdict") in OVER:
                 return
             why = book.health(book.read(p.events), now_ms or int(time.time() * 1000), c)
         except (OSError, ValueError) as e:

@@ -11,7 +11,8 @@ from typing import Iterator
 
 from . import clock, vault
 
-ACTED = {"entry", "pass", "hold", "close", "tighten", "blocked"}      # the slot was used as meant
+ANSWERED = ("entry", "pass", "hold", "close", "tighten")
+ACTED = {*ANSWERED, "blocked"}      # the slot was used as meant
 LOCK_MAX_S = 20 * 60
 
 
@@ -86,9 +87,11 @@ def open_order(events: list[dict]) -> dict | None:
 def health(events: list[dict], now_ms: int, c: dict, idle_slots: int = 3) -> str | None:
     """Why a human should look, or None: the last `idle_slots` slots passed without the AI trader doing its work."""
     s = slots(events)
-    if not s:
+    begin = s[0]["slot"] - 1 if s else clock.count_start(c)         # no record at all: from the first counted day
+    end = clock.end_of_count([e["exit_ts"] for e in closed(events)], now_ms, c)
+    if now_ms >= end:
         return None
-    due = clock.slots_between(s[0]["slot"] - 1, now_ms - 15 * clock.MIN_MS, c)[-idle_slots:]
+    due = clock.slots_between(begin, now_ms - 15 * clock.MIN_MS, c)[-idle_slots:]
     done = {e["slot"]: e for e in s}
     bad = [x for x in due if x not in done or done[x]["outcome"] not in ACTED]
     if len(due) < idle_slots or len(bad) < len(due):

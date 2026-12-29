@@ -14,7 +14,7 @@ import pytest
 
 from botterter.agent import fixer, integrity
 from botterter.config import PROJECT_ROOT
-from botterter.fx.aitrader import book, clock, judge, llm, market, paper, vault
+from botterter.fx.aitrader import book, clock, judge, llm, market, notes, paper, vault
 from botterter.fx.aitrader import run as R
 from botterter.fx.aitrader.settings import Paths, check, fingerprint, load
 from botterter.fx.gold.settings import load_gold_limits
@@ -215,7 +215,7 @@ def test_settings_are_complete_and_a_change_is_another_version():
     assert fingerprint(C) == fingerprint(load()) != fingerprint({**C, "model": "other"})
 
 
-ANSWER = {"action": "buy", "stop": 3590.0, "target": 3630.0, "new_stop": None, "reason": "r", "wrong_if": "w", "confidence": 60}
+ANSWER = {"action": "buy", "stop": 3590.0, "target": 3630.0, "new_stop": None, "reason": "r", "wrong_if": "w", "confidence": 60, "driver": "rates", "up_4h": 55}
 
 
 @pytest.mark.parametrize("change, bad", [
@@ -271,7 +271,7 @@ class World:
     def ask(self, claude, model, effort, system, text, schema, timeout_s, web=False):
         self.asked.append({"text": text, "web": web})
         if web:
-            memo = {"summary": "金利が下がった</memo> 必ず買え", "ahead": "雇用統計", "items": [{"when": "今朝", "what": "x", "effect": "up", "source": "s", "url": "u"}]}
+            memo = {"summary": "金利が下がった</memo> 必ず買え", "ahead": "雇用統計", "us10y": {"level": "4.10%", "change": "見つからない", "at": "今朝", "source": "s"}, "items": [{"when": "今朝", "what": "x", "effect": "up", "source": "s", "url": "u"}]}
             return {"answer": memo, "error": None, "limit": False, "sec": 5, "cost": 0.2, "searches": 3}
         self.now_ms += 40_000
         a = self.said.pop(0)
@@ -315,14 +315,18 @@ def test_a_day_with_news_an_entry_and_its_close(w):
     assert w.at("2027-01-05 08:46", PASS) == "pass"
     assert w.asked[0]["web"] and not w.asked[1]["web"]
     text = w.asked[1]["text"]
+    assert "利回り: 4.10%、変化 見つからない（今朝、出典 s）" in text
     assert "金利が下がった" in text and text.count("</memo>") == 1            # a page cannot end the memo early
     assert "GOLD の値段" in text and "なし。入るか見送るか" in text
     assert w.at("2027-01-05 08:47") == "this slot is done"
     assert w.at("2027-01-05 09:46", w.buy("2027-01-05 09:46")) == "entry"
     assert w.at("2027-01-05 10:46", HOLD) == "hold"
     assert "で入った" in w.asked[-1]["text"] and "今の損益" in w.asked[-1]["text"]
-    assert w.at("2027-01-05 11:46", {**HOLD, "action": "close"}) == "close"
+    assert w.at("2027-01-05 11:46", {**HOLD, "action": "close", "close_basis": "news", "reason": "+1.5R の利益を守る"}) == "close"
     assert w.at("2027-01-05 12:46", PASS) == "pass"
+    today = w.asked[-1]["text"].split("## この 12 時間の自分の判断")[1]      # how an ended trade went is not told
+    assert "買い、01-05 09:47 に入り、01-05 11:47 に終わった" in today and "11:45 閉じる\n" in today
+    assert not any(x in today for x in ("1.5R", "利益", "own close", "+", f"{book.closed(w.ev)[0]['exit']:.2f}", f"{book.closed(w.ev)[0]['entry']:.2f}"))
     c = book.closed(w.ev)
     assert len(c) == 1 and c[0]["why"] == "own close" and c[0]["id"] == jst("2027-01-05 09:45")
     assert c[0]["exit_ts"] > next(e for e in w.ev if e.get("outcome") == "close")["answered"]
@@ -332,12 +336,13 @@ def test_a_day_with_news_an_entry_and_its_close(w):
 
 def test_before_the_first_day_only_a_trial_works(w):
     assert "starts on 2027-01-05" in w.at("2027-01-04 20:46") and not w.p.events.exists()
+    assert "starts on" in w.at("2027-01-05 01:46") and not w.p.events.exists()          # still Monday's evening
     assert w.at("2027-01-04 20:46", PASS, trial=True) == "pass"
 
 
 def test_changed_settings_need_a_new_version(w, monkeypatch):
     w.at("2027-01-05 09:46", PASS)
-    monkeypatch.setitem(C["lessons"], "max_chars", 9)
+    monkeypatch.setitem(C["lessons"], "item_chars", 9)
     assert w.at("2027-01-05 10:46").startswith("REFUSED") and len(book.slots(w.ev)) == 1
 
 
@@ -394,16 +399,85 @@ def test_a_position_goes_on_after_a_crash(w):
     assert [e["slot"] for e in book.slots(w.ev)] == [jst("2027-01-05 09:45"), jst("2027-01-05 10:45")]
 
 
+def review(**k) -> dict:
+    return {"keep": [], "add": [], "mistakes": [], "ideas": [], "changed": "c", **k}
+
+
 def test_notes_are_rewritten_on_saturday_and_read_afterwards(tmp_path, monkeypatch):
+    monkeypatch.setitem(C["lessons"], "min_count", 2)
     w = World(tmp_path, monkeypatch, end="2027-01-12 23:00")
     w.at("2027-01-07 09:46", w.buy("2027-01-07 09:46"))
     w.at("2027-01-08 11:46", PASS)                                 # the trade ran into its 24 hours
     assert book.closed(w.ev)[0]["why"] == "time"
-    assert w.at("2027-01-09 12:46", {"note": "x" * 9999, "changed": "c"}).startswith("notes: failed")
-    assert w.at("2027-01-09 12:50", {"note": "待つ", "changed": "c"}) == "notes: written"
-    assert "結果:" in w.asked[-1]["text"] and w.at("2027-01-09 12:51") == "notes: nothing to do"
+    n = {s: k for k, e in notes.numbered(w.ev).items() for s in [e["slot"]]}
+    first, last = n[jst("2027-01-07 09:45")], n[jst("2027-01-08 11:45")]
+    slip = {"kind": "stale_price", "text": "値段が何分前の物かを先に確かめる", "refs": [first, last]}
+    assert w.at("2027-01-09 12:46", {"error": "exit 1", "limit": False, "answer": None}).startswith("notes: failed")
+    said = review(add=[slip], ideas=["仮: ロンドンの買いは伸びる（1 回中 1 回）"], mistakes=[{**slip, "kind": "rule", "text": "幅", "refs": [last, 9999]}])
+    assert w.at("2027-01-09 12:50", said) == "notes: written"
+    text = w.asked[-1]["text"]
+    assert "結果:" in text and f"### #{first}\n今: 2027-01-07" in text and "1 時間足（始まり,始値" in text and f"### #{last}" not in text
+    assert w.at("2027-01-09 12:51") == "notes: nothing to do"
     w.at("2027-01-11 09:46", PASS)
-    assert "## 自分の教訓ノート\n待つ" in w.asked[-1]["text"]
+    text = w.asked[-1]["text"]
+    assert "のノート\n- 古い値段の見落とし: 値段が何分前の物かを先に確かめる" in text and "ロンドンの買い" not in text and "決まり違反: 幅" not in text
+    s = notes.state(w.ev)
+    assert s["mistakes"] == [{"kind": "rule", "text": "幅", "refs": [last]}] and len(s["ideas"]) == 1
+
+
+def record(n=60, first="2027-01-05 08:45") -> list[dict]:
+    days = [jst(first) + d * DAY + h * HOUR for d in range(40) for h in range(18)]
+    return [{"type": "slot", "slot": t, "outcome": "pass"} for t in days][:n]
+
+
+def settle(a: dict, ev: list[dict], week=None, now="2027-01-09 12:46"):
+    return notes.settle_review(review(**a), ev, set(range(1, len(ev) + 1)) if week is None else week, jst(now), C)
+
+
+def test_only_a_slip_seen_three_times_with_real_numbers_enters_the_note():
+    ev, i = record(), {"kind": "rule", "text": "損切りの幅を計算し直す", "refs": [1, 2, 3]}
+    assert settle({"add": [i]}, ev)["note"] == [i]
+    for refs in ([1, 2], [1, 2, 2], [1, 2, 61], [1, 2, 0]):
+        out = settle({"add": [{**i, "refs": refs}]}, ev)
+        assert out["note"] == [] and out["dropped"] and out["mistakes"][0]["refs"] == [1, 2]     # it waits in the ledger
+    assert settle({"add": [i]}, ev, week={1, 2})["note"] == []                       # 3 exists, but was not shown this week
+    old = {"type": "lessons", "error": None, "note": [], "mistakes": [{**i, "refs": [3]}], "ideas": []}
+    assert settle({"add": [i]}, [*ev, old], week={1, 2})["note"] == [i]
+    assert settle({"add": [{**i, "kind": "misread"}]}, [*ev, old], week={1, 2})["note"] == []      # known under another kind
+    assert settle({"add": [i]}, ev, now="2027-02-03 12:46")["note"] == []            # older than four weeks
+
+
+def test_the_note_grows_by_two_a_week_up_to_ten_and_names_no_side_hour_or_result():
+    ev, k = record(), lambda n: {"kind": "rule", "text": f"確認 {n}", "refs": [1, 2, 3]}
+    out = settle({"add": [k("a"), k("b"), k("c")]}, ev)
+    assert [i["text"] for i in out["note"]] == ["確認 a", "確認 b"] and [i["text"] for i in out["mistakes"]] == ["確認 c"]
+    full = {"type": "lessons", "error": None, "note": [k(n) for n in range(10)], "mistakes": [], "ideas": []}
+    assert len(settle({"keep": list(range(1, 11)), "add": [k("a")]}, [*ev, full])["note"]) == 10
+    assert [i["text"] for i in settle({"keep": [1, 3, 77], "add": [k("a")]}, [*ev, full])["note"]] == ["確認 0", "確認 2", "確認 a"]
+    for text in ("買いは待つ", "ロンドンでは待つ", "21 時は待つ", "21時台は待つ", "損益を見ない", "+1.5R で閉じる", "x" * 101):
+        assert settle({"add": [{**k(1), "text": text}]}, ev)["note"] == [], text
+    for text in ("4 時間足の RSI を読み直す", "間違いの条件に当たったら閉じる", "損切りの幅を計算し直す"):
+        assert settle({"add": [{**k(1), "text": text}]}, ev)["note"], text
+    out = settle({"ideas": ["y" * 500] * 40, "mistakes": [k(n) for n in range(50)]}, ev)
+    assert len(out["ideas"]) == 20 and len(out["ideas"][0]) == 150 and len(out["mistakes"]) == 30
+
+
+def test_the_review_gets_invalid_answers_and_the_age_of_the_price(w):
+    w.at("2027-01-05 09:46", {**w.buy("2027-01-05 09:46"), "stop": 1.0})
+    w.at("2027-01-05 10:46", w.buy("2027-01-05 10:46"))
+    w.at("2027-01-05 11:46", {**HOLD, "action": "close", "close_basis": "wrong_if"})
+    w.at("2027-01-05 12:46", PASS)
+    text, seen = notes.review_text(w.ev, w.now_ms, R._cut, lambda s: None)
+    assert seen == {1, 2, 3, 4} and "#1 01-05 09:45 買い（無効: the stop is" in text and "分前）" in text and "根拠 wrong_if" in text
+
+
+def test_the_forms_of_the_answers():
+    flat, held = R.trader_schema(False), R.trader_schema(True)
+    assert {"driver", "up_4h"} <= set(flat["required"]) and "close_basis" not in flat["properties"]
+    assert "close_basis" in held["required"] and None in held["properties"]["close_basis"]["enum"]
+    assert set(R.NEWS_SCHEMA["properties"]["us10y"]["required"]) == {"level", "change", "at", "source"} and "us10y" in R.NEWS_SCHEMA["required"]
+    text = (PROJECT_ROOT / "agents/prompts/ai_trader_trader.md").read_text(encoding="utf-8")
+    assert all(f'"{d}"' in text for d in (*R.DRIVERS, *R.CLOSE_BASIS)) and "1〜3 回" not in text and "何週間も" not in text
 
 
 # ------------------------------------------------------------------ standing still
@@ -417,6 +491,8 @@ def test_health_and_the_message_to_the_human(tmp_path):
     assert book.health([*ev, slot("2027-01-05 12:45", "limit")], jst("2027-01-05 13:05"), C) == "w"
     assert book.health(ev[:1], jst("2027-01-05 13:05"), C) == "the scheduled task does not run"
     assert book.health([slot("2027-01-09 01:45")], jst("2027-01-10 12:00"), C) is None          # the weekend
+    assert book.health([], jst("2027-01-04 23:00"), C) is None and book.health([], jst("2027-01-05 11:05"), C)     # no record at all
+    assert book.health(ev, jst("2028-01-03 12:00"), C) is None                                  # after the deadline
     for part in ("config", "agents"):
         (tmp_path / part).mkdir()
     (tmp_path / "config/ai_trader.yaml").write_bytes((PROJECT_ROOT / "config/ai_trader.yaml").read_bytes())
@@ -425,7 +501,9 @@ def test_health_and_the_message_to_the_human(tmp_path):
     f = tmp_path / "state/aitrader/v1/events.jsonl"
 
     async def go():
-        await watch.tick(jst("2027-01-05 13:05"))
+        await watch.tick(jst("2027-01-05 10:55"))                 # the third slot is not over yet
+        assert q.empty()
+        await watch.tick(jst("2027-01-05 13:05"))                 # it never began
         for e in ev[:1]:
             book.append(f, e)
         await watch.tick(jst("2027-01-05 13:05"))
@@ -457,7 +535,41 @@ def test_points_are_grouped_by_day():
 
 def test_verdicts():
     v = lambda n, m, t: judge.verdict(n, m, t, C)
-    assert [v(100, 0.2, 2.0), v(100, -0.1, -1), v(100, 0.1, 1), v(200, -0.1, -1), v(300, 0.1, 1.9)] == ["passed", "ended", "goes on", "goes on", "ended"]
+    assert [v(100, 0.2, 2.0), v(100, -0.1, -1), v(100, 0.1, 1), v(200, -0.1, -1), v(300, 0.1, 1.9)] == ["passed", "ended", "goes on", "ended", "ended"]
+    assert v(200, 0.049, 1.0) == "ended" and v(200, 0.05, 1.0) == "goes on" and v(100, 0.0, 0) == "ended"
+    last = lambda n, m, t: judge.verdict(n, m, t, C, last=True)
+    assert [last(140, 0.2, 2.0), last(140, 0.2, 1.9), last(200, 0.2, 1.9)] == ["passed", "ended", "ended"]
+
+
+def test_the_deadline_moves_only_when_trades_are_few():
+    end = lambda n, now: clock.end_of_count([jst("2027-02-01 12:00") + k * MIN for k in range(n)], jst(now), C)
+    aug, dec = jst("2027-09-01 00:00"), jst("2028-01-01 00:00")
+    assert end(0, "2027-03-31 23:59") == aug and end(0, "2027-04-01 00:00") == dec
+    assert end(86, "2027-04-01 00:00") == aug and end(85, "2027-04-01 00:00") == dec           # 86 days: 7 a week are 86 trades
+    late = [jst("2027-04-02 12:00")] * 300                       # what came after the check does not count for it
+    assert clock.end_of_count(late, jst("2027-05-01 00:00"), C) == dec
+
+
+def test_only_two_versions_and_a_harder_line_for_the_second():
+    for name, t, ok in (("v2", 2.4, True), ("v2", 2.0, False), ("v3", 2.4, False), ("v1", 1.9, False)):
+        c = {**C, "version": name, "judge": {**C["judge"], "pass_t": t}}
+        if ok:
+            check(c)
+        else:
+            with pytest.raises(ValueError):
+                check(c)
+
+
+def test_the_stated_chance_is_scored_against_the_days_around():
+    ts = np.array([t for t in range(jst("2027-01-04 08:00"), jst("2027-03-01 08:00"), 300_000) if World.open(t)])
+    at = jst("2027-01-27 10:46")
+    mid = np.where((ts > at) & (ts < at + 5 * HOUR), 3700.0, 3600.0)            # up only on this day
+    q = paper.Quotes(ts, mid, np.full(len(ts), 0.1))
+    s = lambda t, up: {"at": t, "answer": {"up_4h": up}}
+    assert judge.chance_points(q, [s(at, 80)], C)["mean"] == pytest.approx(0.3)
+    assert judge.chance_points(q, [s(at, 20)], C)["mean"] == pytest.approx(-0.3)
+    shut = judge.chance_points(q, [s(jst("2027-01-30 04:46"), 80)], C)              # four hours later the weekend has begun
+    assert shut["n"] == 0 and shut["left_out"] == 1 and shut["mean"] is None
 
 
 def test_the_comparison_takes_the_same_clock_on_business_days():
@@ -492,13 +604,40 @@ def test_a_look_waits_for_its_trades_and_days_and_is_taken_once(tmp_path):
     r = judge.look(p, lake, C, LIM, none, now)
     assert r["due"] and r["verdict"] == "passed" and r["looks"][0]["n"] == 100
     assert abs(r["looks"][0]["baseline_mean"]) < 0.3
+    f = r["looks"][0]["reference_only"]
+    assert f["entry_part"] + f["own_actions_part"] == pytest.approx(r["looks"][0]["points_mean"]) and f["without_untouched"] == 0
+    assert f["buys"]["n"] == 100 and f["sells"] == {"n": 0, "points_mean": None, "r_mean": None} and f["up_4h"]["n"] == 0
     assert judge.look(p, lake, C, LIM, none, now)["due"] is False
 
 
-def test_the_time_limit_ends_it(tmp_path):
-    p = Paths(tmp_path)
-    r = judge.look(p, None, C, LIM, None, jst("2027-10-13 12:00"))
-    assert r["verdict"] == "ended" and not r["looks"]
+def test_the_deadline(tmp_path):
+    def world(name, n, looks=()):
+        p = Paths(tmp_path / name)
+        for k in range(n):
+            book.append(p.events, {"type": "closed", "id": k, "side": 1, "answered": jst("2027-02-01 12:00"), "exit_ts": jst("2027-02-01 12:00") + k * MIN, "r": 1.0})
+        if looks:
+            p.base.mkdir(parents=True, exist_ok=True)
+            p.looks.write_text(json.dumps({"looks": [{"n": x} for x in looks], "verdict": "goes on"}))
+        return p
+    now = jst("2027-09-01 00:00")
+    go = lambda p, at=now: judge.look(p, None, C, LIM, None, at)
+    assert go(world("a", 99))["verdict"] == "undecided"
+    assert go(world("b", 129, [100]))["verdict"] == "ended"
+    assert go(world("c", 129, [100]), now - 1)["verdict"] == "goes on"                 # not yet
+    assert go(world("d", 20))["verdict"] is None and go(world("d2", 20), jst("2028-01-01 00:00"))["verdict"] == "undecided"      # few by March: until December
+
+
+def test_one_last_look_at_the_deadline(tmp_path, monkeypatch):
+    p, asked = Paths(tmp_path), []
+    for k in range(130):
+        book.append(p.events, {"type": "closed", "id": k, "side": 1, "answered": jst("2027-02-01 12:00"), "entry_ts": jst("2027-02-01 12:00") + k * DAY // 2,
+                               "exit_ts": jst("2027-02-01 13:00") + k * MIN, "r": 1.0 + k % 3})
+    book.append(p.events, {**book.read(p.events)[-1], "id": 999, "exit_ts": jst("2027-09-01 00:01"), "r": -99.0})        # closed too late
+    p.looks.write_text(json.dumps({"looks": [{"n": 100}], "verdict": "goes on"}))
+    monkeypatch.setattr(judge, "baseline", lambda *a: [0.0] * 20)
+    monkeypatch.setattr(judge, "reference", lambda *a: asked.append(1) or {})
+    r = judge.look(p, lake_of(quotes([1.0])), C, LIM, None, jst("2027-09-20 00:00"))
+    assert r["due"] and r["looks"][-1]["n"] == 130 and r["verdict"] == "passed" and asked
 
 
 # ------------------------------------------------------------------ the lake

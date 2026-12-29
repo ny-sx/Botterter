@@ -1,7 +1,7 @@
 # The AI trader (human decision 2026-12-29): a model reads gold's market and the news like a discretionary trader and
 # chooses its own entries. PAPER ONLY: no order is ever sent (src/botterter/fx/aitrader/). What it must reach, and why a
 # changed number starts a new version: wiki/fx_gold/prereg_20261229_ai_trader.md. Human-owned.
-version: v1                    # a new name for every change below, of a prompt or of the model: the count starts again
+version: v1                    # v2 for any change below, of a prompt or of the model: the count starts again, pass_t 2.4, no v3
 count_from: "2027-01-05"       # Tokyo date of the first counted decision; before it only `aitrader run --trial` works
 model: claude-opus-5-6
 effort: {trader: xhigh, news: high, lessons: high}   # about 3 to 4 USD a day at API prices (trial of 2026-12-29)
@@ -29,9 +29,23 @@ costs:                         # KIWAMI's, in dollars an ounce
   spread_min: 0.23             # median of GOLD# (config/fx.yaml)
   spread_of_recorded: 0.45     # of the Standard account's spread at that moment, when it is more
   stop_slip: 0.20              # mean of the forward demo's stops (wiki/fx_gold/bundle_v1.md)
-lessons: {max_chars: 2500}
+lessons:                       # the program checks these (src/botterter/fx/aitrader/notes.py)
+  note_items: 10               # the note the trader reads: slips in the procedure only
+  add_per_week: 2
+  min_count: 3                 # so often within window_days, each with the number of its record
+  window_days: 28
+  item_chars: 100
+  ledger_mistakes: 30          # the ledger, which only the next weekly review reads
+  ledger_ideas: 20
+  idea_chars: 150
 judge:
   looks: [100, 200, 300]       # closed trades
+  min_mean: [0.0, 0.05]        # mean points at the looks before the last: at or below the first, below the second = ended
   pass_t: 2.0
   baseline_days: 10            # business days on each side
-  max_weeks: 40
+  deadline: "2027-08-31"       # the last Tokyo day whose closed trades count
+  pace_check: "2027-03-31"     # fewer than pace_per_week closed trades a week up to this day: extended_deadline
+  pace_per_week: 7
+  extended_deadline: "2027-12-31"
+  last_look_min: 100           # at the deadline one last look, with at least so many trades
+  last_look_new: 30            # and so many more than at the look before

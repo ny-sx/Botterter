@@ -18,9 +18,11 @@ SHAPE = {
     "data": {"exchange", "symbol", "others", "server_time", "stale_min"},
     "times": {"minute", "hours", "news_hours", "lessons_saturday_hour", "late_min"},
     "rules": {"answer_s", "stop_atr", "max_hold_h", "day_loss_r", "before_forced_min", "friday_flat", "early_flat_min"},
-    "costs": {"spread_min", "spread_of_recorded", "stop_slip"}, "lessons": {"max_chars"},
-    "judge": {"looks", "pass_t", "baseline_days", "max_weeks"},
+    "costs": {"spread_min", "spread_of_recorded", "stop_slip"}, "lessons": {"note_items", "add_per_week", "min_count", "window_days", "item_chars", "ledger_mistakes", "ledger_ideas", "idea_chars"},
+    "judge": {"looks", "min_mean", "pass_t", "baseline_days", "deadline", "extended_deadline", "pace_check", "pace_per_week", "last_look_min", "last_look_new"},
 }
+OVER = ("passed", "ended", "undecided")          # verdicts after which a version is not run any more
+PASS_T = {"v1": 2.0, "v2": 2.4}      # two versions at most, the second one with a harder line (human decision 2026-12-29)
 PROMPTS = {k: f"agents/prompts/ai_trader_{k}.md" for k in ("trader", "news", "lessons")}
 
 
@@ -43,6 +45,11 @@ def check(c: Any) -> dict[str, Any]:
         raise ValueError(f"{SETTINGS_FILE}: costs and rules.day_loss_r must be above 0")
     if c["judge"]["looks"] != sorted(set(c["judge"]["looks"])) or not set(c["times"]["news_hours"]) <= set(c["times"]["hours"]):
         raise ValueError(f"{SETTINGS_FILE}: judge.looks must rise and times.news_hours must be among times.hours")
+    j = c["judge"]
+    if PASS_T.get(c["version"]) != j["pass_t"]:
+        raise ValueError(f"{SETTINGS_FILE}: only these versions and judge.pass_t exist: {PASS_T}")
+    if len(j["min_mean"]) != len(j["looks"]) - 1 or not str(c["count_from"]) < str(j["pace_check"]) < str(j["deadline"]) < str(j["extended_deadline"]):
+        raise ValueError(f"{SETTINGS_FILE}: judge.min_mean needs one value for each look but the last, and count_from, pace_check and the two deadlines must follow each other")
     return c
 
 

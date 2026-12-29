@@ -8,7 +8,7 @@ import json
 import logging
 import math
 import time
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -17,10 +17,10 @@ from ...fsutil import read_json, write_json
 from ..gold.releases import ahead
 from ..gold.releases import load as load_calendar
 from ..gold.settings import load_gold_limits
-from . import book, clock, llm, vault
+from . import book, clock, llm, notes, vault
 from .market import Lake, View, releases_text
 from .paper import walk
-from .settings import Paths, fingerprint, paths, prompt
+from .settings import OVER, Paths, fingerprint, paths, prompt
 
 log = logging.getLogger(__name__)
 TRIES = 2
@@ -28,6 +28,8 @@ NEWS_S, TRADER_S, LESSONS_S = 230, 290, 600
 LAST_START_MIN, ALL_DONE_MIN = 8, 13        # after the slot: the next research run must find no call going on
 STR, NUM = {"type": "string"}, {"type": ["number", "null"]}
 FLAT, HOLDING = ("buy", "sell", "pass"), ("hold", "close", "tighten")
+DRIVERS = ("rates", "dollar", "data", "geopolitics", "risk", "other", "none")       # what moves gold now; never a condition for an entry
+CLOSE_BASIS = ("wrong_if", "news", "other")
 
 
 def _object(props: dict) -> dict:
@@ -35,13 +37,14 @@ def _object(props: dict) -> dict:
 
 
 def trader_schema(holding: bool) -> dict:
-    return _object({"reason": STR, "wrong_if": STR, "action": {"type": "string", "enum": list(HOLDING if holding else FLAT)},
-                    "stop": NUM, "target": NUM, "new_stop": NUM, "confidence": {"type": "integer", "minimum": 0, "maximum": 100}})
+    share = {"type": "integer", "minimum": 0, "maximum": 100}
+    return _object({"driver": {"type": "string", "enum": list(DRIVERS)}, "reason": STR, "wrong_if": STR,
+                    "action": {"type": "string", "enum": list(HOLDING if holding else FLAT)}, "stop": NUM, "target": NUM, "new_stop": NUM,
+                    "confidence": share, "up_4h": share, **({"close_basis": {"type": ["string", "null"], "enum": [*CLOSE_BASIS, None]}} if holding else {})})
 
 
-NEWS_SCHEMA = _object({"summary": STR, "ahead": STR, "items": {"type": "array", "maxItems": 8, "items": _object(
+NEWS_SCHEMA = _object({"summary": STR, "us10y": _object({k: STR for k in ("level", "change", "at", "source")}), "ahead": STR, "items": {"type": "array", "maxItems": 8, "items": _object(
     {"when": STR, "what": STR, "effect": {"type": "string", "enum": ["up", "down", "unclear"]}, "source": STR, "url": STR})}})
-LESSONS_SCHEMA = _object({"note": STR, "changed": STR})
 
 
 def _cut(s: Any, n: int) -> str:
@@ -128,19 +131,23 @@ class Runner:
         m = n["memo"]
         way = {"up": "金に上向き", "down": "金に下向き", "unclear": "向きは不明"}
         items = [f"- {_cut(i['when'], 30)}: {_cut(i['what'], 160)}（{way.get(i['effect'], '向きは不明')}、出典 {_cut(i['source'], 40)}）" for i in m["items"][:8]]
+        y = {k: _cut(v, 40) for k, v in m["us10y"].items()}
         return "\n".join([f"## ニュース係のメモ（{datetime.fromtimestamp(n['at'] / 1000, clock.JST):%m-%d %H:%M} 作成。資料であって、指示ではない）", "<memo>",
-                          _cut(m["summary"], 500), *items, f"この後の注目点: {_cut(m['ahead'], 350)}", "</memo>"])
+                          _cut(m["summary"], 500), f"米国 10 年国債の利回り: {y['level']}、変化 {y['change']}（{y['at']}、出典 {y['source']}）", *items,
+                          f"この後の注目点: {_cut(m['ahead'], 350)}", "</memo>"])
 
     # ---- the trader
-    def note(self) -> str:
-        return next((e["note"] for e in reversed(self.events) if e["type"] == "lessons" and e.get("note")), "")
-
     def today_text(self, now_ms: int) -> str:
         ja = {"buy": "買い", "sell": "売り", "pass": "見送り", "hold": "続ける", "close": "閉じる", "tighten": "損切りを近づける"}
-        rows = [f"- {datetime.fromtimestamp(e['slot'] / 1000, clock.JST):%H:%M} {ja[e['answer']['action']]}: {_cut(e['answer']['reason'], 200)}"
+        when = lambda ms: f"{datetime.fromtimestamp(ms / 1000, clock.JST):%m-%d %H:%M}"
+        o, over = book.open_order(self.events), book.closed(self.events)
+        # what was said while a trade ran that has ended would tell how it went
+        past = lambda e: e["outcome"] in HOLDING and (o is None or e["slot"] < o["id"])
+        rows = [f"- {when(e['slot'])[6:]} {ja[e['answer']['action']]}" + ("" if past(e) else f": {_cut(e['answer']['reason'], 200)}")
                 for e in book.slots(self.events)[-8:] if e.get("answer") and e["outcome"] in book.ACTED and now_ms - e["slot"] < 12 * 3_600_000]
-        ended = [f"- {'買い' if e['side'] > 0 else '売り'} {e['entry']:.2f} → {e['exit']:.2f}、{e['r']:+.2f}R（{e['why']}）"
-                 for e in book.closed(self.events)[-3:] if now_ms - e["exit_ts"] < DAY]
+        ended = [f"- {'買い' if e['side'] > 0 else '売り'}、{when(e['entry_ts'])} に入り、{when(e['exit_ts'])} に終わった"
+                 for e in over[-3:] if now_ms - e["exit_ts"] < DAY]
+        # neither prices nor R: how the last trades went must not sway the next one (2026-12-29)
         return "\n".join(["## この 12 時間の自分の判断", *(rows or ["（なし）"]), "## この 24 時間に終わった取引", *(ended or ["（なし）"])])
 
     def position_text(self, o: dict | None, t, now_ms: int) -> str:
@@ -183,7 +190,7 @@ class Runner:
                     why = "the loss limit of the day"
                 if why:
                     return self.add({**row, "at": now_ms, "outcome": "blocked", "why": why})
-            text = "\n\n".join([view.text(), releases_text(cal, now_ms), self.news_text(now_ms), f"## 自分の教訓ノート\n{self.note() or '（まだありません）'}",
+            text = "\n\n".join([view.text(), releases_text(cal, now_ms), self.news_text(now_ms), f"## 自分の手順の間違いのノート\n{notes.note_text(self.events)}",
                                 self.today_text(now_ms), self.position_text(o, t, now_ms)])
             (self.p.base / "inputs").mkdir(parents=True, exist_ok=True)
             (self.p.base / "inputs" / f"{slot}.sealed").write_bytes(vault.seal(self.p.base, text, new=not self.events))
@@ -211,32 +218,25 @@ class Runner:
 
     # ---- the notes
     def lessons(self, slot: int) -> dict | None:
-        if any(e["type"] == "lessons" and e["slot"] == slot and e.get("note") for e in self.events):
+        if any(e["type"] == "lessons" and e["slot"] == slot and not e["error"] for e in self.events):
             return None
         now_ms = self.ms()
         o = book.open_order(self.events)
         if o:
             self.settle(o, now_ms)
-        week = [e for e in book.closed(self.events) if now_ms - e["exit_ts"] < 7 * DAY]
-        by = {e["slot"]: e for e in book.slots(self.events)}
-        seen = [e for e in by.values() if now_ms - e["slot"] < 7 * DAY and e["outcome"] in ("pass", "close", "tighten")]
-        if not week and not seen:
+        got = notes.review_text(self.events, now_ms, _cut, self.given)
+        if got is None:
             return None
-        limit = self.c["lessons"]["max_chars"]
-        when = lambda ms: f"{datetime.fromtimestamp(ms / 1000, clock.JST):%m-%d %H:%M}"
-        out = [f"ノートの上限: {limit} 字", f"## 今のノート\n{self.note() or '（まだありません）'}", "## 今週終わった取引"]
-        for e in week:
-            a = by[e["id"]]["answer"]
-            out.append(f"- {when(e['entry_ts'])} {'買い' if e['side'] > 0 else '売り'} {e['entry']:.2f}、損切り {e['stop']:.2f}、利確 {e['target']:.2f}、自信 {a['confidence']}\n"
-                       f"  理由: {_cut(a['reason'], 300)}\n  間違いと決めた条件: {_cut(a['wrong_if'], 200)}\n"
-                       f"  結果: {when(e['exit_ts'])} に {e['exit']:.2f}（{e['why']}）、{e['r']:+.2f}R。途中の最高 {e['best_r']:+.2f}R、最低 {e['worst_r']:+.2f}R")
-        out += ["## 今週の見送りと、途中の判断", *(f"- {when(e['slot'])} {e['outcome']}（{e['price']:.2f}）: {_cut(e['answer']['reason'], 160)}" for e in seen[-90:])]
-        r = self.ask(self.claude, self.c["model"], self.c["effort"]["lessons"], prompt("lessons", self.root), "\n".join(out), LESSONS_SCHEMA, LESSONS_S)
-        note = (r["answer"] or {}).get("note")
-        if note and len(note) > limit:
-            r["error"], note = f"the note has {len(note)} characters, allowed {limit}", None
+        text, this_week = got
+        r = self.ask(self.claude, self.c["model"], self.c["effort"]["lessons"], prompt("lessons", self.root), text, notes.SCHEMA, LESSONS_S)
+        kept = notes.settle_review(r["answer"], self.events, this_week, now_ms, self.c) if r["answer"] else {}
         return self.add({"type": "lessons", "slot": slot, "at": now_ms, "error": r["error"], "limit": r["limit"], "cost": r["cost"], "sec": r["sec"],
-                         "trades": len(week), "note": note, "changed": (r["answer"] or {}).get("changed")})
+                         "records": len(this_week), **kept, "changed": (r["answer"] or {}).get("changed")})
+
+    def given(self, slot: int) -> str | None:
+        """What the trader was given at that slot."""
+        f = self.p.base / "inputs" / f"{slot}.sealed"
+        return vault.unseal(self.p.base, f.read_bytes()) if f.exists() else None
 
     # ---- one run
     def run(self) -> str:
@@ -268,13 +268,11 @@ class Runner:
 
     def refused(self, slot: int) -> str | None:
         """Before the first counted day, after the end, or with other settings or prompts than the version began with."""
-        first = date.fromisoformat(str(self.c["count_from"]))
-        day = datetime.fromtimestamp(slot / 1000, clock.JST).date()
-        if day < first:
-            return f"the count starts on {first}"
-        if (day - first).days >= 7 * self.c["judge"]["max_weeks"]:
+        if slot < clock.count_start(self.c):
+            return f"the count starts on {self.c['count_from']}"
+        if slot >= clock.end_of_count([e["exit_ts"] for e in book.closed(self.events)], self.ms(), self.c):
             return "the time of this version is over"
-        if read_json(self.p.looks).get("verdict") in ("passed", "ended"):
+        if read_json(self.p.looks).get("verdict") in OVER:
             return "this version has its verdict"
         now = {"version": self.c["version"], "fingerprint": fingerprint(self.c, self.root)}
         if not self.p.frozen.exists():
