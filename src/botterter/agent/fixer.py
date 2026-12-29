@@ -78,6 +78,8 @@ FIX_DENY = [
     "src/botterter/fx/jp225/*", "src/botterter/agent/jp225_run.py",
     # (2026-12-28) the major currencies lane, the same
     "src/botterter/fx/majors/*", "src/botterter/agent/majors_run.py",
+    # (2026-12-29) the AI trader on paper: a changed part would be another version than the one that is judged
+    "src/botterter/fx/aitrader/*",
     # configuration, prompts, scripts, project files, secrets, state
     "config/*", "agents/*", "scripts/*", "mql5/*", "CLAUDE.md", "pyproject.toml", ".gitignore", ".claude/*",
     "secrets/*", "state/*", "data/*",

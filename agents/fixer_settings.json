@@ -41,6 +41,7 @@
       "Edit(**/fx/gold/forward.py)", "Write(**/fx/gold/forward.py)",
       "Edit(**/fx/jp225/**)", "Write(**/fx/jp225/**)", "Edit(**/agent/jp225_run.py)", "Write(**/agent/jp225_run.py)",
       "Edit(**/fx/majors/**)", "Write(**/fx/majors/**)", "Edit(**/agent/majors_run.py)", "Write(**/agent/majors_run.py)",
+      "Edit(**/fx/aitrader/**)", "Write(**/fx/aitrader/**)",
       "Edit(**/fx/gold/registry.py)", "Write(**/fx/gold/registry.py)",
       "Edit(**/fx/gold/settings.py)", "Write(**/fx/gold/settings.py)",
       "Edit(**/fx/gold/mql.py)", "Write(**/fx/gold/mql.py)",
@@ -61,6 +62,7 @@
       "Edit(**/.claude/**)", "Write(**/.claude/**)",
       "Edit(**/.gitignore)", "Write(**/.gitignore)", "Edit(**/.git/**)", "Write(**/.git/**)",
       "Edit(**/data/**)", "Write(**/data/**)",
+      "Read(**/state/aitrader/**)",
       "Edit(**/state/**)", "Write(**/state/**)",
       "Read(**/secrets/**)", "Edit(**/secrets/**)", "Write(**/secrets/**)"
     ]

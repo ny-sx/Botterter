@@ -2,7 +2,7 @@
   "permissions": {
     "deny": [
       "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch",
-      "Read(**/secrets/**)",
+      "Read(**/secrets/**)", "Read(**/state/aitrader/**)",
       "Read(**/state/fx/gold/**)", "Read(**/MT5/**)", "Read(**/MetaQuotes/Terminal/Common/Files/botterter_gold/**)"
     ]
   }

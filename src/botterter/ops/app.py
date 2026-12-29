@@ -714,6 +714,9 @@ async def run_ops(settings: Settings) -> None:
     from .majors_watch import MajorsWatch
 
     majors_watch = MajorsWatch(events)                    # major currencies research (2026-12-28): the same
+    from .ai_trader_watch import AiTraderWatch
+
+    ai_trader_watch = AiTraderWatch(events)               # the AI trader on paper (2026-12-29): only when it stands still
     from . import gold_panel
     from .autofix_watch import AutofixWatch
 
@@ -727,6 +730,7 @@ async def run_ops(settings: Settings) -> None:
              "live_monitor": live_monitor.run, "venue_watch": venue_watch.run, "event_paper": event_paper.run, "fast_lane": fast.run,
              "equity_watch": equity_watch.run, "equity_runtime": eq_runtime.run, "fx_watch": fx_watch.run,
              "gold_watch": gold_watch.run, "jp225_watch": jp225_watch.run, "majors_watch": majors_watch.run,
+             "ai_trader_watch": ai_trader_watch.run,
              "autofix_watch": autofix_watch.run}
     if gold_app is not None:
         from .gold_app.fan import fan
