@@ -30,7 +30,9 @@ proving the edge again): the business days and closes of its evidence tier (tier
 tester's, drawdown in R within the gate's out-of-sample maximum, e(far below the backtest) < confirm_e_short_max, its
 own net in R > 0, and (since 2026-12-24, human decision) the closes and the R also on the trades a live trial on the
 planned capital would take, with unseen_t (the holdout's and the forward's trades together) >= min_unseen_t, or >=
-min_unseen_t_recent for a version without a clear edge in 2021-2023 (needed_t, 2026-12-27). Judged
+min_unseen_t_recent for a version without a clear edge in 2021-2023 (needed_t, 2026-12-27). For a version marked
+SEEN: yes (human decision 2026-12-29: its idea came from looking at the demo's trades or gold's newest 90 days) the
+holdout is no evidence: only its own forward trades count in unseen_t. Judged
 when the days are there and then every look_every_days business days (look_due; human decision 2026-12-25, was every
 morning), from late_from_days on every late_look_every_days (human decision 2026-12-28, with the longer max_days) -> one
 `alarm` record (e(edge) and e-BH are still computed and stored, no longer part of the rule; the live trial
@@ -171,7 +173,7 @@ def _gate_summary(reg: GoldRegistry, name: str, version: str) -> dict:
 
 # ------------------------------------------------------------------ the evidence of a pass (human decision 2026-12-24)
 GRADED = "regraded"                              # forward_events: does not change a version's status
-GRADE_KEYS = ("dsr", "n_eff", "unseen")          # what a grading replaces in, or adds to, the gate's summary
+GRADE_KEYS = ("dsr", "n_eff", "unseen", "seen")  # what a grading replaces in, or adds to, the gate's summary
 LIVE_RULE = "min_lot"                            # what live_risk calls taken; another name = graded again
 TRIALS = "gates+ideas"                           # what the DSR counts as tried; another name = graded again
 
@@ -203,7 +205,8 @@ def _taken(trades: pd.DataFrame, g: dict, lim: dict) -> tuple[int, float]:
 
 def unseen_t(unseen: dict | None, n: int, r: float, sd_r: float | None) -> float | None:
     """How strong the trades are that no research run saw: the gate's holdout plus the forward demo, their net R / (the
-    gate's SD of R x sqrt(number of trades)). None = not known (no grading yet, no trades)."""
+    gate's SD of R x sqrt(number of trades)). None = not known (no grading yet, no trades). A version marked SEEN: yes is
+    graded with n 0 and r 0 for the holdout: None, so no candidacy, until it has forward trades of its own."""
     if not unseen or not sd_r or sd_r <= 0 or int(unseen["n"]) + n <= 0:
         return None
     return (float(unseen["r"]) + r) / (float(sd_r) * (int(unseen["n"]) + n) ** 0.5)
@@ -220,7 +223,8 @@ def needed_t(old: dict | None, fw: dict) -> float:
 def grade_passes(g: dict, root: Path | None = None) -> list[str]:
     """Worker step, once per gate pass: its recorded tester logs go through the gate's evaluation again with what the
     whole lane has tried counted (its evidence tier follows): the gate's grid points and, since 2026-12-25 (human
-    decision), the research ideas. Its holdout trades that the live account would take are added up for unseen_t. A
+    decision), the research ideas. Its holdout trades that the live account would take are added up for unseen_t; none for
+    a version whose pinned file says SEEN: yes (human decision 2026-12-29), read again at every grading. A
     `regraded` record; gate_results stays as it was and no tester runs. The holdout's figures stay in state/ (research
     runs read reports/ and the wiki).
 
@@ -253,7 +257,7 @@ def grade_passes(g: dict, root: Path | None = None) -> list[str]:
                 if new.get("params") != old["params"]:
                     raise ValueError(f"the logs now choose {new.get('params')}, the gate chose {old['params']}")
                 t = results[new["chosen"]].trades
-                n, net_r = _taken(t[t["close_time"] >= pd.Timestamp(h_start)], g, lim)
+                n, net_r = (0, 0.0) if m.seen else _taken(t[t["close_time"] >= pd.Timestamp(h_start)], g, lim)
             except Exception as e:  # noqa: BLE001 - one version must not stop the others; ungraded = no candidacy
                 log.exception("gold grading of %s v%s failed", name, version)
                 out.append(f"FAILED {name} v{version}: not graded: {e!r}")
@@ -262,7 +266,8 @@ def grade_passes(g: dict, root: Path | None = None) -> list[str]:
             dsr = {k: before[k] for k in ("dsr", "n_eff", "n_ideas", "was")} if counted else {
                 **{k: new[k] for k in ("dsr", "n_eff", "n_ideas")},
                 "was": {"dsr": was.get("dsr"), "n_eff": was.get("n_eff"), "tier": evidence_tier(was, g["forward"])}}
-            d = {**dsr, "unseen": {"n": n, "r": net_r}, "live_rule": LIVE_RULE, "trials": TRIALS}
+            d = {**dsr, "unseen": {"n": n, "r": net_r}, "live_rule": LIVE_RULE, "trials": TRIALS,
+                 **({"seen": True} if m.seen else {})}
             d["tier"] = evidence_tier({**old, **d}, g["forward"])
             reg.forward_event(name, version, GRADED, d)
             out.append(f"{name} v{version}: {d['was']['tier']} -> {d['tier']} (DSR {d['dsr']:.2f}, N {d['n_eff']})")
@@ -270,6 +275,7 @@ def grade_passes(g: dict, root: Path | None = None) -> list[str]:
 
 
 TIER_JA = {"strong": "強い合格", "standard": "標準", "weak": "弱い合格"}
+SEEN_JA = "見て生まれた案"                       # the header's SEEN: yes, in the texts
 
 
 def tier_text(tier: str | None, slow: bool = False) -> str:
@@ -825,7 +831,7 @@ def evaluate_versions(reg: GoldRegistry, deals: pd.DataFrame, trades: pd.DataFra
             "unseen_t": unseen_t(summ.get("unseen"), live_n, live_r, summ.get("sd_r_per_trade")),
             "need_t": needed_t(old_years.of(reg, name, version), fw),
             "gate_dd_r": summ.get("oos_max_dd_r"), "calendar_days": (d1 - d0).days,
-            "tier": evidence_tier(summ, fw), "slow": bool(summ.get("slow")),
+            "tier": evidence_tier(summ, fw), "slow": bool(summ.get("slow")), "seen": bool(summ.get("seen")),
             "removed": bool(removed), "log_trades": int(len(tt)), "skips": skip_counts,
             "excluded": sum((x["name"], x["version"]) == (name, version) for x in left_out.values()),
             "skips_shared": int(sum(skip_counts.get(k, 0) for k in SKIP_SHARED))})
@@ -978,7 +984,7 @@ def evaluate_forward(cfg: dict, g: dict, root: Path | None = None, bridge=None, 
             if ev:
                 reg.forward_event(r["name"], r["version"], ev, {"why": why, **{k: r[k] for k in (
                     "days", "closes", "net", "ret", "e_edge", "e_short", "cost_ratio", "dd_r", "r_trades",
-                    "live_closes", "live_r", "unseen_t", "need_t")}})
+                    "live_closes", "live_r", "unseen_t", "need_t")}, **({"seen": True} if r.get("seen") else {})})
                 r["status"] = reg.status(r["name"], r["version"])
                 out.append(f"{r['name']} v{r['version']}: {ev} ({why})")
         _save_state(sp, today_srv, rows)
@@ -1006,6 +1012,7 @@ def rules_ja(g: dict) -> list[str]:
             f"- 強さ t が {fw['min_unseen_t']:g} 以上（研究が見ていない取引、つまりゲートの最終確認期間とフォワードの合計で計算）。"
             f"2021〜2023 年の強さ t が {fw['old_years_min_t']:g} に届かない戦略と、まだ測っていない戦略は "
             f"{fw['min_unseen_t_recent']:g} 以上",
+            f"- {SEEN_JA}（デモの取引や最新 90 日の相場を見て作った戦略）は、t をフォワードの取引だけで計算",
             f"- R がプラス、下落がゲートの想定内、コストがバックテストの {fw['max_cost_ratio']:g} 倍以内、バックテストを大きく"
             "下回っていない",
             f"- 調べるのは、必要な営業日に達した日と、その後 {fw['look_every_days']} 営業日ごと。{fw['late_from_days']} 営業日"
@@ -1041,7 +1048,7 @@ def write_forward_report(rows: list[dict], g: dict, root: Path | None = None) ->
     for r in rows:
         sk = r.get("skips") or {}
         lines.append(f"| {r['name']} | {r['version']} | {r['magic']} | {r['status']} | "
-                     f"{tier_text(r.get('tier'), r.get('slow', False))} | {r['entered']} | {r['days']} | "
+                     f"{tier_text(r.get('tier'), r.get('slow', False))}{'・' + SEEN_JA if r.get('seen') else ''} | {r['entered']} | {r['days']} | "
                      f"{r['closes']} | {r.get('live_closes', 0)}/{r.get('r_trades', 0)} | "
                      f"{sum(sk.values())}（{r.get('skips_shared', 0)}） |")
     if not rows:
@@ -1168,7 +1175,7 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
         # one line of figures per module since 2026-12-24 (up to 30 modules and more; what is out of its bounds is said
         # with ⚠), and under it what the module does (human request 2026-12-24)
         line = (f"- `{r['name']}`" + (f" v{r['version']}" if names.count(r["name"]) > 1 else "")
-                + ("（取引が少ない戦略）" if r["slow"] else "")
+                + ("（取引が少ない戦略）" if r["slow"] else "") + (f"（{SEEN_JA}）" if r.get("seen") else "")
                 + f"：{r['r']:+.1f}R、{r['net']:+,.0f} 円、決済 {n} 回" + (f"（勝ち {wins}）" if n else "")
                 + (f"、今日 {t_net:+,.0f} 円" if t_n else ""))
         hand = [x["net"] for x in left_out.values() if (x["name"], x["version"]) == key]
@@ -1183,7 +1190,8 @@ def forward_status_text(cfg: dict, g: dict, root: Path | None = None, bridge=Non
             line += (f"。次の判定は{f' {left} 営業日後' if left > 0 else '明朝'}・決済 {r['live_closes']}/{need_closes} 回")
         if r["status"] == "forward":
             ut = r["unseen_t"]
-            line += "・強さ t " + ("未計算" if ut is None else f"{ut:.1f}") + f"/{need_t(r, fw):.1f}"
+            line += "・強さ t " + ("未計算" if ut is None else f"{ut:.1f}") + f"/{need_t(r, fw):.1f}" + \
+                ("（フォワードの取引だけ）" if r.get("seen") else "")
         line += "".join(f" ⚠ {w}" for w in warnings_ja(r, fw))
         groups["live" if r["status"] != "forward" else r.get("tier") or "standard"].append(
             (r["r"], f"{line}\n  {summary_line(r['name'], root)}"))

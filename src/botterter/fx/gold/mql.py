@@ -81,6 +81,8 @@ class Module:
     sha256: str
     text: str = field(repr=False, default="")
     overnight: bool = False          # header OVERNIGHT: yes (human decision 2026-12-23)
+    seen: bool = False               # header SEEN: yes (human decision 2026-12-29): the idea came from looking at the
+    #                                  demo's trades or gold's newest 90 days, so the gate's holdout is no evidence for it
 
     @property
     def tf_enum(self) -> str:
@@ -300,6 +302,11 @@ def load_module(path: str | Path, root: Path | None = None, allow_template: bool
             allowed = False
         if not allowed:
             probs.append("OVERNIGHT: yes needs overnight_max_hold_min > 0 in config/fx_gold_risk_limits.yaml (human-only)")
+    seen = h.get("SEEN", False)              # also in a pinned file: a mark nobody can read is no "no", the version
+    if not isinstance(seen, bool):           # stays ungraded then and cannot become a live candidate
+        probs.append(f"SEEN must be yes or no, got {seen!r}")
+    elif "SEEN" not in h and any(str(k).strip().upper() == "SEEN" for k in h):
+        probs.append("write the mark in capitals: SEEN: yes")
     params: dict[str, dict] = {}
     raw_params = h.get("PARAMS") or {}
     if not isinstance(raw_params, dict):
@@ -344,7 +351,8 @@ def load_module(path: str | Path, root: Path | None = None, allow_template: bool
     if probs:
         raise LintError(probs)
     return Module(path=p, name=name, timeframe=tf, family=fam, rationale=rationale, params=params,
-                  class_name=cls, version=sha[:12], sha256=sha, text=text, overnight=overnight)
+                  class_name=cls, version=sha[:12], sha256=sha, text=text, overnight=overnight,
+                  seen=seen)
 
 
 def framework_hash(root: Path | None = None) -> str:

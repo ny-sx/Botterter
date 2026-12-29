@@ -24,7 +24,7 @@ export function promotion(d) {
       x && ["デモの損益", pnl(x.r, "R"), under(pnl(x.net))],
       x && ["決済", `${num(x.trades)} 回`, x.closes !== x.trades && under(`うち本番で入れる大きさ ${num(x.closes)} 回`)],
       x && ["いちばん大きい下落", `${num(x.dd_r, 1)} R`, under(`ゲートでは ${num(x.gate_dd_r, 1)} R`)],
-      x && ["強さ t", num(x.t, 2), under(`基準 ${num(x.need_t, 1)}、研究が見ていない取引`)],
+      x && ["強さ t", num(x.t, 2), under(`基準 ${num(x.need_t, 1)}、${x.seen ? "デモの取引だけ" : "研究が見ていない取引"}`)],
       a?.fit && ["1 回のリスク", `残高の ${num(a.fit.risk_pct, 1)} % ほど`,
         under(`${whose} ${yen(a.balance)}のとき。最大 ${num(a.fit.largest_pct, 1)} %`)],
       a && ["本番の枠", `いま ${a.live} 本`, under(`上限 ${a.max} 本`)],
