@@ -308,6 +308,9 @@ gold:
     remove_wide_max_r: 25
     remove_check_from: 60
     remove_check_every: 20
+    # (human decision 2026-12-29) the renewal, every 4 weeks by the version's last 13 weeks on the forward demo: its
+    # values (renew_every_days, renew_weeks, renew_long_weeks, renew_min_closes) stand in fx/gold/settings.py until ops
+    # runs the code that knows them
   # (human decision 2026-12-21: weigh the recent past) the holdout is the newest 90 days before the gate day, rolling;
   # research runs see everything before today's holdout start (tester tests and Python's fx_gold_m1 / XAUUSD rows)
   holdout_days: 90              # used when gold.history.xm_real_from is empty

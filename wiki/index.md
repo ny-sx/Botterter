@@ -17,6 +17,7 @@ One short line per page: `- [title](path) — status — one-line takeaway`. Num
 - [Trader notes](fx_gold/trader_notes.md) — reference — what the human's comments taught
 - [Use of the hidden periods](fx_gold/hidden_use.md) — record — whoever looks at hidden days adds a line, no results
 - [Bundle v1](fx_gold/bundle_v1.md) — running, record only — 12 modules frozen on 2026-12-27, first look 2027-03-29, nothing in between
+- [Short lane](fx_gold/short_lane.md) — not for research runs, they do not open it — modules for the market of now, demo only
 
 ## GOLD: modules on the forward demo (12, state of 2026-12-29)
 - [gold_level_break_hv](fx_gold/gold_level_break_hv.md) — M5 break of a $50 / H1 swing / prior-day level while volatility is high
@@ -80,6 +81,7 @@ Exits, sizing, management:
 - [prereg_20261228_exit_judgement](fx_gold/prereg_20261228_exit_judgement.md) — failed — a score for each trade, exits at chart levels; weak lead for size: the day after a quiet day
 - [prereg_20261228_double_entry](fx_gold/prereg_20261228_double_entry.md) — failed — a second position when another signal is lit
 - [prereg_20261229_hours](fx_gold/prereg_20261229_hours.md) — failed — the 12 modules only in their good hours
+- [prereg_20261229_quick_rotation](fx_gold/prereg_20261229_quick_rotation.md) — failed — releasing what is hot now and withdrawing quickly; led to the renewal and the short lane
 - [GOLD: dip buying after a confirmed turn 2026-12-29](fx_gold/prereg_20261229_turn_dip.md) — human's request, M5 with H1 and H4: failed, no better than random entries; closed
 - [prereg_20261227_sides](fx_gold/prereg_20261227_sides.md) — failed — longs and shorts chosen apart; both sides offset each other
 

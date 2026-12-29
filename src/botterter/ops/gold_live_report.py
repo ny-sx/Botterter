@@ -201,9 +201,12 @@ def removal_ja(g: dict, lim: dict, rehearsal: bool = False) -> list[str]:
         f"{lv['remove_dd_max_r']:g}R、1 回ごとの差が大きい版は {lv['remove_wide_max_r']:g}R です。",
         f"決済 {lv['remove_check_from']} 回目と、その後 {lv['remove_check_every']} 回ごとに、通算がマイナスなら外します。",
         f"バックテストどおりなら {g['forward']['remove_e_short']:g} 回に 1 回も起きないほど悪い成績なら外します。"]
+    out.append(f"本番に入ってから {lv['renew_every_days']} 営業日ごとに、デモの直近 {lv['renew_weeks']} 週の合計を点検します（決済が "
+               f"{lv['renew_min_closes']} 回未満なら {lv['renew_long_weeks']} 週）。マイナスなら本番から外して控えに回し、デモは続けます。"
+               "その後の点検でプラスに戻れば、ゲートなしで本番に戻せます。")
     if rehearsal:                       # its books are a copy: what the forward demo throws out stays in them
         return [*out, "いまはリハーサル中なので、外れるのはリハーサルの中だけで、本物の記録は変わりません。"]
-    return [*out, "フォワードのデモから外れたら、本番からも外します。", "外した版を本番に戻すには、ゲートからやり直しです。"]
+    return [*out, "フォワードのデモから外れたら、本番からも外します。", "控え以外の理由で外した版を本番に戻すには、ゲートからやり直しです。"]
 
 
 def gone_modules(rows: list[dict], t: pd.DataFrame) -> list[str]:

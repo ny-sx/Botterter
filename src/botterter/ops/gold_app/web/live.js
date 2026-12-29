@@ -3,8 +3,8 @@ import {act, howToStop, question, stopAll} from "./act.js";
 import {inline, named, page as pageOf, plain, wrapped} from "./md.js";
 import {api, ours, Unreachable} from "./net.js";
 import {silent} from "./settings.js";
-import {card, clock, day, dot, empty, fold, h, hero, icon, item, line, list, meter, more, notice, num, pnl, press,
-  scarce, sheet, small, stamp, tiles, yen, when} from "./ui.js";
+import {card, clock, day, dot, empty, fold, h, hero, icon, isoDay, item, line, list, meter, more, notice, num, pnl,
+  press, scarce, sheet, small, stamp, tiles, yen, when} from "./ui.js";
 
 const KEPT = "gold.live.3";                           // the last live screen, for when the PC cannot be reached
 for (const old of ["gold.live", "gold.live.2"]) localStorage.removeItem(old);      // as earlier versions kept it
@@ -328,6 +328,9 @@ export function toGo(m, brief = false) {
   return [part("試用の損失の枠", m.trial_left, m.trial_limit, `あと ${yen(Math.max(0, m.trial_left))}`),
     m.left_r / m.limit_r < Math.min(.5, m.trial_left / m.trial_limit) && fall()];
 }
+/** The next regular look at a live version, and what it would find now. */
+export const nextRenewal = (x) => x && line(`次の点検 ${isoDay(x.next)}`,
+  [`デモの直近 ${x.weeks} 週 `, x.closes ? pnl(x.r, "R") : "決済なし"], "small");
 /** The share that is left of what is nearer to its end. */
 const left = (m) => Math.min(m.left_r / m.limit_r, m.trial_limit ? m.trial_left / m.trial_limit : 1);
 
@@ -337,6 +340,7 @@ function modules(d) {
     line([`${m.trades} 回（${m.wins} 勝）　`, pnl(m.net)], m.trial && `試用 ${m.trial[0]} / ${m.trial[1]} 回`, "small"),
     m.expected && line(m.expected, null, "small"),
     m.day_full && line("今日は新規なし（1 日の損失の上限）", null, "small"),
+    !m.why && nextRenewal(m.look),
     m.why ? notice("stop", `${of}から外れます: ${m.why}`) : toGo(m, true));
   // first those that have to go, then those that are nearest to it
   const all = d.modules.toSorted((a, b) => Boolean(b.why) - Boolean(a.why) || left(a) - left(b));

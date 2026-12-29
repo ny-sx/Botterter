@@ -167,6 +167,7 @@ FX_STATUS_JA = {"paper": "ゲート合格（デモ口座で取引）", "live_sma
 GOLD_STATUS_JA = {"gate queued": "ゲート待ち", "gate running": "ゲート実行中", "gate manual": "手動テスト待ち",
                   "gate failed": "ゲート不合格", "waiting": "合格（フォワード待ち）", "forward": "フォワード中（デモ）",
                   "candidate": "本番昇格の質問中", "approved": "本番承認済み（組み込み待ち）", "live": "本番稼働中",
+                  "bench": "本番の控え（デモで点検中）", "bench ready": "本番の控え（復帰の質問中）",
                   "retired": "本番から外した", "declined": "見送り",
                   "removed": "フォワード終了", "tainted": "無効（記録外のテスト実行）", "not gated": "未ゲート"}
 

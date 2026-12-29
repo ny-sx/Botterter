@@ -34,6 +34,7 @@ botterter fx gold gate            the one gate run of a file version -> queued -
 botterter fx gold worker          (operating PC, every 15 min) journal scan -> taints, gate jobs, forward host, evaluation
 botterter fx gold replace a:b     (operating PC, a human's decision) the waiting module b runs in the forward host instead of a
 botterter fx gold exclude <pos>   (operating PC, a human's decision) a forward trade that the kill switch closed does not count
+botterter fx gold short add <file> | end <name> --why <text> | status   (operating PC) the short lane of the demo
 botterter fx gold bundle          (operating PC, read-only) the frozen bundle's score, a result only from its look dates on (`bundle_v1.md`)
 botterter fx gold live --rehearse (operating PC, a human) the live lane on a demo account (`gold_live_runbook.md`); --off ends it
 state/fx/gold/                    registry.sqlite (records), runs/ (raw tester logs, holdout included: hidden from agents),
@@ -181,6 +182,19 @@ R ≤ 0 after 20 business days (`early_remove_days`), no candidacy after 364 day
 reviewer's reject, a strong pass that takes its slot, or a human's replacement by a waiting version
 (`fx gold replace <old>:<new>`, since 2026-12-24: the new one gets the free slot first and starts its own forward record;
 answering the question on Discord does not run it, a human runs the command).
+
+### The short lane (human decision 2026-12-29; `fx/gold/short.py`, `gold.short`)
+- What it is for: tests on 34,776 GOLD rules and 43 other markets did not show that releasing what is hot now earns
+  anything. This lane asks the same of modules with a reason, on new trades and without money. The rule is in
+  `agents/rules/gold.md`, how a module is written in `strategies/gold_short/README.md`, its record in
+  `wiki/fx_gold/short_lane.md` (not for research runs).
+- In the host they are entries like the others (magic 78000 + slot id, the demo's limits), added by `update_host` after
+  `plan_host`; they take none of the 30 slots, and no strong pass displaces them. Without a gate result their status is
+  `not gated`, so neither the daily evaluation nor any question about the real account ever sees them.
+- Records in `forward_events`: `short_checked`, `short_entered`, `short_looked`, `short_ended`, `short_pool`. The worker's
+  step `short` runs before `host`, so what ended leaves with the same run. A look counts the closes before its day; a
+  demo log without any trade is taken for unread and gives no look (13 weeks and `ENDS_ON` end a module all the same).
+- Seen: posts on the GOLD channel and 短期枠 on the app's page フォワード.
 
 ### Looks, free slots, slow passes, 3 live modules (human decisions 2026-12-25, after the overall review)
 - **A look every 10 business days** (`look_every_days`, `look_due`): a version is judged when it has the business days of its
@@ -359,7 +373,7 @@ figures, no part of the pass rule). Looks outside the gate stand in `wiki/fx_gol
   again (`gold.live.restart`); its chart comes back with the new build. Ops alerts when the status file does not
   show the new build within 15 min. A build that adds a module waits while
   the live host holds a position (status file); a removal goes ahead. `live_entered` / `live_retired` in
-  `forward_events`; statuses `approved` → `live` → `retired`.
+  `forward_events`; statuses `approved` → `live` → `retired`, or since 2026-12-29 `bench` → `bench ready` → `approved` again.
 - **Lots** (human decision 2026-12-24: 「通常の資産管理でエントリーできる場合は今までと同じルールで管理」「資金不足による
   エントリー拒否の場合のみ最小ロットである0.01でのエントリーを認める」): 1 % of the balance at the stop as before, at most 0.10
   lot. Where that is less than the minimum lot the entry goes in with 0.01 lot, whatever it risks (before: refused below
@@ -410,6 +424,19 @@ figures, no part of the pass rule). Looks outside the gate stand in `wiki/fx_gol
   the cases although it earns as tested, with 25 R in 30 %; without an edge in 100 % and 95 %. The price: the worst
   tenth of the years without an edge loses 12 % of the balance (10 %), and an account halt comes in 20 % of the years as
   tested (9 %). Table: `../fx_gold/external_review_20261225.md`.
+- **Renewal** (human decision 2026-12-29, 「フォワードを通過したからと言って、今後ずっと利益を生み出せる可能性はほぼ 0」;
+  `fx/gold/renewal.py`, `gold.live.renew_*`): every 20 business days after going live, the R of the version's own closes
+  on the forward demo in the 13 weeks before that day (26 weeks with fewer than 8 closes there; fewer than 8 even then
+  say nothing and it stays). Below 0: ops stops it on the host at once like a removal, the worker records `live_benched`
+  and builds the host without it, its demo goes on (no slot). The looks go on in the same series: above 0 `bench_ready`,
+  a question with the one button 本番に戻す (PIN in the app); else `bench_waits`, and an open question is withdrawn. Going
+  back needs no gate, but the limits of a promotion hold (3 modules, no same trades), the looks start anew from that day,
+  and the fall in R and the total at the 60th close go on from the first live close. 364 days on the bench: out of the
+  demo. A look is judged on the trades before its day, so a PC that was off changes nothing; a demo log without any trade
+  of the version is taken for unread and gives no verdict. What it is worth: on the 12 forward modules' past it was about
+  as good as the removal rule alone (2015-2020 +53 R against +51 R, since 2024 +912 R against +979 R); in a simulation
+  where 30 % of the modules are real and their edges last 3 to 12 months it earns 1.5 to 2.3 times as much, and nothing
+  less when edges last. An insurance, not a source of profit.
 - **Account halts by the number of live modules** (`HALTS_A_YEAR`, from the year under **Lots**, when all trade as
   backtested): 0.3 a year with 1, 1 with 2, 2 with 3, 5 with 5, 11 with 10. The question 本番に昇格 says so, with the risk
   of one trade at today's balance and the share of trades that go in with 0.01 lot above 1 %. Since 2026-12-25 it also

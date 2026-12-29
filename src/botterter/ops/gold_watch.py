@@ -20,6 +20,9 @@ DISCORD_CHANNEL_GOLD_STRATEGY) and drops it (logged) when that channel is not se
 - (2026-12-22, the live account, fx/gold/live.py; kind gold_live -> DISCORD_CHANNEL_GOLD_OPS when set, else the GOLD
   channel; what a human did there on Discord was answered there and is not told again)
   forward_events live_entered / live_retired           a version entered / left the live host (buttons)
+  live_renewed / live_benched / bench_ready            the looks of the renewal (fx/gold/renewal.py); bench_ready asks
+                                                         on the approvals channel (本番に戻す)
+  short_entered / _looked / _ended / short_pool        (2026-12-29) the short lane of the demo (fx/gold/short.py)
   the removal rule (live.judge_live, 2026-12-24)       checked here every 2 minutes: the version is stopped on the live
                                                          host at once, the worker records it and rebuilds
   Common\\Files\\botterter_gold\\halt_<login>.txt        the live host halted itself (再開 button)
@@ -284,7 +287,7 @@ class GoldWatch:
 
     async def _forward_event(self, r) -> None:
         from ..fx.gold.forward import TIER_JA, reason_ja
-        from .gold_panel import from_where
+        from .gold_panel import BENCHED, from_where
 
         d = json.loads(r["detail_json"] or "{}")
         key, why = f"{r['name']}@{r['version']}", reason_ja(d.get("why") or d.get("reason") or "")
@@ -310,16 +313,53 @@ class GoldWatch:
             await self.emit(f"✅ GOLD `{r['name']}` v{r['version']} が本番の試用期間を終えました（決済 "
                             f"{d.get('closes')} 回、{float(d.get('net') or 0):+,.0f} 円）。これからは通常のルールで動きます",
                             kind="gold_live", ref=f"module/{key}")
-        elif r["event"] == "live_retired":
+        elif r["event"] == "live_renewed":
+            await self.emit(f"🔁 GOLD `{r['name']}` v{r['version']} は、定期点検で本番を続けます: {why}。次の点検は "
+                            f"{d.get('next')} です", kind="gold_live", ref=f"module/{key}")
+        elif r["event"] == "bench_ready":
+            await self.emit(f"🔔 GOLD 控えの `{r['name']}` v{r['version']} が、定期点検でプラスに戻りました: {why}\n"
+                            "本番に戻しますか？（ゲートからのやり直しは要りません。答えなければ控えのままで、次の点検は "
+                            f"{d.get('next')} です。そこでマイナスなら、この質問は消えます）"
+                            f"{self._live_fit_text(r['name'], r['version'])}"
+                            f"{self._same_trades_text(r['name'], r['version'])}",
+                            kind="gold_candidate", strategy=key, view="return")
+        elif r["event"] in ("live_retired", "live_benched"):
             # told already: by the answer of the button, or by the removal rule below
             if not d.get("user_id") and key not in self.state["live_stopped"]:
                 await self.emit(f"⏹ GOLD `{r['name']}` を{from_where(self.root)[0]}から外します: {why}"
-                                "（本番ホストを作り直し、建玉が残っていれば閉じます）", kind="gold_live", ref=f"module/{key}")
+                                "（本番ホストを作り直し、建玉が残っていれば閉じます）"
+                                f"{'。' + BENCHED if r['event'] == 'live_benched' else ''}",
+                                kind="gold_live", ref=f"module/{key}")
             if key in self.state["live_stopped"]:
                 self.state["live_stopped"].remove(key)
         elif r["event"] == "removed":
             await self.emit(f"⏹ GOLD `{r['name']}` v{r['version']} をフォワードから外します: {why}",
                             ref=f"module/{key}")
+        elif r["event"].startswith("short_"):
+            await self._short_event(r, d)
+
+    async def _short_event(self, r, d: dict) -> None:
+        """The short lane of the demo (fx/gold/short.py). A module that did not pass its check is nothing to tell."""
+        from ..fx.gold import short as SH
+        from ..fx.gold.registry import GoldRegistry
+
+        with GoldRegistry(root=self.root) as reg:
+            words = SH._of(reg.forward_events(r["name"], r["version"]), SH.CHECKED) or {}
+        name, page, text = f"GOLD 短期枠 `{r['name']}`", {"ref": "page/forward"}, None
+        if r["event"] == SH.ENTERED:
+            text = (f"▶ {name} をデモに組み込みました（本番には出ません）\n今だけの理由: {words.get('why_now')}\n"
+                    f"終わる条件: {words.get('ends_when')}")
+        elif r["event"] == SH.LOOKED:
+            text = (f"🔁 {name} は、点検でデモを続けます: 入ってからの合計 {float(d['r']):+.1f}R（決済 {d['closes']} 回）。"
+                    f"次の点検は {d['next']} です\n終わる条件: {words.get('ends_when')}\n"
+                    "もう起きていたら、Claude に「終わらせて」と伝えてください")
+        elif r["event"] == SH.ENDED:
+            text = f"⏹ {name} を終わりにします: {d.get('why')}（デモから外します）"
+        elif r["event"] == SH.JUDGED:
+            text = (f"🏁 GOLD 短期枠のまとめての判定（{d['day']} まで）: {SH.pool_ja(d)}\n"
+                    "本番には何も起きません。新しい案は、続け方を決めるまで入りません。Claude と相談してください")
+        if text:
+            await self.emit(text, **page)
 
     async def check_rehearsal(self) -> None:
         """A rehearsal of the real account began or ended (fx/gold/rehearse.py), and what happened to its modules."""
@@ -671,7 +711,7 @@ class GoldWatch:
         written (2026-12-25: that failure used up the one message)."""
         from ..fx.gold import control as C
         from ..fx.gold import live as L
-        from .gold_panel import from_where, name_ja, tagged
+        from .gold_panel import BENCHED, from_where, name_ja, tagged
 
         rows, failed = tagged(await asyncio.to_thread(L.judge_live, g, self.root)), None
         where, then = from_where(self.root)
@@ -692,8 +732,10 @@ class GoldWatch:
             except (OSError, RuntimeError) as x:
                 e = C.Effect(False, f"制御ファイルを読み書きできません（{type(x).__name__}）。2 分ごとにやり直します。{C.PHONE}")
             C.log_op(C.STOP, f"`{r['name']}` を外す（自動: {r['why']}）", "rule", self.root, e.ok)
-            await self.emit(f"⛔ GOLD {name_ja(r['name'], r['tag'])} を{where}から外します: {r['why']}\n"
-                            f"通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）。建玉を閉じ、新規も止めます。{then}\n"
+            await self.emit(f"{'⏹' if r.get('bench') else '⛔'} GOLD {name_ja(r['name'], r['tag'])} を{where}から外"
+                            f"{'して控えに回' if r.get('bench') else ''}します: {r['why']}\n"
+                            f"通算 {r['r']:+.1f}R（{r['trades']} 回、{r['net']:+,.0f} 円）。建玉を閉じ、新規も止めます。"
+                            f"{BENCHED if r.get('bench') else then}\n"
                             f"{'' if e.ok else '⚠ まだ効いていません: '}{e.text}", kind="gold_live")
             self.state["live_stopped"].append(key)
             self._save()

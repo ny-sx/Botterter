@@ -32,6 +32,9 @@ Stops:
     remove_e_short, or the version left the forward demo. The ops service checks every 2 min and stops the module on the
     live host at once (`stop_due`, control.py: closed, no new trade); the worker records `live_retired` and the next
     build drops it. Back only through the gate. A human's このモジュールを外す on Discord does the same.
+  - The renewal (human decision 2026-12-29, renewal.py): every 20 business days the version's last 13 weeks on the
+    forward demo; below 0 R it is stopped the same way, but goes to the bench (`live_benched`), from where a human can
+    put it back without a new gate.
   - `kill_live` (botterter_gold_kill_live: the live host closes everything and trades nothing while it exists) and
     `resume_live` (removes it and the halt files; the halts measure again from the resume): Discord or the CLI.
   - What else a human operates from Discord (no new trades, a time without positions): control.py.
@@ -46,6 +49,7 @@ import json
 import logging
 import subprocess
 import time
+from datetime import date
 from pathlib import Path
 from typing import Callable
 
@@ -54,6 +58,7 @@ import pandas as pd
 
 from ...child import background_window, fast_cores
 from . import rehearse as RH
+from . import renewal as RN
 from .excluded import excluded_positions, without
 from .forward import (STATUS_JA, _dd_r, _e_short, _gate_summary, _magic_of, build_hash, entry_cost, host_trades,
                       install_host_sources, live_risk, render_host, server_date)
@@ -536,7 +541,7 @@ def build_host(g: dict, root: Path | None = None, launcher: Launcher | None = No
                 reg.forward_event(e["name"], e["version"], "live_entered",
                                   {"magic": e["magic"], "params": e["params"], "build": build_id})
         for name, version in sorted(prev_keys - new_keys):
-            if not any(r["event"] == "live_retired" for r in reg.forward_events(name, version)):
+            if reg.on_live(name, version):
                 st = reg.status(name, version)
                 reg.forward_event(name, version, "live_retired",
                                   {"why": f"本番の対象ではなくなりました（{STATUS_JA.get(st, st)}）", "status": st})
@@ -698,11 +703,13 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
     trials = parse_trials(s)
     rows = []
     with registry(root) as reg:
+        counted = without(demo, excluded_positions(reg))
         for magic, (name, version) in sorted(reg.slots().items()):
             evs = reg.forward_events(name, version)
             entered = [e for e in evs if e["event"] == "live_entered"]
-            if not entered or any(e["event"] == "live_retired" for e in evs):
+            if not reg.on_live(name, version):
                 continue
+            # from its first entry on, also after a time on the bench: coming back gives no new room for losses
             d0 = server_date(entered[0]["ts"], rule)
             tt = _own(trades, magic, d0)
             rt = known_risk(tt)
@@ -722,7 +729,10 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
                    "band_r": Z80 * sd * len(rs) ** 0.5 if sd else None,
                    "cost_ratio": entry_cost(tt, summ)[1], "demo_pairs": pairs, "demo_gap_r": gap,
                    "trial": trials.get(magic), "trial_left": _trial_left(trials.get(magic), magic, s)}
+            row["renewal"] = RN.look(evs, known_risk(_own(counted, magic, date.min)), today, g)
             row["why"] = decide_live(row, g)
+            row["bench"] = row["why"] is None and RN.verdict(row["renewal"]) is not None     # else it leaves for good
+            row["why"] = row["why"] or RN.verdict(row["renewal"])
             rows.append(row)
     return rows
 
@@ -766,10 +776,17 @@ def _evaluate(g: dict, root: Path | None, now_s: float | None, trades: pd.DataFr
         return out + ["a gold research run is going on: the live records wait"] + [
             f"{r['name']} v{r['version']}: stopped, its record waits ({r['why']})" for r in due]
     with registry(root) as reg:
+        out += [x for x in (RN.keep(reg, r) for r in rows if not r["why"]) if x]
         for r in due:
+            if r["bench"]:
+                out.append(RN.bench(reg, r))
+                continue
             reg.forward_event(r["name"], r["version"], "live_retired",
                               {k: r[k] for k in ("why", "trades", "net", "r", "dd_r", "e_short")})
             out.append(f"{r['name']} v{r['version']}: live_retired ({r['why']})")
+        now_s = time.time() if now_s is None else now_s
+        out += RN.judge_bench(reg, without(host_trades(g), excluded_positions(reg)),
+                              server_date(now_s, g["server_time"]), g)
     return out
 
 

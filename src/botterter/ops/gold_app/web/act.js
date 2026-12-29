@@ -178,6 +178,7 @@ const own = (t, begun) => () => sheet("ほかの答えを書く", (close) => {
 function answers(t, begun) {
   const to = (d) => press(() => act({key: t.key, ...d}, begun));
   const button = (name, kind, d) => h("button", {class: `big ${kind}`, type: "button", onclick: to(d)}, name);
+  if (t.back) return button("本番に戻す", "strong", {op: "promote"});       // no answer: it stays on the bench
   if (t.kind === "candidate") {
     return h("div", {class: "pair"}, button("見送る", "", {op: "skip"}), button("本番に昇格", "strong", {op: "promote"}));
   }

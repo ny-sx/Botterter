@@ -1,8 +1,9 @@
 """MQL5 signal modules of the GOLD EA lane: the header, the lint, and the generated test wrapper.
 
-A module is `strategies/gold/gold_<idea>.mqh` (template `_template.mqh`): a YAML header in its first comment
-(`/* botterter-gold ... */`: NAME, TIMEFRAME, FAMILY, RATIONALE, PARAMS with default and grid) and exactly one class
-`C<CamelCase NAME>` derived from CGoldSignal. The lint refuses what a module must never do (orders, files, network,
+A module is `strategies/gold/gold_<idea>.mqh` (template `_template.mqh`; one of the short lane, short.py:
+`strategies/gold_short/gold_short_<idea>.mqh`): a YAML header in its first comment (`/* botterter-gold ... */`: NAME,
+TIMEFRAME, FAMILY, RATIONALE, PARAMS with default and grid) and exactly one class `C<CamelCase NAME>` derived from
+CGoldSignal. The lint refuses what a module must never do (orders, files, network,
 timers, randomness, wall clocks, account sizing, hard-coded dates, other includes, top-level code besides the class):
 the framework owns every order, and the tester must see the same module the live host runs.
 """
@@ -13,6 +14,7 @@ import itertools
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -21,6 +23,7 @@ from .settings import FAMILIES, TIMEFRAMES, paths
 
 HEADER = re.compile(r"/\*\s*botterter-gold\s*\n(.*?)\*/", re.S)
 _NAME = re.compile(r"^gold_[a-z0-9_]{2,40}$")
+SHORT_NAME = "gold_short_"          # names of the short lane (short.py), and of no other module
 _PARAM = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
 FRAMEWORK_FILES = ("Framework.mqh", "Context.mqh", "News.mqh", "Risk.mqh", "Control.mqh")
 INCLUDE_OK = re.compile(r'^#include\s*<Botterter/Gold/(Framework|Context|News|Risk)\.mqh>\s*$')
@@ -83,6 +86,11 @@ class Module:
     overnight: bool = False          # header OVERNIGHT: yes (human decision 2026-12-23)
     seen: bool = False               # header SEEN: yes (human decision 2026-12-29): the idea came from looking at the
     #                                  demo's trades or gold's newest 90 days, so the gate's holdout is no evidence for it
+    short: bool = False              # header SHORT: yes (human decision 2026-12-29): made for the market of now, only
+    #                                  for the short lane of the demo (short.py), with the three below
+    why_now: str = ""                # why it works now and would not always
+    ends_when: str = ""              # what ends it, in words
+    ends_on: date | None = None      # the day it ends, where the reason has one
 
     @property
     def tf_enum(self) -> str:
@@ -261,13 +269,40 @@ def load_pinned(name: str, version: str, root: Path | None = None) -> "Module":
     return load_module(pinned_dir(root) / f"{name}_{version}.mqh", root, pinned=True)
 
 
+def _short_header(h: dict, name: str, in_short_lane: bool | None, params: dict) -> tuple[dict, list[str]]:
+    """The fields of the short lane and what is wrong with them. in_short_lane: the file lies in its folder (None: a
+    pinned file, which may be of either)."""
+    short = h.get("SHORT", False)
+    if not isinstance(short, bool):
+        return {}, [f"SHORT must be yes or no, got {short!r}"]
+    probs = []
+    if short != name.startswith(SHORT_NAME) or in_short_lane not in (None, short):
+        probs.append(f"SHORT: yes, a name that begins with {SHORT_NAME} and the folder strategies/gold_short/ go "
+                     "together: all three or none")
+    if not short:
+        return {}, probs
+    words = {k: " ".join(str(h.get(k) or "").split()) for k in ("WHY_NOW", "ENDS_WHEN")}
+    probs += [f"{k} is missing or too short: say it in Japanese, the human reads it ({what})"
+              for k, what in (("WHY_NOW", "why it works in the market of now and would not always"),
+                              ("ENDS_WHEN", "what would show that this is over")) if len(words[k]) < 15]
+    ends_on = h.get("ENDS_ON")
+    if ends_on is not None and type(ends_on) is not date:
+        probs.append(f"ENDS_ON must be a day YYYY-MM-DD, got {ends_on!r}")
+    if h.get("SEEN") is not True:
+        probs.append("a module of the short lane is made from the newest market: SEEN: yes")
+    if any(len(v["grid"]) > 1 for v in params.values()):
+        probs.append("a module of the short lane has one value per parameter: nothing chooses between them")
+    return {"short": True, "why_now": words["WHY_NOW"], "ends_when": words["ENDS_WHEN"], "ends_on": ends_on}, probs
+
+
 def load_module(path: str | Path, root: Path | None = None, allow_template: bool = False,
                 pinned: bool = False) -> Module:
     """Read and lint a module file. Raises LintError with every problem found."""
     p = Path(path)
-    base = (pinned_dir(root) if pinned else paths(root).strategies).resolve()
+    lane = paths(root).short_strategies.resolve()
+    homes = (pinned_dir(root).resolve(),) if pinned else (paths(root).strategies.resolve(), lane)
     p = (p if p.is_absolute() else (paths(root).root / p)).resolve()
-    if p.parent != base or p.suffix != ".mqh":
+    if p.parent not in homes or p.suffix != ".mqh":
         raise LintError([f"GOLD modules are files strategies/gold/<name>.mqh, got {path}"])
     if p.name.startswith("_") and not allow_template:
         raise LintError([f"{p.name} is a template: copy it to strategies/gold/gold_<idea>.mqh"])
@@ -327,6 +362,8 @@ def load_module(path: str | Path, root: Path | None = None, allow_template: bool
             params[str(k)] = {"default": _num(v["default"], f"PARAMS.{k}.default"), "grid": vals}
         except LintError as e:
             probs += e.problems
+    short, wrong = _short_header(h, name, None if pinned else p.parent == lane, params)
+    probs += wrong
     n_grid = 1
     for v in params.values():
         n_grid *= len(v["grid"])
@@ -352,7 +389,7 @@ def load_module(path: str | Path, root: Path | None = None, allow_template: bool
         raise LintError(probs)
     return Module(path=p, name=name, timeframe=tf, family=fam, rationale=rationale, params=params,
                   class_name=cls, version=sha[:12], sha256=sha, text=text, overnight=overnight,
-                  seen=seen)
+                  seen=seen, **short)
 
 
 def framework_hash(root: Path | None = None) -> str:
