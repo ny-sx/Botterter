@@ -1,67 +1,114 @@
 # Wiki index
 
 Shared memory for research agents. **Read this first, then grep `wiki/` for your idea before testing it.**
-One line per page: `- [title](path) — status — one-line takeaway`. Keep this index short; details live in pages.
+One short line per page: `- [title](path) — status — one-line takeaway`. Numbers live in the pages.
 
 ## Markets
-- [Hyperliquid](markets/hyperliquid.md) — reference — fees, funding, limits, data quirks
-- [HL builder-code fills](markets/hl_builder_fills.md) — data (survey #4, 2026-12-16) — retail flow by front-end app; 4 builders since 2025-12; first test R10 fade dropped (t −1.33, 41 days: little overlap with explore prices); closed_pnl biased up (liquidations not builder-routed)
-- [moomoo証券 (US equities)](markets/moomoo.md) — stage 2-4 (research open, paper/live runtime built) — second domain, US stocks only, costs and data caveats
-- [MT5 / XM Trading (FX, CFDs)](markets/mt5.md) — stage 1 (data + demo order tests) and the stage-3 engine on a demo account (2026-12-18) — third domain, high-risk lane: bridges to MT5 terminals; one engine runs every strategy on ONE account with portfolio Kelly (leverage per instrument from current vol); FX gate built 2026-12-18 (`botterter fx backtest`)
-- [GOLD EA lane (MT5 / XM KIWAMI)](markets/gold_ea.md) — 2026-12-20, human decision: GOLD-only MQL5 EA modules judged by MT5's tester on real ticks, a forward host EA on a KIWAMI demo account, live only by a human; the human's Discord comments feed the GOLD research run ([trader notes](fx_gold/trader_notes.md)); [本番の手順書](markets/gold_live_runbook.md) — for the human: stop, close by phone, deposits, reboot, rehearsal (2026-12-24)
-- [GOLD idea backlog](fx_gold/backlog.md) — 2026-12-21, human request: the queue of GOLD ideas each research run screens first (all families), with the status of each
-- [gold_trend_overshoot](fx_gold/gold_trend_overshoot.md) — 2026-12-21, GOLD M15 fade of a 2-ATR overshoot only in the H1 trend direction (the human's overshoot-fade method); Python 575 trades +29 R PF 1.09; gate FAIL 2026-12-21 (OOS +17.7 R, holdout (figures removed))
-- [gold_trend_extension](fx_gold/gold_trend_extension.md) — 2026-12-21, GOLD M15 follow the first 2-ATR extension from EMA20 in the H1 trend (the breakouts the human skips, comment #3); Python 1,377 trades +62 R PF 1.09; gated (job 2)
-- [gold_round_break](fx_gold/gold_round_break.md) — 2026-12-21, GOLD M5 follow a close beyond a $50 / $100 round number (H4 trend option); Python $50+H4 1,037 trades +136 R PF 1.28, every half positive, off-grid placebo -120 R; tester 2024H2 +18.2 R / 127, 2026H1 +30.4 R / 327; gate job 3 FAILED on the holdout (figures removed from 2026-07-13)
-- [gold_level_break_hv](fx_gold/gold_level_break_hv.md) — 2026-12-21, GOLD M5 break of a $50 / H1 fractal / prior-day level only while M5 ATR(14) > 1.2x its 1-day mean; Python 1,792 trades +120 R PF 1.14, every half positive, 2.75/day; tester 2024H2 -6.3 R / 188, 2026H1 +42.8 R / 240 (matches Python); gate job 4 stopped without a result (tester flake); resubmitted unchanged on the human's request as v0ae80523f831 (tester 2026-03-26..09-21 +16.5 R / 224), gate job 7 PASSED (holdout from 2026-09-23 (figures removed); newest 2 windows +34,707 JPY) -> forward
-- [gold_bb_vol_break](fx_gold/gold_bb_vol_break.md) — 2026-12-22, GOLD M5 first close outside BB(20,2) with tick volume > 1.5x its 288-bar median, H4 trend; Python 1,334 trades +76 R PF 1.11; tester 2025-09..2026-03 +20.6 R / 173, 2026-03..09 +6.1 R / 193; gate job 8 FAILED (holdout from 2026-09-23 (figures removed) at vol 2.0; walk-forward 5 of 6, DSR 0.605)
-- [gold_round_asia](fx_gold/gold_round_asia.md) — 2026-12-24, GOLD M5 close through a round $50 in Asia (server 02-08), both sides, no H4 / volume; Python 651 trades +97.6 R PF 1.31 (shifted grids -78..+34 R); tester 2026-03..09 +37.4 R / 207 (mg 0: +69.6 R / 254), 2025-09..2026-03 +25.9 R / 218; gate job 20
-- [gold_asia_follow](fx_gold/gold_asia_follow.md) — 2026-12-24, GOLD follow the Asian net move at 10:00 server for up to 8 h, H1 ATR stop; Python k 0.5 560 trades +80.6 R PF 1.36; tester 2026-03..09 +14.3 R / 110 (k 0: +16.2 R / 128), 2025-09..2026-03 +8.8 R / 98; gate job 21
-- [gold_week_stretch](fx_gold/gold_week_stretch.md) — 2026-12-24, GOLD M15 close crossing 1.5 / 2 / 2.5 sigma from its one-week mean, followed, held overnight up to a day, H1 ATR stop; Python 678 trades +107.3 R PF 1.35; tester 2026-03..09 +13.7 R / 104, 2025-09..2026-03 +26.8 R / 120; gate job 24
-- [gold_slow_pool](fx_gold/gold_slow_pool.md) — 2026-12-24 (interactive), seven slow follow signals pooled in one module (20-day z, 2-day efficiency, Tuesday 10:00, inside day, prior-week / prior-day break, H4 1 sigma), held overnight up to a day, stop 0.75 x ATR(H1) so that the live account can take it; Python 1,150 trades +303.1 R PF 1.41; tester 692 trades +197.6 R PF 1.41; gate PASS 2026-12-25 (job 26, strong; standard since the research ideas count in the DSR, same day), in the forward demo
-- [gold_night_long](fx_gold/gold_night_long.md) — 2026-12-29, long at server 20:15 (Mon-Thu) when the day is above its open, held to 04:00; from the re-evaluation of near misses, human OK; long only, slow; failed the gate on the holdout, do not retry
-- [gold_h4_pause](fx_gold/gold_h4_pause.md) — 2026-12-29, H4 inside bar, then the first M15 close beyond it on the side of the D1 EMA20, held overnight up to a day; first idea under the stable research bar; Python +0.116 R / 247 since 2024, +0.036 R / 513 on 2015-2020; tester 143 trades +28.2 R PF 1.30 since 2025; failed the gate 2026-12-29 (holdout)
-- [gold_h1_stair](fx_gold/gold_h1_stair.md) — 2026-12-29, four H1 bars in a row with a higher high and a higher low on the side of the D1 EMA20, first of the day, held overnight up to a day; Python +0.214 R / 230 since 2024, -0.002 R / 385 on 2015-2020; half of its trades overlap gold_slow_pool; tester 153 trades +40.8 R PF 1.45 since 2025, sent to the gate 2026-12-29 (preview weak)
-- [gold_kama_vol](fx_gold/gold_kama_vol.md) — 2026-12-23, GOLD M15 close 0.5 ATR beyond KAMA(10,2,30) on tick volume > 1.5x, no H4 filter; Python 1,441 trades +40.9 R PF 1.06; tester 2026-03..09 +11.1 R / 189 (vol 1.2: +14.3 R / 395), 2025-09..2026-03 +11.6 R / 178; gate job 18 passed, forward
-- [gold_asia_impulse](fx_gold/gold_asia_impulse.md) — 2026-12-23, GOLD follow a one-hour move > k sigma at 03-07 server time, no H4 filter; Python k 1.25 692 trades +49 R, k 1.0 885 trades +62 R; tester 2026-03..09 +3.9 R / 162 (k 1.0: +11.6 R / 203), 2025-09..2026-03 +10.2 R / 122 but -3,730 JPY; gate job 19 passed, forward
-- [gold_week_vwap](fx_gold/gold_week_vwap.md) — 2026-12-23, GOLD busy M15 bar through / off the week-anchored VWAP, no H4 filter; Python 737 trades +37.5 R; tester 2026-03..09 +2.7 R / 110, -410 JPY; not gated
-- [gold_absorption](fx_gold/gold_absorption.md) — 2026-12-23, GOLD M15 busy bar (tick volume > 1.5x) that takes the previous low and closes in its upper half in an H4 up-trend (mirror); Python 1,617 trades +65.8 R PF 1.10, newest 180 days +5 R (below its placebo); tester 2026-03..09 +12.2 R / 163, 2025-09..2026-03 +16.5 R / 171; gate job 15 FAILED (holdout only)
-- [gold_h1_bb_follow](fx_gold/gold_h1_bb_follow.md) — 2026-12-23, GOLD first H1 close outside BB(20,2), followed; Python 800 trades +24.0 R PF 1.07, no losing half, about 1.5 sd above placebo; tester 2026-03..09 +6.4 R / 103, 2025-09..2026-03 -0.4 R / 110; gate job 16 PASSED -> forward demo
-- [gold_bb_reentry](fx_gold/gold_bb_reentry.md) — 2026-12-23, GOLD M15 close back inside BB(20,2) towards the H4 trend; a 2026-only rule: Python -10.0 R / 1,511, newest 180 days +30 R / 262; tester 2026-03..09 +24.2 R / 222, 2025-09..2026-03 +4.0 R / 169; gate job 17 PASSED -> forward demo
-- [gold_psar_vol](fx_gold/gold_psar_vol.md) — 2026-12-22, GOLD M15 Parabolic SAR flip in the H4 trend on a bar with tick volume > 1.2x its 96-bar median; Python 1,032 trades +58.6 R PF 1.13; tester 2026-03..09 +18.1 R / 138 PF 1.35, 2025-09..2026-03 +24.9 R / 126; gate job 10 PASS (holdout (figures removed)) -> forward
-- [gold_macd_vol](fx_gold/gold_macd_vol.md) — 2026-12-22, GOLD M15 MACD(12,26,9) histogram zero flip in the H4 trend with tick volume > 1.2x; Python 822 trades +45.4 R PF 1.13 (24-30 % overlap with psar_vol); tester 2026-03..09 +16.5 R / 134 PF 1.39, 2025-09..2026-03 +6.1 R / 101; gate job 11 FAIL (holdout (figures removed))
-- [gold_ichimoku_tk](fx_gold/gold_ichimoku_tk.md) — 2026-12-22, GOLD M15 Ichimoku tenkan/kijun cross outside the cloud in the H4 trend (no volume); Python 680 trades +35.3 R PF 1.12, every half positive, but random H4-direction placebos -21..+26 R; tester 2026-03..09 +9.6 R / 110, 2025-09..2026-03 +15.7 R / 110; gate job 12 FAIL (holdout (figures removed))
-- [gold_flow_imbalance](fx_gold/gold_flow_imbalance.md) — 2026-12-22, GOLD M15 signed tick volume of its M1 bars beyond +-0.4 / 0.3 on a busy bar (> 1.2x) in the H4 trend; Python 1,224 trades +51 R PF 1.10; tester 2026-03..09 +23.6 R / 160, 2025-09..2026-03 +14.9 R / 158; gate job 13 FAIL (newest 2 windows -12,107 JPY; holdout (figures removed))
-- [gold_hour_orb](fx_gold/gold_hour_orb.md) — 2026-12-22, GOLD hourly opening range (first M15 of each server hour) broken by a later M15 close with volume and H4; Python 2,054 trades +58 R PF 1.07 (mostly shared with psar_vol / level_break_vol); tester 2026-03..09 +3.8 R / 233, 2025-09..2026-03 +19.4 R / 278; gate job 14 FAIL (newest 2 windows -720 JPY; holdout (figures removed))
-- [gold_lowvol_fade](fx_gold/gold_lowvol_fade.md) — 2026-12-22, GOLD M5 fade of a BB(20,2.5) close while ATR14/ATR288 < 0.9 and ATR > 12 spreads; a 2026-only edge (Python 2024-25 lost); tester 2026-03..09 +14.5 R / 179, 2025-09..2026-03 -14.0 R / 292; gate job 9 PASSED (holdout from 2026-09-23 (figures removed); walk-forward only 1 of 6 windows positive) -> forward
-- [gold_level_break_vol](fx_gold/gold_level_break_vol.md) — 2026-12-21, GOLD M5 break of a $50 / H1 fractal level on a bar with tick volume > 1.5x its 288-bar median, H4 trend; Python 965 trades +155 R PF 1.35, every half positive; tester 2024H2 +16.7 R / 187, 2026H1 +24.4 R / 186; job 5 stopped without a result (tester flake); unchanged rules resubmitted as ve4e0663e629b (tester 2026-03-23..09-22 +12.3 R / 178 PF 1.17), gate job 6 PASSED (holdout from 2026-09-22 (figures removed); newest 2 windows +44,467 JPY) -> forward demo since 2026-12-22
-- [gold_dual_rsi_fade](fx_gold/gold_dual_rsi_fade.md) — 2026-12-21, the human's M1+M5 RSI / EMA-deviation fade with skips (comment #3), real-tick check only (0.35/day); tester 2025H2 46 trades +8.1 R
-- [gold_session_orb](fx_gold/gold_session_orb.md) — 2026-12-20, GOLD M5 London / NY 30-min opening-range breakout; failed 2026-12-21 (Python 2024-26: -23 R, PF 0.96)
-- [gold_trend_pullback](fx_gold/gold_trend_pullback.md) — 2026-12-20, GOLD M5 dip to EMA20 in the H1 trend; failed 2026-12-21 (Python 2024-26: -122 R, PF 0.89)
-- [cross_asset_20261224](fx_gold/cross_asset_20261224.md) — 2026-12-24 (interactive), other markets as filters for GOLD trades (USDJPY, EURUSD, US500, US100, SILVER M1): dollar / stocks within chance, silver-led moves faded since 2025, no lead-lag: framework change not built
-- [gold_level_break_vol_on](fx_gold/gold_level_break_vol_on.md) — 2026-12-24 (interactive), first OVERNIGHT: yes module, gold_level_break_vol entries held up to 3 days; tester over a year (2025-09-24..2026-09-23) +25.5 R (target 6) / +38.0 R (trailing) vs +38.6 R intraday: not gated
-- [technique_map](fx_gold/technique_map.md) — 2026-12-24, GOLD: checklist of the eight parts of a trade (entry, stop, target, management, after a loss, sizing, calendar), measured and untested; read before choosing ideas
-- [gold_level_break_vol_be](fx_gold/gold_level_break_vol_be.md) — 2026-12-24 (interactive), break-even exit on gold_level_break_vol, and partial profit taking on 8 forward modules: be 50 fails the pre-set drawdown rule, be 75 meets all rules (+48.1 R vs +38.5 R over a year), partial exits dropped; gate job 22 as gold_level_break_vol_be75
-- [gold_h15_be_20261224](fx_gold/gold_h15_be_20261224.md) — 2026-12-24 (interactive), break-even exit and 1.5x holding time in the tester: gold_level_break_hv fails with both, gold_bb_reentry with 270 min misses the drawdown rule by 0.14 R (human decides on the gate)
-- [old_years_20261224](fx_gold/old_years_20261224.md) — 2026-12-24 (interactive, human request), GOLD: the forward modules unchanged on XM's bars of 2015-08 .. 2020: the fast ones made nothing there, slow trend following did (week_stretch, 5 / 10-day breaks); day bars hidden among the minutes until 2018-04
-- [gold_slow_break](fx_gold/gold_slow_break.md) — 2026-12-24 (interactive, human-approved plan), GOLD 5 / 10-day channel breakout, stop 0.75 / target 8 ATR(H1), up to three days; tester +5.9 R / 37 and +46.3 R / 46, as in Python; 75 % overlap with gold_week_stretch; gate FAIL 2026-12-25 (job 25: final check period, recent windows with one more spread)
-- [early_exit_20261224](fx_gold/early_exit_20261224.md) — 2026-12-24 (interactive, human request), reacting to the price after the entry on the 10 forward modules: 28 early cuts / early profits, premise exits and a learned exit all lose R; break-even over the whole history +652 -> +577 R; letting winners run (gold_level_break_vol_run): tester over a year +48.1 R / +82,132 JPY against +48.0 R / +91,842 JPY, first half's drawdown 6.7 -> 7.2 R: fails two of the three rules fixed beforehand, not gated
-- [hold_through_releases_20261225](fx_gold/hold_through_releases_20261225.md) — 2026-12-25 (interactive, human OK to measure only), GOLD: keeping the slow modules' positions through US releases instead of closing them: 0 R a trade on both eras and on the tester's own trades, deeper drawdowns in all 8 cases; the release rule costs nothing, do not measure again
-- [external_review_20261225](fx_gold/external_review_20261225.md) — 2026-12-25 (interactive, human request), GOLD: another AI's review checked against the gate logs: the bundle bets on movement in either direction, not on a rising market (2026: sells +251 R, buys +122 R; weak when gold is flat); a same-side cap does not help with 3 live modules either; do not propose again: bundle-wide lot multiplier, lower tier for buy-only modules; human decisions 2026-12-25: a live version whose trades vary by 1.5 R or more (today only gold_slow_pool) leaves at 25 R below its best instead of 15 R; the ideas research tried count in the DSR of the evidence tier (4 forward modules one tier lower); at most 3 live modules stays: account halts grow mainly with the summed risk, not with correlation, and more capital alone does not reduce them
-- [world_survey_20261225](fx_gold/world_survey_20261225.md) — 2026-12-25 (interactive, human-approved plan), GOLD: what the world's sources claim about gold (papers, banks, forums in ten languages) and eleven ideas from outside gold's own prices, all dropped; data warnings (calendar forecasts, XM hourly clock)
-- [prereg_20261225](fx_gold/prereg_20261225.md) — 2026-12-25, GOLD: the rules and pass lines of those ideas, committed before any was measured; a form to reuse
-- [other_markets_20261225](fx_gold/other_markets_20261225.md) — 2026-12-25 (interactive), GOLD: the rules of gold_slow_pool and gold_week_stretch on 49 other markets: no better than random timing, so their profit is gold's own or luck; "moves last for days" is not a general mechanism and no reason for a new idea
-- [xm_symbols_20261226](fx_gold/xm_symbols_20261226.md) — 2026-12-26 (interactive): which XM markets fit daily AI research: crude oil first, major FX second (public dated material, low cost); US stocks fit best but cost half a day's range on XM; the research runs get prices and a calendar only, no text; the fast GOLD rules earn nothing on 5 other markets
-- [jp225_data_design_20261227](fx_gold/jp225_data_design_20261227.md) — 2026-12-27 (interactive): JP225Cash# M1 usable from 2018, real ticks only from 2025-07-21, morning spreads wider than the M1 record; design of a separate daily JP225 research (Python only, 60 ideas / 8 weeks, then stop): waiting for the human
-- [fx_majors_design_20261228](fx_gold/fx_majors_design_20261228.md) — 2026-12-28 (interactive): the major currencies as one group: XM's FX M1 bars hold hourly and whole-day bars until 2018-09-27 (usable from 2018-10; they tell the close early), real ticks from 2022-01-03; costs, central-bank texts, findable effect sizes, design of the daily research at 10:30 (5 pairs, 40 ideas / 8 weeks / 4 seals, then stop): on since 2026-12-28 (human), rules in `agents/rules/majors.md`
-- [majors/ideas](majors/ideas.md) — major currencies lane: queue and result of every idea (since 2026-12-29)
-- [oil_prereg_20261226](fx_gold/oil_prereg_20261226.md) — 2026-12-26 (interactive): crude oil, ten rules on stocks, rigs and speculators' positions, fixed beforehand and measured once: 0 of 10 passed, oil dropped; text and surprises against the market forecast were not tested
-- [tech_markets_prereg_20261226](fx_gold/tech_markets_prereg_20261226.md) — 2026-12-26 (interactive): common trend pullbacks and breakouts, H1 and D1, on 39 markets outside gold (JP225 included), markets picked early and checked late: 0 of 4 passed; good markets do not stay good, only cheap ones stay less bad
-- [trend_wide_prereg_20261227](fx_gold/trend_wide_prereg_20261227.md) — 2026-12-27 (interactive): slow trend following over 34 XM markets judged as one portfolio, 18 years: 0 of 2 passed, near zero before costs; unrelated to bundle v1 but adds nothing; lots at 300,000 JPY
-- [fomc_text_prereg_20261226](fx_gold/fomc_text_prereg_20261226.md) — 2026-12-26 (interactive): wording changes of 137 Fed statements read by Claude against gold: 0 of 4 rules passed (policy wording, 20 days: t 2.11, needed 2.24); the reading matches the first reaction; next only with other texts
-- [fomc_minutes_speeches_prereg_20261226](fx_gold/fomc_minutes_speeches_prereg_20261226.md) — 2026-12-26 (interactive): the same reading and rules on 133 FOMC minutes and 72 chair speeches: 0 of 4 passed (best t 1.23, needed 2.50; the policy rule that was close on the statements: 0.25); Fed texts are closed
-- [prereg_20261226_bundle](fx_gold/prereg_20261226_bundle.md) — 2026-12-26 (interactive): bundles of rare GOLD rules picked for a high win rate out of 9,632, picked on the past and checked on the next half-year: 83 % wins became 71 %, +0.004 R a trade, dropped
-- [gold_level_break_vol_x](fx_gold/gold_level_break_vol_x.md) — 2026-12-23 (interactive), exits of gold_level_break_vol (stop 1.0 / target 3, stop 1.5 / target 6); Python M1 looked +30-45 % better, tester 2026-03-24..09-23 worse (+7.0 R / +8.8 R vs +14.8 R): not gated
+- [Hyperliquid](markets/hyperliquid.md) — reference — fees, funding, limits, data quirks (HL lane stopped since 2026-12-23)
+- [HL builder-code fills](markets/hl_builder_fills.md) — data — retail flow by front-end app; 4 builders since 2025-12; first test (R10 fade) dropped
+- [moomoo証券 (US equities)](markets/moomoo.md) — reference — US stocks only, costs and data caveats (lane paused since 2026-12-22)
+- [MT5 / XM Trading (FX, CFDs)](markets/mt5.md) — reference — bridges, the Python engine and its demo lab, the FX gate (engine and FX research stopped since 2026-12-23)
+- [GOLD EA lane](markets/gold_ea.md) — running — MQL5 modules: MT5 tester gate, forward demo, live only by a human; [old plans and reviews](markets/gold_ea_history.md) (not in force); [本番の手順書](markets/gold_live_runbook.md) for the human
+
+## GOLD: where to start
+- [Backlog](fx_gold/backlog.md) — queue — untested ideas, ideas on hold, bundle candidates
+- [Measured ideas](fx_gold/backlog_done.md) — record, long — grep it before proposing an idea, do not read it whole
+- [Technique map](fx_gold/technique_map.md) — checklist — the eight parts of a trade, measured and untested
+- [Trader notes](fx_gold/trader_notes.md) — reference — what the human's comments taught
+- [Use of the hidden periods](fx_gold/hidden_use.md) — record — whoever looks at hidden days adds a line, no results
+- [Bundle v1](fx_gold/bundle_v1.md) — running, record only — 12 modules frozen on 2026-12-27, first look 2027-03-29, nothing in between
+
+## GOLD: modules on the forward demo (12, state of 2026-12-29)
+- [gold_level_break_hv](fx_gold/gold_level_break_hv.md) — M5 break of a $50 / H1 swing / prior-day level while volatility is high
+- [gold_level_break_vol_be75](fx_gold/gold_level_break_vol_be.md) — M5 break of a $50 / H1 level on a busy bar, H4 trend, break-even exit at 75 % (replaced gold_level_break_vol)
+- [gold_round_asia](fx_gold/gold_round_asia.md) — M5 close through a round $50 in Asian hours, both sides
+- [gold_asia_follow](fx_gold/gold_asia_follow.md) — 10:00 server, with the Asian net move, up to 8 h
+- [gold_asia_impulse](fx_gold/gold_asia_impulse.md) — with a one-hour move beyond 1 sigma at 03-07 server time
+- [gold_h1_bb_follow_h](fx_gold/gold_h1_bb_follow_h.md) — first H1 close outside the Bollinger band, followed for up to 6 h, break-even exit (replaced gold_h1_bb_follow)
+- [gold_kama_vol](fx_gold/gold_kama_vol.md) — M15 close 0.5 ATR beyond KAMA on a busy bar
+- [gold_psar_vol](fx_gold/gold_psar_vol.md) — M15 Parabolic SAR flip in the H4 trend on a busy bar
+- [gold_bb_reentry](fx_gold/gold_bb_reentry.md) — M15 close back inside the Bollinger band towards the H4 trend; works in 2026 only
+- [gold_lowvol_fade](fx_gold/gold_lowvol_fade.md) — M5 fade of a Bollinger 2.5 sigma close in quiet hours; works in 2026 only
+- [gold_week_stretch](fx_gold/gold_week_stretch.md) — M15 close 1.5 / 2 / 2.5 sigma from the one-week mean, followed overnight
+- [gold_slow_pool](fx_gold/gold_slow_pool.md) — seven slow follow signals in one module, overnight, break-even exit
+
+## GOLD: modules not on the demo (do not retry the same rule)
+- [gold_level_break_vol](fx_gold/gold_level_break_vol.md) — passed, replaced on 2026-12-24 by its break-even version
+- [gold_h1_bb_follow](fx_gold/gold_h1_bb_follow.md) — passed, replaced on 2026-12-24 by gold_h1_bb_follow_h
+- [gold_h1_stair](fx_gold/gold_h1_stair.md) — gate failed 2026-12-29 — four H1 bars with higher highs and lows on the D1 side
+- [gold_h4_pause](fx_gold/gold_h4_pause.md) — gate failed 2026-12-29 — break of an H4 inside bar on the D1 side
+- [gold_night_long](fx_gold/gold_night_long.md) — gate failed 2026-12-29 — long overnight after an up day
+- [gold_slow_break](fx_gold/gold_slow_break.md) — gate failed 2026-12-25 — 5 / 10-day channel breakout, up to 3 days
+- [gold_absorption](fx_gold/gold_absorption.md) — gate failed — busy bar that takes the previous low and closes high, H4 trend
+- [gold_bb_vol_break](fx_gold/gold_bb_vol_break.md) — gate failed — first close outside the Bollinger band on a busy bar, H4 trend
+- [gold_flow_imbalance](fx_gold/gold_flow_imbalance.md) — gate failed — signed tick volume on a busy bar, H4 trend
+- [gold_hour_orb](fx_gold/gold_hour_orb.md) — gate failed — break of the first M15 bar of each hour
+- [gold_ichimoku_tk](fx_gold/gold_ichimoku_tk.md) — gate failed — tenkan / kijun cross outside the cloud, H4 trend
+- [gold_macd_vol](fx_gold/gold_macd_vol.md) — gate failed — MACD histogram flip on a busy bar, H4 trend
+- [gold_round_break](fx_gold/gold_round_break.md) — gate failed — close beyond a $50 / $100 number all day (the Asian version passed)
+- [gold_trend_extension](fx_gold/gold_trend_extension.md) — gate failed — first 2-ATR extension followed in the H1 trend
+- [gold_trend_overshoot](fx_gold/gold_trend_overshoot.md) — gate failed — 2-ATR overshoot faded in the H1 trend direction
+- [gold_week_vwap](fx_gold/gold_week_vwap.md) — not gated — busy bar through / off the week VWAP
+- [gold_dual_rsi_fade](fx_gold/gold_dual_rsi_fade.md) — not gated — the human's M1 + M5 RSI fade; too few trades, sensitive to the threshold
+- [gold_asia_breakout](fx_gold/gold_asia_breakout.md) — not gated — Asian range broken at the London open; one test, one trade a day
+- [gold_round_asia_h](fx_gold/gold_round_asia_h.md) — not gated — gold_round_asia held 180 min: no real difference
+- [gold_level_break_vol_x](fx_gold/gold_level_break_vol_x.md) — not gated — other stops / targets: better in Python, worse in the tester
+- [gold_level_break_vol_on](fx_gold/gold_level_break_vol_on.md) — not gated — the same entries held overnight: no better than intraday
+- [gold_h15_be_20261224](fx_gold/gold_h15_be_20261224.md) — not gated — 1.5x holding time and break-even exit on two modules
+- [gold_session_orb](fx_gold/gold_session_orb.md) — failed in Python — London / NY 30-minute opening range
+- [gold_trend_pullback](fx_gold/gold_trend_pullback.md) — failed in Python — M5 dip to EMA20 in the H1 trend
+
+## GOLD: studies and tests (closed: do not repeat with other numbers)
+On hold, one unchanged look each about 2027-03:
+- [Triangle](fx_gold/prereg_20261226_triangle.md) — on hold — break of a line that capped the price; two pass lines missed narrowly
+- [Recent past only](fx_gold/prereg_20261227_recent.md) — failed — rules chosen on the last weeks and chosen again: 0 R since 2025; one look planned
+
+How research and the bars work:
+- [old_years_20261224](fx_gold/old_years_20261224.md) — the modules on 2015-2020: fast ones made nothing, slow trend following did
+- [prereg_20261228_robust_gate](fx_gold/prereg_20261228_robust_gate.md) — in force — new ideas must be stable instead of high; up to 364 days on the demo
+- [prereg_20261227_funnel](fx_gold/prereg_20261227_funnel.md) — how strict each gate condition is; short windows mostly measure luck; two "who loses" ideas failed
+- [prereg_20261227_design](fx_gold/prereg_20261227_design.md) — why a bundle is judged on new days instead of single modules
+- [external_review_20261225](fx_gold/external_review_20261225.md) — another AI's review checked: the modules bet on movement in either direction; at most 3 live modules
+- [prereg_20261225](fx_gold/prereg_20261225.md) — form of a preregistration to reuse (the eleven outside ideas)
+- [roadmap_20261223](fx_gold/roadmap_20261223.md) — finished — plan of 2026-12-23 (exits, releases, screen, overnight, silver)
+
+Exits, sizing, management:
+- [early_exit_20261224](fx_gold/early_exit_20261224.md) — failed — 28 early cuts / early profits and letting winners run
+- [hold_through_releases_20261225](fx_gold/hold_through_releases_20261225.md) — failed — keeping positions through US releases
+- [prereg_20261227_small_target](fx_gold/prereg_20261227_small_target.md) — failed — small targets and wider stops
+- [prereg_20261228_exit_judgement](fx_gold/prereg_20261228_exit_judgement.md) — failed — a score for each trade, exits at chart levels; weak lead for size: the day after a quiet day
+- [prereg_20261228_double_entry](fx_gold/prereg_20261228_double_entry.md) — failed — a second position when another signal is lit
+- [prereg_20261229_hours](fx_gold/prereg_20261229_hours.md) — failed — the 12 modules only in their good hours
+- [prereg_20261227_sides](fx_gold/prereg_20261227_sides.md) — failed — longs and shorts chosen apart; both sides offset each other
+
+Entries, patterns, filters:
+- [prereg_20261226_zones](fx_gold/prereg_20261226_zones.md) — failed — horizontal zone, then rejection candle, then indicator
+- [prereg_20261226_patterns](fx_gold/prereg_20261226_patterns.md) — failed — 10 chart patterns x timeframes; breaks beat bounces, the shape adds little
+- [prereg_20261226_combo](fx_gold/prereg_20261226_combo.md) — failed — capped lines / triangles added to gold_slow_pool and be75
+- [prereg_20261226_pullback](fx_gold/prereg_20261226_pullback.md) — failed — the human's trend dip buying in 72 forms, and six untested techniques
+- [prereg_20261226_volume](fx_gold/prereg_20261226_volume.md) — failed — 17,556 volume / indicator conditions, as many hits as chance
+- [prereg_20261226_bundle](fx_gold/prereg_20261226_bundle.md) — failed — bundles of rare rules picked for a high win rate
+- [prereg_20261227_trade_review](fx_gold/prereg_20261227_trade_review.md) — failed — near misses reviewed trade by trade; how to do such a review
+- [prereg_20261227_wait_indicators](fx_gold/prereg_20261227_wait_indicators.md) — failed — waiting for indicators, other views, a bundle of strict versions
+- [prereg_20261229_reeval](fx_gold/prereg_20261229_reeval.md) — closed — 69 near misses against the new bar: about as many pass as by luck
+- [prereg_20261228_human_eye](fx_gold/prereg_20261228_human_eye.md) — not shown — the human's eye on 160 hidden charts
+- [prereg_20261229_ai_eye](fx_gold/prereg_20261229_ai_eye.md) — not shown — the AI's eye on 320 hidden charts
+
+Outside gold's own prices:
+- [world_survey_20261225](fx_gold/world_survey_20261225.md) — failed — eleven ideas from options, COT, rates, ETF flows, other markets; data warnings
+- [cross_asset_20261224](fx_gold/cross_asset_20261224.md) — failed — dollar, stocks, silver as filters
+- [other_markets_20261225](fx_gold/other_markets_20261225.md) — slow_pool / week_stretch rules on 49 other markets: no better than random
+- [prereg_20261227_transfer](fx_gold/prereg_20261227_transfer.md) — failed — the 12 modules adjusted to 26 XM markets
+- [fomc_text_prereg_20261226](fx_gold/fomc_text_prereg_20261226.md) — failed — wording of Fed statements
+- [fomc_minutes_speeches_prereg_20261226](fx_gold/fomc_minutes_speeches_prereg_20261226.md) — failed — wording of minutes and chair speeches
+
+## Other XM markets (Python research only)
+- [Nikkei 225 ideas](jp225/ideas.md) — running since 2026-12-28 — queue and results; [data and design](fx_gold/jp225_data_design_20261227.md)
+- [Major currencies ideas](majors/ideas.md) — running since 2026-12-29 — queue and results; [data and design](fx_gold/fx_majors_design_20261228.md)
+- [xm_symbols_20261226](fx_gold/xm_symbols_20261226.md) — survey — which XM markets fit daily AI research
+- [oil_prereg_20261226](fx_gold/oil_prereg_20261226.md) — failed — crude oil, ten rules on stocks, rigs and positions
+- [tech_markets_prereg_20261226](fx_gold/tech_markets_prereg_20261226.md) — failed — trend pullbacks and breakouts on 39 markets
+- [trend_wide_prereg_20261227](fx_gold/trend_wide_prereg_20261227.md) — failed — slow trend following over 34 markets as one portfolio
 
 ## Methods
 - [Backtesting & gate](methods/backtesting.md) — reference — timing, costs, WFO, DSR, known biases
@@ -80,7 +127,8 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [Wallet forensics](methods/wallet_forensics.md) — procedure — W2: find a winning HL wallet's *trigger* with `research/wallet_forensics.py`, then screen it on Binance; usable from ~2027-01-20
 
 ## Edges (live / paper / candidate)
-- (none)
+- GOLD: the modules on the forward demo above. Other domains: none
+- [ann_krw_listing_fade: next step](decisions/ann_krw_next.md) — decision material of 2026-12-09 for the human (HL lane, stopped)
 
 ## Failed / rejected ideas
 - [fx_index_dip_buy](failed/fx_index_dip_buy.md) — rejected 2026-12-20 — FX: 指数CFD 9本の押し目買い（RSI14 が低い日から数日買い、逆ボラ配分、買いのみ）。OOS +74 %（レバレッジなし）、SR 0.49、DSR 0.62、5/6 期間、直近1年 +9.1 %、401 回だが、ランダム売買比較 p 0.054 で不合格。ゲートは指数 CFD のスワップを課金しておらず（年 3 % 前後の負担）実際はさらに弱い
@@ -96,9 +144,9 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [xs_funding_carry_neutral](failed/xs_funding_carry_neutral.md) — rejected — dollar-neutral XS funding carry: funding +6.8% eaten by 5% costs, DSR 0.32
 - [fade_pump_top2](failed/fade_pump_top2.md) — rejected — short the top-2 winners vs BTC: OOS −15.2%, DSR 0.38, DD −72%. Wins 63% of trades but squeezes kill it; the reversal edge does not survive concentration.
 - [tsmom_majors](failed/tsmom_majors.md) — rejected — BTC/ETH time-series momentum: OOS −5.7%, SR −0.04, DSR 0.17. IS +43%, but the best lookback keeps changing, so WFO picks the wrong one.
-
 - [fx_us_preholiday](failed/fx_us_preholiday.md) — rejected 2026-12-21 — FX: 米国指数 CFD 3 本を米国の祝日前の最後の営業日だけ買う。OOS +3.2 %（レバレッジなし）、SR 0.13、DSR 0.68、5/6 期間、369 回、ランダム売買比較 p 0.005 だが、コスト 2 倍で −11.3 %、直近1年 −0.08 % で不合格（1 回 約 15 bps の値上がりをスプレッドとスワップ 約 12 bps が食う）
 - [fx_btc_breakout](failed/fx_btc_breakout.md) — rejected 2026-12-23 — FX: BTCUSD の CFD を高値更新（20 / 55 日）で買うだけの順張り。OOS +1984 %（12 年、レバレッジなし）、SR 1.14、DSR 0.999、71 回だが、直近1年 -6.27 % と 4/6 期間で不合格。利益の大半は 2020 年ごろまで
+
 ## Sources
 - [Qiita Advent Calendar 2026 botter](sources/qiita_advent_2026.md) — read 2026-12-12 — 21 articles checked against our record; one new screen (`funding_spike_follow`, dropped); maker-fill adverse selection and placebo-date ideas; S2-22 quarterly anomaly pending
 - [Edge-source survey of botters (report 2026-12-15)](sources/edge_report_2026-12-15.md) — read 2026-12-15 — 10 ideas checked against our record: funding×OI, naive MM and carry not adopted (dead); HL constants ledger written; mark–oracle dead; H1b, W3 and W4 pre-registered for `positions`; do-not-re-propose index added to hypotheses.md
@@ -106,28 +154,5 @@ One line per page: `- [title](path) — status — one-line takeaway`. Keep this
 - [nomi_po4 2026-12 (X + note)](sources/nomi_po4_2026-12.md) — read 2026-12-15 — "take over watched wallets' edges" → W2 wallet forensics adopted; oracle-lag, backrun and liquidation ideas already covered or out of scope; exploration returns are falling
 
 ## Logs
-- [Screened hypotheses](hypotheses.md) — one line per hypothesis file: mechanism, best exploration, decision
+- [Screened hypotheses](hypotheses.md) — one line per hypothesis: mechanism, best exploration, decision
 - [Research log](research_log.md) — dated notes per agent run, incl. quick checks that never reached the gate
-- [gold_h1_bb_follow_h](fx_gold/gold_h1_bb_follow_h.md) — 2026-12-24, GOLD gold_h1_bb_follow entries with holding 240 / 360 min x break-even exit; tester 2026-03..09 +13.2 R / 125 (today +11.7 R / 124), 2025-09..2026-03 +2.6 R / 130; gate job 23
-- [gold_round_asia_h](fx_gold/gold_round_asia_h.md) — 2026-12-24, GOLD gold_round_asia held 180 instead of 120 min; one year +99.2 R against +95.6 R, not gated (no real difference)
-- [GOLD horizontal zones 2026-12-26](fx_gold/prereg_20261226_zones.md) — human's idea: zone, then a rejection candle, then an indicator; 0 of 16 cells passed, the zones beat shifted places in 2015-2020 only
-- [GOLD ascending triangle 2026-12-26](fx_gold/prereg_20261226_triangle.md) — human's chart: break of a line that capped the price; 72 settings tuned, the chosen one +0.38 R / 149 since 2025 but two pass lines missed narrowly: on hold until about 2027-03
-- [GOLD chart patterns 2026-12-26](fx_gold/prereg_20261226_patterns.md) — human's request: 10 patterns x 4 timeframes x 11 break / bounce judgements x 2 exits; 0 of the 3 chosen passed; breaks beat bounces, longer bars beat shorter ones, the shape adds little
-- [GOLD volume and indicators 2026-12-26](fx_gold/prereg_20261226_volume.md) — human's request: 19 volume and 37 indicator conditions, alone, in pairs and learned together, on line breaks, patterns, gold_slow_pool and be75 (17,556 combinations); 0 passed, as many good-looking ones as chance gives; nothing on 49 other markets either; compare inside era x side, not inside a quarter
-- [GOLD: design of the search itself 2026-12-27](fx_gold/prereg_20261227_design.md) — human's request, five sessions discussed it: judge an equal bundle of 5 kinds of bets only on prices after a freeze date, not single modules; component checks with rules fixed before; even the bundle needs years when its edge is modest; a proposal, nothing changed
-- [GOLD: longs and shorts apart 2026-12-27](fx_gold/prereg_20261227_sides.md) — human's idea, 0 of 5 passed: choosing, shaping or dropping a side apart does not beat both sides together; net of the market the shorts of bundle v1 are about as good as its longs and offset them (weekly corr -0.3)
-- [GOLD の束 v1](fx_gold/bundle_v1.md): 2026-12-27 に固定した 12 本の束。12-28 の週から採点（記録だけ）、初回の判定は 2027-03-29
-- [GOLD の基準の厳しさ](fx_gold/prereg_20261227_funnel.md): 2026-12-27 の見直し。関門ごとの本物と偽物の通過率、短い期間の条件 2 つは運の方が大きい。「損をする人」の案 2 つは不合格
-- [GOLD modules on other XM markets 2026-12-27](fx_gold/prereg_20261227_transfer.md) — human's idea: the 12 modules adjusted (clock, bar length, round step, costs) to 26 markets incl. BTC / ETH: 412 versions, 2 BTC pairs kept, both failed the one confirmation; before costs almost nothing; gold's own idle time measured (26.5 % of its open hours)
-- [GOLD rebuilt on the recent past 2026-12-27](fx_gold/prereg_20261227_recent.md) — human's idea: choose rules on the last weeks only, trade, choose again; 13 / 4 weeks made 0.000 R since 2025, shorter windows are worse, re-tuning slow_pool and be75 lost to leaving them alone
-- [GOLD: near misses reviewed trade by trade 2026-12-27](fx_gold/prereg_20261227_trade_review.md) — human's request: 108 trades of 4 near misses looked at on charts, 14 ideas to wait, skip, leave or enter again counted on 2015-17 + 2024; 2 confirmed once on the other years, 0 passed; waiting loses more winners than losers; how to do such a review again
-- [GOLD: waiting for indicators, other views, a bundle of strict versions 2026-12-27](fx_gold/prereg_20261227_wait_indicators.md) — human's request: 38 waiting signals and 21 views (other markets, rates, calendar, place) on 4 near misses, 502 versions: signals no better than waiting the same time without them; 0 of 3 confirmed; 8 strict versions as one bundle: a little better than the four rules, not beyond chance (t 0.76), acts like 4 of 8
-- [GOLD: small targets and wider stops 2026-12-27](fx_gold/prereg_20261227_small_target.md) — human's idea: 1 in 5 stopped trades would have won with a 3x stop, but the bigger losses cancel it (14,560 stops, difference 0.00); small targets raise the win rate and shorten losing runs but cut the total; exits 0 of 2, 7 new small-target entries 0 of 7
-- [GOLD: chance of each trade, chart levels for exits 2026-12-28](fx_gold/prereg_20261228_exit_judgement.md) — human's two ideas: a 15-item score does not tell winners from losers (win rate 50 % in every third), stops / targets at swings, lines and Fibonacci no better than any line at the same distance (64 forms); 0 of 3 passed; a weak lead for size: trades after a quiet day
-- [GOLD: second position when another signal is lit 2026-12-28](fx_gold/prereg_20261228_double_entry.md) — human's idea on the 12 modules: cloud break alone just missed (t 2.49), two or more of three signals passed (t 3.66, +0.055 R a trade) but in yen at the same drawdown no better than now; the one look at 2021-2023 (9 suitable modules, pass / fail only) FAILED: closed
-- [GOLD: the 12 modules only in their good hours 2026-12-29](fx_gold/prereg_20261229_hours.md) — human's idea: bands picked by past win rate or mean R, costly hours dropped, London / New York opens only: 5 of 5 failed (t -0.01 to +0.88, needed 2.7); the best band's win rate falls from 55.7 % to 50.5 % in the next quarter. Closed
-- [GOLD: the human's own eye on hidden charts 2026-12-28](fx_gold/prereg_20261228_human_eye.md) — 160 past entries of the 12 modules rated "runs" / "doubtful": 85 right (needed 91), not shown; answers stable (16 of 20), a momentum view; a copy of the answers is a weak lead for size (+0.08 R between thirds)
-- [GOLD: the AI's eye on hidden charts 2026-12-29](fx_gold/prereg_20261229_ai_eye.md) — 320 past entries of the 12 modules read by the AI as a discretionary trader: 161 right (needed 175), not shown; do not rerun with another prompt or model
-- [GOLD: stable instead of high, 52 weeks on the demo 2026-12-28](fx_gold/prereg_20261228_robust_gate.md) — human's decision: a new idea needs 70 % of the random draws (was 90 %), two thirds of its half years above 0 and neighbouring settings with a mean t above 0.5; a version may stay 364 days on the demo (was 120 / 180); evidence from 34,776 rules (+0.012 R a trade against the old bar, expect half) and its weak points
-- [GOLD: near misses against the new bar 2026-12-29](fx_gold/prereg_20261229_reeval.md) — human's request: 69 near misses once more, 28 pass, but 26 would by luck after the same selection; 20 are the trades we already have; left: night long after an up day (239), z288, ATR jump, flag (bundle); do not repeat, human decides about the demo
-- [GOLD: use of the hidden periods](fx_gold/hidden_use.md) — how often the newest 90 days and 2021-2023 were looked at outside the gate's own count, one line each, no results; whoever looks adds a line
