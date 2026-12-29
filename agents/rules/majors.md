@@ -10,7 +10,7 @@
 - **One judge**: `botterter fx majors test strategies/majors/mj_<idea>.py` (`src/botterter/fx/majors/lab.py`). It alone measures what a rule earns. Pass lines and costs: `config/fx_majors.yaml`.
 - **Every measured version is a trial** (`state/majors/registry.sqlite`, append-only), also one changed number. At most 2 a run.
 - **It ends by itself** at 40 trials, 8 weeks after the first one or 4 seals, whichever comes first. Only the human restarts it (the limits in `config/fx_majors.yaml`).
-- **Seen before on hourly bars, 2021-12 to 2025-12**: buying before the Tokyo fixing on 五十日, the return after London 16:00, the break of Tokyo's range, crosses that went too far (all without a pass). An idea of these kinds has the KIND `fixing` or `seen_h1`; the seal then judges it on 2015-2016 alone. Calling it anything else is cheating the count.
+- **Seen before on hourly bars, 2021-12 to 2025-12**: buying before the Tokyo fixing on 五十日, the return after London 16:00, the break of Tokyo's range, crosses that went too far (all without a pass). An idea of these kinds has the KIND `fixing` or `seen_h1`; the seal then judges it on 2015-2016 alone. The same goes for the mirror image of such a rule, and for one narrowed to certain hours, days or pairs. Calling it anything else is cheating the count.
 - **Closed, do not measure again**: daily trends, pullbacks, breakouts, month ends, currency strength and candle shapes on daily bars (2007-2025); GOLD's modules moved to the pairs; the Fed's words. See `wiki/hypotheses.md` `fx:` and `wiki/fx_gold/`.
 - **Central-bank texts are not part of the lane yet.** Never score a past text or event from memory: you know what the market did next.
 - Posts go to GOLD's channel and app, marked 主要通貨.
