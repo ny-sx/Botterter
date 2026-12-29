@@ -118,6 +118,7 @@ Outside gold's own prices:
 ## Other XM markets (Python research only)
 - [Nikkei 225 ideas](jp225/ideas.md) — running since 2026-12-28 — queue and results; [data and design](fx_gold/jp225_data_design_20261227.md)
 - [Major currencies ideas](majors/ideas.md) — running since 2026-12-29 — queue and results; [data and design](fx_gold/fx_majors_design_20261228.md)
+- [ai_process_20261229](fx_gold/ai_process_20261229.md) — decided — seven ideas to use AI better in the GOLD research process
 - [xm_symbols_20261226](fx_gold/xm_symbols_20261226.md) — survey — which XM markets fit daily AI research
 - [oil_prereg_20261226](fx_gold/oil_prereg_20261226.md) — failed — crude oil, ten rules on stocks, rigs and positions
 - [tech_markets_prereg_20261226](fx_gold/tech_markets_prereg_20261226.md) — failed — trend pullbacks and breakouts on 39 markets
