@@ -85,6 +85,25 @@ def test_supervise_restarts_a_crashed_task_and_alerts():
     assert len(alerts) == 2 and all("flaky" in a["text"] and "boom" in a["text"] for a in alerts)
 
 
+@pytest.mark.parametrize("name", ["jp225_watch", "majors_watch", "ai_trader_watch"])
+def test_a_crash_of_a_watch_that_posts_with_gold_is_told_there(name):
+    import asyncio
+
+    from botterter.ops.app import supervise
+
+    async def crash():
+        raise RuntimeError("boom")
+
+    async def main():
+        q = asyncio.Queue()
+        t = asyncio.create_task(supervise(name, crash, q, base_delay=60))
+        told = await q.get()
+        t.cancel()
+        return told
+    ev = asyncio.run(asyncio.wait_for(main(), 5))
+    assert ev["domain"] == "gold" and "boom" in ev["text"]
+
+
 @pytest.mark.parametrize("name, stops", [("autofix_watch", "マージのあとの push と再起動"), ("discord", "Discord の通知とボタン"),
                                          ("monitor", "バックアップ")])
 def test_a_crash_that_the_gold_lane_feels_is_told_there_too(name, stops):

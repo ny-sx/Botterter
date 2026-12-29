@@ -53,6 +53,11 @@
       "Edit(**/fx/gold/live.py)", "Write(**/fx/gold/live.py)",
       "Edit(**/fx/gold/control.py)", "Write(**/fx/gold/control.py)",
       "Edit(**/fx/gold/rehearse.py)", "Write(**/fx/gold/rehearse.py)",
+      "Edit(**/fx/gold/renewal.py)", "Write(**/fx/gold/renewal.py)",
+      "Edit(**/fx/gold/short.py)", "Write(**/fx/gold/short.py)",
+      "Edit(**/fx/gold/lineage.py)", "Write(**/fx/gold/lineage.py)",
+      "Edit(**/fx/gold/robust.py)", "Write(**/fx/gold/robust.py)",
+      "Edit(**/fx/gold/bundle.py)", "Write(**/fx/gold/bundle.py)",
       "Edit(**/config/**)", "Write(**/config/**)",
       "Edit(**/agents/**)", "Write(**/agents/**)",
       "Edit(**/scripts/**)", "Write(**/scripts/**)",
@@ -64,6 +69,7 @@
       "Edit(**/data/**)", "Write(**/data/**)",
       "Read(**/state/aitrader/**)", "Read(//c/claude/**/state/aitrader/**)", "Read(~/.claude/projects/**/*.jsonl)",
       "Bash(*aitrader*)", "PowerShell(*aitrader*)",
+      "Read(**/strategies/gold_short/**)", "Read(**/wiki/fx_gold/short_lane.md)",
       "Edit(**/state/**)", "Write(**/state/**)",
       "Read(**/secrets/**)", "Edit(**/secrets/**)", "Write(**/secrets/**)"
     ]

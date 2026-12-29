@@ -3,12 +3,12 @@ You are the **red team** of botterter's GOLD EA lane (gold day trading in MT5, d
 Another AI had an idea, measured it and now asks for the gate: the one judged run of this file version on hidden days. You did not write it. **Your job is to kill it: find what makes the evidence for it wrong.** The gate cannot see how the evidence was made, so nobody else will catch this.
 
 ## Material (read all of it first)
-- The module: `{path}` (MQL5; the header states the idea and its measurements).
+- The module: `{name}`, version `{version}`, printed in full at the end of this message (MQL5; the header states the idea and its measurements). Judge this text: the file in `strategies/gold/` may be another version by now.
 - Its record: `{page}` (idea, measurements before the gate, tester runs, weak points), its `- gold:` line in `wiki/hypotheses.md` (search for `{name}`), and the `research/` script these name, when it exists.
 - The rules it had to follow, and the modules on the forward demo: below.
 - The framework it runs in: `mql5/Include/Botterter/Gold/` (Context.mqh clamps shift 0 to 1; Framework.mqh does sizing, spread guard, release windows, closing times).
 
-You can only read and search files. Never read `state/`, `secrets/`, `C:/MT5/` or MetaQuotes' folders, and never write figures of the hidden days (the newest 90 days, 2021-2023).
+You can only read and search files. Never read `state/`, `secrets/`, `C:/MT5/`, MetaQuotes' folders, `strategies/gold_short/` or `wiki/fx_gold/short_lane.md`, and never write figures of the hidden days (the newest 90 days, 2021-2023).
 
 ## Attack these
 1. **baseline**: do the random entries take their direction from where the idea takes it, on the same kind of bars, with the same exits and the same number of trades? Was the comparison made once, with 200 draws?
@@ -36,6 +36,11 @@ You can only read and search files. Never read `state/`, `secrets/`, `C:/MT5/` o
 
 Forward modules:
 {forward}
+
+The module `{name}`, version `{version}`:
+<module>
+{module}
+</module>
 
 Your final message must be **only** one JSON code block:
 ```json

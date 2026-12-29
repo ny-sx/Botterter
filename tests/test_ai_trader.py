@@ -513,6 +513,9 @@ def test_health_and_the_message_to_the_human(tmp_path):
     asyncio.run(go())
     said = [q.get_nowait()["text"] for _ in range(q.qsize())]
     assert len(said) == 2 and "動いていません" in said[0] and "また動き始めました" in said[1]
+    (tmp_path / "config/ai_trader.yaml").write_text("a: [1\n", encoding="utf-8")         # half saved: told, no crash
+    asyncio.run(watch.tick(jst("2027-01-05 14:10")))
+    assert "動いていません" in q.get_nowait()["text"]
 
 
 def test_a_broken_record_is_an_error_and_not_an_empty_one(tmp_path):

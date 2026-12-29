@@ -62,6 +62,7 @@ def _forward_list(root: Path) -> str:
 def check(settings: Settings, name: str, version: str, root: Path | None = None,
           claude_cmd: list[str] | None = None) -> dict:
     """One check of one version. Its answer (parse), or {"verdict": "error", "evidence": why}; with id and cost."""
+    from ..fx.gold.mql import load_pinned
     from ..fx.gold.settings import paths
     from .research import _run_claude, find_claude, gold_data_env, research_env
 
@@ -72,9 +73,10 @@ def check(settings: Settings, name: str, version: str, root: Path | None = None,
     run_dir = paths(root).state / "redteam" / f"{name}-{version}-{review_id}"
     run_dir.mkdir(parents=True, exist_ok=True)
     prompt = PROMPT_FILE.read_text(encoding="utf-8")
-    for k, v in (("review_id", review_id), ("date", now.strftime("%Y-%m-%d")), ("name", name),
-                 ("path", f"strategies/gold/{name}.mqh"), ("page", f"wiki/fx_gold/{name}.md"),
-                 ("forward", _forward_list(root))):
+    # the module as text: the gate runs this version, and the file in strategies/ may have been changed since it was sent
+    for k, v in (("review_id", review_id), ("date", now.strftime("%Y-%m-%d")), ("name", name), ("version", version),
+                 ("page", f"wiki/fx_gold/{name}.md"), ("forward", _forward_list(root)),
+                 ("module", load_pinned(name, version, root).text)):
         prompt = prompt.replace("{" + k + "}", v)
     (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
     cmd = claude_cmd or [find_claude(settings), "-p", "--output-format", "json", "--dangerously-skip-permissions",

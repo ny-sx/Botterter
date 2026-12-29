@@ -182,6 +182,46 @@ def test_a_module_that_makes_the_trades_of_another_one_stays_out(root, world):
     assert "NOT" not in world.add(NAMES[2])
 
 
+def _gated(root, first: date, last: date, entered: date):
+    """A version on the demo since `entered` whose gate log holds two trades a day from first to last."""
+    m = load_module(write_module(root), root)
+    log = root / "state" / "fx" / "gold" / "runs" / "g1" / "g1.csv"
+    with GoldRegistry(root=root) as reg:
+        job = reg.request_gate(m.name, m.version, m.family, 2, None)
+        reg.update_job(job, "done", {"run_ids": ["g0", "g1"]})
+        reg.record_gate_result(job, m.name, m.version, m.family, True, {}, {"chosen": 1}, "")
+        reg.record_run({"run_id": "g1", "kind": "gate", "name": m.name, "version": m.version, "from_date": first.isoformat(),
+                        "to_date": last.isoformat(), "status": "done"})
+        reg.forward_event(m.name, m.version, "entered", {})
+        reg.db.execute("update forward_events set ts = ?", (datetime(entered.year, entered.month, entered.day, tzinfo=timezone.utc).timestamp(),))
+        reg.db.commit()
+        magic = reg.slot(m.name, m.version)
+    log.parent.mkdir(parents=True)
+    t = synthetic_trades(first, last, 0.1)
+    t.assign(**{c: t[c].dt.strftime("%Y.%m.%d %H:%M:%S") for c in ("signal_time", "open_time", "close_time")}).to_csv(
+        log, index=False)
+    return magic
+
+
+def test_a_version_whose_gate_run_is_old_is_compared_on_its_demo_trades(root, world):
+    """Until 2026-12-30 a log that ended before the 26 weeks counted as 0 % shared."""
+    magic = _gated(root, date(2026, 1, 5), date(2026, 6, 1), date(2026, 6, 2))
+    same = synthetic_trades(date(2026, 6, 2), DAY0, 0.1).assign(magic=magic, run_id="fwd-x")
+    world.demo = same
+    assert "NO  trades of its own: at most 100% shared (gold_ema_cross" in world.add()
+    world.demo = same.assign(open_time=same["open_time"] + pd.Timedelta(hours=2))
+    assert "at most 0% shared (gold_ema_cross" in world.add(NAMES[1])
+
+
+def test_a_version_that_covers_too_few_of_the_days_is_unknown_and_no_check_is_used_up(root, world):
+    _gated(root, date(2026, 1, 5), date(2026, 7, 14), DAY0)          # two of the module's trades, then nothing until today
+    with pytest.raises(GoldRefused, match="not used up: too few days in common with gold_ema_cross"):
+        world.add()
+    assert kinds(root) == []
+    world.trades = lambda p, f, t: synthetic_trades(f, t, 0.5).head(9)               # it fails for its number of trades alone
+    assert "NOT PASSED" in world.add()
+
+
 def test_the_trades_of_the_gated_versions_count_too(root, world):
     m = load_module(write_module(root), root)
     log = root / "state" / "fx" / "gold" / "runs" / "g1" / "g1.csv"
