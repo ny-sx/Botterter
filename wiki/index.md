@@ -106,6 +106,8 @@ Outside gold's own prices:
 - [prereg_20261229_fix30](fx_gold/prereg_20261229_fix30.md) — failed — London fixes, 30 min before and after against other clock times: no reversal; the AM slip is as small as the cost
 - [prereg_20261229_hold](fx_gold/prereg_20261229_hold.md) — failed — always long on the swap-free account with a weekly filter and a crash exit: no better than random exits; XM's swap-free clause
 - [prereg_20261229_weekend](fx_gold/prereg_20261229_weekend.md) — not adopted — PAXG over the weekend and XM's first Monday hour: small plus, not proven, only in the first minutes; one look at new weekends about 2027-12
+- [prereg_20261229_ml_size](fx_gold/prereg_20261229_ml_size.md) — failed — size by the quiet day before or by a model learned on other markets
+- [prereg_20261229_deep](fx_gold/prereg_20261229_deep.md) — failed — a convolution net on hourly bars of 51 markets, one try
 - [prereg_20261229_concave](fx_gold/prereg_20261229_concave.md) — failed — small-target fades only in flat markets, judged on the bundle's drawdown there: it gets deeper
 - [prereg_20261229_yen](fx_gold/prereg_20261229_yen.md) — failed — gold_slow_pool rebuilt on gold in yen (XAUJPY): worse than in dollars on both eras
 - [prereg_20261229_retail](fx_gold/prereg_20261229_retail.md) — not testable — CFD retail long share as a contrarian signal: no free history; where it was looked for
