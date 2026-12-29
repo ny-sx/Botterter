@@ -48,8 +48,10 @@ def fill(q: Quotes, side: int, after_ms: int) -> tuple[int, float] | str | None:
 
 
 def walk(q: Quotes, side: int, after_ms: int, stop: float, target: float, end_ms: int, hold_ms: int, slip: float,
-         actions: list[dict] | None = None) -> Trade:
-    """actions: {"at": ms, "do": "close"} or {"at": ms, "do": "tighten", "stop": price}, in order. A stop only ever moves
+         actions: list[dict] | None = None, stop_range: tuple[float, float] | None = None) -> Trade:
+    """stop_range: how far from the middle price at the entry the stop may be, else the trade is void. The price moves
+    while the answer is awaited: a stop left a few cents away would make one trade count tens of R.
+    actions: {"at": ms, "do": "close"} or {"at": ms, "do": "tighten", "stop": price}, in order. A stop only ever moves
     nearer; one that the price has already passed closes at the next quote like any stop."""
     f = fill(q, side, after_ms)
     if f is None:
@@ -60,6 +62,9 @@ def walk(q: Quotes, side: int, after_ms: int, stop: float, target: float, end_ms
     risk = (entry - stop) * side
     if risk <= 0 or (target - entry) * side <= 0:
         return Trade("void", "the price has passed the stop or the target")
+    dist = (float(q.mid[i]) - stop) * side
+    if stop_range and not stop_range[0] <= dist <= stop_range[1]:
+        return Trade("void", "the stop is too near or too far from the price at the entry")
     t = Trade("open", entry_ts=int(q.ts[i]), entry=entry, stop=stop)
     px = q.mid - side * q.half                       # what a close would get
     last = min(end_ms, t.entry_ts + hold_ms)

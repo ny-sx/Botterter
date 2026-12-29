@@ -25,7 +25,7 @@ class AiTraderWatch:
         try:
             c = load(self.root)
             p = paths(c, False, self.root)
-            if read_json(p.looks).get("verdict") in OVER:
+            if book.read_looks(p.looks).get("verdict") in OVER:
                 return
             why = book.health(book.read(p.events), now_ms or int(time.time() * 1000), c)
         except (OSError, ValueError) as e:

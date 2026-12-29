@@ -98,7 +98,7 @@ def test_a_file_reader_a_search_and_a_data_view_find_only_cipher_text(w):
     price = f"{w.price():.2f}"
     for f in files:
         raw = f.read_bytes()
-        for word in ("金利", "GOLD", "buy", "stop", "target", "reason", "memo", price[:4]):
+        for word in ("金利", "GOLD", '"buy"', "stop", "target", "reason", "memo", price[:4]):         # bare "buy" turns up in base64 by chance
             assert word.encode() not in raw or f.name == "frozen.json", (f.name, word)
         assert price.encode() not in raw
     seen = duckdb.sql(f"select * from read_csv('{w.p.events.as_posix()}', header=false, columns={{'x': 'varchar'}})").df()
@@ -145,6 +145,17 @@ def test_waiting_void_and_open():
     assert paper.walk(late, 1, 10, 98, 104, 10 ** 12, 10 ** 12, 0.2).state == "void"
     assert paper.walk(q, 1, 5_000, 100.5, 104, 10 ** 12, 10 ** 12, 0.2).state == "void"        # the stop was passed meanwhile
     assert paper.walk(q, 1, 5_000, 98, 104, 10 ** 12, 10 ** 12, 0.2).state == "open"
+
+
+def test_a_stop_that_the_price_came_too_near_to_makes_the_entry_void():
+    """The answer allowed the stop at the price it was shown; until the entry the price came to 5 cents above it."""
+    q = quotes([100, 100, 98.05, 98.05, 104, 104], half=0.02)
+    go = lambda allowed: paper.walk(q, 1, 15_000, 98.0, 103.0, 10 ** 12, 10 ** 12, 0.2, stop_range=allowed)
+    assert go(None).r > 30
+    assert go((1.0, 8.0)).state == "void" and "too near" in go((1.0, 8.0)).why
+    assert go((0.05 - 1e-9, 8.0)).state == "closed"                               # measured from the middle, without the spread
+    assert paper.walk(q, 1, 5_000, 90.0, 103.0, 10 ** 12, 10 ** 12, 0.2, stop_range=(1.0, 8.0)).state == "void"         # 10 away
+    assert paper.walk(q, 1, 5_000, 98.0, 103.0, 10 ** 12, 10 ** 12, 0.2, stop_range=(1.0, 8.0)).state == "closed"
 
 
 def test_time_forced_close_own_close_and_a_nearer_stop():
@@ -385,6 +396,14 @@ def test_old_quotes_mean_no_question(w):
     assert w.at("2027-01-05 09:46").startswith("stale")
 
 
+def test_an_entry_is_void_when_the_price_ran_to_the_stop_before_it(w):
+    buy = w.buy("2027-01-05 09:46")
+    w.q.loc[w.q.ts > jst("2027-01-05 09:46"), ["bid", "ask"]] += buy["stop"] + 0.1 - w.price()
+    assert w.at("2027-01-05 09:46", buy) == "entry"
+    assert w.at("2027-01-05 10:46", PASS) == "pass"
+    assert [(e["type"], e["why"]) for e in w.ev if e["type"] in ("void", "closed")] == [("void", "the stop is too near or too far from the price at the entry")]
+
+
 def test_a_position_goes_on_after_a_crash(w):
     w.at("2027-01-05 09:46", w.buy("2027-01-05 09:46", stop=20.0))
     with open(w.p.events, "ab") as f:
@@ -573,9 +592,40 @@ def test_the_stated_chance_is_scored_against_the_days_around():
 
 
 def test_the_comparison_takes_the_same_clock_on_business_days():
-    at = judge.baseline_times(jst("2027-01-20 21:46"), 10)
+    at = judge.baseline_times(jst("2027-01-20 21:46"), 10, "eet")
     assert len(at) == 20 and {pd.Timestamp(t, unit="ms").strftime("%H:%M") for t in at} == {"12:46"}
     assert all(pd.Timestamp(t, unit="ms").weekday() < 5 for t in at) and jst("2027-01-20 21:46") not in at
+
+
+@pytest.mark.parametrize("when", ["2027-01-20 08:46", "2027-01-20 09:46", "2027-01-23 01:46", "2027-07-07 08:46"])
+def test_the_comparison_days_are_market_days_at_every_slot(when):
+    """8:45 in Tokyo is still the day before in UTC (it met four Saturdays and no Monday until 2026-12-30), and 1:45 on
+    Saturday is Friday's session."""
+    at = judge.baseline_times(jst(when), 10, "eet")
+    days = [pd.Timestamp(clock.server_day(t, "eet")).day_name() for t in at]
+    assert len(at) == 20 and {days.count(d) for d in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")} == {4}
+    assert not any(clock.market_closed(t, C, LIM) for t in at)
+    assert {datetime.fromtimestamp(t / 1000, clock.JST).strftime("%H:%M") for t in at} == {when[-5:]}
+    assert judge.baseline_times(jst(when), 11, "eet", beyond=10) == [judge.baseline_times(jst(when), 11, "eet")[i] for i in (0, -1)]
+
+
+def away(q: paper.Quotes, a: str, b: str) -> paper.Quotes:
+    """The quotes without the days when the PC was off."""
+    keep = (q.ts < jst(a)) | (q.ts >= jst(b))
+    return paper.Quotes(q.ts[keep], q.mid[keep], q.half[keep])
+
+
+def test_a_trade_with_too_few_comparison_days_takes_more_distant_ones():
+    ts = np.array([t for t in range(jst("2027-01-04 08:00"), jst("2027-06-01 08:00"), 300_000) if World.open(t)])
+    q = paper.Quotes(ts, np.full(len(ts), 3600.0), np.full(len(ts), 0.115))
+    e = {"side": 1, "answered": jst("2027-03-03 15:46"), "entry": 3600.0, "stop": 3590.0, "target": 3610.0}
+    of = lambda quotes, now: judge.baseline(lake_of(quotes), e, C, LIM, lambda at: [], jst(now))
+    assert len(of(q, "2027-05-20 08:00")) == 20 - sum(clock.no_entry(t, C, LIM, []) is not None for t in judge.baseline_times(e["answered"], 10, "eet"))
+    gap = away(q, "2027-03-05 00:00", "2027-03-27 00:00")                          # little is left of the ten days after it
+    gap = away(gap, "2027-02-10 00:00", "2027-02-25 00:00")
+    assert of(gap, "2027-03-25 08:00") is None                                     # a day further away is still to come
+    assert len(of(gap, "2027-05-20 08:00")) >= 10
+    assert len(of(away(q, "2027-01-01 00:00", "2027-06-01 00:00"), "2027-05-20 08:00")) == 0
 
 
 def lake_of(q: paper.Quotes):
@@ -608,6 +658,27 @@ def test_a_look_waits_for_its_trades_and_days_and_is_taken_once(tmp_path):
     assert f["entry_part"] + f["own_actions_part"] == pytest.approx(r["looks"][0]["points_mean"]) and f["without_untouched"] == 0
     assert f["buys"]["n"] == 100 and f["sells"] == {"n": 0, "points_mean": None, "r_mean": None} and f["up_4h"]["n"] == 0
     assert judge.look(p, lake, C, LIM, none, now)["due"] is False
+    raw = p.looks.read_bytes()                                                     # research must not see which side paid
+    assert not any(word in raw for word in (b"buys", b"points_mean", b"passed", b"verdict"))
+    assert book.read_looks(p.looks)["verdict"] == "passed"
+
+
+def test_a_trade_without_comparison_days_is_left_out_and_many_of_them_stop_the_look(tmp_path, monkeypatch):
+    for name, bad in (("a", 10), ("b", 11)):
+        p, n = Paths(tmp_path / name), iter(range(100))
+        for k in range(100):
+            book.append(p.events, {"type": "closed", "id": k, "side": 1, "answered": jst("2027-02-01 12:00"), "entry_ts": jst("2027-02-01 12:00") + k * DAY,
+                                   "exit_ts": jst("2027-02-01 13:00") + k * MIN, "r": -50.0 if k < bad else 1.0 + k % 3})
+        monkeypatch.setattr(judge, "baseline", lambda *a, n=n, bad=bad: [0.0] * (9 if next(n) < bad else 10))
+        monkeypatch.setattr(judge, "reference", lambda *a: {})
+        go = lambda: judge.look(p, lake_of(quotes([1.0])), C, LIM, None, jst("2027-04-20 00:00"))
+        if bad == 10:
+            r = go()["looks"][0]
+            assert (r["n"], r["left_out"]) == (100, 10) and r["r_mean"] > 1
+        else:
+            with pytest.raises(RuntimeError, match="11 trades"):
+                go()
+            assert not p.looks.exists()
 
 
 def test_the_deadline(tmp_path):
@@ -616,8 +687,7 @@ def test_the_deadline(tmp_path):
         for k in range(n):
             book.append(p.events, {"type": "closed", "id": k, "side": 1, "answered": jst("2027-02-01 12:00"), "exit_ts": jst("2027-02-01 12:00") + k * MIN, "r": 1.0})
         if looks:
-            p.base.mkdir(parents=True, exist_ok=True)
-            p.looks.write_text(json.dumps({"looks": [{"n": x} for x in looks], "verdict": "goes on"}))
+            book.write_looks(p.looks, {"looks": [{"n": x} for x in looks], "verdict": "goes on"})
         return p
     now = jst("2027-09-01 00:00")
     go = lambda p, at=now: judge.look(p, None, C, LIM, None, at)
@@ -633,7 +703,7 @@ def test_one_last_look_at_the_deadline(tmp_path, monkeypatch):
         book.append(p.events, {"type": "closed", "id": k, "side": 1, "answered": jst("2027-02-01 12:00"), "entry_ts": jst("2027-02-01 12:00") + k * DAY // 2,
                                "exit_ts": jst("2027-02-01 13:00") + k * MIN, "r": 1.0 + k % 3})
     book.append(p.events, {**book.read(p.events)[-1], "id": 999, "exit_ts": jst("2027-09-01 00:01"), "r": -99.0})        # closed too late
-    p.looks.write_text(json.dumps({"looks": [{"n": 100}], "verdict": "goes on"}))
+    book.write_looks(p.looks, {"looks": [{"n": 100}], "verdict": "goes on"})
     monkeypatch.setattr(judge, "baseline", lambda *a: [0.0] * 20)
     monkeypatch.setattr(judge, "reference", lambda *a: asked.append(1) or {})
     r = judge.look(p, lake_of(quotes([1.0])), C, LIM, None, jst("2027-09-20 00:00"))
@@ -655,6 +725,20 @@ def test_only_what_was_there_by_then_is_shown(tmp_path):
     assert len(q.ts) == 3 and q.mid[0] == 3600.25 and q.half[0] == pytest.approx(0.115)
     write("fx_bars", "2027-01-05", pd.DataFrame({"ts": [base, base + HOUR], "symbol": "GOLD", "tf": "H1", "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}))
     assert lake.hours("GOLD", base - DAY, base + HOUR + 5).ts.tolist() == [base]                 # the unfinished hour is left out
+
+
+def test_the_newest_copy_of_a_bar_is_shown(tmp_path):
+    """While only the US is on summer time the forming bar is stored as a closed one and corrected by later files."""
+    f = tmp_path / "fx_bars" / "exchange=xm_std_demo" / "date=2027-03-16"
+    f.mkdir(parents=True)
+    at = jst("2027-03-16 10:00")
+    for k in range(12):
+        high = 3600.0 + min(k, 8) * 5
+        pd.DataFrame({"ts": [at], "symbol": "GOLD", "tf": "H1", "open": 3600.0, "high": high, "low": 3590.0, "close": high - 1}).to_parquet(f / f"part-{k:03d}.parquet", index=False)
+    lake = market.Lake(tmp_path, C, "ny_close")
+    for _ in range(20):
+        h = lake.hours("GOLD", at - DAY, at + 3 * HOUR)
+        assert len(h) == 1 and h.high[0] == 3640.0
 
 
 def test_the_clock_of_the_lake_is_corrected_in_the_weeks_of_different_summer_time():
