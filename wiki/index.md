@@ -36,6 +36,7 @@ One short line per page: `- [title](path) — status — one-line takeaway`. Num
 ## GOLD: modules not on the demo (do not retry the same rule)
 - [gold_level_break_vol](fx_gold/gold_level_break_vol.md) — passed, replaced on 2026-12-24 by its break-even version
 - [gold_h1_bb_follow](fx_gold/gold_h1_bb_follow.md) — passed, replaced on 2026-12-24 by gold_h1_bb_follow_h
+- [gold_rare_pool](fx_gold/gold_rare_pool.md) — gate failed 2026-12-30 — four rare multi-day signals in one module, overnight, SEEN
 - [gold_h1_stair](fx_gold/gold_h1_stair.md) — gate failed 2026-12-29 — four H1 bars with higher highs and lows on the D1 side
 - [gold_clear_sky](fx_gold/gold_clear_sky.md) — not gated 2026-12-29 (newest 6 months flat in the tester) — less than 3 % of the 10-day volume traded beyond the close: follow, overnight
 - [gold_h4_pause](fx_gold/gold_h4_pause.md) — gate failed 2026-12-29 — break of an H4 inside bar on the D1 side
