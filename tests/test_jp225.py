@@ -3,6 +3,7 @@ count of trials and the stop conditions."""
 import asyncio
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ import pytest
 from botterter.agent import jp225_run
 from botterter.agent import research as R
 from botterter.data.query import connect, jp225_visible_end_ms
-from botterter.fx.jp225 import bars, lab
+from botterter.fx.jp225 import bars, lab, registry
 from botterter.fx.jp225 import market as mk
 from botterter.fx.jp225.holidays import tse_open
 from botterter.fx.jp225.registry import RUN_ENV, Jp225Registry, Refused
@@ -78,6 +79,22 @@ def idea_file(tmp_path, name="jp_noon", stop=150, body=None):
 
 
 # ------------------------------------------------------------------ what is hidden
+def test_a_run_of_the_lane_has_no_other_source_of_the_hidden_days(tmp_path, monkeypatch):
+    """XM's daily and hourly bars showed the Nikkei of the sealed years and of the newest days (until 2026-12-30)."""
+    pd.DataFrame({"ts": [ms("2022-05-02")], "rate": [128.0]}).to_parquet(tmp_path / "usdjpy.parquet")
+    places = {"fx_bars": "fx_bars/exchange=xm/date=2022-05-02", "fx_quotes": "fx_quotes/exchange=xm/date=2022-05-02",
+              "fx_duka": "fx_duka/tf=H1/symbol=USDJPY", "fx_majors_m1": "fx_majors_m1/USDJPY",
+              "fx_jp225_ctx": "fx_jp225_ctx/USDJPY", "fx_calendar": "fx_calendar"}
+    for d in places.values():
+        (tmp_path / d).mkdir(parents=True)
+        pd.DataFrame({"ts": [ms("2019-05-02")], "close": [1.0]}).to_parquet(tmp_path / d / "calendar.parquet")
+    names = lambda **k: {r[0] for r in connect(tmp_path, dedup=False, **k).execute("show tables").fetchall()}  # noqa: E731
+    assert {"usdjpy", *places} <= names()
+    monkeypatch.setenv(RUN_ENV, "r1")
+    assert {"usdjpy", *places} & names() == {"fx_jp225_ctx", "fx_calendar"}
+    assert "fx_bars" in names(respect_cutoff=False)
+
+
 def test_views_hide_the_sealed_years_and_the_newest_days(tmp_path):
     now = int(time.time() * 1000)
     ts = [ms("2020-12-31 23:59"), ms("2021-01-01"), ms("2023-12-31 23:59"), ms("2024-01-01"),
@@ -268,6 +285,40 @@ def test_each_version_is_measured_once_and_counts(tmp_path, judged, monkeypatch)
         assert judged == ["00000001", "00000002", "00000003"] and [r["run_id"] for r in reg.trials()] == ["r1"] * 3
 
 
+def test_ideas_measured_at_the_same_time_keep_to_the_limits(tmp_path, monkeypatch):
+    """Started together, seven ideas passed the limit of three a run, and six versions of one idea were all sealed."""
+    monkeypatch.setenv(RUN_ENV, "r1")
+    monkeypatch.setattr(lab, "test_idea", lambda *a: time.sleep(0.05) or {"passed": True})
+    monkeypatch.setattr(lab, "seal_idea", lambda *a: time.sleep(0.05) or False)
+
+    def each(what, n):
+        def go(i):
+            with Jp225Registry(tmp_path) as reg:
+                try:
+                    what(reg, fake(version=f"0000000{i}"))
+                    return "done"
+                except Refused:
+                    return "refused"
+        with ThreadPoolExecutor(n) as pool:
+            return sorted(pool.map(go, range(n)))
+    assert each(lambda reg, i: reg.test(i, "", J), 7) == ["done"] * 3 + ["refused"] * 4
+    assert each(lambda reg, i: reg.seal(i, J), 7) == ["done"] + ["refused"] * 6
+    with Jp225Registry(tmp_path) as reg:
+        assert (len(reg.trials()), len(reg.seals())) == (3, 1)
+
+
+def test_a_measurement_that_dies_leaves_the_lane_free(tmp_path, judged, monkeypatch):
+    with Jp225Registry(tmp_path) as reg, Jp225Registry(tmp_path) as other:
+        monkeypatch.setattr(registry, "MEASURE_WAIT_S", 0.1)
+        with reg._alone(), pytest.raises(Refused, match="測っている途中"):
+            other.test(fake(), "", J)
+        monkeypatch.setattr(lab, "test_idea", lambda *a: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            reg.test(fake(), "", J)
+        monkeypatch.setattr(lab, "test_idea", lambda *a: {"passed": False})
+        assert other.test(fake(), "", J)[1]
+
+
 def test_only_a_passed_version_is_sealed_and_only_once_per_idea(tmp_path, judged):
     with Jp225Registry(tmp_path) as reg:
         with pytest.raises(Refused, match="合格した版だけ"):
@@ -324,12 +375,14 @@ def test_settings_have_no_silent_default():
 # ------------------------------------------------------------------ the bars
 class Terminal:
     def __init__(self):
-        self.asked, self.dropped = [], []
+        self.asked, self.dropped, self.short = [], [], set()
         self.mt5 = SimpleNamespace(symbol_select=lambda s, on: self.dropped.append((s, on)))
 
     def rates(self, sym, a, b):
         self.asked.append((sym, a))
-        t = np.arange(a, a + 600, 60)
+        t = np.arange(a, b + 60, 86400)                  # a bar a day
+        if (sym, str(pd.Timestamp(a, unit="s").date())) in self.short:
+            t = t[-10:]
         return [dict(time=x, open=1.0, high=1.0, low=1.0, close=1.0, tick_volume=1, spread=6) for x in t]
 
 
@@ -341,12 +394,28 @@ def test_bars_are_read_once_and_the_symbols_put_back(tmp_path, monkeypatch):
     kw = dict(root=tmp_path, opener=lambda p: nullcontext(t), launcher=idle)
     assert bars.age_days(tmp_path) is None
     said = bars.update({}, j, tmp_path, now_ms=ms("2026-04-10"), **kw)
-    assert "160 bars" in said and len(t.asked) == 16 and (tmp_path / "fx_jp225_ctx/USDJPY/2026-01.parquet").exists()
+    assert "400 bars" in said and len(t.asked) == 16 and (tmp_path / "fx_jp225_ctx/USDJPY/2026-01.parquet").exists()
     assert t.dropped == [("JP225Cash#", False), ("US500Cash#", False), ("US100Cash#", False)]      # GOLD's stay
     assert bars.age_days(tmp_path, ms("2026-04-12") / 1000) == pytest.approx(2)
     t.asked.clear()
     bars.update({}, j, tmp_path, now_ms=ms("2026-04-11"), **kw)
     assert len(t.asked) == 8                           # the current and the previous month of each symbol
+    t.asked.clear()
+    bars.update({}, j, tmp_path, now_ms=ms("2026-08-05"), **kw)        # after a pause: April was only half there
+    asked = {str(pd.Timestamp(a, unit="s").date()) for s, a in t.asked if s == "JP225Cash#"}
+    assert asked == {f"2026-0{m}-01" for m in (4, 5, 6, 7, 8)}
+    t.asked.clear()
+    t.short.add(("USDJPY#", "2026-02-01"))                             # the terminal gives only the end of February
+    f = tmp_path / "fx_jp225_ctx/USDJPY/2026-02.parquet"
+    pd.read_parquet(f).tail(7).to_parquet(f)
+    later = ms("2026-08-12")
+    said = bars.update({}, j, tmp_path, now_ms=later, **kw)
+    assert "only a part of USDJPY# 2026-02" in said and bars.age_days(tmp_path, later / 1000) == pytest.approx(7)
+    assert "only a part" not in bars.update({}, j, tmp_path, now_ms=later, **kw)      # the same again: there is no more
+    assert bars.age_days(tmp_path, later / 1000) == 0
+    t.asked.clear()
+    bars.update({}, j, tmp_path, now_ms=later, **kw)
+    assert len(t.asked) == 8 and ("USDJPY#", "2026-02-01") not in {(s, str(pd.Timestamp(a, unit="s").date())) for s, a in t.asked}
     busy = SimpleNamespace(running=lambda p: True, free_mb=lambda: 9999.0)
     assert "open" in bars.update({}, j, tmp_path, **{**kw, "launcher": busy})
 
