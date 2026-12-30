@@ -135,7 +135,8 @@ def test_the_check_reads_only_and_keeps_its_files_where_research_may_not_look(tm
     assert seen["cmd"][seen["cmd"].index("--tools") + 1] == "Read,Grep,Glob"
     assert seen["dir"].is_relative_to(paths(root).state / "redteam")
     # the version that goes to the gate, not the file that lies there now (until 2026-12-30)
-    assert f"<module>\n{sent}" in seen["prompt"] and "changed after it was sent" not in seen["prompt"]
+    text = seen["prompt"].replace("\r\n", "\n")           # on Windows the file has CRLF, and the check gets it as it is
+    assert f"<module>\n{sent}" in text and "changed after it was sent" not in seen["prompt"]
     assert f"version `{m.version}`" in seen["prompt"]
     assert not any("{%s}" % k in seen["prompt"] for k in ("forward", "module", "version", "name", "page"))
 
