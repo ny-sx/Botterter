@@ -80,6 +80,10 @@ FIX_DENY = [
     "src/botterter/fx/majors/*", "src/botterter/agent/majors_run.py",
     # (2026-12-29) the AI trader on paper: a changed part would be another version than the one that is judged
     "src/botterter/fx/aitrader/*",
+    # (2026-12-30) what came to the GOLD lane on 2026-12-29: when a version leaves the real account and comes back, the
+    # short lane, the pass conditions, the score of the bundle, the check before the gate
+    "src/botterter/fx/gold/renewal.py", "src/botterter/fx/gold/short.py", "src/botterter/fx/gold/lineage.py",
+    "src/botterter/fx/gold/robust.py", "src/botterter/fx/gold/bundle.py", "src/botterter/agent/redteam.py",
     # configuration, prompts, scripts, project files, secrets, state
     "config/*", "agents/*", "scripts/*", "mql5/*", "CLAUDE.md", "pyproject.toml", ".gitignore", ".claude/*",
     "secrets/*", "state/*", "data/*",

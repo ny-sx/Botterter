@@ -105,6 +105,15 @@ def test_the_fixer_leaves_all_of_the_gold_ops_alone_but_the_posts():
         "gold_report.py", "gold_live_report.py", "gold_manual.py"}
 
 
+def test_a_new_file_of_the_gold_lane_is_protected_or_named_here():
+    """Until 2026-12-30 the renewal look, the short lane, the overlap check and the red team could be changed by the
+    fixer: each came with a new file that nobody added to the list."""
+    names = (p.name for p in (PROJECT_ROOT / "src" / "botterter" / "fx" / "gold").glob("*.py"))
+    assert {n for n in names if fixer.path_allowed(f"src/botterter/fx/gold/{n}")} == {
+        "__init__.py", "m1.py", "profile.py", "releases.py", "screen.py", "summaries.py", "xm_ticks.py"}
+    assert not fixer.path_allowed("src/botterter/agent/redteam.py")
+
+
 def test_decision_queue_dedupes_and_respects_closes(tmp_path):
     p = tmp_path / "decisions.json"
     q = {"kind": "decision", "key": "eq-commission-plan", "question": "手数料プランを変えますか？"}

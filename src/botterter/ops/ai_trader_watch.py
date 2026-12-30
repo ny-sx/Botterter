@@ -7,6 +7,8 @@ import logging
 import time
 from pathlib import Path
 
+import yaml
+
 from ..config import PROJECT_ROOT
 from ..fsutil import read_json, write_json
 from ..fx.aitrader import book
@@ -28,7 +30,7 @@ class AiTraderWatch:
             if book.read_looks(p.looks).get("verdict") in OVER:
                 return
             why = book.health(book.read(p.events), now_ms or int(time.time() * 1000), c)
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, yaml.YAMLError) as e:
             log.exception("AI trader watch")
             why = f"{type(e).__name__}: {e}"
         told = bool(read_json(self.state_path).get("told"))

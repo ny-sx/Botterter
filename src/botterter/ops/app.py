@@ -631,6 +631,9 @@ GOLD_NEEDS = {"autofix_watch": "自動修正と質問の投稿、マージのあ
               "monitor": "毎日のバックアップと、秘密の情報の見張りは止まります"}
 
 
+GOLD_CHANNEL = ("jp225_watch", "majors_watch", "ai_trader_watch")      # these post with GOLD's, so their faults do too
+
+
 async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay: float = 30.0,
                     max_delay: float = 600.0, healthy_after: float = 3600.0) -> None:
     """Run `factory()` (a coroutine function) forever. If it raises or returns, alert and start it again after a
@@ -655,7 +658,7 @@ async def supervise(name: str, factory, events: asyncio.Queue | None, base_delay
             await events.put({"kind": "alert", "text": text,
                               **({"domain": "moomoo"} if name.startswith("equity") else
                                  {"domain": "mt5"} if name.startswith("fx") else
-                                 {"domain": "gold"} if name.startswith("gold") else {})})
+                                 {"domain": "gold"} if name.startswith("gold") or name in GOLD_CHANNEL else {})})
             if name in GOLD_NEEDS:
                 await events.put({"kind": "alert", "domain": "gold", "text":
                                   f"{text}\nそれまで、{GOLD_NEEDS[name]}。{HARMLESS}"})

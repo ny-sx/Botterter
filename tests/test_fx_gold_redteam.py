@@ -117,7 +117,11 @@ def test_sending_again_counts_in_the_budget_of_the_research_run(tmp_path, root, 
 
 
 def test_the_check_reads_only_and_keeps_its_files_where_research_may_not_look(tmp_path, root, monkeypatch):
-    _p, m = _tested(root)
+    _cfg, g = gold_cfg(tmp_path, root)
+    p, m = _tested(root)
+    G.request_gate(p, g, root)
+    sent = p.read_text(encoding="utf-8")
+    p.write_text(sent.replace("PARAMS:", "# changed after it was sent\nPARAMS:", 1), encoding="utf-8")
     seen = {}
 
     def fake_run(cmd, prompt, timeout_s, run_dir, env=None):
@@ -130,8 +134,20 @@ def test_the_check_reads_only_and_keeps_its_files_where_research_may_not_look(tm
     assert res["verdict"] == "stop" and res["cost_usd_equiv"] == 0.4
     assert seen["cmd"][seen["cmd"].index("--tools") + 1] == "Read,Grep,Glob"
     assert seen["dir"].is_relative_to(paths(root).state / "redteam")
-    assert f"strategies/gold/{m.name}.mqh" in seen["prompt"] and "{path}" not in seen["prompt"]
-    assert "{forward}" not in seen["prompt"]
+    # the version that goes to the gate, not the file that lies there now (until 2026-12-30)
+    text = seen["prompt"].replace("\r\n", "\n")           # on Windows the file has CRLF, and the check gets it as it is
+    assert f"<module>\n{sent}" in text and "changed after it was sent" not in seen["prompt"]
+    assert f"version `{m.version}`" in seen["prompt"]
+    assert not any("{%s}" % k in seen["prompt"] for k in ("forward", "module", "version", "name", "page"))
+
+
+def test_research_and_its_checkers_cannot_open_the_short_lane():
+    """It was made from days that are hidden from them; the rule stood in the text only until 2026-12-30."""
+    from botterter.config import PROJECT_ROOT
+    for name in ("agent", "reviewer", "fixer"):
+        deny = json.loads((PROJECT_ROOT / f"agents/{name}_settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+        assert {"Read(**/strategies/gold_short/**)", "Read(**/wiki/fx_gold/short_lane.md)"} <= set(deny), name
+    assert "short_lane.md" in RT.PROMPT_FILE.read_text(encoding="utf-8")
 
 
 def test_the_daily_record_names_the_kind_and_the_human_gets_the_evidence(tmp_path, root, monkeypatch):

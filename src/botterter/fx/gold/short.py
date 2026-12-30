@@ -80,9 +80,14 @@ def _server(ts: float, g: dict) -> pd.Timestamp:
 
 
 # ------------------------------------------------------------------ the check before a module enters
-def _others(reg: GoldRegistry, root: Path | None) -> dict[tuple[str, str], pd.DataFrame]:
-    """The tester's trades of every version that the forward host runs, or will: of its gate run, or of its check."""
-    from .forward import ACTIVE
+Spans = list[tuple[pd.Timestamp, pd.Timestamp]]
+
+
+def _others(reg: GoldRegistry, g: dict, root: Path | None) -> dict[tuple[str, str], tuple[pd.DataFrame, Spans]]:
+    """(trades, the days they cover) of every version that the forward host runs, or will: the tester's of its gate run
+    or of its check, and after those the ones it made on the demo. The tester's alone grow old: a version may stay 364
+    days, and the check of a new module looks at the last 26 weeks only."""
+    from .forward import ACTIVE, host_trades
 
     runs: dict[tuple[str, str], str] = {}
     for r in reg.gate_results(passed=True):
@@ -92,32 +97,48 @@ def _others(reg: GoldRegistry, root: Path | None) -> dict[tuple[str, str], pd.Da
     for nv, st in versions(reg).items():
         if st in ("waiting", "running"):
             runs[nv] = _of(reg.forward_events(*nv), CHECKED)["run_id"]
-    out = {}
+    out, demo = {}, host_trades(g)
+    magics = {nv: magic for magic, nv in reg.slots().items()}
+    tested = {r["run_id"]: r for r in reg.runs()}
     for nv, run_id in runs.items():
         p = paths(root).runs / run_id / f"{run_id}.csv"
         if not p.exists():
             raise GoldRefused(f"the trades of {nv[0]} v{nv[1]} are not there ({p}): what the new module shares with it "
                               "cannot be measured")
-        out[nv] = read_trades(p)
+        t = read_trades(p)
+        r = tested.get(run_id)
+        spans = [(pd.Timestamp(r["from_date"]), pd.Timestamp(r["to_date"]))] if r is not None else \
+            [(t["open_time"].min().normalize(), t["open_time"].max().normalize() + pd.Timedelta(days=1))] if len(t) else []
+        since = [_server(float(e["ts"]), g) for e in reg.forward_events(*nv) if e["event"] in ("entered", ENTERED)]
+        if since:
+            on = max([since[0], *(end for _, end in spans)])
+            spans.append((on, _server(time.time(), g)))
+            if len(demo) and nv in magics:
+                t = pd.concat([t, demo[(demo["magic"].astype("int64") == magics[nv]) & (demo["open_time"] >= on)]])
+        out[nv] = t, spans
     return out
 
 
-def overlaps(mine: pd.DataFrame, others: dict[tuple[str, str], pd.DataFrame]) -> list[dict]:
-    """[{name, version, share}] of the trades made together with each of the others (forward.same_trades), on the days
-    that both logs cover, the largest share first."""
-    from .forward import same_trades
+def overlaps(mine: pd.DataFrame, others: dict[tuple[str, str], tuple[pd.DataFrame, Spans]]) -> tuple[list[dict], list[str]]:
+    """([{name, version, share}] of the trades made together with each of the others (forward.same_trades), the largest
+    share first; the others that cover the days of fewer than SAME_TRADES_MIN_N of the module's trades: unknown)."""
+    from .forward import SAME_TRADES_MIN_N, same_trades
 
-    out = []
-    for (name, version), t in others.items():
-        if not len(mine) or not len(t):
+    out, unknown = [], []
+    if not len(mine):
+        return out, unknown
+    a, b = mine["open_time"].min().normalize(), mine["open_time"].max().normalize() + pd.Timedelta(days=1)
+    for (name, version), (t, spans) in others.items():
+        covered = np.zeros(len(mine), bool)
+        for start, end in spans:
+            covered |= ((mine["open_time"] >= start) & (mine["open_time"] < end)).to_numpy()
+        if covered.sum() < SAME_TRADES_MIN_N:
+            unknown.append(f"{name} v{version}")
             continue
-        a, b = max(mine["open_time"].min(), t["open_time"].min()), min(mine["open_time"].max(), t["open_time"].max())
-        both = pd.concat([x[(x["open_time"] >= a.normalize()) & (x["open_time"] <= b + pd.Timedelta(days=1))]
-                          .assign(magic=k) for k, x in ((1, mine), (2, t))])
-        share = same_trades(both, 1, 2)
-        if share is not None:
-            out.append({"name": name, "version": version, "share": share})
-    return sorted(out, key=lambda x: -x["share"])
+        theirs = t[(t["open_time"] >= a) & (t["open_time"] < b)] if len(t) else t
+        share = same_trades(pd.concat([mine[covered].assign(magic=1), theirs.assign(magic=2)]), 1, 2)
+        out.append({"name": name, "version": version, "share": share})
+    return sorted(out, key=lambda x: -x["share"]), unknown
 
 
 def checks(res: RunResult, shared: list[dict], g: dict) -> list[tuple[str, bool, str]]:
@@ -168,7 +189,7 @@ def add(path: str | Path, cfg: dict, g: dict, root: Path | None = None, tester: 
             raise GoldRefused(f"all {sh['slots']} slots are taken: " + ", ".join(name for name, _ in busy))
         if why := reg.tainted(m.name, m.version):
             raise GoldRefused(f"{m.name} v{m.version} is tainted: {why}")
-        others = _others(reg, root)
+        others = _others(reg, g, root)
         end = today()
         spec = RunSpec("short", m, m.defaults(), end - timedelta(weeks=int(sh["test_weeks"])), end,
                        symbol=str(g["symbol"]))
@@ -181,7 +202,10 @@ def add(path: str | Path, cfg: dict, g: dict, root: Path | None = None, tester: 
         reg.record_run(res.record())                    # or the journal scan would taint the version
         if res.status != "done" or res.mismatch:
             raise GoldRefused(f"no result, the check is not used up: {res.status} {res.mismatch or res.message}")
-        shared = overlaps(res.trades, others)
+        shared, unknown = overlaps(res.trades, others)
+        if unknown and len(res.trades) >= int(sh["min_trades"]):        # with fewer trades it fails without this
+            raise GoldRefused(f"no result, the check is not used up: too few days in common with {', '.join(unknown)}: what "
+                              "the new module shares with it cannot be measured")
         found = checks(res, shared, g)
         passed = all(ok for _, ok, _ in found)
         _no_run(root)                                   # one may have begun meanwhile

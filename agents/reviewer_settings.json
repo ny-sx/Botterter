@@ -4,6 +4,8 @@
       "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch",
       "Read(**/secrets/**)", "Read(**/state/aitrader/**)", "Read(//c/claude/**/state/aitrader/**)", "Read(~/.claude/projects/**/*.jsonl)",
       "Bash(*aitrader*)", "PowerShell(*aitrader*)",
+      "Read(**/strategies/gold_short/**)", "Read(**/wiki/fx_gold/short_lane.md)",
+      "Bash(*short_lane*)", "PowerShell(*short_lane*)", "Bash(*gold_short*)", "PowerShell(*gold_short*)",
       "Read(**/state/fx/gold/**)", "Read(**/MT5/**)", "Read(**/MetaQuotes/Terminal/Common/Files/botterter_gold/**)"
     ]
   }
