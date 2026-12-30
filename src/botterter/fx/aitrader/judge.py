@@ -10,27 +10,45 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ...fsutil import read_json, write_json
 from . import book, clock
 from .market import Lake
 from .paper import Quotes, fill, walk
 from .settings import OVER, Paths
 
+WIDEST = 30                                      # business days on each side, at most, for a trade with too few usable ones
+REACH_DAYS = 50                                  # calendar days that hold them
+MAX_LEFT_OUT = 0.1                               # of the trades of a look; above it the collected data are broken
 AHEAD_MS, NEAR_MS = 4 * 3_600_000, 600_000       # of the stated chance: four hours, and how old a quote may be
 
 
-def baseline_times(at_ms: int, n: int) -> list[int]:
-    """The same clock (UTC) on the n business days before and after."""
-    day = pd.Timestamp(at_ms, unit="ms")
-    return [int((day + pd.offsets.BDay(k)).value // 1_000_000) for k in [*range(-n, 0), *range(1, n + 1)]]
+def baseline_times(at_ms: int, n: int, rule: str, beyond: int = 0) -> list[int]:
+    """The same Tokyo time on the business days `beyond`+1 .. n before and after. The days are the server's: Monday 8:45 in
+    Tokyo is still Sunday in UTC, and Saturday 1:45 is still Friday's session."""
+    day = pd.Timestamp(clock.server_day(at_ms, rule))
+    return [at_ms + (day + pd.offsets.BDay(k) - day).days * clock.DAY_MS for k in [*range(-n, -beyond), *range(beyond + 1, n + 1)]]
 
 
-def baseline(lake: Lake, trade: dict, c: dict, lim: dict, windows_at) -> list[float]:
-    """The comparison trades that the rules would have allowed at their time."""
+def baseline(lake: Lake, trade: dict, c: dict, lim: dict, windows_at, now_ms: int) -> list[float] | None:
+    """The comparison trades that the rules would have allowed at their time. When fewer than `baseline_days` of them can
+    be used (the PC was off, holidays), one more business day on each side is taken at a time, WIDEST at most. None: such
+    a day is still to come."""
+    n, rule = c["judge"]["baseline_days"], c["data"]["server_time"]
+    out = _held_at(lake, trade, c, lim, windows_at, baseline_times(trade["answered"], n, rule))
+    for k in range(n, WIDEST):
+        if len(out) >= n:
+            break
+        more = baseline_times(trade["answered"], k + 1, rule, beyond=k)
+        if more[-1] + 5 * clock.DAY_MS > now_ms:
+            return None
+        out += _held_at(lake, trade, c, lim, windows_at, more)
+    return out
+
+
+def _held_at(lake: Lake, trade: dict, c: dict, lim: dict, windows_at, times: list[int]) -> list[float]:
     side, hold = trade["side"], int(c["rules"]["max_hold_h"] * 3_600_000)
     sd, td = (trade["entry"] - trade["stop"]) * side, (trade["target"] - trade["entry"]) * side
     out = []
-    for at in baseline_times(trade["answered"], c["judge"]["baseline_days"]):
+    for at in times:
         if clock.no_entry(at, c, lim, windows_at(at)):
             continue
         q = lake.gold(at, at + hold + 4 * clock.DAY_MS if pd.Timestamp(at, unit="ms").weekday() == 4 else at + hold + 3_600_000)
@@ -100,7 +118,7 @@ def chance_points(q: Quotes, slots: list[dict], c: dict) -> dict:
     x, days = [], []
     for e in slots:
         up = went_up(q, e["at"])
-        around = [u for t in baseline_times(e["at"], c["judge"]["baseline_days"]) if (u := went_up(q, t)) is not None]
+        around = [u for t in baseline_times(e["at"], c["judge"]["baseline_days"], c["data"]["server_time"]) if (u := went_up(q, t)) is not None]
         if up is None or len(around) < c["judge"]["baseline_days"]:
             continue
         x.append((e["answer"]["up_4h"] / 100 - 0.5) * (up - np.mean(around)))
@@ -121,7 +139,7 @@ def reference(lake, use: list[dict], x: np.ndarray, base: np.ndarray, slots: lis
 
 def look(p: Paths, lake: Lake, c: dict, lim: dict, windows_at, now_ms: int) -> dict:
     """The next look, once. Until it is due only the counts are told."""
-    before = read_json(p.looks) or {"looks": [], "verdict": None}
+    before = book.read_looks(p.looks) or {"looks": [], "verdict": None}
     if before["verdict"] in OVER:
         return {"due": False, "why": "this version has its verdict", **before}
     j, events = c["judge"], book.read(p.events)
@@ -135,26 +153,31 @@ def look(p: Paths, lake: Lake, c: dict, lim: dict, windows_at, now_ms: int) -> d
         # the deadline: one last look with everything there is, when it can add something
         if len(trades) < j["last_look_min"] or len(trades) - seen < j["last_look_new"]:
             before["verdict"] = "undecided" if len(trades) < j["last_look_min"] else "ended"
-            write_json(p.looks, before)
+            book.write_looks(p.looks, before)
             return {"due": False, "why": f"the deadline with {len(trades)} closed trades", **before}
         n, last = len(trades), True
     use = trades[:n]                                  # exactly n: the moment of the look cannot be chosen
-    ready = max(baseline_times(e["answered"], j["baseline_days"])[-1] for e in use) + 5 * clock.DAY_MS
+    ready = max(baseline_times(e["answered"], j["baseline_days"], c["data"]["server_time"])[-1] for e in use) + 5 * clock.DAY_MS
     if now_ms < ready:
         return {"due": False, "why": f"the comparison days end on {pd.Timestamp(ready, unit='ms'):%Y-%m-%d}", **before}
-    held = Held(lake, min(e["answered"] for e in use) - 40 * clock.DAY_MS, now_ms)
-    each = [baseline(held, e, c, lim, windows_at) for e in use]
-    if any(len(b) < j["baseline_days"] for b in each):
-        raise RuntimeError(f"{sum(len(b) < j['baseline_days'] for b in each)} trades have too few comparison days: nothing was judged")
-    base = np.array([np.mean(b) for b in each])
+    held = Held(lake, min(e["answered"] for e in use) - REACH_DAYS * clock.DAY_MS, now_ms)
+    each = [baseline(held, e, c, lim, windows_at, now_ms) for e in use]
+    if any(b is None for b in each):
+        return {"due": False, "why": "some trades need comparison days that are still to come", **before}
+    enough = [len(b) >= j["baseline_days"] for b in each]
+    left_out = enough.count(False)
+    if left_out > MAX_LEFT_OUT * n:
+        raise RuntimeError(f"{left_out} trades have too few comparison days: nothing was judged")
+    use = [e for e, ok in zip(use, enough) if ok]
+    base = np.array([np.mean(b) for b, ok in zip(each, enough) if ok])
     r = np.array([e["r"] for e in use])
     x = r - base
     t = t_by_day(x, np.array([clock.server_day(e["entry_ts"], c["data"]["server_time"]) for e in use]))
-    slots = [e for e in book.slots(events) if e["outcome"] in book.ANSWERED and e["at"] <= use[-1]["exit_ts"]]
-    res = {"n": n, "at": now_ms, "points_mean": float(x.mean()), "t": t, "r_mean": float(r.mean()), "baseline_mean": float(base.mean()),
+    slots = [e for e in book.slots(events) if e["outcome"] in book.ANSWERED and e["at"] <= trades[n - 1]["exit_ts"]]
+    res = {"n": n, "left_out": left_out, "at": now_ms, "points_mean": float(x.mean()), "t": t, "r_mean": float(r.mean()), "baseline_mean": float(base.mean()),
            "reference_only": reference(held, use, x, base, slots, c, lim)}
     out = {"looks": [*before["looks"], res], "verdict": verdict(n, res["points_mean"], t, c, last)}
-    write_json(p.looks, out)
+    book.write_looks(p.looks, out)
     return {"due": True, **out}
 
 

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from ...fsutil import read_json, write_json
 from . import clock, vault
 
 ANSWERED = ("entry", "pass", "hold", "close", "tighten")
@@ -41,6 +42,18 @@ def append(path: Path, row: dict) -> None:
         f.write(line + b"\n")
         f.flush()
         os.fsync(f.fileno())
+
+
+def read_looks(path: Path) -> dict:
+    """The looks taken so far and the verdict; {} before the first one."""
+    d = read_json(path)
+    return json.loads(vault.unseal(path.parent, d["sealed"].encode("ascii"))) if d else {}
+
+
+def write_looks(path: Path, looks: dict) -> None:
+    """Encrypted like the records: they tell whether gold's buys or sells paid in the newest months."""
+    text = json.dumps(looks, ensure_ascii=False, default=float)
+    write_json(path, {"sealed": vault.seal(path.parent, text, new=not (path.parent / "events.jsonl").exists()).decode("ascii")})
 
 
 @contextmanager
@@ -81,7 +94,7 @@ def open_order(events: list[dict]) -> dict | None:
             for e in slots(events) if e["slot"] > entry["slot"] and e["outcome"] in ("close", "tighten")]
     return {"id": entry["slot"], "side": 1 if entry["answer"]["action"] == "buy" else -1, "at": entry["answered"],
             "stop": entry["answer"]["stop"], "target": entry["answer"]["target"], "reason": entry["answer"]["reason"],
-            "wrong_if": entry["answer"]["wrong_if"], "actions": acts}
+            "wrong_if": entry["answer"]["wrong_if"], "atr": entry["atr"], "actions": acts}
 
 
 def health(events: list[dict], now_ms: int, c: dict, idle_slots: int = 3) -> str | None:

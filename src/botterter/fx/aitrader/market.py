@@ -25,12 +25,15 @@ def _files(data_dir: Path, dataset: str, exchange: str, from_ms: int, to_ms: int
     return [p.as_posix() for d in days for p in sorted((base / f"date={d:%Y-%m-%d}").glob("*.parquet"))]
 
 
-def _read(files: list[str], cols: str, where: str) -> pd.DataFrame:
+def _read(files: list[str], cols: str, where: str, keys: str) -> pd.DataFrame:
+    """One row for each `keys`, the one of the newest file (data/compact.py's rule). In the weeks when the lake's clock
+    is an hour off the server's, the collector writes the forming bar as a closed one and corrects it with later files."""
     if not files:
         return pd.DataFrame(columns=cols.split(", "))
     con = duck()
     try:
-        return con.execute(f"select distinct {cols} from read_parquet({files!r}, union_by_name=true) where {where} order by ts").df()
+        return con.execute(f"select {cols} from (select *, row_number() over (partition by {keys} order by filename desc) as _rn from "
+                           f"read_parquet({files!r}, union_by_name=true, filename=true) where {where}) where _rn = 1 order by ts").df()
     finally:
         con.close()
 
@@ -51,7 +54,7 @@ class Lake:
     def quotes(self, symbols: list[str], from_ms: int, to_ms: int) -> pd.DataFrame:
         d = self.c["data"]
         q = _read(_files(self.dir, "fx_quotes", d["exchange"], from_ms - DAY_MS, to_ms), "ts, symbol, bid, ask",
-                  f"symbol in ({', '.join(repr(s) for s in symbols)}) and ts >= {from_ms - 7_200_000}")
+                  f"symbol in ({', '.join(repr(s) for s in symbols)}) and ts >= {from_ms - 7_200_000}", "symbol, ts")
         q["ts"] = _own_clock(q["ts"].to_numpy(dtype="int64"), self.stored, d["server_time"])
         return q[(q.ts >= from_ms) & (q.ts <= to_ms)].drop_duplicates(["symbol", "ts"], keep="last").reset_index(drop=True)
 
@@ -64,7 +67,7 @@ class Lake:
         """Closed hourly bars. MT5 draws them from the bid: the caller moves them to the middle."""
         d = self.c["data"]
         b = _read(_files(self.dir, "fx_bars", d["exchange"], from_ms - DAY_MS, to_ms), "ts, open, high, low, close",
-                  f"symbol = '{symbol}' and tf = 'H1' and ts >= {from_ms - 7_200_000}")
+                  f"symbol = '{symbol}' and tf = 'H1' and ts >= {from_ms - 7_200_000}", "ts")
         b["ts"] = _own_clock(b["ts"].to_numpy(dtype="int64"), self.stored, d["server_time"])
         return b[(b.ts >= from_ms) & (b.ts + 3_600_000 <= to_ms)].drop_duplicates("ts", keep="last").reset_index(drop=True)
 

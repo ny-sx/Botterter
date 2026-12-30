@@ -53,7 +53,7 @@ def _cut(s: Any, n: int) -> str:
 
 
 def check_answer(a: dict, holding: dict | None, price: float, atr: float, c: dict) -> str | None:
-    """Why an answer cannot be used, or None. Prices are checked again at the fill (paper.walk)."""
+    """Why an answer cannot be used, or None. The stop's distance and side are checked again at the fill (paper.walk)."""
     number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
     if a.get("action") not in (HOLDING if holding else FLAT):
         return "an action that does not fit the position"
@@ -97,9 +97,10 @@ class Runner:
         """Walk the open order to the newest quote; a trade that ended or never began is written down."""
         q = self.lake.gold(o["at"] - 60_000, now_ms)
         r = self.c["rules"]
+        lo, hi = r["stop_atr"]
         # the closing time counts from the answer: the same in every later run of this trade
         t = walk(q, o["side"], o["at"], o["stop"], o["target"], clock.forced_close(o["at"], self.c, self.lim["early_closes"]),
-                 int(r["max_hold_h"] * 3_600_000), self.c["costs"]["stop_slip"], o["actions"])
+                 int(r["max_hold_h"] * 3_600_000), self.c["costs"]["stop_slip"], o["actions"], (lo * o["atr"], hi * o["atr"]))
         if t.state == "waiting" and now_ms - o["at"] > 3_600_000:
             t.state, t.why = "void", "no quote"
         if t.state == "void":
@@ -272,7 +273,7 @@ class Runner:
             return f"the count starts on {self.c['count_from']}"
         if slot >= clock.end_of_count([e["exit_ts"] for e in book.closed(self.events)], self.ms(), self.c):
             return "the time of this version is over"
-        if read_json(self.p.looks).get("verdict") in OVER:
+        if book.read_looks(self.p.looks).get("verdict") in OVER:
             return "this version has its verdict"
         now = {"version": self.c["version"], "fingerprint": fingerprint(self.c, self.root)}
         if not self.p.frozen.exists():

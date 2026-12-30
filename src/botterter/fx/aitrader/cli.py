@@ -24,11 +24,11 @@ def run(args) -> None:
         print(status_text(c, args.trial, now_ms))
     else:
         from ..gold.settings import load_gold_limits
-        from .judge import calendar_windows, look
+        from .judge import REACH_DAYS, calendar_windows, look
         from .market import Lake
 
         p, lim = paths(c, False), load_gold_limits(PROJECT_ROOT)
         ends = [e["answered"] for e in book.closed(book.read(p.events))]
         due = len(ends) >= c["judge"]["looks"][0]
-        w = calendar_windows(s.data_dir, lim, min(ends) - 40 * clock.DAY_MS, now_ms) if due else None
+        w = calendar_windows(s.data_dir, lim, min(ends) - REACH_DAYS * clock.DAY_MS, now_ms) if due else None
         print(json.dumps(look(p, Lake(s.data_dir, c, fx["server_time"]), c, lim, w, now_ms), ensure_ascii=False, indent=1))
