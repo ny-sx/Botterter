@@ -60,8 +60,8 @@ from ...child import background_window, fast_cores
 from . import rehearse as RH
 from . import renewal as RN
 from .excluded import excluded_positions, without
-from .forward import (STATUS_JA, _dd_r, _e_short, _gate_summary, _magic_of, build_hash, entry_cost, host_trades,
-                      install_host_sources, live_risk, render_host, server_date)
+from .forward import (STATUS_JA, _dd_r, _e_short, _gate_summary, _magic_of, build_hash, demo_read_to, entry_cost,
+                      host_trades, install_host_sources, live_risk, render_host, server_date)
 from .gate import GoldRefused, research_lock_held, research_session
 from .mql import load_pinned
 from .old_years import gate_log
@@ -701,6 +701,7 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
     demo = host_trades(g) if demo is None else demo
     s = live_status(g) if status is None else status
     trials = parse_trials(s)
+    read_to = demo_read_to(g, now_s)
     rows = []
     with registry(root) as reg:
         counted = without(demo, excluded_positions(reg))
@@ -729,7 +730,7 @@ def judge_live(g: dict, root: Path | None = None, now_s: float | None = None, tr
                    "band_r": Z80 * sd * len(rs) ** 0.5 if sd else None,
                    "cost_ratio": entry_cost(tt, summ)[1], "demo_pairs": pairs, "demo_gap_r": gap,
                    "trial": trials.get(magic), "trial_left": _trial_left(trials.get(magic), magic, s)}
-            row["renewal"] = RN.look(evs, known_risk(_own(counted, magic, date.min)), today, g)
+            row["renewal"] = RN.look(evs, known_risk(_own(counted, magic, date.min)), today, g, read_to)
             row["why"] = decide_live(row, g)
             row["bench"] = row["why"] is None and RN.verdict(row["renewal"]) is not None     # else it leaves for good
             row["why"] = row["why"] or RN.verdict(row["renewal"])
@@ -765,7 +766,14 @@ def evaluate_live(g: dict, root: Path | None = None, now_s: float | None = None,
 def _evaluate(g: dict, root: Path | None, now_s: float | None, trades: pd.DataFrame | None) -> list[str]:
     held = research_lock_held(root)
     out = [] if held else check_trials(g, root, now_s)
-    rows = judge_live(g, root, now_s, trades)
+    from .control import read_control                    # control.py imports this module
+
+    rows, unread = judge_live(g, root, now_s, trades), None
+    try:
+        RN.stopped_by_look(rows, read_control(g)["stops"])
+    except OSError as e:                # whether a look was acted on is not known: none is recorded as passed now
+        log.exception("gold live: the control file was not read")
+        unread = f"FAILED the control file was not read: {e!r}: the looks that were passed wait for the next cycle"
     due = [r for r in rows if r["why"]]
     try:
         stop_due(g, rows)
@@ -776,7 +784,7 @@ def _evaluate(g: dict, root: Path | None, now_s: float | None, trades: pd.DataFr
         return out + ["a gold research run is going on: the live records wait"] + [
             f"{r['name']} v{r['version']}: stopped, its record waits ({r['why']})" for r in due]
     with registry(root) as reg:
-        out += [x for x in (RN.keep(reg, r) for r in rows if not r["why"]) if x]
+        out += [unread] if unread else [x for x in (RN.keep(reg, r) for r in rows if not r["why"]) if x]
         for r in due:
             if r["bench"]:
                 out.append(RN.bench(reg, r))
@@ -786,7 +794,7 @@ def _evaluate(g: dict, root: Path | None, now_s: float | None, trades: pd.DataFr
             out.append(f"{r['name']} v{r['version']}: live_retired ({r['why']})")
         now_s = time.time() if now_s is None else now_s
         out += RN.judge_bench(reg, without(host_trades(g), excluded_positions(reg)),
-                              server_date(now_s, g["server_time"]), g)
+                              server_date(now_s, g["server_time"]), g, demo_read_to(g, now_s))
     return out
 
 

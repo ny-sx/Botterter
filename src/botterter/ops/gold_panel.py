@@ -39,7 +39,7 @@ from ..fx.gold.forward import host_trades, same_as, server_date
 from ..fx.gold.gate import GoldRefused
 from ..fx.gold.mql import load_pinned
 from ..fx.gold.registry import GoldRegistry
-from ..fx.gold.renewal import ON_BENCH
+from ..fx.gold.renewal import ON_BENCH, open_look
 from ..fx.gold.settings import common_files, load_gold_settings
 from .alerts import is_transient
 from .gold_faults import details_ja, restart, why
@@ -522,6 +522,9 @@ def decide(g: dict, key: str, promote: bool, who: str, root: Path | None = None)
                 # still in the build that stopped it: put back now, it would stay stopped there
                 raise GoldRefused(f"`{name}` v{version} は、本番の EA からまだ外し終わっていません。GOLD ワーカー（15 分ごと）の"
                                   "あとで、もう一度押してください")
+            if back and (day := open_look(reg.forward_events(name, version), server_date(time.time(), g["server_time"]), g)):
+                raise GoldRefused(f"`{name}` v{version} は、{day:%m/%d} の定期点検がまだ終わっていません。GOLD ワーカー（15 分ごと）の"
+                                  "点検のあとで、まだこの質問が残っていれば、もう一度押してください")
             if st != "candidate" and not back:
                 raise GoldRefused(f"`{name}` v{version} は本番候補ではありません（いまの状態: {L.STATUS_JA.get(st, st)}）")
             if promote:

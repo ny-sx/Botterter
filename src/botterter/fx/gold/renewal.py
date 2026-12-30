@@ -7,8 +7,9 @@ new gate. The machine takes out, only a human puts in.
 What it is worth (wiki/fx_gold/prereg_20261229_quick_rotation.md): an insurance against edges that end, no extra
 profit. Every other way off the live account (live.decide_live, the trial, a human) stays as it was and is final.
 
-A look is read off the demo's trades that closed before its day, so it does not matter when or how often it is asked,
-and one that fell on a day without the PC is made up for. Its record in forward_events carries that day (`look`):
+A look is read off the demo's trades that closed before its day, once the forward host has run on that day: the EA logs
+a trade that closed while its terminal was down only after its next start. One that fell on a day without the PC is made
+up for. Its record in forward_events carries that day (`look`):
 
   live_renewed   it stays on the live account        live_benched   it left for the bench
   bench_ready    above 0 on the bench: asked         bench_waits    not above 0 on the bench: no question (any more)
@@ -24,6 +25,7 @@ from .registry import GoldRegistry
 
 LOOKS = ("live_renewed", "live_benched", "bench_ready", "bench_waits")
 ON_BENCH = ("bench", "bench ready")               # statuses of GoldRegistry.status
+WHY = "定期点検で、"                              # how the reason of a stop by a look begins
 
 
 def look_days(entered: date, today: date, every: int) -> tuple[date | None, date]:
@@ -71,9 +73,20 @@ def went_live(events: list) -> float | None:
     return next((float(e["ts"]) for e in reversed(events) if e["event"] == "live_entered"), None)
 
 
-def look(events: list, demo: pd.DataFrame, today: date, g: dict) -> dict | None:
+def open_look(events: list, today: date, g: dict) -> date | None:
+    """The newest look day that has no record yet."""
+    from .forward import server_date
+
+    ts = went_live(events)
+    day = None if ts is None else look_days(server_date(ts, g["server_time"]), today, int(g["live"]["renew_every_days"]))[0]
+    done = {json.loads(e["detail_json"] or "{}").get("look") for e in events if e["event"] in LOOKS}
+    return None if day is None or day.isoformat() in done else day
+
+
+def look(events: list, demo: pd.DataFrame, today: date, g: dict, read_to: date | None) -> dict | None:
     """The version's looks: {day, due, next, weeks, closes, r, enough}. day: the newest look day (None before the
-    first), due: it has no record yet; the figures are those of that look when it is due, else of now. events: its
+    first), due: it has no record yet and can be made now. read_to: the newest day on which the forward host was
+    seen at work (forward.demo_read_to), None while it is down; the figures are those of that look when it is due, else of now. events: its
     forward_events; demo: its own trades on the forward demo that count. None: it never went live."""
     from .forward import server_date
 
@@ -81,9 +94,8 @@ def look(events: list, demo: pd.DataFrame, today: date, g: dict) -> dict | None:
     if ts is None:
         return None
     day, after = look_days(server_date(ts, g["server_time"]), today, int(lv["renew_every_days"]))
-    done = {json.loads(e["detail_json"] or "{}").get("look") for e in events if e["event"] in LOOKS}
     # a version that went live made trades on the demo first: a log without one was not read, and says nothing
-    due = day is not None and day.isoformat() not in done and len(demo) > 0
+    due = open_look(events, today, g) is not None and len(demo) > 0 and read_to is not None and read_to >= day
     s = demo_sum(demo, day if due else today + timedelta(days=1), lv)
     return {"day": day, "due": due, "next": after, **s, "enough": s["closes"] >= int(lv["renew_min_closes"])}
 
@@ -93,7 +105,7 @@ def verdict(x: dict | None) -> str | None:
     the longer time say nothing: it stays, under the other limits."""
     if x is None or not x["due"] or not x["enough"] or x["r"] >= 0:
         return None
-    return f"定期点検で、{sum_text(x)}でした"
+    return f"{WHY}{sum_text(x)}でした"
 
 
 def _record(reg: GoldRegistry, name: str, version: str, event: str, x: dict, why: str) -> str:
@@ -116,7 +128,17 @@ def bench(reg: GoldRegistry, row: dict) -> str:
     return _record(reg, row["name"], row["version"], "live_benched", row["renewal"], row["why"])
 
 
-def judge_bench(reg: GoldRegistry, demo: pd.DataFrame, today: date, g: dict) -> list[str]:
+def stopped_by_look(rows: list[dict], stops: list[dict]) -> None:
+    """The ops service stops a version within minutes, the worker records the look later. When the figures have changed
+    in between (a trade was excluded, a late row), the stop decides: recorded as staying, the version would be live but
+    stopped for good. rows: live.judge_live's, changed in place; stops: of the control file."""
+    why = {int(s["magic"]): s["why"] for s in stops if str(s.get("why") or "").startswith(WHY)}
+    for r in rows:
+        if r["why"] is None and r["renewal"] and r["renewal"]["due"] and r["magic"] in why:
+            r["why"], r["bench"] = why[r["magic"]], True
+
+
+def judge_bench(reg: GoldRegistry, demo: pd.DataFrame, today: date, g: dict, read_to: date | None) -> list[str]:
     """The looks at the versions on the bench. demo: the forward demo's trades that count. One that never came back in
     `gold.forward.max_days` leaves the demo, like a version that never became a candidate."""
     from .forward import server_date
@@ -128,7 +150,7 @@ def judge_bench(reg: GoldRegistry, demo: pd.DataFrame, today: date, g: dict) -> 
             continue
         events = reg.forward_events(name, version)
         mine = known_risk(demo[demo["magic"].astype("int64") == magic]) if len(demo) else demo
-        x = look(events, mine, today, g)
+        x = look(events, mine, today, g, read_to)
         if x is None or not x["due"]:
             continue
         since = next(e["ts"] for e in reversed(events) if e["event"] == "live_benched")
